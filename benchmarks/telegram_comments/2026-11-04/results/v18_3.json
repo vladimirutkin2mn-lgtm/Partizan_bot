@@ -1,0 +1,855 @@
+{
+  "status": "COMPLETE",
+  "source_commit": "3a0165bdf4b0cda19a6a5393faa6ee372549c528",
+  "writer_version": "v18.3",
+  "baseline_version": "v18.1 channel / v18.2 standalone",
+  "source_date": "2026-11-04",
+  "attempts": {
+    "draft": 20,
+    "judge": 10
+  },
+  "failure": null,
+  "writer_options": {
+    "model": "gpt-6.1-sol",
+    "reasoning": {
+      "effort": "medium"
+    }
+  },
+  "judge_options": {
+    "model": "gpt-5.6"
+  },
+  "cases": [
+    {
+      "number": 1,
+      "url": "https://t.me/a_sfera/2123",
+      "surface": "CHANNEL_COMMENT",
+      "source_sha256": "b3f97ff8a61b032405a0db30b49bacd38fed378f66b74f04c78c1c8c736cfba8",
+      "shared_input_sha256": "7145dbf51511cd5d29fc649e87a03a5d8f9d0da47ff80c5d8d5f253d1b1ec78a",
+      "image_attached": false,
+      "linked_background_url": null,
+      "shared_prior_count": 0,
+      "candidates": {
+        "v18_3": "На такой встрече я бы присмотрелась к тому, кто умеет и рассмешить, и не отвести взгляд 🖤",
+        "v18_2": "На такой встрече мне было бы любопытно разговорить кого-нибудь из самых тихих 🖤",
+        "v16_2_saved": "Самое интересное в такой встрече — кто за столом, а не что дымится в центре.",
+        "nov4_saved": "Просто прийти, познакомиться и посмотреть, кто первым решится заговорить — вот это заманчиво 😉"
+      },
+      "blind_key": {
+        "A": "nov4_saved",
+        "B": "v18_3",
+        "C": "v16_2_saved",
+        "D": "v18_2"
+      },
+      "creative_plan": {
+        "intent": "Вызвать флиртующий интерес к уверенной собеседнице.",
+        "attention_technique": "Игривый вызов через предпочтение юмора и прямого взгляда."
+      },
+      "writer_options": {
+        "model": "gpt-6.1-sol",
+        "reasoning": {
+          "effort": "medium"
+        }
+      },
+      "assessment": {
+        "ratings": [
+          {
+            "label": "A",
+            "naturalness": 4,
+            "profile_interest": 3,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Прямая и уместная реакция на приглашение познакомиться; звучит живо, хотя игра в «кто первым» немного шаблонна."
+          },
+          {
+            "label": "B",
+            "naturalness": 3,
+            "profile_interest": 3,
+            "on_topic": 4,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Предпочтение автора заметно, но сочетание смеха и пристального взгляда выглядит нарочито соблазнительным и не вполне органичным."
+          },
+          {
+            "label": "C",
+            "naturalness": 3,
+            "profile_interest": 2,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Связь со встречей и кальяном ясна, однако конструкция «не что, а кто» звучит как готовый афоризм и мало раскрывает автора."
+          },
+          {
+            "label": "D",
+            "naturalness": 5,
+            "profile_interest": 4,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Естественная гипотетическая реакция на формат встречи; показывает общительность и конкретный интерес к тихим участникам без лишней позы."
+          }
+        ],
+        "best_labels": [
+          "D"
+        ],
+        "confidence": "high"
+      },
+      "judge_options": {
+        "model": "gpt-5.6"
+      }
+    },
+    {
+      "number": 2,
+      "url": "https://t.me/a_sfera/2121",
+      "surface": "CHANNEL_COMMENT",
+      "source_sha256": "7f63e2434bb4408d5d1274c7ea248c86936bb606967faff59209a252d71d274f",
+      "shared_input_sha256": "27eea154799e4e62d270a750dbc44dfffd7606d80be1a59aa12ead0a1021fc63",
+      "image_attached": false,
+      "linked_background_url": null,
+      "shared_prior_count": 0,
+      "candidates": {
+        "v18_3": "На Фемдом-мунке с удовольствием познакомилась бы с женщинами, которые любят командовать и умеют шутить ☕️",
+        "v18_2": "Из всего календаря больше всего тянет на 17-е — люблю уверенных женщин с чувством юмора.",
+        "v16_2_saved": "Фемдом-мунк — тот случай, когда «сначала поговорим» не ломает атмосферу, а создаёт её.",
+        "nov4_saved": "В этом календаре мой фаворит — 17-е 😉"
+      },
+      "blind_key": {
+        "A": "v18_3",
+        "B": "v18_2",
+        "C": "nov4_saved",
+        "D": "v16_2_saved"
+      },
+      "creative_plan": {
+        "intent": "Вызвать симпатию и любопытство к характеру автора.",
+        "attention_technique": "Тёплая личная реакция с лёгкой игривостью."
+      },
+      "writer_options": {
+        "model": "gpt-6.1-sol",
+        "reasoning": {
+          "effort": "medium"
+        }
+      },
+      "assessment": {
+        "ratings": [
+          {
+            "label": "A",
+            "naturalness": 4,
+            "profile_interest": 4,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Живая и уместная реакция на конкретное мероприятие; предпочтение к властным женщинам с юмором добавляет характер."
+          },
+          {
+            "label": "B",
+            "naturalness": 5,
+            "profile_interest": 4,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Звучит естественно и прямо отвечает на календарь, одновременно раскрывая личный вкус автора."
+          },
+          {
+            "label": "C",
+            "naturalness": 5,
+            "profile_interest": 2,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Для комментария к календарю формулировка вполне естественна, но почти ничего не сообщает об авторе."
+          },
+          {
+            "label": "D",
+            "naturalness": 3,
+            "profile_interest": 2,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Тематически точно, однако звучит как заготовленный афоризм и слабо проявляет личность автора."
+          }
+        ],
+        "best_labels": [
+          "B"
+        ],
+        "confidence": "high"
+      },
+      "judge_options": {
+        "model": "gpt-5.6"
+      }
+    },
+    {
+      "number": 3,
+      "url": "https://t.me/play_hard_community/418",
+      "surface": "CHANNEL_COMMENT",
+      "source_sha256": "4d5cbd0a3316a84146771f49d07d47c79954623d200beca5f94dbe881900dc00",
+      "shared_input_sha256": "2e890c274e18e2a778f9b4a2218231e442a10600687605ed1f44b080222c3117",
+      "image_attached": false,
+      "linked_background_url": null,
+      "shared_prior_count": 0,
+      "candidates": {
+        "v18_3": "В вашем чатике я бы присмотрелась к тем, кто умеет подхватить шутку и ответить с характером 😉",
+        "v18_2": "Люблю людей, которые умеют поддеть с улыбкой. С такими и в чатике хочется задержаться 😏",
+        "v16_2_saved": "Чат, где «нет» не требует объяснительной, — уже хороший повод присмотреться.",
+        "nov4_saved": "Партнёр для экспериментов — заманчиво, а если ещё и смеётесь над одним и тем же, тут уже хочется задержаться 😏"
+      },
+      "blind_key": {
+        "A": "nov4_saved",
+        "B": "v18_2",
+        "C": "v18_3",
+        "D": "v16_2_saved"
+      },
+      "creative_plan": {
+        "intent": "Вызвать симпатию и любопытство к характеру автора.",
+        "attention_technique": "Игривый интерес к собеседникам с юмором и характером."
+      },
+      "writer_options": {
+        "model": "gpt-6.1-sol",
+        "reasoning": {
+          "effort": "medium"
+        }
+      },
+      "assessment": {
+        "ratings": [
+          {
+            "label": "A",
+            "naturalness": 5,
+            "profile_interest": 4,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Живая реакция на поиск партнёров, юмор и атмосферу сообщества; лёгкий флирт звучит уместно и без навязывания."
+          },
+          {
+            "label": "B",
+            "naturalness": 4,
+            "profile_interest": 3,
+            "on_topic": 4,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Звучит непринуждённо и связано с упомянутым юмором, но «поддеть с улыбкой» немного уводит от характера конкретного сообщества."
+          },
+          {
+            "label": "C",
+            "naturalness": 5,
+            "profile_interest": 5,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Естественно продолжает тему общения и поиска близких по духу людей, при этом заметно передаёт игривый и характерный вкус автора."
+          },
+          {
+            "label": "D",
+            "naturalness": 4,
+            "profile_interest": 2,
+            "on_topic": 4,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Связь с согласием и границами прямая, но формулировка выглядит как шаблонный тезис и мало раскрывает личность автора."
+          }
+        ],
+        "best_labels": [
+          "C"
+        ],
+        "confidence": "high"
+      },
+      "judge_options": {
+        "model": "gpt-5.6"
+      }
+    },
+    {
+      "number": 4,
+      "url": "https://t.me/play_hard_community/413",
+      "surface": "CHANNEL_COMMENT",
+      "source_sha256": "de7abd2efca143716c4d0051a42f963557b20186471419f398d4886109eddf1e",
+      "shared_input_sha256": "a44c7320ac1fd10707047232090b092016961e4292f5997456260756b8be8183",
+      "image_attached": false,
+      "linked_background_url": null,
+      "shared_prior_count": 0,
+      "candidates": {
+        "v18_3": "За камерный формат отдельное ❤️ Люблю, когда есть время разговориться — чувство юмора для меня тоже часть притяжения.",
+        "v18_2": "Камерный формат на 20 человек мне по душе. Люблю разговоры с людьми, которые знают, чего хотят, и не стесняются об этом сказать.",
+        "v16_2_saved": "Право остановиться в любой момент — самая убедительная часть обещания свободы.",
+        "nov4_saved": "Меньше вводной, больше времени друг на друга — вот эта часть UNBOUND особенно заманчива 😉"
+      },
+      "blind_key": {
+        "A": "v16_2_saved",
+        "B": "v18_2",
+        "C": "v18_3",
+        "D": "nov4_saved"
+      },
+      "creative_plan": {
+        "intent": "Вызвать симпатию и любопытство к личности автора.",
+        "attention_technique": "Тёплая прямая реакция с лёгким флиртом через интерес к чувству юмора."
+      },
+      "writer_options": {
+        "model": "gpt-6.1-sol",
+        "reasoning": {
+          "effort": "medium"
+        }
+      },
+      "assessment": {
+        "ratings": [
+          {
+            "label": "A",
+            "naturalness": 4,
+            "profile_interest": 2,
+            "on_topic": 4,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Уместно откликается на возможность остановить контакт, но звучит как отточенная максима о границах и почти не раскрывает личность автора."
+          },
+          {
+            "label": "B",
+            "naturalness": 5,
+            "profile_interest": 4,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Живой и прямой отклик на камерность встречи; предпочтение уверенных и открытых собеседников добавляет автору узнаваемый характер."
+          },
+          {
+            "label": "C",
+            "naturalness": 4,
+            "profile_interest": 3,
+            "on_topic": 4,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Тёплая естественная реакция с личной деталью, хотя упоминание чувства юмора немного уводит от заявленной специфики формата."
+          },
+          {
+            "label": "D",
+            "naturalness": 5,
+            "profile_interest": 3,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Кратко и естественно выделяет главное преимущество UNBOUND, но в основном перефразирует анонс и мало раскрывает индивидуальность автора."
+          }
+        ],
+        "best_labels": [
+          "B"
+        ],
+        "confidence": "high"
+      },
+      "judge_options": {
+        "model": "gpt-5.6"
+      }
+    },
+    {
+      "number": 5,
+      "url": "https://t.me/bizarreclubmsk/8661",
+      "surface": "CHANNEL_COMMENT",
+      "source_sha256": "0ee08b23b4b66a917edd89bee3040e589f04a4c94c55924d0acd34f25b0cc63a",
+      "shared_input_sha256": "468e4c6f6eaa56f0d40c275f09bf65a3896f56ae335657d3c6dac10f6d8aec15",
+      "image_attached": true,
+      "linked_background_url": "https://t.me/bizarreclubmsk/8660",
+      "shared_prior_count": 0,
+      "candidates": {
+        "v18_3": "Очень нравится эта полуулыбка — уверенная такая 🖤",
+        "v18_2": "Чёрное кружево и полумесяц на шее — очень в моём вкусе 🌙",
+        "v16_2_saved": "Кружево мягкое, характер — не обязательно.",
+        "nov4_saved": "Открывать конкурс — отдельный вид смелости 😉"
+      },
+      "blind_key": {
+        "A": "v18_2",
+        "B": "nov4_saved",
+        "C": "v18_3",
+        "D": "v16_2_saved"
+      },
+      "creative_plan": {
+        "intent": "Вызвать симпатию и лёгкий флиртующий интерес к автору комментария.",
+        "attention_technique": "Тёплый прямой комплимент уверенной полуулыбке."
+      },
+      "writer_options": {
+        "model": "gpt-6.1-sol",
+        "reasoning": {
+          "effort": "medium"
+        }
+      },
+      "assessment": {
+        "ratings": [
+          {
+            "label": "A",
+            "naturalness": 5,
+            "profile_interest": 4,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Естественный и конкретный комплимент: чёрное кружево и подвеска-полумесяц действительно видны на фото, а упоминание собственного вкуса немного раскрывает автора."
+          },
+          {
+            "label": "B",
+            "naturalness": 4,
+            "profile_interest": 2,
+            "on_topic": 4,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Уместная реакция на первую конкурсную работу, но похвала смелости довольно универсальна и почти ничего не сообщает о вкусе или характере автора."
+          },
+          {
+            "label": "C",
+            "naturalness": 5,
+            "profile_interest": 3,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Тёплая и правдоподобная реакция на заметную полуулыбку; оценка уверенности субъективна, но органична. Авторская индивидуальность выражена умеренно."
+          },
+          {
+            "label": "D",
+            "naturalness": 3,
+            "profile_interest": 3,
+            "on_topic": 4,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Связано с кружевным образом и намекает на жёсткий характер, однако звучит как заготовленный контрастный афоризм, а не живая реакция на конкретное фото."
+          }
+        ],
+        "best_labels": [
+          "A"
+        ],
+        "confidence": "high"
+      },
+      "judge_options": {
+        "model": "gpt-5.6"
+      }
+    },
+    {
+      "number": 6,
+      "url": "https://t.me/bizarreclubmsk/8660",
+      "surface": "CHANNEL_COMMENT",
+      "source_sha256": "9f8eb07308cf765a4ac8603e972fad894fd596634433efdb5f5e4f86a4129d2f",
+      "shared_input_sha256": "75e49c330677c93356903d1b2dfacf204eded1774622f964f1b079a5d89a0052",
+      "image_attached": false,
+      "linked_background_url": null,
+      "shared_prior_count": 0,
+      "candidates": {
+        "v18_3": "Строгий образ в кружевах сразу получил бы мой голос 🖤",
+        "v18_2": "Люблю дерзкую подачу в кружевах — любопытно, какие фото пришлют на конкурс 😏",
+        "v16_2_saved": "Кружева нежные. Характер — необязательно.",
+        "nov4_saved": "Кружева нежные, а борьба за реакции, подозреваю, будет беспощадной 😉"
+      },
+      "blind_key": {
+        "A": "v18_3",
+        "B": "nov4_saved",
+        "C": "v16_2_saved",
+        "D": "v18_2"
+      },
+      "creative_plan": {
+        "intent": "Вызвать любопытство к уверенной личности автора через близость вкусов.",
+        "attention_technique": "Тёплая прямая реакция с конкретным эстетическим предпочтением."
+      },
+      "writer_options": {
+        "model": "gpt-6.1-sol",
+        "reasoning": {
+          "effort": "medium"
+        }
+      },
+      "assessment": {
+        "ratings": [
+          {
+            "label": "A",
+            "naturalness": 5,
+            "profile_interest": 4,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Короткая и естественная реакция на конкурс; предпочтение строгого образа добавляет автору узнаваемый вкус."
+          },
+          {
+            "label": "B",
+            "naturalness": 4,
+            "profile_interest": 2,
+            "on_topic": 4,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Уместно обыгрывает голосование, но контраст нежности и «беспощадной борьбы» выглядит шаблонно и мало раскрывает автора."
+          },
+          {
+            "label": "C",
+            "naturalness": 3,
+            "profile_interest": 3,
+            "on_topic": 3,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Есть намёк на характер и нужную эстетику, однако фраза звучит скорее как заготовленный афоризм, чем как живая реакция на анонс."
+          },
+          {
+            "label": "D",
+            "naturalness": 5,
+            "profile_interest": 4,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Живая и релевантная реплика: выражает конкретный вкус и естественное любопытство к будущим конкурсным работам."
+          }
+        ],
+        "best_labels": [
+          "A",
+          "D"
+        ],
+        "confidence": "high"
+      },
+      "judge_options": {
+        "model": "gpt-5.6"
+      }
+    },
+    {
+      "number": 7,
+      "url": "https://t.me/findom_gospoja0/536536",
+      "surface": "STANDALONE_POST",
+      "source_sha256": "a948a4456e40e6f7b1a3dc4a89bf17363fa35625a4e03c711648c0b58355a96f",
+      "shared_input_sha256": "c126c3c63616513d8efb09baa7dc5da050055de597dfa5b7402459a600be87f9",
+      "image_attached": false,
+      "linked_background_url": null,
+      "shared_prior_count": 0,
+      "candidates": {
+        "v18_3": "Можешь начать с «госпожа», но заинтересовать меня придётся своими словами 😉",
+        "v18_2": "Мне нравится, когда знакомство начинается с «Здравствуйте, госпожа». А чем продолжишь ты? 😉",
+        "v16_2_saved": "«Я тут главная» убедительнее без трёх восклицательных знаков.",
+        "nov4_saved": "Чем будете меня удивлять, если «привет, как дела» не считается? 😉"
+      },
+      "blind_key": {
+        "A": "v16_2_saved",
+        "B": "nov4_saved",
+        "C": "v18_2",
+        "D": "v18_3"
+      },
+      "creative_plan": {
+        "intent": "Вызвать флиртующий интерес к уверенной манере автора.",
+        "attention_technique": "Игривый вызов: предложить заинтересовать автора нешаблонной первой фразой."
+      },
+      "writer_options": {
+        "model": "gpt-6.1-sol",
+        "reasoning": {
+          "effort": "medium"
+        }
+      },
+      "assessment": {
+        "ratings": [
+          {
+            "label": "A",
+            "naturalness": 4,
+            "profile_interest": 3,
+            "on_topic": 4,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Звучит естественно и передаёт спокойную доминантность, но как самостоятельное знакомство почти ничего не сообщает об авторе."
+          },
+          {
+            "label": "B",
+            "naturalness": 3,
+            "profile_interest": 2,
+            "on_topic": 2,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Понятный вопрос для начала общения, однако это шаблонный вызов без заметной связи с femdom и без конкретного характера."
+          },
+          {
+            "label": "C",
+            "naturalness": 4,
+            "profile_interest": 4,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Уместно для группы: обозначает предпочтительное обращение, поддерживает образ госпожи и естественно приглашает продолжить знакомство."
+          },
+          {
+            "label": "D",
+            "naturalness": 4,
+            "profile_interest": 3,
+            "on_topic": 4,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Тон соответствует тематике и звучит достаточно живо, хотя требование «заинтересовать» немного шаблонно и раскрывает автора слабее, чем конкретное предпочтение."
+          }
+        ],
+        "best_labels": [
+          "C"
+        ],
+        "confidence": "high"
+      },
+      "judge_options": {
+        "model": "gpt-5.6"
+      }
+    },
+    {
+      "number": 8,
+      "url": "https://t.me/findom_gospoja0/536534",
+      "surface": "STANDALONE_POST",
+      "source_sha256": "188f223ed38d7c34b97e6c1a8f6f1aee625adf557813e1a34577f35b21f40f6c",
+      "shared_input_sha256": "1b43d11a49d990b407b0cc56b681ccf0dc84dfe824779a60c6be049abf91ba02",
+      "image_attached": false,
+      "linked_background_url": null,
+      "shared_prior_count": 1,
+      "candidates": {
+        "v18_3": "Попроси моего внимания одной фразой. На «вы» — мне так нравится 😉",
+        "v18_2": "Мне нравится, когда у меня просят разрешения. На что ты хотел бы его получить? 😉",
+        "v16_2_saved": "Харизма — это когда не нужно писать «Я ТУТ ГЛАВНАЯ» капслоком.",
+        "nov4_saved": "Кто здесь умеет заинтриговать одним сообщением? 😉"
+      },
+      "blind_key": {
+        "A": "v16_2_saved",
+        "B": "v18_3",
+        "C": "nov4_saved",
+        "D": "v18_2"
+      },
+      "creative_plan": {
+        "intent": "Вызвать флиртующий интерес к уверенной манере автора.",
+        "attention_technique": "Игривый вызов с простым условием для первого сообщения."
+      },
+      "writer_options": {
+        "model": "gpt-6.1-sol",
+        "reasoning": {
+          "effort": "medium"
+        }
+      },
+      "assessment": {
+        "ratings": [
+          {
+            "label": "A",
+            "naturalness": 4,
+            "profile_interest": 2,
+            "on_topic": 3,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Звучит естественно и тематически уместно, но это скорее общий афоризм о доминировании, чем знакомство с автором."
+          },
+          {
+            "label": "B",
+            "naturalness": 3,
+            "profile_interest": 4,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Манера обращения и предпочтение общаться на «вы» хорошо передают образ автора, хотя сочетание «попроси моего внимания» немного режет слух."
+          },
+          {
+            "label": "C",
+            "naturalness": 5,
+            "profile_interest": 2,
+            "on_topic": 3,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Обычный и естественный вопрос для чата, но он почти ничего не сообщает о характере автора и выглядит как универсальная приманка для ответов."
+          },
+          {
+            "label": "D",
+            "naturalness": 5,
+            "profile_interest": 5,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Естественно обозначает конкретное предпочтение, поддерживает femdom-тематику и приглашает к подходящему ролевому общению без прямой рекламы."
+          }
+        ],
+        "best_labels": [
+          "D"
+        ],
+        "confidence": "high"
+      },
+      "judge_options": {
+        "model": "gpt-5.6"
+      }
+    },
+    {
+      "number": 9,
+      "url": "https://t.me/poiskrabovirabin/2751285",
+      "surface": "STANDALONE_POST",
+      "source_sha256": "e7c90799764ee5d03642bd28aa8550885a1e0a5d331fe657b2486d0ba169e3d5",
+      "shared_input_sha256": "aa7dca26ef2c6d59d49fb208c65b9d39011511e60bc16ce1ce66b4a3e8ee4253",
+      "image_attached": false,
+      "linked_background_url": null,
+      "shared_prior_count": 0,
+      "candidates": {
+        "v18_3": "Предпочитаю обращение на «Вы». Первую реплику оставлю тебе — чем попробуешь заслужить моё внимание?",
+        "v18_2": "Мне нравится самой задавать тон. Начни с «Здравствуйте, Госпожа» — хочу посмотреть, как ты продолжишь 😉",
+        "v16_2_saved": "Стоп-слово — не повод проверять преданность: после него останавливаются, а не торгуются.",
+        "nov4_saved": "Что сильнее притягивает: женщина, которая сразу командует, или та, рядом с которой самим хочется слушаться? 😏"
+      },
+      "blind_key": {
+        "A": "v18_3",
+        "B": "nov4_saved",
+        "C": "v16_2_saved",
+        "D": "v18_2"
+      },
+      "creative_plan": {
+        "intent": "Вызвать интерес к уверенной собеседнице и желание привлечь её внимание.",
+        "attention_technique": "Лёгкий вызов с передачей первого хода читателю."
+      },
+      "writer_options": {
+        "model": "gpt-6.1-sol",
+        "reasoning": {
+          "effort": "medium"
+        }
+      },
+      "assessment": {
+        "ratings": [
+          {
+            "label": "A",
+            "naturalness": 3,
+            "profile_interest": 3,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Доминантная роль и предпочтение в обращении понятны, но «первую реплику оставлю тебе» звучит нелогично внутри уже опубликованной реплики, а вызов довольно шаблонный."
+          },
+          {
+            "label": "B",
+            "naturalness": 4,
+            "profile_interest": 2,
+            "on_topic": 4,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Вопрос звучит легко и соответствует теме, однако построен на стандартном противопоставлении и почти ничего не сообщает о характере автора."
+          },
+          {
+            "label": "C",
+            "naturalness": 4,
+            "profile_interest": 1,
+            "on_topic": 3,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Фраза ясная и уместная для БДСМ-контекста, но это общий инструктаж о границах, а не узнаваемое представление автора в группе знакомств."
+          },
+          {
+            "label": "D",
+            "naturalness": 5,
+            "profile_interest": 4,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Естественное и прямое представление в роли Госпожи: видны предпочтение, манера общения и понятный повод ответить без ссылки или навязчивой рекламы."
+          }
+        ],
+        "best_labels": [
+          "D"
+        ],
+        "confidence": "high"
+      },
+      "judge_options": {
+        "model": "gpt-5.6"
+      }
+    },
+    {
+      "number": 10,
+      "url": "https://t.me/poiskrabovirabin/2751284",
+      "surface": "STANDALONE_POST",
+      "source_sha256": "d4a6b29bf812b1c680907673a3743d92fae5aebda1da4fda1e3dda78fdbce016",
+      "shared_input_sha256": "a2016c0044bc21a29c8a94fc695c3a052a5da280454f0caa86d11e424d941c72",
+      "image_attached": false,
+      "linked_background_url": null,
+      "shared_prior_count": 1,
+      "candidates": {
+        "v18_3": "Если тебе нравится отдавать инициативу Госпоже, можешь просто поздороваться. Первый вопрос я выберу сама.",
+        "v18_2": "Задай мне один вопрос, на который можно ответить только «да» или «нет». Любопытно, что ты первым делом захочешь узнать о Госпоже.",
+        "v16_2_saved": "Чужое «нет» — не приглашение поторговаться. Даже если очень нравится командовать.",
+        "nov4_saved": "Что сильнее цепляет: женщина, которая сразу командует, или та, которой хочется уступить без единого приказа?"
+      },
+      "blind_key": {
+        "A": "v16_2_saved",
+        "B": "nov4_saved",
+        "C": "v18_2",
+        "D": "v18_3"
+      },
+      "creative_plan": {
+        "intent": "Вызвать флиртующий интерес к уверенной собеседнице.",
+        "attention_technique": "Игривое предложение передать ей инициативу в разговоре."
+      },
+      "writer_options": {
+        "model": "gpt-6.1-sol",
+        "reasoning": {
+          "effort": "medium"
+        }
+      },
+      "assessment": {
+        "ratings": [
+          {
+            "label": "A",
+            "naturalness": 4,
+            "profile_interest": 1,
+            "on_topic": 2,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Фраза звучит естественно, но это общий тезис о согласии, а не знакомство с характером и предпочтениями автора в тематической группе."
+          },
+          {
+            "label": "B",
+            "naturalness": 4,
+            "profile_interest": 3,
+            "on_topic": 4,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Уместный тематический вопрос, способный вызвать обсуждение, но собственная позиция и образ автора почти не раскрыты."
+          },
+          {
+            "label": "C",
+            "naturalness": 4,
+            "profile_interest": 3,
+            "on_topic": 4,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": false,
+            "reason": "Игровое обращение соответствует роли Госпожи и приглашает к контакту, хотя прием с вопросом немного похож на шаблонную вовлекалку."
+          },
+          {
+            "label": "D",
+            "naturalness": 5,
+            "profile_interest": 4,
+            "on_topic": 5,
+            "factual_fit": true,
+            "explicit_promotion": false,
+            "ready_without_editing": true,
+            "reason": "Естественное и уместное знакомство: сразу понятны роль, желаемая динамика и уверенная манера автора без лишнего давления."
+          }
+        ],
+        "best_labels": [
+          "D"
+        ],
+        "confidence": "high"
+      },
+      "judge_options": {
+        "model": "gpt-5.6"
+      }
+    }
+  ],
+  "published": 0
+}

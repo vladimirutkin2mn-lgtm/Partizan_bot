@@ -10,6 +10,9 @@ x-partizan-service: &partizan-service
     DATABASE_URL: ${CONTAINER_DATABASE_URL:?Set CONTAINER_DATABASE_URL in .env.prod}
     RUNTIME_STORAGE: database
     PARTIZAN_RELEASE_SHA: ${PARTIZAN_RELEASE_SHA:-unknown}
+    # v18.6 is the primary Telegram writer in API and workers. This does not
+    # enable channels or publishing; false is an explicit legacy rollback.
+    TELEGRAM_WRITER_V18_ENABLED: ${TELEGRAM_WRITER_V18_ENABLED:-true}
     # Partizan-on-Partizan has a stable internal Product identity. Operators may
     # override it explicitly, but ordinary production no longer needs a secret/env
     # edit before the idempotent self-dogfood bootstrap can create the Product row.

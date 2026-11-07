@@ -1,0 +1,33 @@
+{
+  "archived_at": "2026-11-07",
+  "sources": [
+    {
+      "path": "history/Partizan_voice_autoresearch_requirements_2026-10-29.md",
+      "library_file_id": "libfile_6ca3a0b154108191a763db879836543f",
+      "bytes": 91267,
+      "sha256": "9aa1a310e16c8c53c76ef11bc4021951bfc4884de7da9f131d2a6226b52a8a03",
+      "content_preserved": true
+    },
+    {
+      "path": "history/Partizan_generation_audit_2026-10-30.md",
+      "library_file_id": "libfile_bb37da2c86588191bb37cfc879d41400",
+      "bytes": 52457,
+      "sha256": "800d02df5dee8b76a7fd0ff5d6e941a04d8ee2735cb79b6343866ec7eb7a8001",
+      "content_preserved": true
+    },
+    {
+      "path": "history/partizan_prompt_comparison_v15_to_v18_2.md",
+      "library_file_id": "libfile_97c2f16cd2448191a507801bb27377bb",
+      "bytes": 63556,
+      "sha256": "5b50aa5107dddf00f0ee874633a6350bdcd8370ebc488dd8d34c6083c0b2ffa6",
+      "content_preserved": true
+    },
+    {
+      "path": "audits/2026-11-07-pipeline.md",
+      "library_file_id": "libfile_b653c3b385c48191b9f9e449890c9e49",
+      "bytes": 31372,
+      "sha256": "a5e8be1f758eff06d170b229355a474acb483e51c2815aa5c64e04d389a9d4f6",
+      "content_preserved": true
+    }
+  ]
+}

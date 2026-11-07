@@ -1,5 +1,12 @@
 # Partizan production runtime
 
+Telegram API/worker services default to writer **v18.6** through the shared production
+Compose environment. `TELEGRAM_WRITER_V18_ENABLED=false` explicitly selects the legacy
+writer for rollback. The mock/local Settings default remains false; local testing opts
+in explicitly. This setting neither enables a project channel nor enables persisted
+voice. Prompts, human benchmark and known upstream issues are indexed in
+[project context](context/README.md).
+
 This runbook describes the production boundary for Partizan itself. It does not modify or deploy any external product.
 
 ## Deployment model

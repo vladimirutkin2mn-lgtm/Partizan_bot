@@ -2,6 +2,9 @@
 
 **Partizan Bot** — autonomous AI Growth Operator for internet-native products.
 
+**Project continuity:** [current decisions, v18.6, human benchmark and open pipeline issues](docs/context/README.md).
+Start there when resuming work; runtime observations are dated separately from implementation plans.
+
 The core promise is simple:
 
 > Give the system a product, a business goal, a budget and a target CAC — Partizan Bot researches audiences, finds concrete distribution opportunities, generates growth experiments, helps execute them, measures outcomes and learns what to scale.

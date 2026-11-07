@@ -73,6 +73,8 @@ jobs:
           cp .env.example .env
           docker compose config --quiet
       - name: Validate production compose runtime
+        env:
+          EXPECTED_TELEGRAM_WRITER_V18_ENABLED: 'true'
         run: bash tools/check_prod_config.sh .env.example
       - name: Validate production HTTPS edge
         run: |
