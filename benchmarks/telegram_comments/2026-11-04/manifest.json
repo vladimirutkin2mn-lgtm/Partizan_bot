@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "dataset_id": "partizan-telegram-human-10x3-2026-11-04",
+  "archived_at": "2026-11-07",
+  "source_date": "2026-11-04",
+  "usage": "calibration_and_regression",
+  "case_count": 10,
+  "variant_count": 30,
+  "variants_per_case": 3,
+  "rating_summary": {
+    "одобрен без правок": 17,
+    "одобрен с правкой": 6,
+    "не выбран": 7
+  },
+  "human_feedback_source": "user_review.json",
+  "provenance": [
+    {
+      "path": "source_posts.md",
+      "source_filename": "partizan_telegram_benchmark_10_posts_2026-11-04.md",
+      "library_file_id": "libfile_666bfd3d6610819188c0f85506131c22",
+      "bytes": 20602,
+      "sha256": "606a60db9c3c0811277d2c3959a389f471caa2e6cbc4394a821f52af3d7e0370",
+      "content_preserved": true
+    },
+    {
+      "path": "user_review.md",
+      "source_filename": "partizan_30_comments_reviewed_2026-11-04.md",
+      "library_file_id": "libfile_301b16da276081919bcac5ef5e92c2c7",
+      "bytes": 16366,
+      "sha256": "c81c9ce534ad4c7e27ff5f7de227c3f1a061425c5c249cb7fbc4234296a3abcc",
+      "content_preserved": true
+    },
+    {
+      "path": "user_review.json",
+      "source_filename": "partizan_30_comments_reviewed_2026-11-04.json",
+      "library_file_id": "libfile_cb2061c7af64819190cc041715c8af9e",
+      "bytes": 26295,
+      "sha256": "fd5eb5f7fea468c07195b18cdc530948528445f482a64788b6c773e5677cddb3",
+      "content_preserved": true
+    }
+  ],
+  "sha256": {
+    "cases.json": "45f7920e6df70aba11ab24e60d11f5a648ab119a29cfe3e178463d6ede5158e7",
+    "prompts/v18_2.json": "ef331a3b2220427156bae8403d153db8fca7c66acbbdc19c6411074c85c97445",
+    "prompts/v18_6.json": "37cf0698cfe28fdf48a5f40f7bd497c959c61b31bd18a1473a816a77c867cac4",
+    "results/evaluation_protocol.json": "79f80085ca7eb5eab4b3d199ad01b4683f0722fce1ba8dfadf8b101982c8a257",
+    "results/v18_3.json": "2f8c12fcddd9cba666c5621ab65ce61428c11b82d5aedec98f161a0a0ac37881",
+    "results/v18_4.json": "4784c2e0061e40f242d3090680cdec8da82905a4a641b1108c9152a4292d5b18",
+    "results/v18_5.json": "8e05455f1c87ae2ef0cbbdd9c251d0805e39cb66effbfcf2e96234743e2ff857",
+    "results/v18_6.json": "6ce50a94d57ed908b03cdab331661d5a4c7ab087581d8bc2a2c01690255e261a",
+    "results/v18_6_review.md": "150cf8905c2eaee4029437b9ae7b690669b3c9b982f36ebff086a95bf6d92f1d",
+    "source_posts.md": "606a60db9c3c0811277d2c3959a389f471caa2e6cbc4394a821f52af3d7e0370",
+    "user_review.json": "fd5eb5f7fea468c07195b18cdc530948528445f482a64788b6c773e5677cddb3",
+    "user_review.md": "c81c9ce534ad4c7e27ff5f7de227c3f1a061425c5c249cb7fbc4234296a3abcc"
+  }
+}

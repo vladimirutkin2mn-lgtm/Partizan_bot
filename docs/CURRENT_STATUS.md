@@ -1,5 +1,10 @@
 # Partizan Bot — Current Implementation Status
 
+**7 November 2026 — Telegram writer and pipeline:** [current project context](context/README.md).
+v18.6 is the selected production writer; the 10-post / 30-comment human benchmark,
+version comparisons and unresolved pipeline audit are preserved there. Dated observations
+below describe their original release and do not supersede this newer scoped context.
+
 This document is the current source of truth for implementation progress. `PRODUCT_PLAN.md` remains the long-form product vision and historical roadmap.
 
 ## Current customer / production truth — 1 September 2026

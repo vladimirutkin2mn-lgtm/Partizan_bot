@@ -14,9 +14,10 @@ class Settings(BaseSettings):
     runtime_storage: str = "memory"
     llm_provider: str = "mock"
     llm_model: str = "gpt-5.6"
-    # Opt-in only: the live Telegram composer retains v16.2 unless explicitly
-    # enabled after scoped project routing and profile creation are ready.
+    # Stored author voice is independent from the message writer version.
     persisted_voice_writer_enabled: bool = False
+    # Production Compose defaults to v18.6; offline/mock runtimes keep the
+    # legacy fixture unless explicitly enabled. False is a rollback switch.
     telegram_writer_v18_enabled: bool = False
     # Reservation on confirmed product is free; separate worker + finite budget
     # flags are needed before any paid initial voice generation.
