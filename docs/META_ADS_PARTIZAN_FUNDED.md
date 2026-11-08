@@ -113,6 +113,10 @@ Determine permitted creation/allocation of ad accounts in the Partizan portfolio
 
 **Important:** Meta can reject payment methods, restrict accounts or disallow advertising by jurisdiction/category. Switching from client to Partizan billing is not a guaranteed fix and must not be used to evade geographic restrictions or ad review.
 
+**Russian-jurisdiction gate:** Meta's March 2022 published restriction says advertisers in Russia could no longer run ads and ads targeting people in Russia were paused. Russian Federal Antimonopoly Service guidance of 2026-03-25 states that advertising on Facebook/Instagram remains prohibited for advertising within the scope of the Russian advertising ban effective 2025-09-01. Require a real legal review of advertiser jurisdiction, provider eligibility and target regions before any launch, not payment/workaround instructions. Sources: [Meta statement](https://about.fb.com/news/2022/02/metas-ongoing-efforts-regarding-russias-invasion-of-ukraine/), [FAS 2026 clarification](https://www.consultant.ru/document/cons_doc_LAW_529901/).
+
+**Category gate:** Meta Advertising Standards restrict/prohibit promotion of adult products and services; classify the promoted product and its actual landing page before offering Meta Ads. Do not attempt to circumvent disapproval by softer copy or replacing ad identity. [Meta ad standards (archived excerpt)](https://archive.is/SEO4b).
+
 ## 6. Development backlog (proposed)
 
 | Priority | Task | Existing base | Proof of done |
