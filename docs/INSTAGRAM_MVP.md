@@ -1,5 +1,9 @@
 # Instagram MVP — account and distribution model
 
+**Paid-account decision updated 8 November 2026:** [Meta Ads MVP](META_ADS_MVP.md)
+uses Partizan's ad account and direct billing without Stripe Issuing. It requires
+implementation. Community/organic modes below retain their own scope.
+
 ## Decision summary
 
 Instagram should not require the client to publish Partizan-generated organic content from the client's own account.
@@ -8,7 +12,7 @@ The MVP distinguishes four different account/distribution modes:
 
 1. **Partizan Community Distribution** — Partizan-owned thematic Distribution Identities participate around relevant external creators/posts.
 2. **Partizan Identity Maintenance** — Partizan may publish limited evergreen/native content on those identities so the profile is coherent and useful as a funnel.
-3. **Client Paid Acquisition** — Meta/Instagram Ads run through the client's advertising account when the client chooses paid acquisition.
+3. **Partizan-managed Paid Acquisition** — Meta Ads run through Partizan's advertising account and supported payment method; the client funds a bounded project budget.
 4. **Client-Owned Organic** — optional only; if the client explicitly connects a Professional account, Partizan may help publish Reels/posts/stories for that brand.
 
 A fifth concept — a large Partizan-owned thematic media network whose accumulated followers/reach become a reusable commercial asset — is **Post-MVP**.
@@ -105,11 +109,15 @@ Primary purpose:
 
 MVP KPI is still downstream acquired users, activation and paid conversion — not follower count.
 
-## Client-side account modes
+## Paid and client-side account modes
 
-### 3. Client Paid Acquisition — client's ad account
+### 3. Paid Acquisition — Partizan's ad account
 
-If the client wants Instagram/Meta paid acquisition, the client connects the relevant advertising account/business assets.
+The client chooses Facebook, Instagram or both and funds the project. Partizan
+operates its own advertising account and attaches an account-supported payment
+method once. Client Meta OAuth is not required for this MVP mode.
+The canonical flow, budget/fee rules and open implementation work are in
+[META_ADS_MVP.md](META_ADS_MVP.md).
 
 Partizan can then manage:
 
@@ -194,7 +202,9 @@ This converts product learning into a distribution moat instead of guessing vert
 
 ### Engine A — Instagram Paid
 
-Account ownership: **client ad account**.
+Account ownership: **Partizan ad account**. Billing: Partizan-supported direct payment,
+with software-controlled project budgets. [Stripe Issuing](GROWTH_BALANCE_ISSUING_POST_MVP.md)
+is Post-MVP; the direct-payment mode still requires implementation and verification.
 
 Purpose:
 
@@ -255,7 +265,9 @@ Purpose:
 
 | Capability | Account | MVP |
 |---|---|---|
-| Meta / Instagram Ads | Client ad account | Yes |
+| Meta Ads: Facebook / Instagram | Partizan ad account and direct billing | Yes — accepted design, implementation pending |
+| Client ad account via self-service OAuth | Client | Future optional mode |
+| Per-project Stripe Issuing cards | Partizan | Post-MVP |
 | Relevant creator/account discovery | None | Yes |
 | Creator/account-level opportunity scoring | None | Yes |
 | Fresh relevant Reel/Post selection | None | Yes |

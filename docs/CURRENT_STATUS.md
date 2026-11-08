@@ -7,6 +7,20 @@ below describe their original release and do not supersede this newer scoped con
 
 This document is the current source of truth for implementation progress. `PRODUCT_PLAN.md` remains the long-form product vision and historical roadmap.
 
+## Meta Ads decision — 8 November 2026
+
+[Accepted MVP](META_ADS_MVP.md): customer Growth Balance via existing Checkout,
+Partizan-managed Meta account and an account-supported direct payment method,
+software-controlled project budgets, and 10% of actual acquisition spend.
+Implementation is tracked [separately](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/607).
+The current paid-customer path still checks Issuing cards; direct billing has not
+been implemented or verified live. Current execution blocks remain in effect.
+
+The previous per-project card architecture is
+[Post-MVP](GROWTH_BALANCE_ISSUING_POST_MVP.md), [#160](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/160).
+Historical references to #160 below describe the prior release/plan and are not
+the dependency for the new Meta MVP.
+
 ## Post-MVP backlog — 8 November 2026
 
 [B2B Outbound / Email](B2B_OUTBOUND_POST_MVP.md) is recorded in
@@ -176,13 +190,18 @@ Start it with the live production origin, but keep execution honest:
 1. choose real external products and run the universal Product Understanding + research flow;
 2. obtain explicit authorization before any required external-product modification;
 3. measure source recognition, clarification rate, Product Understanding corrections, evidence quality and useful-opportunity rate;
-4. for paid dogfood, complete #160 first and verify the project-specific provider-spend rail is settlement-ready before activating autonomous paid acquisition.
+4. for Meta paid dogfood, implement and verify [the direct-billing MVP](META_ADS_MVP.md)
+   and its account/payment/project-budget readiness before customer activation;
+   retain actual payment-readiness checks for other providers.
 
 ## Next order of work
 
-1. close #160 by production-enabling and monitoring the provider-spend rail, project isolation/limits, provider billing binding and authoritative spend/refund reconciliation;
+1. implement and verify [the Meta direct-billing MVP](META_ADS_MVP.md): Partizan account,
+   supported payment method, project reserves, campaign budgets/schedule and reconciliation;
 2. run external Product Understanding/research dogfood across real products now, without pretending paid execution is available;
-3. once #160 is complete, run a funded end-to-end paid dogfood cycle to real provider spend, PAID conversion, CAC, fee reconciliation and Growth Manager decision;
+3. once the direct-billing mode is genuinely ready, run a bounded funded Meta dogfood
+   to real provider spend, attributed conversion, CAC when measurable, fee reconciliation
+   and a Growth Manager decision;
 4. use real dogfood evidence—not architecture speculation—to choose subsequent provider/channel integrations.
 
 `partizan-sandbox-run` can still be used as a synthetic release proof, but its results never count as real dogfood or acquisition performance.

@@ -249,11 +249,12 @@ The MVP is community-level, not message-level. Primary optimisation target: whic
 
 Canonical notes:
 
+- [Meta Ads MVP: account and direct billing](META_ADS_MVP.md), accepted 8 November 2026;
 - `docs/INSTAGRAM_MVP.md`;
 - `docs/INSTAGRAM_COMMUNITY_MVP.md`.
 
 ```text
-Instagram Paid              → client ad account
+Meta Ads (Facebook/Instagram) → Partizan-managed ad account and direct billing
 Instagram Community         → Partizan-owned Distribution Identities
 Client-Owned Organic        → optional
 Partizan Media Network      → Post-MVP
@@ -268,6 +269,11 @@ DistributionIdentity = Partizan-owned thematic Instagram account
 CampaignSlot = one active client campaign on an identity for a bounded test window
 Experiment = creator/action batch measured primarily at campaign level
 ```
+
+The accepted paid scheme uses Partizan's account and an account-supported payment
+method without requiring Stripe Issuing. Implementation and live billing verification
+remain open. [Project Issuing cards](GROWTH_BALANCE_ISSUING_POST_MVP.md) and customer-owned
+paid-account onboarding are future modes, not mandatory Meta MVP setup.
 
 Identity Maintenance is MVP supporting infrastructure. Growing large owned Instagram audiences is Post-MVP.
 
