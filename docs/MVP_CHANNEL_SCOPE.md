@@ -143,6 +143,19 @@ Other new platforms
 
 They may still appear as research surfaces before they become first-class `DistributionPlatform` values. Moving one of them into autonomous execution requires an explicit implementation with permissions, policy handling, attribution and fail-closed controls.
 
+## Post-MVP module: B2B Outbound / Email
+
+**Status: Post-MVP / backlog.** [B2B Outbound](B2B_OUTBOUND_POST_MVP.md),
+tracked in [#604](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/604), is planned as a
+shared company/decision-maker/contact data layer plus a standalone Email acquisition
+channel. Its planned intake distinguishes B2C, B2B and BOTH; these describe the buyer
+context, while Telegram, Meta and the other channels may serve either audience.
+
+This records future product scope. The module, its data-provider integrations and
+the new intake fields are not current MVP launch requirements. Existing bounded
+creator/partner outreach remains an implementation foundation, not proof that the
+new end-to-end B2B channel is already implemented.
+
 ## Re-entry criteria for a new execution platform
 
 A research surface should be promoted into a first-class execution ecosystem only when at least one of the following is true:

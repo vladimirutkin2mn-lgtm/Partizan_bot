@@ -312,6 +312,7 @@ The full product vision, agent architecture, MVP scope and development roadmap a
 
 - [Product Vision & Action Plan](docs/PRODUCT_PLAN.md)
 - [Current Implementation Status](docs/CURRENT_STATUS.md) — what is already in `main`, what remains open, and the next order of work.
+- [B2B Outbound — Post-MVP](docs/B2B_OUTBOUND_POST_MVP.md) — planned company/decision-maker data layer and standalone Email acquisition; backlog [#604](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/604).
 - [Community Distribution Execution Plan](docs/COMMUNITY_DISTRIBUTION_EXECUTION_PLAN.md) — canonical Telegram/Reddit execution rollout, publisher modes, capability model and linked GitHub phase issues.
 - [Repository Boundary](docs/REPOSITORY_BOUNDARY.md) — external products are dependencies, not implicit write targets.
 - [Production Runtime](docs/PRODUCTION_RUNTIME.md)
@@ -323,6 +324,8 @@ The full product vision, agent architecture, MVP scope and development roadmap a
 ## MVP distribution scope
 
 The channel-first MVP focuses on Telegram, Instagram, Reddit and TikTok.
+
+**Post-MVP:** [B2B Outbound / Email](docs/B2B_OUTBOUND_POST_MVP.md), including company/contact data and B2B/B2C/BOTH segmentation, is a future module and is not a current MVP launch requirement.
 
 The production runtime uses the current distribution domain end to end:
 

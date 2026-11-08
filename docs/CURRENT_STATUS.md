@@ -7,6 +7,16 @@ below describe their original release and do not supersede this newer scoped con
 
 This document is the current source of truth for implementation progress. `PRODUCT_PLAN.md` remains the long-form product vision and historical roadmap.
 
+## Post-MVP backlog — 8 November 2026
+
+[B2B Outbound / Email](B2B_OUTBOUND_POST_MVP.md) is recorded in
+[#604](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/604) as **Post-MVP, not implemented as an
+end-to-end module**. Planned scope: B2C/B2B/BOTH intake, company and decision-maker
+data, verified work contacts, email campaigns, replies and qualification. Reuse
+existing intake/ICP/memory, creator/partner outreach, SMTP, experiments and analytics.
+This module is not an MVP launch dependency; the four-ecosystem execution scope
+and existing outreach implementation status remain as documented below.
+
 ## Current customer / production truth — 1 September 2026
 
 - Partizan production is live. Milestone #121 is closed; releases deploy through the production workflow and public HTTPS/shared-host smoke verifies the exact release SHA.
