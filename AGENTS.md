@@ -4,6 +4,10 @@ Read [docs/context/README.md](docs/context/README.md) before continuing project 
 It links current decisions, the human feedback corpus, quality evidence and unresolved
 pipeline findings. Read the relevant linked source before relying on a chat summary.
 
+- The user explicitly requires the word `мержи` before each PR merge. Prepare
+  branches, fixes, tests and reviewable PRs first, then wait for that explicit
+  instruction for the presented PR. Agreement with a plan or a previous merge
+  does not authorize another merge. Do not enable automatic merging.
 - Record a changed product decision, implementation state, experiment or newly verified
   runtime result in the same PR as the work. Update the context index and affected open
   issues; do not leave the only explanation in a conversation or expiring Actions artifact.

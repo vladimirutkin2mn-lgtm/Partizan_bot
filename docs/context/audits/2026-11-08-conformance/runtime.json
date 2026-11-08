@@ -1,0 +1,211 @@
+{
+  "status": "READ_ONLY_CONFORMANCE_SNAPSHOT_COMPLETE",
+  "observed_at": "2026-11-08T17:52:37.330171+00:00",
+  "release_sha": "21c7c9250b03881c7d7e0fd7f9be08942af317e8",
+  "scope": "One existing project; aggregate shapes only; no identities, source text or credentials exported",
+  "project": {
+    "understanding_confirmed": true,
+    "research_state": "READY",
+    "channel_preferences": {
+      "REDDIT": "OFF",
+      "TIKTOK": "OFF",
+      "TELEGRAM": "OFF",
+      "INSTAGRAM": "OFF"
+    },
+    "publisher_modes": {
+      "REDDIT": "MANUAL",
+      "TIKTOK": "MANUAL",
+      "TELEGRAM": "CLIENT_OWNED",
+      "INSTAGRAM": "MANUAL"
+    }
+  },
+  "product": {
+    "status": "CONFIRMED",
+    "set_scalar_fields": {
+      "product_type": false,
+      "problem_or_desire": false,
+      "description": true,
+      "value_proposition": true,
+      "usp": false
+    },
+    "array_lengths": {
+      "known_audience": 0,
+      "customer_hypotheses": 0,
+      "use_cases": 0
+    },
+    "description_equals_value_proposition": true,
+    "readiness_issues": [
+      "STRUCTURED_AUDIENCE_MISSING",
+      "PRODUCT_VALUE_NOT_DISTINGUISHED_FROM_CAMPAIGN_BRIEF"
+    ],
+    "clarification_count": 0
+  },
+  "voice": {
+    "version_count": 1,
+    "assignment_present": true,
+    "active_version_found": true,
+    "active_source_matches_product": true
+  },
+  "icp": {
+    "count": 12,
+    "has_product_revision": false
+  },
+  "registry": {
+    "count": 27,
+    "confirmed": 8,
+    "target_modes": {
+      "UNKNOWN": 21,
+      "CHANNEL_COMMENT": 4,
+      "STANDALONE_POST": 2
+    }
+  },
+  "connection_status": "ACTIVE",
+  "memory": {
+    "available_chars": 1751,
+    "writer_budget_chars": 700,
+    "sha256": "147eede7f1a4bda9972871cd0a0b0f6933f46a63192a6b2e8587b130891a1147",
+    "marker_offsets": {
+      "telegram-rejected-comment": 780,
+      "telegram-comment-style": 1553,
+      "telegram-profile-presentation": 538
+    },
+    "markers_in_first_700": {
+      "telegram-rejected-comment": false,
+      "telegram-comment-style": false,
+      "telegram-profile-presentation": true
+    }
+  },
+  "runtime_flags": {
+    "runtime_storage": "database",
+    "llm_provider": "openai",
+    "telegram_writer_v18_enabled": true,
+    "persisted_voice_writer_enabled": false,
+    "voice_initial_reservation_enabled": false,
+    "voice_generation_worker_enabled": false,
+    "telegram_audience_semantic_enabled": false,
+    "telegram_paid_discovery_enabled": false,
+    "telegram_research_provider": "telethon",
+    "telegram_client_publish_provider": "telethon"
+  },
+  "task_options": {
+    "product_intake": {
+      "model": "gpt-5.6-luna",
+      "reasoning": {
+        "effort": "low"
+      }
+    },
+    "icp_generation": {
+      "model": "gpt-6.1-sol",
+      "reasoning": {
+        "effort": "high"
+      }
+    },
+    "voice_profile_generate": {
+      "model": "gpt-5.6"
+    },
+    "action_auto_prepare": {
+      "model": "gpt-6.1-sol",
+      "reasoning": {
+        "effort": "medium"
+      }
+    }
+  },
+  "records": {
+    "customer_telegram_profile_snapshot": {
+      "count": 2,
+      "latest_record_at": "2026-10-07T21:01:46.212426Z"
+    },
+    "customer_telegram_profile_mutation": {
+      "count": 1,
+      "latest_record_at": "2026-10-07T21:01:46.216878Z"
+    },
+    "customer_telegram_profile_conversion_setup": {
+      "count": 1,
+      "latest_record_at": "2026-09-23T18:12:46.915476+00:00"
+    },
+    "reviewed_customer_telegram_profile_apply": {
+      "count": 1,
+      "latest_record_at": null
+    },
+    "reviewed_customer_telegram_story_publish": {
+      "count": 1,
+      "latest_record_at": "2026-10-07T21:25:30.954491+00:00"
+    },
+    "reviewed_customer_telegram_story_replacement": {
+      "count": 1,
+      "latest_record_at": "2026-10-08T15:52:17.343223+00:00"
+    },
+    "telegram_story_publication": {
+      "count": 0,
+      "latest_record_at": null
+    },
+    "telegram_profile_conversion_pack": {
+      "count": 0,
+      "latest_record_at": null
+    },
+    "managed_telegram_profile_strategy": {
+      "count": 0,
+      "latest_record_at": null
+    },
+    "growth_autoresearch_policy": {
+      "count": 0,
+      "latest_record_at": null
+    },
+    "growth_autoresearch_trial": {
+      "count": 0,
+      "latest_record_at": null
+    },
+    "growth_autoresearch_evaluation": {
+      "count": 0,
+      "latest_record_at": null
+    },
+    "growth_autoresearch_execution": {
+      "count": 0,
+      "latest_record_at": null
+    },
+    "growth_autoresearch_execution_trial": {
+      "count": 0,
+      "latest_record_at": null
+    },
+    "growth_autoresearch_run": {
+      "count": 0,
+      "latest_record_at": null
+    },
+    "growth_autoresearch_current_champion": {
+      "count": 0,
+      "latest_record_at": null
+    },
+    "growth_autoresearch_message_prompt_evaluation": {
+      "count": 0,
+      "latest_record_at": null
+    },
+    "customer_product_revision_history": {
+      "count": 0,
+      "latest_record_at": null
+    }
+  },
+  "source_sha256": {
+    "action_drafting": "61cb835719096b172f640b8ec72921740770d0a5c2370d70b91df9309b8741ae",
+    "telegram_writer_v18": "f7af503afffc4c0fbbbef4b5c0bd9030c22f7f4641592465c17e5efa0ad79b8d",
+    "voice_profiles": "727318299c1b2e4dcea1d60d1f0f71ed6395f482195951156635dc7e9f18da32",
+    "community_voice": "bf559fa82cd4a2b631caa7546fdeb07d237a859d3350dcc7899fecb9b8c9dc96",
+    "customer_funnel": "62428a69e19eb7c33706c31dbed073de878d523426c4ef8fc32dd4486f2d7cff",
+    "customer_product_rescan": "768a9b83bb0db9550ba51396193550c98508621608feb8165e2822e0f2c033d9",
+    "community_first_telegram_adapter": "49093e4c1840641ad0877052d463d6580c2bf89ab76298f2642c21187c339797",
+    "autonomous_growth": "f43e24d78feea742516f3791b46b33aeac5edea9ad7531b0e105fe19494e23c7",
+    "autonomous_opportunity_refresh": "d70396b7f0e4db3569cda457e502b44b7f3a46bb2b2c04c8b6102d0e258b2920",
+    "telegram_autonomous_execution": "426bc64bd62e9e5bee0ddea24cd7a0a4781df3a972bd4064da1fe0f28a098230",
+    "telegram_profile_conversion_pack": "bf2e06399249123db1a01d79f02ed8372d2883e45926843afb84aba1901fe2f3",
+    "growth_autoresearch": "0c5213d67f608963f7c6ed20ef3e54619e51ccac529d9f11afd65476f0dbdd39",
+    "project_marketing_memory": "969417233afeff383d7b12640ea1563b233d429f3e6dbbd9a81305d73f961712"
+  },
+  "read_counts": {
+    "get": 5,
+    "list": 22,
+    "write_attempts": 0
+  },
+  "paid_llm_calls": 0,
+  "telegram_api_calls": 0,
+  "production_writes": 0,
+  "publications": 0
+}

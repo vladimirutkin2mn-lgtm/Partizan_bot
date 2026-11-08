@@ -1,0 +1,67 @@
+{
+  "status": "BEHAVIORAL_REPRODUCTIONS_COMPLETE",
+  "scope": "Synthetic fixtures in isolated memory store",
+  "all_reproduced": true,
+  "findings": [
+    {
+      "id": "F01_FOUNDER_BRIEF_DROPPED_WITH_URL",
+      "reproduced": true,
+      "expected": "Both fetched source and founder explanation reach Product Intake",
+      "observed": "Only PRODUCT_SOURCE_CONTENT reaches Product Intake when a link is supplied",
+      "model_calls": 0
+    },
+    {
+      "id": "F02_BOT_CLASSIFIED_AS_CHANNEL",
+      "reproduced": true,
+      "expected": "Explicit AI bot identity is retained or reanalysed",
+      "observed": "Telegram channel",
+      "input_description": "An AI negotiation tutor in Telegram for sales managers who practise conversations."
+    },
+    {
+      "id": "F03_ICP_NOT_INVALIDATED_AFTER_RESCAN",
+      "reproduced": true,
+      "expected": "Old coding ICPs become stale after a product/audience revision",
+      "observed": {
+        "current_audience": [
+          "Sales managers practising commercial negotiations"
+        ],
+        "cached_icp_title": "Developer segment 1"
+      }
+    },
+    {
+      "id": "F04_RESEARCH_READY_NOT_INVALIDATED_AFTER_RESCAN",
+      "reproduced": true,
+      "expected": "Old research is marked for refresh",
+      "observed": "READY"
+    },
+    {
+      "id": "F05_PRODUCT_SEMANTIC_FIELDS_REMAIN_FROM_OLD_PRODUCT",
+      "reproduced": true,
+      "expected": "Use cases, audience hypotheses and positioning are recomputed or invalidated together",
+      "observed": {
+        "new_description": "An AI negotiation tutor in Telegram for sales managers who practise conversations.",
+        "retained_use_cases": [
+          "Debugging Python"
+        ],
+        "retained_customer_hypotheses": [
+          "Junior developers"
+        ],
+        "retained_usp": "Personal coding exercises",
+        "ui_likely_customer": "Junior developers"
+      }
+    },
+    {
+      "id": "F06_RELEVANT_MEMORY_CROPPED",
+      "reproduced": true,
+      "expected": "Relevant customer style feedback survives selection into the writer budget",
+      "observed": {
+        "available_chars": 1751,
+        "received_chars": 700,
+        "required_fragment_present": false
+      }
+    }
+  ],
+  "real_llm_calls": 0,
+  "external_reads": 0,
+  "production_writes": 0
+}

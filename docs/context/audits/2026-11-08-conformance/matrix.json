@@ -1,0 +1,606 @@
+{
+  "source_sha": "21c7c9250b03881c7d7e0fd7f9be08942af317e8",
+  "diagram_nodes": 50,
+  "nodes": [
+    {
+      "node": "A",
+      "label": "Ссылка и описание клиента",
+      "status": "Разрыв",
+      "source": {
+        "path": "app/customer_funnel.py",
+        "line": 79,
+        "symbol": "async def create_smart_preview"
+      },
+      "observed": "Ссылка читается; дополнительный founder brief теряется при наличии URL.",
+      "issues": "F01"
+    },
+    {
+      "node": "I",
+      "label": "Чтение, уточнения и подтверждение",
+      "status": "Частично",
+      "source": {
+        "path": "app/product_intake.py",
+        "line": 47,
+        "symbol": "async def create_draft"
+      },
+      "observed": "Разбор, уточнения и подтверждение есть; CONFIRMED не гарантирует смысловую полноту.",
+      "issues": "F01/P01"
+    },
+    {
+      "node": "B",
+      "label": "Структурированная карточка продукта",
+      "status": "Разрыв",
+      "source": {
+        "path": "app/customer_product_rescan.py",
+        "line": 249,
+        "symbol": "def confirm("
+      },
+      "observed": "Карточка хранится; Rescan оставляет прежние семантические поля и зависимые результаты.",
+      "issues": "F02–F05/P01"
+    },
+    {
+      "node": "CG",
+      "label": "Гипотезы ЦА, оценки и ранжирование",
+      "status": "Частично",
+      "source": {
+        "path": "app/icp_agent.py",
+        "line": 99,
+        "symbol": "class ICPEngine"
+      },
+      "observed": "LLM/fallback, оценки, дедуп и ранжирование реализованы; приоритет — гипотеза.",
+      "issues": "P02"
+    },
+    {
+      "node": "C",
+      "label": "Приоритетные портреты ЦА",
+      "status": "Разрыв",
+      "source": {
+        "path": "app/icp_service.py",
+        "line": 23,
+        "symbol": "async def generate"
+      },
+      "observed": "ICP сохранены по product_id без ревизии. Портрет не передаётся в характер и writer отдельно.",
+      "issues": "F03/P05/P08"
+    },
+    {
+      "node": "SETUP",
+      "label": "Каналы, аккаунт, режим и бюджеты",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/customer_channels.py",
+        "line": 186,
+        "symbol": "def update("
+      },
+      "observed": "Настройки канала, режима и подключения разделены; в срезе все каналы OFF.",
+      "issues": ""
+    },
+    {
+      "node": "M",
+      "label": "Запросы, источники и реестр площадок",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/community_first_audience_engine.py",
+        "line": 83,
+        "symbol": "async def discover"
+      },
+      "observed": "Реестр, native-first, каталог и платный fallback с бюджетами разделены; входные ICP могут быть устаревшими.",
+      "issues": "F03/P02"
+    },
+    {
+      "node": "Q",
+      "label": "Аудитория уже подтверждена?",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/community_first_telegram_adapter.py",
+        "line": 225,
+        "symbol": "async def refresh_registered"
+      },
+      "observed": "Для подтверждённого сообщества используется сохранённое решение об аудитории.",
+      "issues": ""
+    },
+    {
+      "node": "N",
+      "label": "Чтение и предварительные поверхности",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/community_first_telegram_adapter.py",
+        "line": 696,
+        "symbol": "async def enrich_candidates"
+      },
+      "observed": "Нативное чтение собирает сведения о поверхностях до решения о fit.",
+      "issues": ""
+    },
+    {
+      "node": "F",
+      "label": "Аудитория подходит?",
+      "status": "Частично",
+      "source": {
+        "path": "app/community_first_telegram_adapter.py",
+        "line": 777,
+        "symbol": "def _community_fit"
+      },
+      "observed": "Fit конкретного сообщества отделён от ICP; semantic-флаг выключен, используются остальные проверки. Свежая качество-оценка не проводилась.",
+      "issues": "P02"
+    },
+    {
+      "node": "X",
+      "label": "Без новой генерации для этой цели",
+      "status": "Частично",
+      "source": {
+        "path": "app/action_drafting.py",
+        "line": 810,
+        "symbol": "def _require_unprocessed_telegram_target"
+      },
+      "observed": "Неподходящие/обработанные цели отсекаются; отказ до создания Action не сохраняет запрет повторной генерации.",
+      "issues": "F07"
+    },
+    {
+      "node": "S",
+      "label": "Сохраняем подтверждение",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/telegram_community_registry.py",
+        "line": 85,
+        "symbol": "def upsert("
+      },
+      "observed": "Подтверждение и сведения о сообществе сохраняются и объединяются в реестре.",
+      "issues": ""
+    },
+    {
+      "node": "L",
+      "label": "Один последний пост и свежие поверхности",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/community_first_telegram_adapter.py",
+        "line": 225,
+        "symbol": "async def refresh_registered"
+      },
+      "observed": "Для подтверждённой аудитории берётся один последний пост; свежие поверхности проверяются отдельно.",
+      "issues": ""
+    },
+    {
+      "node": "V",
+      "label": "Есть подходящая цель?",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/distribution_play_planner.py",
+        "line": 259,
+        "symbol": "def _telegram_native_execution_reasons"
+      },
+      "observed": "Проверяются режим/конкретность цели и capability; допуск с pending join имеет исключение.",
+      "issues": "P09"
+    },
+    {
+      "node": "H",
+      "label": "Реестр: нет доступной цели или ждём проверки",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/telegram_community_registry.py",
+        "line": 85,
+        "symbol": "def upsert("
+      },
+      "observed": "Непригодность поверхности и временная ошибка не должны стирать сообщество и подтверждение аудитории.",
+      "issues": ""
+    },
+    {
+      "node": "K",
+      "label": "Наш аккаунт может написать?",
+      "status": "Расхождение порядка",
+      "source": {
+        "path": "app/distribution_play_planner.py",
+        "line": 259,
+        "symbol": "def _telegram_native_execution_reasons"
+      },
+      "observed": "JOIN_REQUIRED + autonomous_join_recoverable допускает подготовку до подтверждённых прав.",
+      "issues": "P09"
+    },
+    {
+      "node": "JG",
+      "label": "Кодовый допуск к вступлению пройден? P07",
+      "status": "Код; спорное требование",
+      "source": {
+        "path": "app/autonomous_opportunity_refresh.py",
+        "line": 544,
+        "symbol": "def _join_recovery_candidacy"
+      },
+      "observed": "Дополнительные VERIFIED_ALLOWED/allows_promotion=true реально требуются. Они показаны на схеме, но расходятся с ранее выбранной логикой TG.",
+      "issues": "P07"
+    },
+    {
+      "node": "J",
+      "label": "Вступление и повторная проверка",
+      "status": "Расхождение порядка",
+      "source": {
+        "path": "app/telegram_autonomous_execution.py",
+        "line": 48,
+        "symbol": "async def execute("
+      },
+      "observed": "Join/recheck существует внутри исполнения уже APPROVED Action, после генерации и подготовки.",
+      "issues": "P09"
+    },
+    {
+      "node": "T",
+      "label": "Цель: комментарий, ответ или пост в группе",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/action_drafting.py",
+        "line": 97,
+        "symbol": "class ActionTargetSelector"
+      },
+      "observed": "Различаются CHANNEL_COMMENT, GROUP_REPLY и STANDALONE_POST.",
+      "issues": ""
+    },
+    {
+      "node": "DG",
+      "label": "LLM: генерация характера и тона",
+      "status": "Разрыв",
+      "source": {
+        "path": "app/voice_profiles.py",
+        "line": 206,
+        "symbol": "def source_snapshot("
+      },
+      "observed": "Генератор получает поля product.known_audience/use_cases, а не отдельный ранжированный ICP.",
+      "issues": "P08"
+    },
+    {
+      "node": "DS",
+      "label": "Сохранение версии характера",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/voice_profiles.py",
+        "line": 442,
+        "symbol": "async def generate_reserved"
+      },
+      "observed": "Версия, отпечатки и источник сохраняются. В проекте одна историческая версия; worker выключен.",
+      "issues": "P03"
+    },
+    {
+      "node": "D",
+      "label": "Назначение и подключение активной версии",
+      "status": "Выключено в runtime",
+      "source": {
+        "path": "app/action_drafting.py",
+        "line": 470,
+        "symbol": "use_persisted_voice ="
+      },
+      "observed": "Назначение активно в хранилище, но persisted_voice_writer_enabled=false: обычный writer выводит голос в том же вызове.",
+      "issues": "P03"
+    },
+    {
+      "node": "E0",
+      "label": "Бриф профиля",
+      "status": "Не соединено",
+      "source": {
+        "path": "app/telegram_profile_conversion_pack.py",
+        "line": 77,
+        "symbol": "class TelegramProfilePackCreateRequest"
+      },
+      "observed": "Единого автоматического брифа product + selected ICP + active voice не найдено в обычном потоке.",
+      "issues": "P04/P10"
+    },
+    {
+      "node": "EB",
+      "label": "Генерация имени и описания",
+      "status": "Не соединено",
+      "source": {
+        "path": "app/telegram_profile_conversion_pack.py",
+        "line": 77,
+        "symbol": "class TelegramProfilePackCreateRequest"
+      },
+      "observed": "Пакет принимает готовые display_name/bio/CTA; отдельный setup собирает CTA, но это не LLM-генерация профиля из трёх входов.",
+      "issues": "P04"
+    },
+    {
+      "node": "EA",
+      "label": "Генерация изображения аватарки",
+      "status": "Не соединено",
+      "source": {
+        "path": "app/telegram_profile_conversion_pack.py",
+        "line": 55,
+        "symbol": "class TelegramProfileAvatarInput"
+      },
+      "observed": "Загрузка готовых байтов аватарки есть; автоматическая генерация изображения в этой цепочке не подключена.",
+      "issues": "P04"
+    },
+    {
+      "node": "ES",
+      "label": "Генерация историй: текст и медиа",
+      "status": "Не соединено",
+      "source": {
+        "path": "app/telegram_story_publication.py",
+        "line": 68,
+        "symbol": "class TelegramStoryPublicationCreateRequest"
+      },
+      "observed": "Есть вход готового image/caption; автоматическая генерация истории из продукта/портрета/характера не подключена.",
+      "issues": "P04/P10"
+    },
+    {
+      "node": "EP",
+      "label": "Установка имени, био, ссылки и аватарки",
+      "status": "Частично",
+      "source": {
+        "path": "app/telegram_profile_conversion.py",
+        "line": 83,
+        "symbol": "async def apply_internal"
+      },
+      "observed": "Изменение имени, био и аватарки реализовано; пакет требует уже PREPARED/APPROVED Action. Есть отдельные reviewed/setup пути.",
+      "issues": "P04/P10"
+    },
+    {
+      "node": "EH",
+      "label": "Публикация историй",
+      "status": "Частично",
+      "source": {
+        "path": "app/telegram_story_publication.py",
+        "line": 229,
+        "symbol": "async def publish("
+      },
+      "observed": "Публикация готовой истории реализована отдельно; create profile pack со story_enabled=true отклоняется.",
+      "issues": "P04/P10"
+    },
+    {
+      "node": "E",
+      "label": "Чтение фактического профиля и историй",
+      "status": "Не соединено",
+      "source": {
+        "path": "app/telegram_client_publishing_impl.py",
+        "line": 1048,
+        "symbol": "async def profile_internal"
+      },
+      "observed": "Чтение профиля/историй существует, но свежий общий snapshot не является входом writer. В аудите Telegram API не вызывался.",
+      "issues": "P04"
+    },
+    {
+      "node": "DUP",
+      "label": "Повтор обработанного комментария или ответа?",
+      "status": "Частично",
+      "source": {
+        "path": "app/action_drafting.py",
+        "line": 810,
+        "symbol": "def _require_unprocessed_telegram_target"
+      },
+      "observed": "До LLM есть проверка Action для COMMENT/REPLY; для STANDALONE_POST нет пожизненного запрета. Сбой до Action остаётся без резерва.",
+      "issues": "F07"
+    },
+    {
+      "node": "TC",
+      "label": "Текст, фото, связанный фон и регистр группы",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/action_drafting.py",
+        "line": 519,
+        "symbol": "writer_context ="
+      },
+      "observed": "Точный выбранный текст/альбом/фото и явно связанный фон; чужой group excerpt только для регистра, свои opening учитываются.",
+      "issues": ""
+    },
+    {
+      "node": "INPUT",
+      "label": "Сборка полного входа для LLM",
+      "status": "Разрыв",
+      "source": {
+        "path": "app/action_drafting.py",
+        "line": 536,
+        "symbol": "user_context = json.dumps"
+      },
+      "observed": "Нет explicit selected ICP и actual profile; сохранённый голос выключен, память обрезается.",
+      "issues": "F06/P03/P04/P05"
+    },
+    {
+      "node": "MEM",
+      "label": "Память: замечания и результаты с источниками",
+      "status": "Разрыв",
+      "source": {
+        "path": "app/project_marketing_memory.py",
+        "line": 280,
+        "symbol": "def prompt_context_for_product"
+      },
+      "observed": "Память с источниками есть. В runtime 1751 символ, writer получает 700; style/rejected markers за границей.",
+      "issues": "F06/P06"
+    },
+    {
+      "node": "CFG",
+      "label": "Промпт v18.6 и настройки модели",
+      "status": "Проверено в runtime",
+      "source": {
+        "path": "app/telegram_writer_v18.py",
+        "line": 6,
+        "symbol": "PROMPT_VERSION"
+      },
+      "observed": "v18.6 включён. SHA256 writer и ещё 12 модулей совпали с проверенной копией. Промпт не менялся.",
+      "issues": ""
+    },
+    {
+      "node": "POLICY",
+      "label": "Подключённая политика, если задана",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/action_drafting.py",
+        "line": 1057,
+        "symbol": "def _applied_policy"
+      },
+      "observed": "Подключённая политика отдельно передаётся и проверяется; это не тот же фильтр, что P07.",
+      "issues": ""
+    },
+    {
+      "node": "W",
+      "label": "3. v18.6: интент, приём и один текст",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/action_drafting.py",
+        "line": 409,
+        "symbol": "async def compose("
+      },
+      "observed": "Один вызов — один текст и creative_plan: intent + attention_technique. Новый платный прогон качества не выполнялся.",
+      "issues": ""
+    },
+    {
+      "node": "CHECK",
+      "label": "Структура, текст и план прошли проверки?",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/action_drafting.py",
+        "line": 651,
+        "symbol": "TELEGRAM_CREATIVE_PLAN_REQUIRED"
+      },
+      "observed": "Структура, creative_plan и ограничения PROFILE_CLICK проверяются; качество не гарантируется детерминированно.",
+      "issues": ""
+    },
+    {
+      "node": "BAD",
+      "label": "Отклонение черновика с причиной",
+      "status": "Частично",
+      "source": {
+        "path": "app/action_drafting.py",
+        "line": 651,
+        "symbol": "TELEGRAM_CREATIVE_PLAN_REQUIRED"
+      },
+      "observed": "Ошибка возвращается; обычный adaptive-путь до Action не резервирует цель от следующего вызова.",
+      "issues": "F07"
+    },
+    {
+      "node": "SAVE",
+      "label": "Сохранение действия, цели, плана и эксперимента",
+      "status": "Код и тесты",
+      "source": {
+        "path": "app/distribution_execution_service.py",
+        "line": 102,
+        "symbol": "def prepare("
+      },
+      "observed": "Action/Experiment, цель и creative_plan сохраняются; редактирование сбрасывает устаревший план.",
+      "issues": ""
+    },
+    {
+      "node": "SEND",
+      "label": "4. Отправка в режиме канала",
+      "status": "Код и тесты; live не запускалось",
+      "source": {
+        "path": "app/telegram_autonomous_execution.py",
+        "line": 48,
+        "symbol": "async def execute("
+      },
+      "observed": "AUTO/client-owned/мандат/баланс/подтверждения разделены; при текущем OFF публикация не запускается.",
+      "issues": ""
+    },
+    {
+      "node": "ACK",
+      "label": "Telegram подтвердил публикацию?",
+      "status": "Код и тесты; live не запускалось",
+      "source": {
+        "path": "app/telegram_client_publishing_impl.py",
+        "line": 1299,
+        "symbol": "async def _publish_for_project"
+      },
+      "observed": "Подтверждение отделено от попытки; unknown outcome не считается доказанным отсутствием отправки.",
+      "issues": ""
+    },
+    {
+      "node": "PUB",
+      "label": "ID, ссылка и статус публикации",
+      "status": "Код и тесты; live не запускалось",
+      "source": {
+        "path": "app/telegram_client_publishing_impl.py",
+        "line": 149,
+        "symbol": "class TelegramClientPublishReceipt"
+      },
+      "observed": "Receipt хранит outcome, external_reference, executed_url; новой боевой публикации в этом аудите нет.",
+      "issues": ""
+    },
+    {
+      "node": "REC",
+      "label": "Разбор ошибки или сверка исхода",
+      "status": "Код и тесты; live не запускалось",
+      "source": {
+        "path": "app/telegram_client_publishing_impl.py",
+        "line": 1533,
+        "symbol": "def _enforce_publish_guard"
+      },
+      "observed": "Duplicate/ambiguous guards и reconciliation реализованы. Повторять неизвестный исход вслепую нельзя.",
+      "issues": ""
+    },
+    {
+      "node": "VISIT",
+      "label": "Комментарий → профиль → продукт",
+      "status": "Частично наблюдаемо",
+      "source": {
+        "path": "app/tracking_routes.py",
+        "line": 28,
+        "symbol": "router ="
+      },
+      "observed": "Путь читателя — продуктовая гипотеза. Переходы по трекеру/бот-start/invite измеримы, каждый profile visit после комментария не доказан.",
+      "issues": "P04/P06"
+    },
+    {
+      "node": "METRICS",
+      "label": "Метки, измеримые события и атрибуция",
+      "status": "Частично",
+      "source": {
+        "path": "app/telegram_native_attribution.py",
+        "line": 73,
+        "symbol": "class TelegramNativeAttributionService"
+      },
+      "observed": "Redirect, native attribution и story signals есть; связывание всей воронки с одним комментарием требует отдельных доказательств.",
+      "issues": "P06"
+    },
+    {
+      "node": "TEST",
+      "label": "Базовая версия, гипотеза и тест кандидата",
+      "status": "Не настроено в проекте",
+      "source": {
+        "path": "app/growth_autoresearch_loop.py",
+        "line": 93,
+        "symbol": "async def sweep_product"
+      },
+      "observed": "Policy + baseline обязательны; при READY trial цикл ждёт evidence. В срезе canonical records равны нулю.",
+      "issues": "P06"
+    },
+    {
+      "node": "EVAL",
+      "label": "Оценка доказательств и решение",
+      "status": "Код и тесты; live не доказано",
+      "source": {
+        "path": "app/growth_autoresearch.py",
+        "line": 193,
+        "symbol": "def evaluate_trial"
+      },
+      "observed": "Оценка evidence сохраняется отдельно; автоматического переноса выводов в ProjectMarketingMemory в этих сервисах не найдено.",
+      "issues": "P06"
+    },
+    {
+      "node": "DECISION",
+      "label": "Условия замены выполнены?",
+      "status": "Код и тесты; live не доказано",
+      "source": {
+        "path": "app/growth_autoresearch_evaluator.py",
+        "line": 30,
+        "symbol": "class GrowthAutoResearchEvaluator"
+      },
+      "observed": "Есть пороги/guardrails и KEEP/другие исходы; CTR сам по себе не основание продвигать вариант.",
+      "issues": "P06"
+    },
+    {
+      "node": "VERSION",
+      "label": "Сохранить и применить новую версию",
+      "status": "Частично",
+      "source": {
+        "path": "app/growth_autoresearch.py",
+        "line": 353,
+        "symbol": "def _persist_champion"
+      },
+      "observed": "Champion сохраняется. Это не универсальное применение в ICP/профиль/voice/CFG: voice.promote — отдельный manual primitive.",
+      "issues": "P06/P03"
+    },
+    {
+      "node": "KEEP",
+      "label": "Оставить прежнюю версию",
+      "status": "Код и тесты; live не доказано",
+      "source": {
+        "path": "app/growth_autoresearch.py",
+        "line": 193,
+        "symbol": "def evaluate_trial"
+      },
+      "observed": "При непринятии кандидата champion сохраняется. Имя outcome KEEP в коде означает принять challenger — не путать с этой подписью узла.",
+      "issues": "P06"
+    }
+  ]
+}
