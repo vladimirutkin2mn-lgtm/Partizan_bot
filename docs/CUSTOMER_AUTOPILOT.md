@@ -1,5 +1,10 @@
 # Customer Autopilot Bridge
 
+**Meta decision — 8 November 2026:** [Meta Ads MVP](META_ADS_MVP.md) uses a
+Partizan-managed ad account and direct billing without Stripe Issuing. This requires
+implementation. The customer-owned OAuth and Issuing details below describe
+existing code/future modes and do not override that accepted scope.
+
 ## Goal
 
 Turn the customer funnel into a real execution path without creating a second growth engine or a recurring execution subscription.
@@ -13,9 +18,9 @@ Product Understanding + one evidence-backed opportunity before funding
   └─→ Concrete paid move needs budget
        → add Growth Balance for that move
        → deeper Product / ICP / Audience Intelligence included
-       → self-service Meta connection
+       → Partizan-managed Meta account and verified payment method
        → max CAC + explicit autonomous-spend consent
-       → wait for production spend rail readiness
+       → wait for direct-payment readiness and project budget controls
        → existing Growth Mandate
        → existing autonomous-growth worker
        → Meta staging / exact-budget activation / paid control
@@ -34,7 +39,12 @@ The paid paths are:
 1. **Acquisition Plan — $49 one time.** The customer buys the deeper audience/channel research without autonomous execution.
 2. **Growth Balance for a concrete paid move — 10% of actual acquisition spend.** There is no monthly subscription. Funding a paid move includes the deeper Product/ICP/Audience research required by the workspace, so this customer does not also need the $49 research-only upgrade.
 
-**Current production truth:** Growth Balance funding and autonomous paid execution are separate capabilities. Issue #160 remains open. Until the production provider-spend rail is configured, bound and reconciled, `settlement_ready=false` must keep autonomous paid activation blocked. The UI and docs must not describe a funded project as paid-execution-ready merely because Meta is connected or budget exists.
+**Implementation boundary:** Growth Balance funding and paid execution remain separate.
+The accepted Meta MVP is tracked in [its implementation task](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/607);
+#160 now tracks Post-MVP Issuing. The current code still requires Issuing-backed
+readiness, so paid activation stays blocked until a real direct-payment mode is
+implemented, verified and bound to the correct account. `settlement_ready=false`
+continues to block paid activation. Funding alone is not readiness.
 
 Growth Balance is an all-in prepaid acquisition budget. If a customer funds `$1,000` and the management fee is 10%, the maximum acquisition capacity is `$909.09`; the remaining `$90.91` is the maximum fee only if all that acquisition capacity is actually spent. If Partizan spends only `$600`, the fee is `$60` and `$340` remains in Growth Balance.
 
@@ -42,13 +52,16 @@ The one-time Acquisition Plan still uses a fixed Stripe Price. Growth Balance us
 
 ## Growth Balance execution model
 
-Growth Balance is the customer's hard money boundary. Before accepting a top-up, Partizan checks that the Partizan-funded provider payment rail has enough prefunded liquidity to honor the incremental acquisition capacity.
+Growth Balance is the customer's prepaid acquisition limit. The accepted direct-billing
+mode must reserve project commitments and verify that Partizan can pay Meta;
+software budgets do not provide separate bank accounts or cards per project.
+Existing Issuing-specific liquidity checks describe the current implementation.
 
 A successful Growth Balance payment:
 
 - credits the exact paid amount to the project ledger;
 - grants the acquisition-research entitlement if the customer did not buy the $49 plan;
-- provisions or updates the Partizan-owned provider payment rail;
+- updates project funds and commitments; payment readiness is checked separately;
 - lets Partizan run Product / ICP / Audience research under the hood;
 - does **not** by itself authorize spend.
 
@@ -57,15 +70,15 @@ Autonomous paid execution still requires:
 - completed research;
 - a real destination URL;
 - funded Growth Balance with remaining acquisition capacity;
-- self-service Meta connection;
+- a verified Partizan-managed Meta account, campaign identity and permissions;
 - a positive maximum CAC;
 - explicit customer confirmation of autonomous paid experiments;
-- a ready/bound Partizan-funded settlement rail;
+- a ready payment method bound to the exact account, with project reserves and limits;
 - an ACTIVE Growth Mandate.
 
 The existing Growth Mandate evaluator, paid-provider staging, one-time exact-budget activation, paid-control worker and Growth Manager remain authoritative. The customer bridge cannot bypass those controls.
 
-## Self-service Meta connection
+## Existing customer-owned OAuth — future optional mode
 
 After Growth Balance funding unlocks and Partizan completes the internal acquisition research, the customer starts OAuth from `/start`.
 
@@ -109,7 +122,10 @@ The `/start` execution panel reads the same observed distribution analytics as t
 - recent autonomous decisions;
 - pause / resume controls.
 
-For Stripe Issuing-backed projects, net Issuing captures/refunds are the financial source of truth for acquisition spend. The fee is:
+For the accepted direct-billing MVP, reserve and attribute acquisition costs from Meta
+campaign spend before bank settlement; reconcile provider invoices and bank charges
+separately without charging twice. Issuing captures/refunds belong to the
+[Post-MVP design](GROWTH_BALANCE_ISSUING_POST_MVP.md). The management fee is:
 
 ```text
 actual acquisition spend × PARTIZAN_MANAGED_SPEND_FEE_PCT
@@ -133,7 +149,10 @@ PARTIZAN_PUBLIC_HOST
 
 There is intentionally no `STRIPE_AUTOPILOT_PRICE_ID`: autonomous execution has no recurring subscription Price.
 
-The Growth Balance settlement rail has its own conditional Stripe Issuing configuration documented in `GROWTH_BALANCE_ISSUING.md`. `bootstrap_prod_host.sh` keeps that rail unavailable until explicitly configured. Public preflight still fails closed on required customer-facing Stripe/Meta configuration and, when Issuing is enabled, on all required money-rail configuration.
+The previous conditional Issuing configuration is preserved in
+[GROWTH_BALANCE_ISSUING_POST_MVP.md](GROWTH_BALANCE_ISSUING_POST_MVP.md).
+The current bootstrap/preflight still reflect the implemented modes; the direct-billing
+MVP must add real readiness checks and must not simulate an Issuing-ready project.
 
 ## Non-goals of this slice
 

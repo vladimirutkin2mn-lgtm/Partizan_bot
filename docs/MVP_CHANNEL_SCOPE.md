@@ -10,7 +10,7 @@ Partizan has two different channel concepts and they must not be conflated:
 The MVP execution domain deliberately remains focused on four ecosystems:
 
 1. Telegram
-2. Instagram
+2. Meta Ads (Facebook / Instagram), plus Instagram Community
 3. Reddit
 4. TikTok
 
@@ -77,12 +77,12 @@ Persistent Community Opportunity:
 channel / group
 ```
 
-### Instagram
+### Meta Ads and Instagram
 
 Core modes:
 
 - Instagram Community;
-- Instagram Paid;
+- Meta Ads with Facebook / Instagram placement selection, operated and paid by Partizan;
 - optional Client-Owned Organic;
 - limited Identity Maintenance.
 
@@ -91,6 +91,11 @@ Persistent Community Opportunity:
 ```text
 external creator / account
 ```
+
+[Meta Ads MVP](META_ADS_MVP.md) is the canonical accepted account/payment scheme:
+the client funds Growth Balance, Partizan uses its own ad account and a supported
+payment method, and project budgets are controlled in software. This mode requires
+implementation; customer OAuth is not its mandatory onboarding step.
 
 Partizan Media Network remains Post-MVP.
 
@@ -142,6 +147,14 @@ Other new platforms
 ```
 
 They may still appear as research surfaces before they become first-class `DistributionPlatform` values. Moving one of them into autonomous execution requires an explicit implementation with permissions, policy handling, attribution and fail-closed controls.
+
+## Post-MVP payment architecture: Stripe Issuing
+
+[Project-level Issuing cards and the former spend-rail plan](GROWTH_BALANCE_ISSUING_POST_MVP.md)
+are **Post-MVP** under [#160](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/160).
+They are not a dependency of the accepted Meta MVP design. Its direct-payment
+readiness, campaign budgets and reconciliation must still be implemented and verified.
+Other providers keep their actual payment-readiness requirements.
 
 ## Post-MVP module: B2B Outbound / Email
 

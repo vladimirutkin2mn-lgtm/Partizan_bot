@@ -22,7 +22,13 @@ def test_stripe_issuing_mode_is_fail_closed_in_production_preflight() -> None:
 
 def test_bootstrap_and_runbook_keep_money_rail_disabled_until_explicit_setup() -> None:
     bootstrap = (ROOT / "tools" / "bootstrap_prod_host.sh").read_text(encoding="utf-8")
-    runbook = (ROOT / "docs" / "GROWTH_BALANCE_ISSUING.md").read_text(encoding="utf-8")
+    runbook = (ROOT / "docs" / "GROWTH_BALANCE_ISSUING_POST_MVP.md").read_text(
+        encoding="utf-8"
+    )
+    index = (ROOT / "docs" / "GROWTH_BALANCE_ISSUING.md").read_text(encoding="utf-8")
+
+    assert "GROWTH_BALANCE_ISSUING_POST_MVP.md" in index
+    assert "Post-MVP" in runbook
 
     assert "GROWTH_BALANCE_SETTLEMENT_PROVIDER=unavailable" in bootstrap
     assert "GROWTH_BALANCE_SETTLEMENT_PROVIDER=stripe_issuing" in runbook

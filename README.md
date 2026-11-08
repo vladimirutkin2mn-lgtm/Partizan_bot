@@ -312,6 +312,8 @@ The full product vision, agent architecture, MVP scope and development roadmap a
 
 - [Product Vision & Action Plan](docs/PRODUCT_PLAN.md)
 - [Current Implementation Status](docs/CURRENT_STATUS.md) — what is already in `main`, what remains open, and the next order of work.
+- [Meta Ads MVP — Partizan account and direct billing without Stripe Issuing](docs/META_ADS_MVP.md) — accepted design; implementation and live billing verification remain open.
+- [Stripe Issuing — Post-MVP](docs/GROWTH_BALANCE_ISSUING_POST_MVP.md) — project cards and financial isolation; backlog [#160](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/160).
 - [B2B Outbound — Post-MVP](docs/B2B_OUTBOUND_POST_MVP.md) — planned company/decision-maker data layer and standalone Email acquisition; backlog [#604](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/604).
 - [Community Distribution Execution Plan](docs/COMMUNITY_DISTRIBUTION_EXECUTION_PLAN.md) — canonical Telegram/Reddit execution rollout, publisher modes, capability model and linked GitHub phase issues.
 - [Repository Boundary](docs/REPOSITORY_BOUNDARY.md) — external products are dependencies, not implicit write targets.
@@ -319,11 +321,13 @@ The full product vision, agent architecture, MVP scope and development roadmap a
 - [Generic Growth Runner](docs/GENERIC_GROWTH_RUNNER.md)
 - [Isolated Growth Sandbox](docs/GROWTH_SANDBOX.md)
 - [Marketing Intelligence](docs/MARKETING_INTELLIGENCE.md) — pinned marketing methodology for product intake, ICPs, evidence-backed audience discovery, creative drafting and bounded outreach.
-- [Customer Autopilot Bridge](docs/CUSTOMER_AUTOPILOT.md) — optional `$49` Acquisition Plan, prepaid Growth Balance execution, self-service Meta connection and customer execution dashboard.
+- [Customer Autopilot Bridge](docs/CUSTOMER_AUTOPILOT.md) — existing customer bridge and execution dashboard; the accepted Meta MVP uses Partizan-managed billing, while the implemented self-service customer connection is documented separately.
 
 ## MVP distribution scope
 
-The channel-first MVP focuses on Telegram, Instagram, Reddit and TikTok.
+The channel-first MVP focuses on Telegram, Meta Ads (Facebook / Instagram), Reddit and TikTok, with Instagram community distribution documented separately.
+
+**Meta Ads decision — 8 November 2026:** the client funds Growth Balance; Partizan manages its own ad account and pays Meta through an account-supported payment method. Stripe Issuing is Post-MVP. [Canonical scheme and implementation gaps](docs/META_ADS_MVP.md).
 
 **Post-MVP:** [B2B Outbound / Email](docs/B2B_OUTBOUND_POST_MVP.md), including company/contact data and B2B/B2C/BOTH segmentation, is a future module and is not a current MVP launch requirement.
 

@@ -1,5 +1,12 @@
 # Meta OAuth production request
 
+**Scope update — 8 November 2026:** the [accepted Meta Ads MVP](META_ADS_MVP.md)
+uses a Partizan-managed account and direct payment without Stripe Issuing.
+This file preserves the implemented customer-owned OAuth contract for a future
+optional mode and for reading existing code. Public customer OAuth is not a
+mandatory onboarding dependency of the new MVP. Existing runtime gates remain
+in force until direct billing is implemented and verified.
+
 This document is the handoff for configuring the Meta application used by Partizan self-service customer onboarding.
 
 Do not guess values from screenshots or old environments. The application and production host must match the contract below.
@@ -68,12 +75,13 @@ Do not assume public customer access is ready merely because OAuth works for app
 
 ## Partizan production configuration
 
-These existing production values are also required for the public customer flow:
+Existing token encryption is also required for the public customer-owned flow:
 
 ```text
 PROVIDER_SECRET_ENCRYPTION_KEY=<Fernet-compatible key>
-STRIPE_AUTOPILOT_PRICE_ID=<Stripe recurring Price ID>
 ```
+
+There is no recurring Autopilot subscription Price requirement.
 
 The Meta values must be installed in the host-owned `.env.prod` alongside them:
 
@@ -113,9 +121,14 @@ Keep:
 GROWTH_BALANCE_SETTLEMENT_PROVIDER=unavailable
 ```
 
-until Stripe Issuing is fully configured according to `docs/GROWTH_BALANCE_ISSUING.md`.
+while the selected runtime payment mode is unavailable or unverified. The current
+implementation still checks Issuing-backed readiness. The new direct-billing MVP
+needs its own implemented readiness and budget checks before customer activation.
+Do not set a readiness flag or fabricate a card binding to bypass this gap.
 
-When Stripe Issuing is enabled later, the Partizan project card must be bound to the exact Meta ad account before live paid Autopilot can activate.
+The former Issuing configuration is preserved as
+[Post-MVP](GROWTH_BALANCE_ISSUING_POST_MVP.md). If enabled later, its project card
+must be bound to the verified provider billing account.
 
 ## Acceptance criteria
 

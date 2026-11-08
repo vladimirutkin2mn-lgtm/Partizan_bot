@@ -1,5 +1,12 @@
 # Autopilot dogfood
 
+**Meta scope update — 8 November 2026:** [the accepted MVP](META_ADS_MVP.md)
+uses Partizan's account and direct billing without Stripe Issuing. The harness below
+checks the existing implementation, which still requires Issuing-backed readiness
+and customer OAuth. It must be adapted and verified under [the MVP task](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/607)
+before its result can prove the new mode. [#160](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/160)
+is the Post-MVP Issuing backlog.
+
 This is the production proof path for customer-facing autonomous acquisition.
 
 The goal is not a synthetic green run. Dogfood is complete only when one real customer project has:
