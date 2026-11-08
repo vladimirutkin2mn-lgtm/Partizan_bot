@@ -1,0 +1,43 @@
+name: Read-only pipeline conformance snapshot 20261108
+on:
+  push:
+    branches: [research/pipeline-conformance-20261108]
+    paths:
+      - .github/workflows/pipeline-conformance-20261108.yml
+      - tools/pipeline_conformance_snapshot.py
+      - tools/pipeline_conformance_snapshot_bridge.py
+permissions:
+  contents: read
+concurrency:
+  group: partizan-pipeline-conformance-20261108
+  cancel-in-progress: false
+jobs:
+  snapshot:
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Pin the existing read-only audit connection
+        env:
+          HOST_KEYS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$HOST_KEYS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+      - name: Read one stored project without models or Telegram calls
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: python tools/pipeline_conformance_snapshot_bridge.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-conformance-runtime-20261108
+          path: pipeline-conformance-runtime-20261108.json
+          retention-days: 7
+          if-no-files-found: error
