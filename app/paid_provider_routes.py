@@ -2,6 +2,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from app.meta_direct_billing import (
+    MetaDirectBillingService,
+    MetaDirectBillingSetupView,
+    MetaDirectBillingVerificationRequest,
+)
 from app.operator_auth import require_operator
 from app.paid_provider_connections import (
     PaidProviderConnectionCreateRequest,
@@ -49,6 +54,36 @@ async def get_meta_paid_provider_connection(
     if connection is None:
         raise HTTPException(status_code=404, detail="Meta paid provider connection not found")
     return connection
+
+
+@router.get(
+    "/products/{product_id}/paid-provider-connections/meta/direct-billing",
+    response_model=MetaDirectBillingSetupView,
+)
+async def get_meta_direct_billing_setup(product_id: UUID) -> MetaDirectBillingSetupView:
+    _require_product(product_id)
+    try:
+        return MetaDirectBillingService().view(product_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Meta connection not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post(
+    "/products/{product_id}/paid-provider-connections/meta/direct-billing/verify",
+    response_model=MetaDirectBillingSetupView,
+)
+def verify_meta_direct_billing_setup(
+    product_id: UUID, payload: MetaDirectBillingVerificationRequest,
+) -> MetaDirectBillingSetupView:
+    _require_product(product_id)
+    try:
+        return MetaDirectBillingService().verify(product_id, payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Meta connection not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.put(

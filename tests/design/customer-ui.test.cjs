@@ -91,6 +91,47 @@ const submit = (ui, id) => {
 };
 const mutations = ui => ui.calls.filter(call => !['GET', 'HEAD'].includes(call.method));
 
+test('Partizan Meta setup removes customer connection prompts without enabling paid actions', async t => {
+  const meta = {
+    ...channels[0], platform: 'INSTAGRAM', label: 'Instagram & Facebook',
+    meta_account_mode: 'PARTIZAN_MANAGED', meta_payment_setup_ready: true,
+    connected: true, autonomous_execution_available: true, execution_ready: false,
+    execution_blocker: 'Paid advertising is being prepared. Research and planning remain available.',
+  };
+  const ui = await open('/workspace', { respond(call) {
+    if (call.url.endsWith('/channels')) return [...channels, meta];
+  } });
+  t.after(ui.close);
+  const panel = ui.d.querySelector('[data-execution-platform="INSTAGRAM"]');
+  assert.ok(panel);
+  assert.match(panel.textContent, /You do not need to connect a Meta account/);
+  assert.equal(panel.querySelector('[data-connect-channel="INSTAGRAM"]'), null);
+  assert.equal(panel.querySelector('.channel-publisher-select'), null);
+  const button = ui.d.getElementById('meta-connect');
+  assert.equal(button.disabled, true);
+  assert.equal(button.textContent, 'Managed by Partizan');
+  button.click(); await flush();
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('customer-owned Meta still offers the existing connection flow', async t => {
+  const meta = {
+    ...channels[0], platform: 'INSTAGRAM', label: 'Instagram & Facebook',
+    publisher_mode: 'CLIENT_OWNED', connected: false, autonomous_execution_available: true,
+    publisher_modes: [{ mode: 'CLIENT_OWNED', available: true }], execution_ready: false,
+    execution_blocker: 'connect Meta first',
+  };
+  const ui = await open('/workspace', { respond(call) {
+    if (call.url.endsWith('/channels')) return [...channels, meta];
+  } });
+  t.after(ui.close);
+  assert.ok(ui.d.querySelector('[data-execution-platform="INSTAGRAM"] [data-connect-channel="INSTAGRAM"]'));
+  assert.equal(ui.d.getElementById('meta-connect').disabled, false);
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
 const productCard = {
   name: 'CodeCoach', description: 'An AI coding tutor for software developers practising Python.',
   product_type: 'Telegram AI bot', problem_or_desire: 'Practise Python',

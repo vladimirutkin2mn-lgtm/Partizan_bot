@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, HttpUrl, model_validator
 from app.channel_execution import ChannelCapability, PublisherMode
 from app.customer_schemas import CustomerResearchEvidenceView
 from app.distribution_types import DistributionPlatform
+from app.paid_provider_connections import MetaAccountMode
 
 CustomerChannelMode = Literal["AUTO", "RESEARCH_ONLY", "OFF"]
 CustomerStartingMoveDraftReviewStatus = Literal["DRAFT", "ACCEPTED", "REJECTED"]
@@ -132,6 +133,8 @@ class CustomerChannelView(BaseModel):
     execution_ready: bool = False
     execution_blocker: str | None = None
     connected: bool | None = None
+    meta_account_mode: MetaAccountMode | None = None
+    meta_payment_setup_ready: bool | None = None
     experiment_count: int = Field(default=0, ge=0)
     spend_usd: float = Field(default=0, ge=0)
     paid_customers: int = Field(default=0, ge=0)

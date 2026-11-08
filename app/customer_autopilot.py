@@ -27,6 +27,7 @@ from app.distribution_play_service import distribution_play_service
 from app.distribution_types import DistributionActionType, DistributionPlatform
 from app.growth_balance import GrowthBalanceService, GrowthBalanceSummary
 from app.paid_provider_connections import (
+    MetaAccountMode,
     PaidProviderConnectionCreateRequest,
     paid_provider_connection_service,
 )
@@ -728,10 +729,13 @@ class CustomerAutopilotService:
         return AUTOPILOT_PROVIDER_PAUSE_REASONS.get(project_pause_reason)
 
     def _materialize_staged_meta(self, project: dict, product_id: UUID):
+        existing = paid_provider_connection_service.get_meta(product_id)
+        if existing is not None and existing.account_mode == MetaAccountMode.PARTIZAN_MANAGED:
+            return existing
         staged = project.get(STAGED_META_CONNECTION_KEY)
         if not isinstance(staged, dict):
-            return paid_provider_connection_service.get_meta(product_id)
-        connection = paid_provider_connection_service.upsert_meta(
+            return existing
+        connection = paid_provider_connection_service.upsert_customer_meta(
             product_id,
             PaidProviderConnectionCreateRequest(
                 ad_account_id=str(staged["ad_account_id"]),

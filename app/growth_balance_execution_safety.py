@@ -5,6 +5,8 @@ from uuid import UUID
 
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
 from app.growth_balance import GROWTH_BALANCE_RAIL_NAMESPACE, GrowthBalanceSettlementService
+from app.meta_direct_billing import META_DIRECT_BILLING_EXECUTION_BLOCKER
+from app.paid_provider_connections import MetaAccountMode, PaidProviderConnectionService
 from app.runtime_store import RuntimeStateStore
 
 
@@ -25,6 +27,12 @@ def customer_growth_balance_execution_readiness(
     rail is an execution prerequisite and must be physically active, unpaused and bound
     to Meta before a paid provider mutation is allowed.
     """
+
+    connection = PaidProviderConnectionService(store).get_meta(product_id)
+    if connection is not None and connection.account_mode == MetaAccountMode.PARTIZAN_MANAGED:
+        # Account/payment setup can be verified independently of Issuing. Activation
+        # remains unavailable until project reserves and reconciliation are implemented.
+        return False, META_DIRECT_BILLING_EXECUTION_BLOCKER, None
 
     matches = [
         item

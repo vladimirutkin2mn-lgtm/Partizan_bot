@@ -18,7 +18,12 @@ from app.distribution_analytics_service import distribution_analytics_service
 from app.distribution_types import DistributionPlatform
 from app.growth_balance import GrowthBalanceService
 from app.managed_distribution import managed_distribution_service
-from app.paid_provider_connections import paid_provider_connection_service
+from app.meta_direct_billing import MetaDirectBillingService, MetaDirectBillingSetupView
+from app.paid_provider_connections import (
+    MetaAccountMode,
+    PaidProviderConnectionService,
+    paid_provider_connection_service,
+)
 from app.reddit_client_publishing import customer_reddit_client_publish_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.telegram_client_governance import (
@@ -86,6 +91,8 @@ class CustomerChannelService:
         self._store = store or get_runtime_store()
         self._settings = settings or get_settings()
         self._balance = GrowthBalanceService(self._store)
+        self._connections = PaidProviderConnectionService(self._store)
+        self._direct_billing = MetaDirectBillingService(self._store)
 
     def list(self, project_id: UUID, customer_token: str) -> list[CustomerChannelView]:
         project = customer_funnel_service.get_project_payload(project_id, customer_token)
@@ -94,6 +101,7 @@ class CustomerChannelService:
         selected_platform = self._selected_platform(project)
         metrics = self._metrics_by_platform(project)
         meta_connected = self._meta_connected(project)
+        managed_meta = self._managed_meta_setup(project_id)
         telegram_connected = customer_telegram_client_publish_service.is_connected(project_id)
         telegram_automation = customer_telegram_governance_service.automation_status(
             project_id,
@@ -155,6 +163,14 @@ class CustomerChannelService:
                         meta_connected=meta_connected,
                         telegram_connected=telegram_connected,
                         reddit_connected=reddit_connected,
+                    ),
+                    meta_account_mode=(
+                        managed_meta.account_mode
+                        if platform == DistributionPlatform.INSTAGRAM and managed_meta else None
+                    ),
+                    meta_payment_setup_ready=(
+                        managed_meta.payment_setup_ready
+                        if platform == DistributionPlatform.INSTAGRAM and managed_meta else None
                     ),
                     experiment_count=(item.experiment_count if item is not None else 0),
                     spend_usd=(item.spend if item is not None else 0.0),
@@ -591,6 +607,8 @@ class CustomerChannelService:
         if platform not in AUTONOMOUS_EXECUTION_PLATFORMS:
             return False
         if platform == DistributionPlatform.INSTAGRAM:
+            if self._managed_meta_setup(project_id) is not None:
+                return True
             return self._settings.meta_oauth_public_ready or (
                 project_id is not None
                 and str(project_id) in _meta_oauth_dogfood_project_ids()
@@ -615,6 +633,10 @@ class CustomerChannelService:
     ) -> tuple[bool, str | None]:
         if platform not in AUTONOMOUS_EXECUTION_PLATFORMS:
             return False, "autonomous execution is not supported for this channel"
+        if platform == DistributionPlatform.INSTAGRAM:
+            managed_meta = self._managed_meta_setup(project_id)
+            if managed_meta is not None:
+                return False, managed_meta.blocker or managed_meta.execution_blocker
         if not self._autonomous_execution_available(platform, project_id=project_id):
             if platform == DistributionPlatform.TELEGRAM:
                 return False, (
@@ -646,6 +668,21 @@ class CustomerChannelService:
         if not settlement_ready:
             return False, "Partizan's paid-execution payment path is not ready"
         return True, None
+
+    def _managed_meta_setup(self, project_id: UUID | None) -> MetaDirectBillingSetupView | None:
+        if project_id is None:
+            return None
+        project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
+        if not project or not project.get("product_id"):
+            return None
+        try:
+            product_id = UUID(str(project["product_id"]))
+        except ValueError:
+            return None
+        connection = self._connections.get_meta(product_id)
+        if connection is None or connection.account_mode != MetaAccountMode.PARTIZAN_MANAGED:
+            return None
+        return self._direct_billing.view(product_id)
 
     def _meta_connected(self, project: dict) -> bool:
         if isinstance(project.get(STAGED_META_CONNECTION_KEY), dict):
