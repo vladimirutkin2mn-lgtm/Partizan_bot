@@ -1,0 +1,78 @@
+{
+  "status": "OFFLINE_CONFORMANCE_REPRODUCTIONS_COMPLETE",
+  "scope": "Synthetic fixtures, fake providers and isolated memory stores",
+  "all_reproduced": true,
+  "findings": [
+    {
+      "id": "C01_ICP_TO_VOICE_NOT_CONNECTED",
+      "reproduced": true,
+      "observed": "Voice receives product.known_audience, not the stored ranked ICP",
+      "voice_request_keys": [
+        "source_snapshot"
+      ],
+      "ranked_icp_marker_received": false,
+      "product_audience_received": true
+    },
+    {
+      "id": "C02_WRITER_CONTEXT_INCOMPLETE",
+      "reproduced": true,
+      "observed": "No ranked ICP or actual profile snapshot field in v18.6 payload",
+      "payload_keys": [
+        "action_type",
+        "applied_community_policy",
+        "audience_fit_hint",
+        "author_voice",
+        "community_about",
+        "community_title",
+        "conversion_brief",
+        "platform",
+        "product",
+        "project_marketing_memory",
+        "selected_native_target",
+        "tactic",
+        "tactic_allows_product_link",
+        "tactic_mentions_product",
+        "target_mode"
+      ],
+      "has_ranked_icp_field": false,
+      "has_actual_profile_snapshot_field": false,
+      "limitation": "Payload inspection plus source review; does not test whether generic memory could mention profile details"
+    },
+    {
+      "id": "C03_REPEATED_PRE_ACTION_FAILURE_CAN_REGENERATE",
+      "reproduced": true,
+      "observed": "Two separate prepare requests call fake writer twice after missing-plan rejection",
+      "fake_provider_calls": 2,
+      "actions_created": 0,
+      "errors": [
+        "TELEGRAM_CREATIVE_PLAN_REQUIRED",
+        "TELEGRAM_CREATIVE_PLAN_REQUIRED"
+      ],
+      "limitation": "No claim of an internal compose retry or a live repeated charge"
+    },
+    {
+      "id": "C04_JOIN_AFTER_DRAFT",
+      "reproduced": true,
+      "observed": "Recoverable JOIN_REQUIRED passes surface reasons; autonomous sweep drafts before membership preflight",
+      "surface_gate_reasons": [],
+      "events": [
+        "draft_and_prepare",
+        "membership_preflight_stub",
+        "publish_stub_blocked"
+      ],
+      "limitation": "Actual join and publication were replaced with stubs"
+    },
+    {
+      "id": "C05_PROFILE_PACK_REQUIRES_ACTION_AND_BLOCKS_STORIES",
+      "reproduced": true,
+      "observed": "Pack accepts caller-written bio/avatar, requires existing Action, rejects story_enabled",
+      "action_id_required": true,
+      "story_error": "Telegram stories are reserved for the stories rollout",
+      "limitation": "Separate profile mutation and story-publication services still exist"
+    }
+  ],
+  "real_llm_calls": 0,
+  "telegram_api_calls": 0,
+  "production_writes": 0,
+  "publications": 0
+}

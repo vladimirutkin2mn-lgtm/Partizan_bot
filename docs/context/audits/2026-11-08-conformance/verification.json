@@ -1,0 +1,1272 @@
+{
+  "source_sha": "21c7c9250b03881c7d7e0fd7f9be08942af317e8",
+  "publication_base_sha": "63cc170d850300ae649b3dbd9d99129260adf67f",
+  "source_equivalence": "Only documentation changed from writer release f0e9dbf0e46363a94387becac0abb13bc665bcaf to source SHA, and from source SHA to publication base.",
+  "runtime": {
+    "run_id": 42507120074,
+    "job_id": 128812037268,
+    "conclusion": "success",
+    "probe_commit": "0250c5222381922b2c78e6dd65dd8213af5dadaf",
+    "release_sha": "21c7c9250b03881c7d7e0fd7f9be08942af317e8",
+    "observed_at": "2026-11-08T17:52:37.330171+00:00",
+    "source_modules_match": 13,
+    "code_sha256": {
+      "action_drafting": "61cb835719096b172f640b8ec72921740770d0a5c2370d70b91df9309b8741ae",
+      "telegram_writer_v18": "f7af503afffc4c0fbbbef4b5c0bd9030c22f7f4641592465c17e5efa0ad79b8d",
+      "voice_profiles": "727318299c1b2e4dcea1d60d1f0f71ed6395f482195951156635dc7e9f18da32",
+      "community_voice": "bf559fa82cd4a2b631caa7546fdeb07d237a859d3350dcc7899fecb9b8c9dc96",
+      "customer_funnel": "62428a69e19eb7c33706c31dbed073de878d523426c4ef8fc32dd4486f2d7cff",
+      "customer_product_rescan": "768a9b83bb0db9550ba51396193550c98508621608feb8165e2822e0f2c033d9",
+      "community_first_telegram_adapter": "49093e4c1840641ad0877052d463d6580c2bf89ab76298f2642c21187c339797",
+      "autonomous_growth": "f43e24d78feea742516f3791b46b33aeac5edea9ad7531b0e105fe19494e23c7",
+      "autonomous_opportunity_refresh": "d70396b7f0e4db3569cda457e502b44b7f3a46bb2b2c04c8b6102d0e258b2920",
+      "telegram_autonomous_execution": "426bc64bd62e9e5bee0ddea24cd7a0a4781df3a972bd4064da1fe0f28a098230",
+      "telegram_profile_conversion_pack": "bf2e06399249123db1a01d79f02ed8372d2883e45926843afb84aba1901fe2f3",
+      "growth_autoresearch": "0c5213d67f608963f7c6ed20ef3e54619e51ccac529d9f11afd65476f0dbdd39",
+      "project_marketing_memory": "969417233afeff383d7b12640ea1563b233d429f3e6dbbd9a81305d73f961712"
+    },
+    "scope": "API container; stored data only. Workers and actual Telegram surfaces/profile not read in this audit."
+  },
+  "selected_tests": {
+    "tests": 304,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "test_cases": [
+    {
+      "name": "test_product_link_normalization_and_source_detection[https://example.com-WEBSITE]",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_product_link_normalization_and_source_detection[t.me/example_bot-TELEGRAM]",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_product_link_normalization_and_source_detection[https://apps.apple.com/us/app/example/id123-IOS_APP]",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_product_link_normalization_and_source_detection[https://play.google.com/store/apps/details?id=com.example-ANDROID_APP]",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_product_link_normalization_and_source_detection[https://github.com/acme/example-GITHUB]",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_product_link_normalization_and_source_detection[https://chromewebstore.google.com/detail/example/abc-CHROME_EXTENSION]",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_product_link_normalization_and_source_detection[https://www.producthunt.com/products/example-PRODUCT_PAGE]",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_text_description_uses_the_same_product_source_contract",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_sparse_telegram_metadata_requests_one_targeted_clarification",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_rich_public_metadata_can_build_understanding_without_source_question[https://apps.apple.com/us/app/focus/id123-IOS_APP-Focus \\u2014 App Store]",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_rich_public_metadata_can_build_understanding_without_source_question[https://play.google.com/store/apps/details?id=com.focus-ANDROID_APP-Focus - Apps on Google Play]",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_rich_public_metadata_can_build_understanding_without_source_question[https://github.com/acme/focus-GITHUB-acme/focus: Focus tasks from the terminal]",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_telegram_boilerplate_does_not_count_as_product_context",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_telegram_product_specific_description_can_skip_clarification",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_recognized_product_source_uses_targeted_question_when_public_metadata_is_unavailable",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_product_source_fallback_never_masks_unsafe_or_unresolved_target",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_sparse_telegram_channel_does_not_get_bot_product_question",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_private_telegram_invite_never_masquerades_as_public_product_page",
+      "class": "tests.test_product_source"
+    },
+    {
+      "name": "test_agent_falls_back_when_structured_provider_fails",
+      "class": "tests.test_product_intake"
+    },
+    {
+      "name": "test_agent_extracts_structured_profile",
+      "class": "tests.test_product_intake"
+    },
+    {
+      "name": "test_agent_limits_questions_to_three",
+      "class": "tests.test_product_intake"
+    },
+    {
+      "name": "test_gap_rule_clarifications_are_english_even_for_russian_brief",
+      "class": "tests.test_product_intake"
+    },
+    {
+      "name": "test_agent_surfaces_contradiction",
+      "class": "tests.test_product_intake"
+    },
+    {
+      "name": "test_free_text_intake_requires_explicit_confirmation",
+      "class": "tests.test_product_intake"
+    },
+    {
+      "name": "test_clarification_answers_reach_confirmable_draft",
+      "class": "tests.test_product_intake"
+    },
+    {
+      "name": "test_confirm_blocked_with_open_questions",
+      "class": "tests.test_product_intake"
+    },
+    {
+      "name": "test_rescan_invite_is_review_only_and_confirmation_creates_product_without_calls",
+      "class": "tests.test_customer_product_rescan"
+    },
+    {
+      "name": "test_second_rescan_preserves_original_and_rejects_stale_draft",
+      "class": "tests.test_customer_product_rescan"
+    },
+    {
+      "name": "test_rescan_cross_account_and_anonymous_are_rejected",
+      "class": "tests.test_customer_product_rescan"
+    },
+    {
+      "name": "test_rescan_public_source_prepares_evidence_without_auto_confirm",
+      "class": "tests.test_customer_product_rescan"
+    },
+    {
+      "name": "test_femdom_telegram_topic_autofill_is_minimal_and_no_invented_product_features",
+      "class": "tests.test_customer_product_rescan_auto_infer"
+    },
+    {
+      "name": "test_no_fabricated_audience_from_generic_telegram_group_or_campaign",
+      "class": "tests.test_customer_product_rescan_auto_infer"
+    },
+    {
+      "name": "test_femdom_one_sentence_confirmation_without_value_or_audience",
+      "class": "tests.test_customer_product_rescan_auto_infer"
+    },
+    {
+      "name": "test_short_brief_edit_recomputes_topic_value_without_trusting_stale_draft",
+      "class": "tests.test_customer_product_rescan_auto_infer"
+    },
+    {
+      "name": "test_icp_score_explanation_is_english",
+      "class": "tests.test_icp_engine"
+    },
+    {
+      "name": "test_icp_engine_falls_back_when_structured_provider_fails",
+      "class": "tests.test_icp_engine"
+    },
+    {
+      "name": "test_icp_generation_requires_confirmed_product",
+      "class": "tests.test_icp_engine"
+    },
+    {
+      "name": "test_icp_generation_returns_ranked_explainable_segments",
+      "class": "tests.test_icp_engine"
+    },
+    {
+      "name": "test_icp_generation_can_be_retrieved",
+      "class": "tests.test_icp_engine"
+    },
+    {
+      "name": "test_score_is_deterministic_and_bounded",
+      "class": "tests.test_icp_engine"
+    },
+    {
+      "name": "test_duplicate_clustering_marks_near_identical_segments",
+      "class": "tests.test_icp_engine"
+    },
+    {
+      "name": "test_voice_content_is_concrete_not_a_placeholder",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_reservation_has_no_llm_call_and_is_idempotent",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_no_unapproved_provider_invocation_and_only_one_successful_claim",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_active_version_is_durable_and_does_not_regenerate_on_each_post",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_voice_source_changes_do_not_silently_reuse_stale_voice",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_other_project_cannot_read_or_activate_voice",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_manual_assignment_requires_exact_revision",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_explicit_persisted_writer_uses_version_and_one_llm_call",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_writer_rejects_other_tenant_version_even_if_explicitly_supplied",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_real_auto_prepare_routes_selected_voice_to_internal_action_provenance",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_v17_cached_draft_never_rebills_identical_request_but_reacts_to_new_post",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_v17_unknown_provider_outcome_stops_retries_and_double_spend",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_v17_validation_failure_is_persisted_and_not_regenerated",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_v17_never_falls_back_to_mock_draft_without_llm",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_v17_organic_profile_click_guard_rejects_direct_promotion[\\u041f\\u043e\\u043f\\u0440\\u043e\\u0431\\u0443\\u0439\\u0442\\u0435 \\u043f\\u0435\\u0440\\u0435\\u0439\\u0442\\u0438 \\u043f\\u043e https://example.org \\u0438 \\u0432\\u0441\\u0451 \\u0441\\u0442\\u0430\\u043d\\u0435\\u0442 \\u044f\\u0441\\u043d\\u043e.]",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_v17_organic_profile_click_guard_rejects_direct_promotion[\\u041f\\u0435\\u0440\\u0435\\u0445\\u043e\\u0434\\u0438 \\u043a\\u043e \\u043c\\u043d\\u0435 \\u0432 \\u043f\\u0440\\u043e\\u0444\\u0438\\u043b\\u044c, \\u0442\\u0430\\u043c \\u0431\\u043e\\u043b\\u044c\\u0448\\u0435 \\u0438\\u043d\\u0442\\u0435\\u0440\\u0435\\u0441\\u043d\\u043e\\u0433\\u043e.]",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_v17_organic_profile_click_guard_rejects_direct_promotion[\\u0421\\u0441\\u044b\\u043b\\u043a\\u0430 \\u0432 \\u043f\\u0440\\u043e\\u0444\\u0438\\u043b\\u0435.]",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_v17_organic_profile_click_guard_rejects_direct_promotion[Check my profile if you want the rest.]",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_v17_organic_profile_click_guard_rejects_direct_promotion[This is Conversation Agent, you should try it.]",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_v17_profile_click_promotion_is_rejected_after_one_paid_draft",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_v17_review_and_real_preparation_share_exact_request_and_cached_draft",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_v17_review_rejects_disabled_feature_without_provider_call",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_customer_telegram_cached_preview_rejects_stale_or_disabled_voice",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_customer_telegram_preview_renders_exact_action_voice_provenance",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_challenger_is_llm_generated_but_stays_inactive_until_review",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_challenger_stale_parent_and_source_do_not_cost_model_call",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_challenger_bad_examples_fail_closed_without_retry_or_activation",
+      "class": "tests.test_voice_profiles"
+    },
+    {
+      "name": "test_disabled_worker_never_calls_provider_or_consumes_slot",
+      "class": "tests.test_voice_initial_worker"
+    },
+    {
+      "name": "test_missing_budget_or_max_tokens_blocks_before_provider",
+      "class": "tests.test_voice_initial_worker"
+    },
+    {
+      "name": "test_one_authorized_call_creates_and_activates_voice_without_repeat",
+      "class": "tests.test_voice_initial_worker"
+    },
+    {
+      "name": "test_unknown_provider_outcome_cannot_be_auto_retried",
+      "class": "tests.test_voice_initial_worker"
+    },
+    {
+      "name": "test_stale_product_snapshot_is_not_charged",
+      "class": "tests.test_voice_initial_worker"
+    },
+    {
+      "name": "test_budget_slots_exhausted_while_job_is_reserved_for_next_month",
+      "class": "tests.test_voice_initial_worker"
+    },
+    {
+      "name": "test_targeted_paid_voice_worker_disables_provider_auto_retries",
+      "class": "tests.test_voice_initial_worker"
+    },
+    {
+      "name": "test_invalid_model_schema_records_only_field_and_error_type_no_output",
+      "class": "tests.test_voice_initial_worker"
+    },
+    {
+      "name": "test_stale_generator_prompt_job_never_spends_even_with_exact_job_id",
+      "class": "tests.test_voice_initial_worker"
+    },
+    {
+      "name": "test_initial_worker_claims_pre_challenger_schema_reservation_without_extra_spend",
+      "class": "tests.test_voice_initial_worker"
+    },
+    {
+      "name": "test_campaign_only_reserved_initial_job_is_rejected_before_billing",
+      "class": "tests.test_voice_initial_worker"
+    },
+    {
+      "name": "test_customer_confirmed_memory_supersedes_weaker_hypothesis",
+      "class": "tests.test_project_marketing_memory"
+    },
+    {
+      "name": "test_weaker_hypothesis_cannot_overwrite_customer_confirmed_memory",
+      "class": "tests.test_project_marketing_memory"
+    },
+    {
+      "name": "test_prompt_context_applies_global_and_channel_specific_memory_only",
+      "class": "tests.test_project_marketing_memory"
+    },
+    {
+      "name": "test_prompt_context_is_bounded_and_keeps_provenance_labels",
+      "class": "tests.test_project_marketing_memory"
+    },
+    {
+      "name": "test_product_prompt_context_fails_closed_when_product_maps_to_multiple_projects",
+      "class": "tests.test_project_marketing_memory"
+    },
+    {
+      "name": "test_action_drafting_injects_only_applicable_project_memory",
+      "class": "tests.test_action_drafting_memory"
+    },
+    {
+      "name": "test_action_drafting_fails_closed_on_ambiguous_project_memory",
+      "class": "tests.test_action_drafting_memory"
+    },
+    {
+      "name": "test_telegram_action_composer_uses_shared_native_language_one_message_prompt",
+      "class": "tests.test_action_drafting_memory"
+    },
+    {
+      "name": "test_telegram_composer_does_not_feed_old_community_posts_to_llm",
+      "class": "tests.test_action_drafting_memory"
+    },
+    {
+      "name": "test_telegram_product_voice_is_inferred_from_fuller_positioning_without_second_call",
+      "class": "tests.test_action_drafting_memory"
+    },
+    {
+      "name": "test_mandatory_policy_disclosure_is_checked_separately_from_creative_prompt",
+      "class": "tests.test_action_drafting_memory"
+    },
+    {
+      "name": "test_query_plan_is_community_first_and_bounded",
+      "class": "tests.test_community_first_telegram_discovery"
+    },
+    {
+      "name": "test_two_posts_from_same_channel_become_one_candidate",
+      "class": "tests.test_community_first_telegram_discovery"
+    },
+    {
+      "name": "test_invite_link_is_kept_as_join_required_community",
+      "class": "tests.test_community_first_telegram_discovery"
+    },
+    {
+      "name": "test_latest_post_is_selected_even_when_it_is_old",
+      "class": "tests.test_community_first_telegram_discovery"
+    },
+    {
+      "name": "test_known_no_discussion_latest_post_does_not_fall_back_for_same_product",
+      "class": "tests.test_community_first_telegram_discovery"
+    },
+    {
+      "name": "test_bot_handle_is_not_returned_as_community_opportunity",
+      "class": "tests.test_community_first_telegram_discovery"
+    },
+    {
+      "name": "test_active_mandate_limits_search_to_enabled_platforms",
+      "class": "tests.test_community_first_telegram_discovery"
+    },
+    {
+      "name": "test_web_search_evidence_is_bound_to_each_annotation",
+      "class": "tests.test_community_first_telegram_discovery"
+    },
+    {
+      "name": "test_web_search_without_offsets_does_not_copy_shared_answer_to_every_hit",
+      "class": "tests.test_community_first_telegram_discovery"
+    },
+    {
+      "name": "test_relevant_community_is_persisted_in_registry",
+      "class": "tests.test_community_first_telegram_discovery"
+    },
+    {
+      "name": "test_registered_telegram_community_skips_repeat_web_search",
+      "class": "tests.test_community_first_telegram_discovery"
+    },
+    {
+      "name": "test_empty_active_mandate_runs_no_platform_search",
+      "class": "tests.test_community_first_telegram_discovery"
+    },
+    {
+      "name": "test_native_registry_refresh_keeps_confirmed_community_fit",
+      "class": "tests.test_community_first_telegram_discovery"
+    },
+    {
+      "name": "test_advertising_latest_native_post_category_survives_registry_storage",
+      "class": "tests.test_community_first_telegram_discovery"
+    },
+    {
+      "name": "test_confirmed_batch_reads_only_latest_message_not_four",
+      "class": "tests.test_telegram_confirmed_latest_only"
+    },
+    {
+      "name": "test_new_group_with_unconfirmed_audience_keeps_short_fit_sample",
+      "class": "tests.test_telegram_confirmed_latest_only"
+    },
+    {
+      "name": "test_standalone_connector_latest_and_normal_modes_share_same_safety_cap",
+      "class": "tests.test_telegram_confirmed_latest_only"
+    },
+    {
+      "name": "test_registry_rotates_seven_peers_without_research_search_calls",
+      "class": "tests.test_telegram_registered_native_refresh"
+    },
+    {
+      "name": "test_no_native_connector_retains_historical_snapshot_without_fake_refresh",
+      "class": "tests.test_telegram_registered_native_refresh"
+    },
+    {
+      "name": "test_unverified_invitation_is_not_read_as_public_peer",
+      "class": "tests.test_telegram_registered_native_refresh"
+    },
+    {
+      "name": "test_inspector_wide_failure_does_not_starve_remaining_registry_handles",
+      "class": "tests.test_telegram_registered_native_refresh"
+    },
+    {
+      "name": "test_connector_inspection_caps_peer_count_and_does_not_search",
+      "class": "tests.test_telegram_registered_native_refresh"
+    },
+    {
+      "name": "test_mixed_batch_reads_one_latest_per_confirmed_peer",
+      "class": "tests.test_telegram_registered_native_refresh"
+    },
+    {
+      "name": "test_confirmed_peer_failure_does_not_erase_unconfirmed_success",
+      "class": "tests.test_telegram_registered_native_refresh"
+    },
+    {
+      "name": "test_second_inspection_floodwait_keeps_batch_pending",
+      "class": "tests.test_telegram_registered_native_refresh"
+    },
+    {
+      "name": "test_connector_latest_only_reads_one_while_unknown_peers_keep_four",
+      "class": "tests.test_telegram_registered_native_refresh"
+    },
+    {
+      "name": "test_html_category_parser_preserves_peer_type_and_blocks_external_links",
+      "class": "tests.test_telegram_tgstat_catalog"
+    },
+    {
+      "name": "test_no_category_skips_generic_or_guessed_catalog_requests",
+      "class": "tests.test_telegram_tgstat_catalog"
+    },
+    {
+      "name": "test_disabled_source_makes_zero_calls_or_registry_writes",
+      "class": "tests.test_telegram_tgstat_catalog"
+    },
+    {
+      "name": "test_one_fetch_stages_unverified_then_rotates_surface_next_day",
+      "class": "tests.test_telegram_tgstat_catalog"
+    },
+    {
+      "name": "test_explicit_backoff_on_throttle_survives_next_day",
+      "class": "tests.test_telegram_tgstat_catalog"
+    },
+    {
+      "name": "test_catalog_requires_sufficient_shortfall",
+      "class": "tests.test_telegram_tgstat_catalog"
+    },
+    {
+      "name": "test_empty_registry_native_then_catalog_blocks_paid_web",
+      "class": "tests.test_telegram_tgstat_catalog"
+    },
+    {
+      "name": "test_catalog_failure_does_not_trigger_paid_fallback",
+      "class": "tests.test_telegram_tgstat_catalog"
+    },
+    {
+      "name": "test_disabled_growth_mandate_skips_native_catalog_and_web",
+      "class": "tests.test_telegram_tgstat_catalog"
+    },
+    {
+      "name": "test_stage_queue_marks_catalog_candidates_unverified_and_paid_blocked",
+      "class": "tests.test_telegram_tgstat_catalog"
+    },
+    {
+      "name": "test_missing_price_envelope_blocks_all_calls_before_daily_claim",
+      "class": "tests.test_telegram_paid_discovery_budget"
+    },
+    {
+      "name": "test_one_atomic_daily_claim_survives_parallel_queries_and_restart",
+      "class": "tests.test_telegram_paid_discovery_budget"
+    },
+    {
+      "name": "test_monthly_envelope_stops_next_day_without_paid_provider_call",
+      "class": "tests.test_telegram_paid_discovery_budget"
+    },
+    {
+      "name": "test_provider_error_keeps_reservation_and_unknown_actual_charge",
+      "class": "tests.test_telegram_paid_discovery_budget"
+    },
+    {
+      "name": "test_other_platform_queries_do_not_consume_telegram_budget",
+      "class": "tests.test_telegram_paid_discovery_budget"
+    },
+    {
+      "name": "test_other_products_have_independent_monthly_envelope",
+      "class": "tests.test_telegram_paid_discovery_budget"
+    },
+    {
+      "name": "test_monthly_slots_are_atomic_across_days_and_reset_next_month",
+      "class": "tests.test_telegram_paid_discovery_budget"
+    },
+    {
+      "name": "test_usage_capture_preserves_parent_trace_and_correlation",
+      "class": "tests.test_telegram_paid_discovery_budget"
+    },
+    {
+      "name": "test_autonomous_live_preflight_counts_all_three_telegram_action_modes",
+      "class": "tests.test_autonomous_telegram_participation_preflight"
+    },
+    {
+      "name": "test_distribution_preflight_updates_only_the_capability_for_each_action_mode",
+      "class": "tests.test_autonomous_telegram_participation_preflight"
+    },
+    {
+      "name": "test_join_required_reaches_planner_only_when_owner_enabled_auto_join",
+      "class": "tests.test_autonomous_telegram_participation_preflight"
+    },
+    {
+      "name": "test_unknown_rules_block_joinrequired_planning_even_under_automation",
+      "class": "tests.test_autonomous_telegram_participation_preflight"
+    },
+    {
+      "name": "test_autonomous_comment_join_one_time_then_rechecks_provider",
+      "class": "tests.test_telegram_autonomous_membership_recovery"
+    },
+    {
+      "name": "test_autojoin_without_scope_never_connects",
+      "class": "tests.test_telegram_autonomous_membership_recovery"
+    },
+    {
+      "name": "test_unverified_commercial_rules_or_native_evidence_stops_join[False-True]",
+      "class": "tests.test_telegram_autonomous_membership_recovery"
+    },
+    {
+      "name": "test_unverified_commercial_rules_or_native_evidence_stops_join[True-False]",
+      "class": "tests.test_telegram_autonomous_membership_recovery"
+    },
+    {
+      "name": "test_group_standalone_root_uses_exact_group_entity",
+      "class": "tests.test_telegram_autonomous_membership_recovery"
+    },
+    {
+      "name": "test_group_reply_uses_native_message_target_without_other_posts",
+      "class": "tests.test_telegram_autonomous_membership_recovery"
+    },
+    {
+      "name": "test_known_ban_or_restricted_target_never_joins",
+      "class": "tests.test_telegram_autonomous_membership_recovery"
+    },
+    {
+      "name": "test_native_linked_group_id_drift_never_joins_and_never_retries",
+      "class": "tests.test_telegram_autonomous_membership_recovery"
+    },
+    {
+      "name": "test_approved_action_required_even_with_scope",
+      "class": "tests.test_telegram_autonomous_membership_recovery"
+    },
+    {
+      "name": "test_preview_is_read_only_approval_and_exact_execution_once",
+      "class": "tests.test_telegram_membership_control"
+    },
+    {
+      "name": "test_native_chat_changed_after_approval_never_joins",
+      "class": "tests.test_telegram_membership_control"
+    },
+    {
+      "name": "test_no_join_when_already_member",
+      "class": "tests.test_telegram_membership_control"
+    },
+    {
+      "name": "test_uncertain_outcome_no_second_join",
+      "class": "tests.test_telegram_membership_control"
+    },
+    {
+      "name": "test_bad_audience_or_duplicate_rejected_before_session",
+      "class": "tests.test_telegram_membership_control"
+    },
+    {
+      "name": "test_restricted_account_and_disconnected_session_do_not_join",
+      "class": "tests.test_telegram_membership_control"
+    },
+    {
+      "name": "test_expiry_blocks_approval_and_execution",
+      "class": "tests.test_telegram_membership_control"
+    },
+    {
+      "name": "test_canonical_one_call_with_surface_specific_context[COMMENT]",
+      "class": "tests.test_telegram_writer_v18"
+    },
+    {
+      "name": "test_canonical_one_call_with_surface_specific_context[REPLY]",
+      "class": "tests.test_telegram_writer_v18"
+    },
+    {
+      "name": "test_canonical_one_call_with_surface_specific_context[STANDALONE_POST]",
+      "class": "tests.test_telegram_writer_v18"
+    },
+    {
+      "name": "test_selected_intent_and_attention_reach_both_preparation_paths[False]",
+      "class": "tests.test_telegram_writer_v18"
+    },
+    {
+      "name": "test_selected_intent_and_attention_reach_both_preparation_paths[True]",
+      "class": "tests.test_telegram_writer_v18"
+    },
+    {
+      "name": "test_missing_creative_plan_is_rejected_after_one_call",
+      "class": "tests.test_telegram_writer_v18"
+    },
+    {
+      "name": "test_photo_supplied_in_same_request_and_unseen_photo_has_no_visual_claims",
+      "class": "tests.test_telegram_writer_v18"
+    },
+    {
+      "name": "test_only_selected_photo_and_explicit_same_peer_background_are_read",
+      "class": "tests.test_telegram_writer_v18"
+    },
+    {
+      "name": "test_legacy_plain_text_input_and_persisted_character_contract",
+      "class": "tests.test_telegram_writer_v18"
+    },
+    {
+      "name": "test_recent_openers_are_scoped_to_the_product_identity_and_group",
+      "class": "tests.test_telegram_writer_v18"
+    },
+    {
+      "name": "test_original_human_feedback_and_quality_evidence_are_complete",
+      "class": "tests.test_telegram_benchmark"
+    },
+    {
+      "name": "test_corrupted_human_review_is_detected",
+      "class": "tests.test_telegram_benchmark"
+    },
+    {
+      "name": "test_selected_writer_matches_frozen_v18_6[False-COMMENT]",
+      "class": "tests.test_telegram_benchmark"
+    },
+    {
+      "name": "test_selected_writer_matches_frozen_v18_6[False-REPLY]",
+      "class": "tests.test_telegram_benchmark"
+    },
+    {
+      "name": "test_selected_writer_matches_frozen_v18_6[False-STANDALONE_POST]",
+      "class": "tests.test_telegram_benchmark"
+    },
+    {
+      "name": "test_selected_writer_matches_frozen_v18_6[True-COMMENT]",
+      "class": "tests.test_telegram_benchmark"
+    },
+    {
+      "name": "test_selected_writer_matches_frozen_v18_6[True-REPLY]",
+      "class": "tests.test_telegram_benchmark"
+    },
+    {
+      "name": "test_selected_writer_matches_frozen_v18_6[True-STANDALONE_POST]",
+      "class": "tests.test_telegram_benchmark"
+    },
+    {
+      "name": "test_short_message_is_passed_through_without_rewriting",
+      "class": "tests.test_telegram_target_excerpt"
+    },
+    {
+      "name": "test_long_post_keeps_beginning_fee_from_middle_and_ending",
+      "class": "tests.test_telegram_target_excerpt"
+    },
+    {
+      "name": "test_no_extra_model_call_is_needed_and_output_is_deterministic",
+      "class": "tests.test_telegram_target_excerpt"
+    },
+    {
+      "name": "test_messages_at_or_under_hard_budget_are_untouched[0]",
+      "class": "tests.test_telegram_target_excerpt"
+    },
+    {
+      "name": "test_messages_at_or_under_hard_budget_are_untouched[12]",
+      "class": "tests.test_telegram_target_excerpt"
+    },
+    {
+      "name": "test_messages_at_or_under_hard_budget_are_untouched[1200]",
+      "class": "tests.test_telegram_target_excerpt"
+    },
+    {
+      "name": "test_messages_at_or_under_hard_budget_are_untouched[1400]",
+      "class": "tests.test_telegram_target_excerpt"
+    },
+    {
+      "name": "test_tiny_budget_is_rejected[0]",
+      "class": "tests.test_telegram_target_excerpt"
+    },
+    {
+      "name": "test_tiny_budget_is_rejected[100]",
+      "class": "tests.test_telegram_target_excerpt"
+    },
+    {
+      "name": "test_tiny_budget_is_rejected[599]",
+      "class": "tests.test_telegram_target_excerpt"
+    },
+    {
+      "name": "test_does_not_guess_anything_from_missing_upstream_saved_text",
+      "class": "tests.test_telegram_target_excerpt"
+    },
+    {
+      "name": "test_channel_does_not_fall_back_to_older_post_when_latest_is_blocked",
+      "class": "tests.test_telegram_participation_targets"
+    },
+    {
+      "name": "test_channel_uses_highest_native_message_id_not_dates_or_search_relevance",
+      "class": "tests.test_telegram_participation_targets"
+    },
+    {
+      "name": "test_channel_does_not_fall_back_if_latest_post_has_no_url",
+      "class": "tests.test_telegram_participation_targets"
+    },
+    {
+      "name": "test_group_prefers_standalone_message_even_with_recent_messages",
+      "class": "tests.test_telegram_participation_targets"
+    },
+    {
+      "name": "test_group_can_explicitly_select_contextual_reply_when_requested",
+      "class": "tests.test_telegram_participation_targets"
+    },
+    {
+      "name": "test_group_falls_back_to_standalone_post_when_message_target_is_blocked",
+      "class": "tests.test_telegram_participation_targets"
+    },
+    {
+      "name": "test_group_can_be_actionable_without_any_recent_message",
+      "class": "tests.test_telegram_participation_targets"
+    },
+    {
+      "name": "test_group_reply_does_not_fall_back_to_older_message_when_latest_is_blocked",
+      "class": "tests.test_telegram_participation_targets"
+    },
+    {
+      "name": "test_group_standalone_preflight_does_not_require_message_url",
+      "class": "tests.test_telegram_participation_targets"
+    },
+    {
+      "name": "test_group_reply_preflight_requires_exact_existing_message",
+      "class": "tests.test_telegram_participation_targets"
+    },
+    {
+      "name": "test_live_sync_preserves_standalone_post_action_kind",
+      "class": "tests.test_telegram_participation_targets"
+    },
+    {
+      "name": "test_visible_group_surface_stays_join_required_until_account_joins",
+      "class": "tests.test_telegram_participation_targets"
+    },
+    {
+      "name": "test_telegram_group_standalone_context_is_not_latest_member_message",
+      "class": "tests.test_telegram_group_standalone_drafting"
+    },
+    {
+      "name": "test_no_group_standalone_without_verified_audience_or_mode[False-STANDALONE_POST]",
+      "class": "tests.test_telegram_group_standalone_drafting"
+    },
+    {
+      "name": "test_no_group_standalone_without_verified_audience_or_mode[True-GROUP_REPLY]",
+      "class": "tests.test_telegram_group_standalone_drafting"
+    },
+    {
+      "name": "test_no_standalone_from_stale_message_link_as_group_target",
+      "class": "tests.test_telegram_group_standalone_drafting"
+    },
+    {
+      "name": "test_instagram_comment_selects_enriched_reel_and_creates_prepared_draft",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_comment_auto_prepare_rejects_missing_concrete_target",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_reddit_comment_uses_applied_policy_and_includes_required_disclosure",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_reddit_comment_rejects_stale_target_and_raw_evidence_fallback",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_tiktok_organic_auto_prepare_requires_no_third_party_target",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_telegram_comment_accepts_concrete_public_post_target",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_telegram_drafting_never_uses_enrichment_when_latest_is_blocked",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_telegram_drafting_rejects_stale_native_target_even_if_enrichment_has_it",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_telegram_drafting_uses_verified_latest_with_unknown_date",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_telegram_drafting_requires_native_observation_and_correct_action_mode",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_telegram_target_already_attempted_is_not_drafted_again[PREPARED]",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_telegram_target_already_attempted_is_not_drafted_again[APPROVED]",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_telegram_target_already_attempted_is_not_drafted_again[EXECUTED]",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_telegram_target_already_attempted_is_not_drafted_again[FAILED]",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_telegram_repeat_guard_is_scoped_to_identity_action_kind_and_message",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_skipped_telegram_target_can_be_drafted_again",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_telegram_latest_empty_post_does_not_trigger_generic_promotion",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_telegram_native_one_word_caption_cannot_use_community_title_as_context",
+      "class": "tests.test_action_drafting"
+    },
+    {
+      "name": "test_client_owned_telegram_connection_is_fail_closed_by_default",
+      "class": "tests.test_customer_telegram_client_publishing"
+    },
+    {
+      "name": "test_login_session_and_phone_are_encrypted_and_never_returned_to_browser",
+      "class": "tests.test_customer_telegram_client_publishing"
+    },
+    {
+      "name": "test_research_readiness_alone_still_cannot_enable_client_owned_publish",
+      "class": "tests.test_customer_telegram_client_publishing"
+    },
+    {
+      "name": "test_customer_community_action_feed_is_project_scoped_and_secret_safe",
+      "class": "tests.test_customer_telegram_client_publishing"
+    },
+    {
+      "name": "test_customer_publish_requires_explicit_confirmation",
+      "class": "tests.test_customer_telegram_client_publishing"
+    },
+    {
+      "name": "test_customer_publish_rejects_stale_review_snapshot",
+      "class": "tests.test_customer_telegram_client_publishing"
+    },
+    {
+      "name": "test_publish_requires_explicit_action_approval",
+      "class": "tests.test_customer_telegram_client_publishing"
+    },
+    {
+      "name": "test_approved_client_owned_publish_records_remote_receipt_without_session_secret",
+      "class": "tests.test_customer_telegram_client_publishing"
+    },
+    {
+      "name": "test_customer_can_provision_native_channel_attribution_before_profile_review",
+      "class": "tests.test_customer_telegram_client_publishing"
+    },
+    {
+      "name": "test_customer_publish_waits_for_bound_profile_pack_to_be_applied",
+      "class": "tests.test_customer_telegram_client_publishing"
+    },
+    {
+      "name": "test_provider_restriction_is_recorded_and_action_stays_approved",
+      "class": "tests.test_customer_telegram_client_publishing"
+    },
+    {
+      "name": "test_duplicate_and_frequency_guards_are_fail_closed",
+      "class": "tests.test_customer_telegram_client_publishing"
+    },
+    {
+      "name": "test_disconnect_deletes_authorised_session_reference",
+      "class": "tests.test_customer_telegram_client_publishing"
+    },
+    {
+      "name": "test_publisher_refuses_stale_message_without_sending[COMMENT]",
+      "class": "tests.test_telegram_pre_send_latest_target"
+    },
+    {
+      "name": "test_publisher_refuses_stale_message_without_sending[REPLY]",
+      "class": "tests.test_telegram_pre_send_latest_target"
+    },
+    {
+      "name": "test_publisher_sends_only_when_draft_still_targets_latest[COMMENT]",
+      "class": "tests.test_telegram_pre_send_latest_target"
+    },
+    {
+      "name": "test_publisher_sends_only_when_draft_still_targets_latest[REPLY]",
+      "class": "tests.test_telegram_pre_send_latest_target"
+    },
+    {
+      "name": "test_publisher_fails_closed_if_latest_cannot_be_verified[None-False-LATEST_MESSAGE_UNKNOWN]",
+      "class": "tests.test_telegram_pre_send_latest_target"
+    },
+    {
+      "name": "test_publisher_fails_closed_if_latest_cannot_be_verified[147-True-LATEST_MESSAGE_CHECK_FAILED]",
+      "class": "tests.test_telegram_pre_send_latest_target"
+    },
+    {
+      "name": "test_standalone_group_post_never_requires_a_latest_message",
+      "class": "tests.test_telegram_pre_send_latest_target"
+    },
+    {
+      "name": "test_allowlisted_telegram_target_executes_after_provider_confirmation",
+      "class": "tests.test_telegram_execution_adapter"
+    },
+    {
+      "name": "test_target_outside_identity_allowlist_never_calls_telegram",
+      "class": "tests.test_telegram_execution_adapter"
+    },
+    {
+      "name": "test_missing_secret_does_not_leak_token_and_leaves_action_approved",
+      "class": "tests.test_telegram_execution_adapter"
+    },
+    {
+      "name": "test_telegram_network_failure_keeps_action_approved_for_explicit_retry",
+      "class": "tests.test_telegram_execution_adapter"
+    },
+    {
+      "name": "test_telegram_comment_is_not_routed_to_bot_send_message_adapter",
+      "class": "tests.test_telegram_execution_adapter"
+    },
+    {
+      "name": "test_interrupted_network_attempt_requires_explicit_retry",
+      "class": "tests.test_telegram_execution_adapter"
+    },
+    {
+      "name": "test_autonomous_telegram_routes_through_client_owned_governance",
+      "class": "tests.test_telegram_autonomous_execution"
+    },
+    {
+      "name": "test_failed_telegram_publish_does_not_charge_growth_balance",
+      "class": "tests.test_telegram_autonomous_execution"
+    },
+    {
+      "name": "test_autonomous_telegram_requires_available_growth_balance",
+      "class": "tests.test_telegram_autonomous_execution"
+    },
+    {
+      "name": "test_autonomous_telegram_fails_closed_outside_auto_mode",
+      "class": "tests.test_telegram_autonomous_execution"
+    },
+    {
+      "name": "test_pack_starts_as_draft_and_fingerprint_changes_when_draft_changes",
+      "class": "tests.test_telegram_profile_conversion_pack"
+    },
+    {
+      "name": "test_approval_is_exact_fingerprint_gated",
+      "class": "tests.test_telegram_profile_conversion_pack"
+    },
+    {
+      "name": "test_pack_is_invalidated_when_distribution_action_changes",
+      "class": "tests.test_telegram_profile_conversion_pack"
+    },
+    {
+      "name": "test_preview_compares_live_profile_with_proposed_pack",
+      "class": "tests.test_telegram_profile_conversion_pack"
+    },
+    {
+      "name": "test_approved_pack_applies_and_rolls_back_through_safe_mutation_layer",
+      "class": "tests.test_telegram_profile_conversion_pack"
+    },
+    {
+      "name": "test_avatar_is_stored_privately_and_exposed_via_authenticated_preview_path",
+      "class": "tests.test_telegram_profile_conversion_pack"
+    },
+    {
+      "name": "test_telegram_native_cta_requires_telegram_host",
+      "class": "tests.test_telegram_profile_conversion_pack"
+    },
+    {
+      "name": "test_apply_persists_before_and_after_snapshots_with_experiment_context",
+      "class": "tests.test_telegram_profile_conversion"
+    },
+    {
+      "name": "test_rollback_restores_exact_controlled_profile_fields",
+      "class": "tests.test_telegram_profile_conversion"
+    },
+    {
+      "name": "test_rollback_refuses_to_overwrite_out_of_band_customer_edit",
+      "class": "tests.test_telegram_profile_conversion"
+    },
+    {
+      "name": "test_partial_apply_failure_attempts_rollback",
+      "class": "tests.test_telegram_profile_conversion"
+    },
+    {
+      "name": "test_bio_readback_allows_telegram_whitespace_normalization",
+      "class": "tests.test_telegram_profile_conversion"
+    },
+    {
+      "name": "test_strategy_is_bound_to_assignment_key_and_keeps_avatar_private",
+      "class": "tests.test_managed_telegram_profile_strategy"
+    },
+    {
+      "name": "test_preview_compares_live_profile_with_exact_proposed_treatment",
+      "class": "tests.test_managed_telegram_profile_strategy"
+    },
+    {
+      "name": "test_approval_requires_exact_fingerprint",
+      "class": "tests.test_managed_telegram_profile_strategy"
+    },
+    {
+      "name": "test_apply_mutates_profile_records_snapshot_and_marks_exact_connection_strategy",
+      "class": "tests.test_managed_telegram_profile_strategy"
+    },
+    {
+      "name": "test_rollback_restores_snapshot_and_clears_connection_strategy",
+      "class": "tests.test_managed_telegram_profile_strategy"
+    },
+    {
+      "name": "test_rollback_refuses_to_overwrite_external_profile_edits",
+      "class": "tests.test_managed_telegram_profile_strategy"
+    },
+    {
+      "name": "test_strategy_requires_partizan_managed_inventory",
+      "class": "tests.test_managed_telegram_profile_strategy"
+    },
+    {
+      "name": "test_story_draft_has_exact_fingerprint_and_private_image_payload",
+      "class": "tests.test_telegram_story_publication"
+    },
+    {
+      "name": "test_story_approval_requires_exact_reviewed_fingerprint",
+      "class": "tests.test_telegram_story_publication"
+    },
+    {
+      "name": "test_story_publish_requires_applied_profile_pack_and_attaches_signal",
+      "class": "tests.test_telegram_story_publication"
+    },
+    {
+      "name": "test_story_publish_is_blocked_until_profile_pack_is_applied",
+      "class": "tests.test_telegram_story_publication"
+    },
+    {
+      "name": "test_story_observation_updates_provider_counts_and_proxy_signal",
+      "class": "tests.test_telegram_story_publication"
+    },
+    {
+      "name": "test_story_delete_observes_then_deletes_and_expires_proxy_signal",
+      "class": "tests.test_telegram_story_publication"
+    },
+    {
+      "name": "test_story_draft_is_invalidated_when_profile_pack_changes",
+      "class": "tests.test_telegram_story_publication"
+    },
+    {
+      "name": "test_deleted_story_pack_cannot_start_second_story_experiment",
+      "class": "tests.test_telegram_story_publication"
+    },
+    {
+      "name": "test_story_signal_requires_applied_profile_pack_and_explicit_confirmation",
+      "class": "tests.test_telegram_story_signal"
+    },
+    {
+      "name": "test_story_signal_attaches_existing_customer_story_without_publishing",
+      "class": "tests.test_telegram_story_signal"
+    },
+    {
+      "name": "test_story_proxy_observation_ingests_cumulative_count_for_exact_experiment",
+      "class": "tests.test_telegram_story_signal"
+    },
+    {
+      "name": "test_repeated_story_observation_is_idempotent_at_same_count",
+      "class": "tests.test_telegram_story_signal"
+    },
+    {
+      "name": "test_story_proxy_keeps_provider_count_pending_until_experiment_is_measurable",
+      "class": "tests.test_telegram_story_signal"
+    },
+    {
+      "name": "test_provision_bot_start_rewrites_public_bot_link_with_experiment_token",
+      "class": "tests.test_telegram_bot_start_attribution"
+    },
+    {
+      "name": "test_bot_start_sync_reads_first_class_experiment_metric",
+      "class": "tests.test_telegram_bot_start_attribution"
+    },
+    {
+      "name": "test_bot_start_sync_preserves_last_count_when_analytics_is_unavailable",
+      "class": "tests.test_telegram_bot_start_attribution"
+    },
+    {
+      "name": "test_bot_start_provisioning_requires_bot_username",
+      "class": "tests.test_telegram_bot_start_attribution"
+    },
+    {
+      "name": "test_loop_generates_one_trial_then_waits_and_survives_restart",
+      "class": "tests.test_growth_autoresearch_loop"
+    },
+    {
+      "name": "test_evaluated_trial_allows_next_hypothesis_without_fabricated_evidence",
+      "class": "tests.test_growth_autoresearch_loop"
+    },
+    {
+      "name": "test_paused_no_baseline_and_exhausted_states_are_explicit",
+      "class": "tests.test_growth_autoresearch_loop"
+    },
+    {
+      "name": "test_keep_promotes_challenger_and_history_survives_service_restart",
+      "class": "tests.test_growth_autoresearch"
+    },
+    {
+      "name": "test_discard_and_inconclusive_never_replace_champion",
+      "class": "tests.test_growth_autoresearch"
+    },
+    {
+      "name": "test_policy_rejects_unapproved_or_overbroad_challengers",
+      "class": "tests.test_growth_autoresearch"
+    },
+    {
+      "name": "test_stale_trial_is_blocked_after_another_trial_advances_champion",
+      "class": "tests.test_growth_autoresearch"
+    },
+    {
+      "name": "test_explicit_blocked_and_failed_results_are_persisted",
+      "class": "tests.test_growth_autoresearch"
+    },
+    {
+      "name": "test_one_paid_conversion_and_high_ctr_cannot_promote",
+      "class": "tests.test_growth_autoresearch_evaluator"
+    },
+    {
+      "name": "test_material_cac_point_estimate_stays_inconclusive_without_confidence",
+      "class": "tests.test_growth_autoresearch_evaluator"
+    },
+    {
+      "name": "test_activation_is_used_only_when_purchase_economics_are_not_ready",
+      "class": "tests.test_growth_autoresearch_evaluator"
+    },
+    {
+      "name": "test_signup_is_used_when_activation_evidence_is_not_ready",
+      "class": "tests.test_growth_autoresearch_evaluator"
+    },
+    {
+      "name": "test_roas_guardrail_prevents_cac_only_promotion",
+      "class": "tests.test_growth_autoresearch_evaluator"
+    },
+    {
+      "name": "test_research_budget_share_caps_planned_challenger_budget",
+      "class": "tests.test_growth_autoresearch_evaluator"
+    },
+    {
+      "name": "test_duration_and_planned_spend_protocol_violations_fail_closed",
+      "class": "tests.test_growth_autoresearch_evaluator"
+    },
+    {
+      "name": "test_owned_trial_executes_through_existing_adapter_without_promoting_champion",
+      "class": "tests.test_growth_autoresearch_execution"
+    },
+    {
+      "name": "test_customer_research_only_channel_blocks_live_execution",
+      "class": "tests.test_growth_autoresearch_execution"
+    },
+    {
+      "name": "test_missing_owned_adapter_is_unavailable_not_fake_execution",
+      "class": "tests.test_growth_autoresearch_execution"
+    },
+    {
+      "name": "test_growth_mandate_denial_blocks_before_action_creation",
+      "class": "tests.test_growth_autoresearch_execution"
+    },
+    {
+      "name": "test_paid_autoresearch_trial_is_hard_blocked_even_with_paid_mandate",
+      "class": "tests.test_growth_autoresearch_execution"
+    },
+    {
+      "name": "test_challenger_voice_version_is_forwarded_by_real_execution_bridge",
+      "class": "tests.test_growth_autoresearch_execution"
+    }
+  ],
+  "behavioral_reproductions": {
+    "old_handoffs": 6,
+    "new_conformance_cases": 5,
+    "all_reproduced": true,
+    "scope": "Offline synthetic fixtures; assertions capture observed gaps, not desired acceptance"
+  },
+  "benchmark_integrity": {
+    "valid": true,
+    "posts": 10,
+    "original_comments": 30,
+    "approved_unchanged": 17,
+    "edited": 6,
+    "not_selected": 7
+  },
+  "real_llm_calls": 0,
+  "telegram_api_calls": 0,
+  "production_writes": 0,
+  "publications": 0
+}
