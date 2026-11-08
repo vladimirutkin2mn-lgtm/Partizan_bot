@@ -101,6 +101,7 @@
 
   const detailStatus = (channel) => {
     if (!channelEnabled(channel)) return ['Off', 'off'];
+    if (channel.meta_account_mode === 'PARTIZAN_MANAGED') return ['Preparing ads', 'needs'];
     if (channel.publisher_mode === 'PARTIZAN_MANAGED') {
       return managedMode(channel)?.available ? ['Partizan managed', 'connected'] : ['Managed unavailable', 'needs'];
     }
@@ -114,6 +115,9 @@
 
   const channelSubline = (channel) => {
     if (!channelEnabled(channel)) return 'Off · history stays visible';
+    if (channel.meta_account_mode === 'PARTIZAN_MANAGED') {
+      return channel.execution_blocker || 'Advertising account managed by Partizan';
+    }
     if (channel.execution_blocker && channel.publisher_mode !== 'MANUAL') return channel.execution_blocker;
     if (channel.publisher_mode === 'PARTIZAN_MANAGED') {
       return managedMode(channel)?.available ? 'Partizan can fulfill an eligible approved action' : (managedMode(channel)?.blocker || 'Managed execution is not available');
@@ -147,7 +151,21 @@
     const meta = channels.find((channel) => channel.platform === 'INSTAGRAM');
     const button = $('meta-connect');
     const detail = $('meta-detail');
-    if (!meta || !button || meta.connected) return;
+    if (!meta || !button) return;
+    if (meta.meta_account_mode === 'PARTIZAN_MANAGED') {
+      button.dataset.partizanMetaManaged = 'true';
+      delete button.dataset.partizanMetaUnavailable;
+      button.disabled = true;
+      button.textContent = 'Managed by Partizan';
+      if (detail) detail.textContent = meta.execution_blocker || 'Partizan manages the advertising account and payment setup.';
+      return;
+    }
+    if (button.dataset.partizanMetaManaged === 'true') {
+      delete button.dataset.partizanMetaManaged;
+      button.disabled = false;
+      button.textContent = meta.connected ? 'Reconnect Meta →' : 'Connect Meta →';
+    }
+    if (meta.connected) return;
     if (!meta.autonomous_execution_available) {
       button.dataset.partizanMetaUnavailable = 'true';
       button.disabled = true;
@@ -175,6 +193,9 @@
   };
 
   const modeBlocker = (channel) => {
+    if (channel.meta_account_mode === 'PARTIZAN_MANAGED') {
+      return channel.execution_blocker || 'Partizan manages the advertising account.';
+    }
     const selected = publisherMode(channel, channel.publisher_mode);
     if (selected && !selected.available) return selected.blocker || 'This execution mode is not available.';
     if (channel.publisher_mode !== 'MANUAL' && channel.execution_blocker) return channel.execution_blocker;
@@ -245,6 +266,10 @@
   };
 
   const connectionHtml = (channel) => {
+    if (channel.meta_account_mode === 'PARTIZAN_MANAGED') {
+      const verified = channel.meta_payment_setup_ready === true;
+      return `<div class="channel-connection-box"><div class="channel-connection-head"><div><strong>Partizan advertising account</strong><small>You do not need to connect a Meta account</small></div><span class="channel-detail-status ${verified ? 'connected' : 'needs'}">${verified ? 'Setup verified' : 'Setup pending'}</span></div><p>${escapeHtml(channel.execution_blocker || 'Partizan is preparing your advertising setup.')}</p></div>`;
+    }
     if (channel.publisher_mode === 'PARTIZAN_MANAGED') {
       const managed = managedMode(channel);
       return `<div class="channel-connection-box"><div class="channel-connection-head"><div><strong>Partizan Managed Distribution</strong><small>Customer-safe managed fulfillment</small></div><span class="channel-detail-status ${managed?.available ? 'connected' : 'needs'}">${managed?.available ? 'Available' : 'Unavailable'}</span></div><p>${escapeHtml(managed?.available ? 'Partizan can fulfill an eligible approved action through authorized managed inventory. Internal publisher identity stays private.' : (managed?.blocker || 'Managed distribution is not available for this channel.'))}</p></div>`;
@@ -273,7 +298,10 @@
       const [status, statusClass] = detailStatus(channel);
       const spendClass = channel.spend_usd ? 'channel-metric' : 'channel-zero';
       const focused = focusedPlatform === channel.platform ? ' is-focused' : '';
-      return `<tr class="${channelEnabled(channel) ? '' : 'channel-off'}" data-platform="${escapeHtml(channel.platform)}"><td class="channel-name"><strong>${escapeHtml(channel.label)}</strong><small>${escapeHtml(channelSubline(channel))}</small></td><td><span class="channel-detail-status ${statusClass}">${escapeHtml(status)}</span></td><td class="${spendClass}">${money(channel.spend_usd)}</td><td class="${channel.paid_customers ? 'channel-metric' : 'channel-zero'}">${channel.paid_customers}</td><td class="${channel.cac_usd == null ? 'channel-zero' : 'channel-metric'}">${channel.cac_usd == null ? '—' : money(channel.cac_usd)}</td><td class="${channel.revenue_usd ? 'channel-metric' : 'channel-zero'}">${money(channel.revenue_usd)}</td><td class="${channel.roas == null ? 'channel-zero' : 'channel-metric'}">${roas(channel.roas)}</td></tr><tr class="channel-execution-row" data-execution-platform="${escapeHtml(channel.platform)}"><td colspan="7"><div class="channel-execution-panel${focused}"><div class="channel-mode-box"><h4>How this channel should execute</h4><select class="channel-publisher-select" data-platform="${escapeHtml(channel.platform)}" aria-label="${escapeHtml(channel.label)} execution mode">${modeOptions(channel)}</select><p class="channel-mode-blocker">${escapeHtml(modeBlocker(channel))}</p><div class="channel-capabilities">${capabilitiesHtml(channel)}</div></div>${connectionHtml(channel)}</div></td></tr>`;
+      const publisherControl = channel.meta_account_mode === 'PARTIZAN_MANAGED'
+        ? '<p>Advertising is managed by Partizan.</p>'
+        : `<select class="channel-publisher-select" data-platform="${escapeHtml(channel.platform)}" aria-label="${escapeHtml(channel.label)} execution mode">${modeOptions(channel)}</select>`;
+      return `<tr class="${channelEnabled(channel) ? '' : 'channel-off'}" data-platform="${escapeHtml(channel.platform)}"><td class="channel-name"><strong>${escapeHtml(channel.label)}</strong><small>${escapeHtml(channelSubline(channel))}</small></td><td><span class="channel-detail-status ${statusClass}">${escapeHtml(status)}</span></td><td class="${spendClass}">${money(channel.spend_usd)}</td><td class="${channel.paid_customers ? 'channel-metric' : 'channel-zero'}">${channel.paid_customers}</td><td class="${channel.cac_usd == null ? 'channel-zero' : 'channel-metric'}">${channel.cac_usd == null ? '—' : money(channel.cac_usd)}</td><td class="${channel.revenue_usd ? 'channel-metric' : 'channel-zero'}">${money(channel.revenue_usd)}</td><td class="${channel.roas == null ? 'channel-zero' : 'channel-metric'}">${roas(channel.roas)}</td></tr><tr class="channel-execution-row" data-execution-platform="${escapeHtml(channel.platform)}"><td colspan="7"><div class="channel-execution-panel${focused}"><div class="channel-mode-box"><h4>How this channel should execute</h4>${publisherControl}<p class="channel-mode-blocker">${escapeHtml(modeBlocker(channel))}</p><div class="channel-capabilities">${capabilitiesHtml(channel)}</div></div>${connectionHtml(channel)}</div></td></tr>`;
     }).join('');
   };
 

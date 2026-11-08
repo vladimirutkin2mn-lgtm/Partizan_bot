@@ -20,6 +20,7 @@ from app.customer_schemas import (
     CustomerMetaPageOption,
 )
 from app.paid_provider_connections import (
+    MetaAccountMode,
     PaidProviderConnectionCreateRequest,
     paid_provider_connection_service,
 )
@@ -412,6 +413,10 @@ class CustomerMetaOAuthService:
         payload: CustomerMetaConnectionRequest,
     ) -> None:
         project = customer_funnel_service.get_project_payload(project_id, customer_token)
+        if project.get("product_id"):
+            existing = paid_provider_connection_service.get_meta(UUID(str(project["product_id"])))
+            if existing is not None and existing.account_mode == MetaAccountMode.PARTIZAN_MANAGED:
+                raise CustomerMetaOAuthError("Partizan manages the advertising account for this project")
         pending = self._store.get(CUSTOMER_META_PENDING_NAMESPACE, str(project_id))
         if pending is None:
             raise CustomerMetaOAuthError("Connect Meta first to load available ad accounts")
@@ -462,18 +467,23 @@ class CustomerMetaOAuthService:
         if research_ready:
             product_id = UUID(str(product_id_raw))
             previous = paid_provider_connection_service.get_meta(product_id)
-            paid_provider_connection_service.upsert_meta(
-                product_id,
-                PaidProviderConnectionCreateRequest(
-                    ad_account_id=payload.ad_account_id,
-                    page_id=payload.page_id,
-                    instagram_actor_id=payload.instagram_actor_id,
-                    access_token_env=secret_reference,
-                    api_version=version,
-                    country_codes=payload.country_codes,
-                    default_image_url=None,
-                ),
-            )
+            try:
+                paid_provider_connection_service.upsert_customer_meta(
+                    product_id,
+                    PaidProviderConnectionCreateRequest(
+                        ad_account_id=payload.ad_account_id,
+                        page_id=payload.page_id,
+                        instagram_actor_id=payload.instagram_actor_id,
+                        access_token_env=secret_reference,
+                        api_version=version,
+                        country_codes=payload.country_codes,
+                        default_image_url=None,
+                    ),
+                )
+            except ValueError as exc:
+                raise CustomerMetaOAuthError(
+                    "Meta account setup changed. Refresh the project before connecting."
+                ) from exc
             project.pop(STAGED_META_CONNECTION_KEY, None)
             self._persist_project(project)
             if previous is not None and previous.access_token_env != secret_reference:

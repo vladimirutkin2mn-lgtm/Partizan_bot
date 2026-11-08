@@ -6,7 +6,8 @@ from typing import Protocol
 
 import httpx
 
-from app.paid_provider_connections import PaidProviderConnectionView
+from app.meta_direct_billing import META_DIRECT_BILLING_EXECUTION_BLOCKER
+from app.paid_provider_connections import MetaAccountMode, PaidProviderConnectionView
 
 
 class MetaMarketingApiError(RuntimeError):
@@ -209,6 +210,10 @@ class HttpxMetaMarketingApiClient:
         object_id: str,
         status: str,
     ) -> None:
+        if status.upper() == "ACTIVE" and connection.account_mode == MetaAccountMode.PARTIZAN_MANAGED:
+            # Includes raw operator activation and customer resume paths. PAUSED
+            # remains available even while the new budget controls are incomplete.
+            raise MetaMarketingApiError(META_DIRECT_BILLING_EXECUTION_BLOCKER)
         self._post_json(
             connection=connection,
             access_token=access_token,

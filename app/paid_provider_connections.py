@@ -22,7 +22,13 @@ class PaidProviderConnectionStatus(StrEnum):
     PAUSED = "PAUSED"
 
 
+class MetaAccountMode(StrEnum):
+    CUSTOMER_OWNED = "CUSTOMER_OWNED"
+    PARTIZAN_MANAGED = "PARTIZAN_MANAGED"
+
+
 class PaidProviderConnectionCreateRequest(BaseModel):
+    account_mode: MetaAccountMode = MetaAccountMode.CUSTOMER_OWNED
     ad_account_id: str = Field(min_length=1, max_length=120)
     page_id: str = Field(min_length=1, max_length=120)
     instagram_actor_id: str | None = Field(default=None, max_length=120)
@@ -69,6 +75,7 @@ class PaidProviderConnectionView(BaseModel):
     product_id: UUID
     platform: DistributionPlatform
     provider: PaidProviderType
+    account_mode: MetaAccountMode = MetaAccountMode.CUSTOMER_OWNED
     ad_account_id: str
     page_id: str
     instagram_actor_id: str | None = None
@@ -91,7 +98,30 @@ class PaidProviderConnectionService:
         product_id: UUID,
         payload: PaidProviderConnectionCreateRequest,
     ) -> PaidProviderConnectionView:
-        existing = self.get_meta(product_id)
+        return self._upsert_meta(product_id, payload, customer_owned=False)
+
+    def upsert_customer_meta(
+        self,
+        product_id: UUID,
+        payload: PaidProviderConnectionCreateRequest,
+    ) -> PaidProviderConnectionView:
+        return self._upsert_meta(product_id, payload, customer_owned=True)
+
+    def _upsert_meta(
+        self,
+        product_id: UUID,
+        payload: PaidProviderConnectionCreateRequest,
+        *,
+        customer_owned: bool,
+    ) -> PaidProviderConnectionView:
+        key = self._key(product_id)
+        previous = self._store.get(PAID_PROVIDER_CONNECTION_NAMESPACE, key)
+        existing = PaidProviderConnectionView.model_validate(previous) if previous is not None else None
+        if customer_owned and (
+            payload.account_mode != MetaAccountMode.CUSTOMER_OWNED
+            or (existing is not None and existing.account_mode == MetaAccountMode.PARTIZAN_MANAGED)
+        ):
+            raise ValueError("Customer OAuth cannot replace a Partizan-managed Meta account")
         connection = PaidProviderConnectionView(
             id=existing.id if existing is not None else uuid4(),
             product_id=product_id,
@@ -99,11 +129,22 @@ class PaidProviderConnectionService:
             provider=PaidProviderType.META_MARKETING_API,
             **payload.model_dump(),
         )
-        self._store.put(
-            PAID_PROVIDER_CONNECTION_NAMESPACE,
-            self._key(product_id),
-            connection.model_dump(mode="json"),
-        )
+        record = connection.model_dump(mode="json")
+        if not customer_owned:
+            self._store.put(PAID_PROVIDER_CONNECTION_NAMESPACE, key, record)
+        else:
+            written = (
+                self._store.put_if_absent(PAID_PROVIDER_CONNECTION_NAMESPACE, key, record)
+                if previous is None
+                else self._store.compare_and_swap(
+                    PAID_PROVIDER_CONNECTION_NAMESPACE,
+                    key,
+                    previous,
+                    record,
+                )
+            )
+            if not written:
+                raise ValueError("Meta account setup changed during customer connection; retry setup")
         self._hydrate_customer_secret(connection)
         return connection
 
