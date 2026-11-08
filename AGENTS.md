@@ -7,6 +7,10 @@ pipeline findings. Read the relevant linked source before relying on a chat summ
 - Record a changed product decision, implementation state, experiment or newly verified
   runtime result in the same PR as the work. Update the context index and affected open
   issues; do not leave the only explanation in a conversation or expiring Actions artifact.
+- `docs/context/PIPELINE.md` is the canonical pipeline diagram bundle. Root README.md
+  must contain the exact same block between `PARTIZAN_PIPELINE_START` and
+  `PARTIZAN_PIPELINE_END`, including detailed diagrams and status notes. Update
+  both copies in the same PR and verify their contents match byte for byte.
 - Distinguish requested behavior, merged code, verified runtime behavior and historical
   observations. Date runtime evidence and identify its release commit.
 - v18.6 is the selected production Telegram writer. Its rendered prompts and the original
