@@ -257,6 +257,13 @@ def test_managed_control_records_unexpected_spend_and_pauses_without_double_debi
     assert budgets.get(action)["spent_cents"] == 1000
 
 
+def test_confirmed_pause_does_not_clear_managed_financial_reconciliation():
+    _, action, _, _ = _managed_control_action()
+    service = _service(FakeMetaControlClient(spend=10))
+    assert service.sync(action).requires_reconciliation is True
+    assert service.pause(action).requires_reconciliation is True
+
+
 def test_managed_report_failure_requests_and_verifies_pause_retaining_hold(monkeypatch):
     project, action, _, budgets = _managed_control_action()
     fake = FakeMetaControlClient()

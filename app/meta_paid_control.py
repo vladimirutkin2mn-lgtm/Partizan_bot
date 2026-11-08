@@ -290,6 +290,14 @@ class MetaPaidControlService:
             )
             pause_state, pause_error = "UNKNOWN", str(exc)
 
+        requires_reconciliation = pause_state != "CONFIRMED"
+        if context.connection.account_mode == MetaAccountMode.PARTIZAN_MANAGED:
+            budget = self._budgets.get(context.action_id)
+            if budget is not None:
+                treasury = self._budgets.treasury_view(budget["account_id"])
+                requires_reconciliation = bool(
+                    requires_reconciliation or budget["issue"] or treasury["requires_reconciliation"]
+                )
         snapshot = MetaPaidControlSnapshotView(
             action_id=context.action_id,
             experiment_id=context.experiment_id,
@@ -310,7 +318,7 @@ class MetaPaidControlService:
             ),
             pause_state=pause_state,
             pause_reason=reason[:120],
-            requires_reconciliation=pause_state != "CONFIRMED",
+            requires_reconciliation=requires_reconciliation,
             last_error=pause_error,
             synced_at=now,
             paused_at=now if pause_state == "CONFIRMED" else None,
