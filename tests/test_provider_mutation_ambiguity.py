@@ -4,6 +4,7 @@ import httpx
 import pytest
 
 from app.meta_marketing_api import HttpxMetaMarketingApiClient, MetaMarketingApiError
+from app.paid_provider_connections import MetaAccountMode
 from app.tiktok_marketing_api import HttpxTikTokMarketingApiClient, TikTokMarketingApiError
 
 
@@ -14,6 +15,7 @@ def test_meta_mutation_network_failure_is_ambiguous(monkeypatch) -> None:
     monkeypatch.setattr("app.meta_marketing_api.httpx.post", fail_post)
     client = HttpxMetaMarketingApiClient()
     connection = SimpleNamespace(
+        account_mode=MetaAccountMode.CUSTOMER_OWNED,
         api_version="v99.0",
         ad_account_id="123",
         special_ad_categories=[],
@@ -39,6 +41,7 @@ def test_meta_explicit_client_rejection_is_not_ambiguous(monkeypatch) -> None:
     monkeypatch.setattr("app.meta_marketing_api.httpx.post", lambda *args, **kwargs: Response())
     client = HttpxMetaMarketingApiClient()
     connection = SimpleNamespace(
+        account_mode=MetaAccountMode.CUSTOMER_OWNED,
         api_version="v99.0",
         ad_account_id="123",
         special_ad_categories=[],
@@ -94,3 +97,4 @@ def test_tiktok_explicit_provider_rejection_is_not_ambiguous(monkeypatch) -> Non
         )
 
     assert captured.value.ambiguous is False
+

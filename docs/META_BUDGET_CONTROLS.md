@@ -132,6 +132,6 @@ Managed `execution_ready=false`, activation/resume и прямой `ACTIVE` по
 `tests/test_meta_paid_control.py`, существующие Growth Balance/activation/OAuth tests
 и `npm run test:design`. Реализация не требует Stripe Issuing для managed-режима.
 
-Локально 08.11.2026: 213 Python-проверок и 14 DOM-проверок прошли;
+Локально 08.11.2026: 219 Python-проверок и 14 DOM-проверок прошли;
 `ruff check app` и изменённых тестов, `git diff --check` и равенство блоков
 pipeline в README/каноническом документе также прошли. Полный CI запускается в PR.
