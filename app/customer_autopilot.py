@@ -806,6 +806,7 @@ class CustomerAutopilotService:
             execution_fee_usd=balance.execution_fee_usd,
             used_usd=balance.used_usd,
             available_usd=balance.available_usd,
+            reserved_usd=getattr(balance, "reserved_usd", 0.0),
             acquisition_capacity_usd=balance.acquisition_capacity_usd,
             remaining_acquisition_capacity_usd=balance.remaining_acquisition_capacity_usd,
             settlement_ready=balance.settlement_ready,

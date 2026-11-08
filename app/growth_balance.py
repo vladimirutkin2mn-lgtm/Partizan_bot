@@ -43,6 +43,7 @@ class GrowthBalanceSummary:
     remaining_acquisition_capacity_usd: float
     settlement_ready: bool
     settlement_status: str
+    reserved_usd: float = 0.0
 
 
 class GrowthBalanceSettlementService:
@@ -712,6 +713,8 @@ class GrowthBalanceService:
         return record
 
     def summary(self, project_id: UUID, acquisition_spend_usd: float) -> GrowthBalanceSummary:
+        from app.meta_budget import MetaBudgetService
+
         settings = get_settings()
         fee_pct = int(settings.partizan_managed_spend_fee_pct)
         funded_cents = self._funded_cents(project_id)
@@ -728,12 +731,20 @@ class GrowthBalanceService:
                 self._usd_to_cents(acquisition_spend_usd, allow_zero=True),
                 0,
             )
+        budgets = MetaBudgetService(self._store, balance_service=self)
+        direct_rows = budgets.project_rows(project_id)
+        reserved_cents = 0
+        if direct_rows:
+            fee_pct = 10
+            direct = budgets.project_totals(project_id, rows=direct_rows)
+            spend_cents = direct["spent_cents"]
+            reserved_cents = direct["reserved_cents"]
         fee_cents = self._fee_cents(spend_cents, fee_pct)
         execution_fee_micros = self._service_charge_micros(project_id)
         funded_micros = funded_cents * _MICROS_PER_CENT
         provider_cost_micros = (spend_cents + fee_cents) * _MICROS_PER_CENT
         used_micros = provider_cost_micros + execution_fee_micros
-        available_micros = max(funded_micros - used_micros, 0)
+        available_micros = max(funded_micros - used_micros - reserved_cents * _MICROS_PER_CENT, 0)
         effective_funded_cents = max(
             funded_cents - (execution_fee_micros // _MICROS_PER_CENT),
             0,
@@ -741,6 +752,11 @@ class GrowthBalanceService:
         capacity_cents = self._max_acquisition_cents(effective_funded_cents, fee_pct)
         remaining_capacity_cents = max(capacity_cents - spend_cents, 0)
         settlement_ready, settlement_status = self._settlement.readiness(project_id)
+        if direct_rows:
+            remaining_capacity_cents = self._max_acquisition_cents(
+                available_micros // _MICROS_PER_CENT, fee_pct,
+            )
+            settlement_ready, settlement_status = False, "META_DIRECT_BILLING_LAUNCH_PREFLIGHT_PENDING"
         return GrowthBalanceSummary(
             funded_usd=self._cents_to_usd(funded_cents),
             acquisition_spend_usd=self._cents_to_usd(spend_cents),
@@ -753,6 +769,7 @@ class GrowthBalanceService:
             remaining_acquisition_capacity_usd=self._cents_to_usd(remaining_capacity_cents),
             settlement_ready=settlement_ready,
             settlement_status=settlement_status,
+            reserved_usd=self._cents_to_usd(reserved_cents),
         )
 
     def record_service_charge(
@@ -764,6 +781,18 @@ class GrowthBalanceService:
         category: str,
         acquisition_spend_usd: float,
         metadata: dict | None = None,
+    ) -> bool:
+        from app.growth_balance_budget_lock import growth_balance_budget_lock
+
+        with growth_balance_budget_lock(self._store):
+            return self._record_service_charge_locked(
+                project_id, charge_key=charge_key, amount_usd=amount_usd,
+                category=category, acquisition_spend_usd=acquisition_spend_usd, metadata=metadata,
+            )
+
+    def _record_service_charge_locked(
+        self, project_id: UUID, *, charge_key: str, amount_usd: float, category: str,
+        acquisition_spend_usd: float, metadata: dict | None = None,
     ) -> bool:
         amount_micros = self._usd_to_micros(amount_usd)
         if amount_micros <= 0:
@@ -858,6 +887,18 @@ class GrowthBalanceService:
 
     def reset(self) -> None:
         if self._store.ephemeral:
+            from app.meta_budget import (
+                META_BANK_NAMESPACE,
+                META_BUDGET_NAMESPACE,
+                META_TREASURY_CHECK_NAMESPACE,
+                META_TREASURY_NAMESPACE,
+            )
+
+            for namespace in (
+                META_BANK_NAMESPACE, META_BUDGET_NAMESPACE,
+                META_TREASURY_NAMESPACE, META_TREASURY_CHECK_NAMESPACE,
+            ):
+                self._store.clear_namespace(namespace)
             self._store.clear_namespace(GROWTH_BALANCE_TOPUP_NAMESPACE)
             self._store.clear_namespace(GROWTH_BALANCE_RAIL_NAMESPACE)
             self._store.clear_namespace(GROWTH_BALANCE_TRANSACTION_NAMESPACE)

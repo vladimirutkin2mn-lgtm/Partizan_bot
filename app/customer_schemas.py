@@ -310,6 +310,7 @@ class CustomerGrowthBalanceView(BaseModel):
     execution_fee_usd: float = Field(ge=0)
     used_usd: float = Field(ge=0)
     available_usd: float = Field(ge=0)
+    reserved_usd: float = Field(default=0, ge=0)
     acquisition_capacity_usd: float = Field(ge=0)
     remaining_acquisition_capacity_usd: float = Field(ge=0)
     settlement_ready: bool

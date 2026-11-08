@@ -25,6 +25,7 @@ from app.execution_adapters import (
     SecretResolver,
     distribution_execution_adapter_service,
 )
+from app.meta_budget import MetaBudgetService, usd_cents
 from app.meta_marketing_api import (
     HttpxMetaMarketingApiClient,
     MetaCampaignInsights,
@@ -34,6 +35,7 @@ from app.meta_marketing_api import (
 )
 from app.paid_campaign import PaidCampaignSpec, PaidCampaignSpecService, paid_campaign_spec_service
 from app.paid_provider_connections import (
+    MetaAccountMode,
     PaidProviderConnectionService,
     PaidProviderConnectionView,
     paid_provider_connection_service,
@@ -77,6 +79,7 @@ class MetaPaidControlService:
         connection_service: PaidProviderConnectionService | None = None,
         spec_service: PaidCampaignSpecService | None = None,
         analytics_service: InMemoryDistributionAnalyticsService | None = None,
+        budget_service: MetaBudgetService | None = None,
     ) -> None:
         self._store = store or get_runtime_store()
         self._meta_client = meta_client or HttpxMetaMarketingApiClient()
@@ -84,11 +87,14 @@ class MetaPaidControlService:
         self._connection_service = connection_service or paid_provider_connection_service
         self._spec_service = spec_service or paid_campaign_spec_service
         self._analytics_service = analytics_service or distribution_analytics_service
+        self._budgets = budget_service or MetaBudgetService(self._store)
 
     def sync(self, action_id: UUID) -> MetaPaidControlSnapshotView:
         context = self._context(action_id)
         previous = self.get(action_id)
         now = datetime.now(UTC)
+        if context.connection.account_mode == MetaAccountMode.PARTIZAN_MANAGED:
+            return self._sync_managed(context, previous, now)
         try:
             state = self._meta_client.get_campaign_state(
                 connection=context.connection,
@@ -186,6 +192,82 @@ class MetaPaidControlService:
         self._update_receipt_control(context.receipt, snapshot)
         return snapshot
 
+    def _sync_managed(
+        self, context: _MetaControlContext,
+        previous: MetaPaidControlSnapshotView | None, now: datetime,
+    ) -> MetaPaidControlSnapshotView:
+        state = MetaCampaignState(context.campaign_id, "UNKNOWN", "UNKNOWN")
+        try:
+            state = self._meta_client.get_campaign_state(
+                connection=context.connection, access_token=context.access_token,
+                campaign_id=context.campaign_id,
+            )
+            insights = self._meta_client.get_campaign_insights(
+                connection=context.connection, access_token=context.access_token,
+                campaign_id=context.campaign_id,
+            )
+            if state.campaign_id != context.campaign_id or insights.campaign_id != context.campaign_id:
+                raise ValueError("Meta report campaign ID does not match the budget")
+            row = self._budgets.observe(
+                context.action_id, account_id=context.connection.ad_account_id,
+                campaign_id=context.campaign_id, spend_usd=insights.spend,
+                currency=insights.account_currency, paused=state.configured_status.upper() == "PAUSED",
+            )
+            if row.get("issue") == "INVALID_SPEND_REPORT":
+                raise ValueError("Meta returned an invalid spend amount/currency")
+        except (MetaMarketingApiError, ValueError) as exc:
+            self._budgets.mark_unknown(context.action_id)
+            state, pause_state, pause_error = self._pause_and_verify(context, state)
+            snapshot = self._unknown_snapshot(context, previous, str(exc), now).model_copy(update={
+                "configured_status": state.configured_status,
+                "effective_status": state.effective_status,
+                "pause_state": pause_state, "pause_reason": "RECONCILIATION",
+                "requires_reconciliation": True,
+                "last_error": pause_error or str(exc),
+                "paused_at": now if pause_state == "CONFIRMED" else None,
+            })
+            self._persist(snapshot)
+            self._update_receipt_control(context.receipt, snapshot)
+            return snapshot
+
+        cap_reached = row["spent_cents"] >= row["media_cap_cents"]
+        deadline_reached = now >= datetime.fromisoformat(row["end_time"])
+        treasury = self._budgets.treasury_view(row["account_id"])
+        reason = None
+        if row["issue"] or treasury["requires_reconciliation"] or not treasury["verification_current"]:
+            reason = "RECONCILIATION"
+        elif cap_reached:
+            reason = "BUDGET_CAP"
+        elif deadline_reached:
+            reason = "END_TIME"
+        elif (state.configured_status.upper() == "PAUSED" and previous is not None
+              and previous.pause_state == "CONFIRMED"):
+            reason = previous.pause_reason
+        # Until the final launch preflight is implemented, any ACTIVE managed
+        # campaign is unexpected and observe() records a reconciliation issue.
+        pause_state = "CONFIRMED" if state.configured_status.upper() == "PAUSED" else "NOT_REQUESTED"
+        pause_error = None
+        if reason and pause_state != "CONFIRMED":
+            state, pause_state, pause_error = self._pause_and_verify(context, state)
+        snapshot = MetaPaidControlSnapshotView(
+            action_id=context.action_id, experiment_id=context.experiment_id,
+            product_id=context.product_id, campaign_id=context.campaign_id,
+            configured_status=state.configured_status, effective_status=state.effective_status,
+            provider_spend=usd_cents(insights.spend) / 100,
+            synced_spend=row["spent_cents"] / 100,
+            last_spend_delta=max(row["spent_cents"] / 100 - (previous.synced_spend if previous else 0), 0),
+            impressions=insights.impressions, clicks=insights.clicks,
+            account_currency=insights.account_currency, budget_cap=context.spec.budget_cap,
+            sync_state="SYNCED", budget_guardrail_triggered=cap_reached,
+            pause_state=pause_state, pause_reason=reason,
+            requires_reconciliation=bool(row["issue"] or reason == "RECONCILIATION" or pause_error),
+            last_error=pause_error or row["issue"], synced_at=now,
+            paused_at=now if pause_state == "CONFIRMED" else None,
+        )
+        self._persist(snapshot)
+        self._update_receipt_control(context.receipt, snapshot)
+        return snapshot
+
     def pause(self, action_id: UUID, *, reason: str = "EMERGENCY") -> MetaPaidControlSnapshotView:
         context = self._context(action_id)
         previous = self.get(action_id)
@@ -276,7 +358,19 @@ class MetaPaidControlService:
         spec = self._spec_service.get(action_id)
         if spec is None:
             raise ValueError("PaidCampaignSpec is required for Meta paid control")
-        connection = self._connection_service.require_active_meta(experiment.product_id)
+        budget = self._budgets.get(action_id)
+        if budget is not None:
+            if (budget["product_id"] != str(experiment.product_id)
+                    or budget["experiment_id"] != str(experiment.id)
+                    or budget["campaign_id"] != str(provider_ids["campaign_id"])):
+                raise ValueError("Meta control receipt does not match the budget binding")
+            # Stop/read the original account even after an operator changes the
+            # product's connection. Never send old campaign IDs to a new account.
+            connection = PaidProviderConnectionView.model_validate(budget["connection"])
+        else:
+            connection = self._connection_service.require_active_meta(experiment.product_id)
+            if connection.account_mode == MetaAccountMode.PARTIZAN_MANAGED:
+                raise ValueError("Managed Meta campaign has no budget reservation; reconcile it")
         access_token = self._secret_resolver.resolve(connection.access_token_env)
         if access_token is None:
             raise ValueError(

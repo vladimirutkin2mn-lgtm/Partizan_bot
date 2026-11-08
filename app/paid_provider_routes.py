@@ -2,6 +2,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from app.meta_budget_routes import router as meta_budget_router
 from app.meta_direct_billing import (
     MetaDirectBillingService,
     MetaDirectBillingSetupView,
@@ -21,6 +22,7 @@ from app.tiktok_paid_provider import (
 )
 
 router = APIRouter(tags=["paid-provider-connections"], dependencies=[Depends(require_operator)])
+router.include_router(meta_budget_router)
 
 
 def _require_product(product_id: UUID) -> None:
