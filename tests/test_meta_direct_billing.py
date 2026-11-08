@@ -231,6 +231,41 @@ def test_managed_http_activation_and_resume_are_blocked_but_pause_remains_availa
     assert [call["data"]["status"] for call in calls] == ["PAUSED"]
 
 
+def test_managed_resume_is_blocked_before_any_injected_provider_client_call(setup, monkeypatch):
+    from app.customer_paid_campaign_lifecycle import MetaCustomerPaidProviderController
+    from app.paid_control_resume_boundary import paid_control_resume_scope
+
+    class NoProviderCalls:
+        def get_campaign_state(self, **kwargs):
+            raise AssertionError("Managed resume must stop before reaching the provider")
+
+        def set_status(self, **kwargs):
+            raise AssertionError("Managed resume must not activate the provider")
+
+    controller = MetaCustomerPaidProviderController(
+        setup.store,
+        client=NoProviderCalls(),
+        connection_service=setup.connections,
+    )
+    snapshot = SimpleNamespace(
+        product_id=setup.product_id,
+        pause_state="CONFIRMED",
+        pause_reason="CUSTOMER_PAUSED",
+        requires_reconciliation=False,
+        budget_guardrail_triggered=False,
+    )
+    monkeypatch.setattr(controller, "get", lambda _: snapshot)
+    action_id = uuid4()
+    with (
+        paid_control_resume_scope(action_id),
+        pytest.raises(
+            ValueError,
+            match=META_DIRECT_BILLING_EXECUTION_BLOCKER,
+        ),
+    ):
+        controller.resume_customer_pause(action_id, expected_reason="CUSTOMER_PAUSED")
+
+
 def test_http_probe_reads_exact_assets_paginates_and_does_not_return_billing_details(setup, monkeypatch):
     calls = []
 

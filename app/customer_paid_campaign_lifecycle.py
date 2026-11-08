@@ -23,6 +23,7 @@ from app.execution_adapters import (
     ExecutionAdapterReceipt,
     SecretResolver,
 )
+from app.meta_direct_billing import META_DIRECT_BILLING_EXECUTION_BLOCKER
 from app.meta_marketing_api import (
     HttpxMetaMarketingApiClient,
     MetaCampaignState,
@@ -38,7 +39,7 @@ from app.paid_control_resume_boundary import (
     paid_control_resume_scope,
     require_paid_control_resume_scope,
 )
-from app.paid_provider_connections import PaidProviderConnectionService
+from app.paid_provider_connections import MetaAccountMode, PaidProviderConnectionService
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.tiktok_marketing_api import (
     HttpxTikTokMarketingApiClient,
@@ -120,6 +121,11 @@ class MetaCustomerPaidProviderController:
             raise ValueError("Meta paid campaign has no control snapshot to resume")
         self._require_exact_customer_pause(previous, expected_reason)
         connection = self._connections.require_active_meta(previous.product_id)
+        if (
+            getattr(connection, "account_mode", MetaAccountMode.CUSTOMER_OWNED)
+            == MetaAccountMode.PARTIZAN_MANAGED
+        ):
+            raise ValueError(META_DIRECT_BILLING_EXECUTION_BLOCKER)
         access_token = self._secrets.resolve(connection.access_token_env)
         if access_token is None:
             raise ValueError(
