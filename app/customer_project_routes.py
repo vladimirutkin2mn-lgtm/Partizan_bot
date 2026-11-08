@@ -20,11 +20,14 @@ from app.customer_funnel import (
     CustomerProjectNotFoundError,
     customer_funnel_service,
 )
+from app.customer_product_card import ProductCardService
 from app.customer_product_rescan import ProductRescanService
 from app.customer_project_schemas import (
     CustomerAccountCreateProjectRequest,
     CustomerAccountCreateProjectResponse,
     CustomerAccountProjectNavView,
+    CustomerProductCardConfirmRequest,
+    CustomerProductCardDraftRequest,
     CustomerProductRescanConfirmRequest,
 )
 from app.customer_schemas import CustomerPreviewRequest
@@ -105,17 +108,13 @@ def list_customer_account_projects(
     response_model=CustomerAccountCreateProjectResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def create_customer_account_project(
+async def create_customer_account_project(
     payload: CustomerAccountCreateProjectRequest,
     session_token: Annotated[str | None, Cookie(alias=CUSTOMER_ACCOUNT_SESSION_COOKIE)] = None,
 ) -> CustomerAccountCreateProjectResponse:
     _require_account(session_token)
     type_label = _PROJECT_TYPE_LABELS[payload.project_type]
-    enriched_brief = (
-        f"Promoted asset: {payload.name}\n"
-        f"Asset type: {type_label}\n\n"
-        f"{payload.brief}"
-    )
+    enriched_brief = f"Promoted asset: {payload.name}\nAsset type: {type_label}\n\n{payload.brief}"
     preview = customer_funnel_service.create_preview(
         CustomerPreviewRequest(
             brief=enriched_brief,
@@ -133,6 +132,7 @@ def create_customer_account_project(
     project["project_type"] = payload.project_type
     project["reference_url"] = str(payload.reference_url) if payload.reference_url else None
     project["customer_brief"] = payload.brief
+    project["understanding_confirmed"] = False
     store.put(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id), project)
 
     try:
@@ -154,6 +154,13 @@ def create_customer_account_project(
             raise HTTPException(status_code=401, detail=str(exc)) from exc
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    # Prepare understanding as part of project creation; no separate Rescan step.
+    await ProductCardService(store).draft(
+        preview.project_id,
+        str(account.account_id),
+        analyze=True,
+        refresh_source=True,
+    )
     return CustomerAccountCreateProjectResponse(project_id=preview.project_id, account=account)
 
 
@@ -193,16 +200,15 @@ def delete_customer_account_project(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.get("/customer/account/projects/{project_id}/product/rescan")
+@router.get("/customer/account/projects/{project_id}/product")
+@router.get("/customer/account/projects/{project_id}/product/rescan", deprecated=True)
 def get_product_rescan(
     project_id: UUID,
     session_token: Annotated[str | None, Cookie(alias=CUSTOMER_ACCOUNT_SESSION_COOKIE)] = None,
 ) -> dict:
     account = _require_account(session_token)
     try:
-        return ProductRescanService(get_runtime_store()).current(
-            project_id, str(account["id"])
-        )
+        return ProductRescanService(get_runtime_store()).current(project_id, str(account["id"]))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PermissionError as exc:
@@ -211,16 +217,52 @@ def get_product_rescan(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/customer/account/projects/{project_id}/product/rescan")
+@router.post("/customer/account/projects/{project_id}/product/draft")
+async def draft_product_card(
+    project_id: UUID,
+    payload: CustomerProductCardDraftRequest,
+    session_token: Annotated[str | None, Cookie(alias=CUSTOMER_ACCOUNT_SESSION_COOKIE)] = None,
+) -> dict:
+    account = _require_account(session_token)
+    try:
+        return await ProductCardService(get_runtime_store()).draft(
+            project_id,
+            str(account["id"]),
+            **payload.model_dump(),
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/customer/account/projects/{project_id}/product/confirm")
+async def save_product_card(
+    project_id: UUID,
+    payload: CustomerProductCardConfirmRequest,
+    session_token: Annotated[str | None, Cookie(alias=CUSTOMER_ACCOUNT_SESSION_COOKIE)] = None,
+) -> dict:
+    account = _require_account(session_token)
+    try:
+        return await ProductCardService(get_runtime_store()).save(project_id, str(account["id"]), payload)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except (ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/customer/account/projects/{project_id}/product/rescan", deprecated=True)
 async def scan_account_product(
     project_id: UUID,
     session_token: Annotated[str | None, Cookie(alias=CUSTOMER_ACCOUNT_SESSION_COOKIE)] = None,
 ) -> dict:
     account = _require_account(session_token)
     try:
-        return await ProductRescanService(get_runtime_store()).scan(
-            project_id, str(account["id"])
-        )
+        return await ProductRescanService(get_runtime_store()).scan(project_id, str(account["id"]))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PermissionError as exc:
@@ -229,7 +271,7 @@ async def scan_account_product(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-@router.post("/customer/account/projects/{project_id}/product/rescan/confirm")
+@router.post("/customer/account/projects/{project_id}/product/rescan/confirm", deprecated=True)
 def confirm_account_product_rescan(
     project_id: UUID,
     payload: CustomerProductRescanConfirmRequest,
@@ -238,8 +280,10 @@ def confirm_account_product_rescan(
     account = _require_account(session_token)
     try:
         return ProductRescanService(get_runtime_store()).confirm(
-            project_id, str(account["id"]),
-            scan_id=payload.scan_id, name=payload.name,
+            project_id,
+            str(account["id"]),
+            scan_id=payload.scan_id,
+            name=payload.name,
             description=payload.description,
             value_proposition=payload.value_proposition,
             known_audience=payload.known_audience,

@@ -21,6 +21,7 @@ class ClarificationQuestionView(BaseModel):
 
 class ProductProfileView(BaseModel):
     id: UUID
+    revision_id: str | None = None
     input_brief: str
     name: str
     description: str
@@ -97,6 +98,7 @@ class DuplicateClusterView(BaseModel):
 
 class ICPGenerationResponse(BaseModel):
     product_id: UUID
+    product_revision_id: str | None = None
     generated_count: int = Field(ge=10)
     ranked_count: int = Field(ge=10)
     icps: list[ICPView] = Field(min_length=10)

@@ -1,9 +1,11 @@
+from copy import deepcopy
 from dataclasses import dataclass, field
 from uuid import UUID, uuid4
 
 from app.llm import get_llm_provider
 from app.models import ProductProfileStatus
 from app.product_agent import ProductAnalysis, ProductIntakeAgent
+from app.product_revisions import invalidate_project_results, product_revision, record_revision
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import (
     ClarificationAnswerRequest,
@@ -24,6 +26,7 @@ class ProductIntakeState:
     questions: list[ClarificationQuestionView] = field(default_factory=list)
     answers: list[tuple[str, str, str]] = field(default_factory=list)
     answered_fields: set[str] = field(default_factory=set)
+    baseline: dict | None = None
 
 
 class InMemoryProductIntakeService:
@@ -52,11 +55,7 @@ class InMemoryProductIntakeService:
         )
         product_id = uuid4()
         questions = self._build_questions(analysis)
-        status = (
-            ProductProfileStatus.NEEDS_CLARIFICATION
-            if questions
-            else ProductProfileStatus.DRAFT
-        )
+        status = ProductProfileStatus.NEEDS_CLARIFICATION if questions else ProductProfileStatus.DRAFT
         product = self._build_profile(
             product_id=product_id,
             brief=payload.brief,
@@ -85,7 +84,7 @@ class InMemoryProductIntakeService:
         product_id: UUID,
         payload: ClarificationAnswerRequest,
     ) -> ProductIntakeResponse:
-        state = self._load_state(product_id)
+        state = deepcopy(self._load_state(product_id))
         question = next(
             (item for item in state.questions if item.id == payload.question_id),
             None,
@@ -103,11 +102,7 @@ class InMemoryProductIntakeService:
             answered_fields=state.answered_fields,
         )
         state.questions = self._build_questions(analysis)
-        status = (
-            ProductProfileStatus.NEEDS_CLARIFICATION
-            if state.questions
-            else ProductProfileStatus.DRAFT
-        )
+        status = ProductProfileStatus.NEEDS_CLARIFICATION if state.questions else ProductProfileStatus.DRAFT
         state.product = self._build_profile(
             product_id=product_id,
             brief=state.brief,
@@ -127,7 +122,7 @@ class InMemoryProductIntakeService:
         answer: str,
     ) -> ProductIntakeResponse:
         """Add one progressive founder clarification without requiring a prebuilt form question."""
-        state = self._load_state(product_id)
+        state = deepcopy(self._load_state(product_id))
         state.answers.append((field_name, question, answer))
         state.answered_fields.add(field_name)
         analysis = await self._agent.analyze(
@@ -137,11 +132,7 @@ class InMemoryProductIntakeService:
             answered_fields=state.answered_fields,
         )
         state.questions = self._build_questions(analysis)
-        status = (
-            ProductProfileStatus.NEEDS_CLARIFICATION
-            if state.questions
-            else ProductProfileStatus.DRAFT
-        )
+        status = ProductProfileStatus.NEEDS_CLARIFICATION if state.questions else ProductProfileStatus.DRAFT
         state.product = self._build_profile(
             product_id=product_id,
             brief=state.brief,
@@ -214,9 +205,7 @@ class InMemoryProductIntakeService:
         state = self._load_state(product_id)
         if state.questions:
             raise ValueError("Open clarification questions must be answered first")
-        state.product = state.product.model_copy(
-            update={"status": ProductProfileStatus.CONFIRMED}
-        )
+        state.product = state.product.model_copy(update={"status": ProductProfileStatus.CONFIRMED})
         self._persist_state(state)
         return self._response(state)
 
@@ -267,38 +256,62 @@ class InMemoryProductIntakeService:
 
     def _load_state(self, product_id: UUID) -> ProductIntakeState:
         cached = self._states.get(product_id)
-        if cached is not None:
-            return cached
         payload = self._store.get(PRODUCT_INTAKE_NAMESPACE, str(product_id))
         if payload is None:
             raise KeyError(product_id)
+        if cached is not None and cached.baseline == payload:
+            return cached
         state = ProductIntakeState(
             product=ProductProfileView.model_validate(payload["product"]),
             brief=str(payload["brief"]),
             reference_links=list(payload.get("reference_links", [])),
             questions=[
-                ClarificationQuestionView.model_validate(item)
-                for item in payload.get("questions", [])
+                ClarificationQuestionView.model_validate(item) for item in payload.get("questions", [])
             ],
             answers=[tuple(item) for item in payload.get("answers", [])],
             answered_fields=set(payload.get("answered_fields", [])),
+            baseline=deepcopy(payload),
         )
         self._states[product_id] = state
         return state
 
     def _persist_state(self, state: ProductIntakeState) -> None:
-        self._store.put(
-            PRODUCT_INTAKE_NAMESPACE,
-            str(state.product.id),
-            {
-                "product": state.product.model_dump(mode="json"),
-                "brief": state.brief,
-                "reference_links": list(state.reference_links),
-                "questions": [item.model_dump(mode="json") for item in state.questions],
-                "answers": [list(item) for item in state.answers],
-                "answered_fields": sorted(state.answered_fields),
-            },
+        if state.product.status == ProductProfileStatus.CONFIRMED:
+            state.product = state.product.model_copy(
+                update={
+                    "revision_id": product_revision(state.product.model_dump(mode="json")),
+                }
+            )
+        payload = {
+            "product": state.product.model_dump(mode="json"),
+            "brief": state.brief,
+            "reference_links": list(state.reference_links),
+            "questions": [item.model_dump(mode="json") for item in state.questions],
+            "answers": [list(item) for item in state.answers],
+            "answered_fields": sorted(state.answered_fields),
+        }
+        previous = state.baseline
+        if previous is None:
+            changed = self._store.put_if_absent(PRODUCT_INTAKE_NAMESPACE, str(state.product.id), payload)
+        else:
+            changed = self._store.compare_and_swap(
+                PRODUCT_INTAKE_NAMESPACE,
+                str(state.product.id),
+                previous,
+                payload,
+            )
+        if not changed:
+            self._states.pop(state.product.id, None)
+            raise ValueError("PRODUCT_CHANGED_DURING_ANALYSIS")
+        record_revision(self._store, payload["product"])
+        invalidate_project_results(
+            self._store,
+            state.product.id,
+            previous.get("product") if previous else None,
+            payload["product"],
         )
+        state.baseline = deepcopy(payload)
+        self._states[state.product.id] = state
 
     def _build_questions(
         self,
@@ -368,6 +381,4 @@ class InMemoryProductIntakeService:
         )
 
 
-product_intake_service = InMemoryProductIntakeService(
-    ProductIntakeAgent(get_llm_provider())
-)
+product_intake_service = InMemoryProductIntakeService(ProductIntakeAgent(get_llm_provider()))

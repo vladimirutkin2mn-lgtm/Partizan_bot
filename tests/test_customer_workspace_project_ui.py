@@ -98,19 +98,21 @@ def test_recommended_move_step_still_contains_real_research_evidence() -> None:
     assert "data.preview_opportunity" in js
 
 
-def test_existing_project_settings_exposes_reviewable_product_rescan() -> None:
+def test_existing_project_settings_exposes_editable_product_card() -> None:
     js = Path("app/web/workspace.projects.v1.js").read_text()
     for expected in (
-        "Rescan product",
+        "Edit product",
+        "Update from link",
         "product-rescan-form",
         "product-rescan-start",
         "product-rescan-scan-id",
         "product-rescan-value",
         "product-rescan-audience",
         "Confirm product details",
-        "/product/rescan/confirm",
-        "No changes are applied until you confirm",
-        "Existing voice and publications are not changed automatically",
+        "/product/confirm",
+        "/product/draft",
+        "Review and save your product details",
+        "Your updates guide future audience research and writing",
     ):
         assert expected in js
     assert 'method: \'POST\'' in js
@@ -119,12 +121,13 @@ def test_existing_project_settings_exposes_reviewable_product_rescan() -> None:
 
 
 
-def test_rescan_is_compact_and_does_not_require_marketing_facts_from_founder() -> None:
+def test_product_card_has_optional_source_refresh_and_preserves_short_editing_flow() -> None:
     js = Path("app/web/workspace.projects.v1.js").read_text()
     css = Path("app/web/workspace.projects.v1.css").read_text()
     assert 'class="product-rescan-panel"' in js
     assert "What are you promoting?" in js
-    assert "One sentence is enough" in js
+    assert "Partizan prepares the details" in js
+    assert "Rescan product" not in js
     assert "Adjust additional details (optional)" in js
     assert 'id="product-rescan-inferred-audience"' in js
     assert 'id="product-rescan-inferred-value"' in js

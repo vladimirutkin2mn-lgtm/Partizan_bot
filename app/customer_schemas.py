@@ -111,6 +111,7 @@ class CustomerPreviewResponse(BaseModel):
 
 class CustomerProjectView(BaseModel):
     project_id: UUID
+    understanding_confirmed: bool | None = None
     status: Literal["PREVIEW", "CHECKOUT_PENDING", "UNLOCKED", "RESEARCH_READY"]
     brief: str
     product_link: str | None = None

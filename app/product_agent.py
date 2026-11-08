@@ -295,7 +295,8 @@ class ProductIntakeAgent:
                 or labeled.get("promoted asset")
                 or source.get("title")
             ),
-            product_type=self._fallback_product_type(source_type),
+            product_type=(labeled.get("product type") or labeled.get("product_type")
+                          or self._fallback_product_type(source_type)),
             description=(
                 labeled.get("description")
                 or source_description
@@ -318,6 +319,8 @@ class ProductIntakeAgent:
                 )
             ),
             usp=labeled.get("usp"),
+            use_cases=[v.strip() for v in (labeled.get("use cases") or "").split(";") if v.strip()],
+            business_model=labeled.get("business model"),
             market=labeled.get("market"),
             language=labeled.get("language"),
             price=price,
@@ -359,7 +362,7 @@ class ProductIntakeAgent:
     @staticmethod
     def _fallback_product_type(source_type: str | None) -> str | None:
         return {
-            "TELEGRAM": "Telegram bot / product",
+            "TELEGRAM": None,
             "IOS_APP": "iOS app",
             "ANDROID_APP": "Android app",
             "GITHUB": "GitHub / open-source product",

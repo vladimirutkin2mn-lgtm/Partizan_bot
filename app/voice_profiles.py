@@ -211,6 +211,8 @@ def source_snapshot(product: dict) -> dict:
     )
     arrays = ("known_audience", "use_cases")
     normalized = {}
+    if product.get("revision_id"):
+        normalized["product_revision_id"] = product["revision_id"]
     for key in scalar:
         text = str(product.get(key) or "")
         normalized[key] = re.sub(r"\s+", " ", text).strip()[:1800]
