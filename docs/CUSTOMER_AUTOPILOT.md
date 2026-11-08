@@ -43,7 +43,8 @@ The paid paths are:
 The accepted Meta MVP is tracked in [its implementation task](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/607);
 #160 now tracks Post-MVP Issuing. The current code still requires Issuing-backed
 readiness, so paid activation stays blocked until a real direct-payment mode is
-implemented, verified and bound to the correct account. Funding alone is not readiness.
+implemented, verified and bound to the correct account. `settlement_ready=false`
+continues to block paid activation. Funding alone is not readiness.
 
 Growth Balance is an all-in prepaid acquisition budget. If a customer funds `$1,000` and the management fee is 10%, the maximum acquisition capacity is `$909.09`; the remaining `$90.91` is the maximum fee only if all that acquisition capacity is actually spent. If Partizan spends only `$600`, the fee is `$60` and `$340` remains in Growth Balance.
 
