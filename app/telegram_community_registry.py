@@ -323,6 +323,12 @@ class TelegramCommunityRegistry:
         )
         incoming_metadata = dict(incoming.get("metadata") or {})
         incoming_pass = incoming_metadata.get("community_fit_pass") is True
+        try:
+            require_current_result(
+                self._store, incoming.get("product_id"), incoming_metadata.get("product_revision_id"),
+            )
+        except KeyError:
+            incoming_pass = False
         incoming_reason = str(incoming_metadata.get("community_fit_reason") or "")
         confirmed = incoming_pass or bool(prior)
 
@@ -343,9 +349,9 @@ class TelegramCommunityRegistry:
             terms = []
             confirmed_at = ""
 
-        intake = self._store.get("product_intake", str(incoming.get("product_id")))
         return {
-            "product_revision_id": (intake or {}).get("product", {}).get("revision_id"),
+            "product_revision_id": (incoming_metadata.get("product_revision_id") if incoming_pass
+                                    else prior.get("product_revision_id")),
             "confirmed": confirmed,
             "reason": reason,
             "terms": terms[:20],

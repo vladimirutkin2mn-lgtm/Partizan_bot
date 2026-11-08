@@ -293,6 +293,7 @@ async def test_registry_keeps_community_but_does_not_inherit_fit_for_a_changed_p
         product_id=old.id, canonical_key="telegram:example:community", title="A programming community",
         url="https://t.me/example", kind="GROUP", metadata={
             "handle": "example", "community_fit_pass": True, "community_fit_reason": "Coding audience",
+            "product_revision_id": old.revision_id,
             "native_research_status": "VERIFIED", "action_target_url": "https://t.me/example/12",
         },
     )
@@ -306,6 +307,15 @@ async def test_registry_keeps_community_but_does_not_inherit_fit_for_a_changed_p
     assert metadata["community_fit_pass"] is False
     assert metadata["community_fit_reason"] == "PRODUCT_REVISION_CHANGED"
     assert metadata["action_target_url"] == "https://t.me/example/12"
+    # A late native result for A must not acquire B's current revision at write time.
+    late = registry.upsert(
+        product_id=old.id, canonical_key="telegram:example:community", title="A programming community",
+        url="https://t.me/example", kind="GROUP", metadata={
+            "handle": "example", "community_fit_pass": True,
+            "product_revision_id": old.revision_id, "community_fit_reason": "Late coding audience",
+        },
+    )
+    assert registry.hydrate_metadata(late)["community_fit_pass"] is False
 
 
 def test_account_creation_prepares_card_and_research_waits_for_owner_review(monkeypatch):
