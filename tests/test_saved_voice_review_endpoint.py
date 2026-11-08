@@ -158,4 +158,4 @@ def test_workspace_contains_character_history_without_automatic_generation():
     ):
         assert token in js
     assert ".product-voice-version" in css
-    assert "Rescan creates a product draft; it does not generate a new character." in js
+    assert "No writing style has been generated for this product yet." in js

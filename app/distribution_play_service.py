@@ -14,6 +14,7 @@ from app.distribution_schemas import (
     DistributionIdentityView,
 )
 from app.distribution_types import DistributionPlatform
+from app.product_revisions import assert_source_current, require_current_result
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import ProductProfileView
 
@@ -34,6 +35,8 @@ class InMemoryDistributionPlayService:
         community_policies: list[CommunityPolicyView] | None = None,
         campaign_slots: list[CampaignSlotView] | None = None,
     ) -> DistributionPlayGenerationResponse:
+        revision = assert_source_current(self._store, product)
+        require_current_result(self._store, product.id, distribution_map.product_revision_id)
         distribution_map = self._apply_telegram_publisher_preflight(distribution_map)
         planned = DistributionPlayPlanner().plan(
             product=product,
@@ -42,12 +45,14 @@ class InMemoryDistributionPlayService:
             community_policies=community_policies,
             campaign_slots=campaign_slots,
         )
+        planned = [play.model_copy(update={"product_revision_id": revision}) for play in planned]
         outreach = self._persisted_outreach_plays(product.id)
         plays = planned + [play for play in outreach if play.id not in {item.id for item in planned}]
         if not plays:
             raise RuntimeError("Distribution play planning produced no MVP tactics")
 
         response = self._response(product.id, plays)
+        response = response.model_copy(update={"product_revision_id": revision})
         self._results[product.id] = response
         self._persist(response)
         return response
@@ -79,11 +84,13 @@ class InMemoryDistributionPlayService:
     def get(self, product_id: UUID) -> DistributionPlayGenerationResponse:
         cached = self._results.get(product_id)
         if cached is not None:
+            require_current_result(self._store, product_id, cached.product_revision_id)
             return cached
         payload = self._store.get(DISTRIBUTION_PLAY_NAMESPACE, str(product_id))
         if payload is None:
             raise KeyError(product_id)
         result = DistributionPlayGenerationResponse.model_validate(payload)
+        require_current_result(self._store, product_id, result.product_revision_id)
         self._results[product_id] = result
         return result
 
@@ -159,6 +166,10 @@ class InMemoryDistributionPlayService:
         if payload is None:
             return []
         current = DistributionPlayGenerationResponse.model_validate(payload)
+        try:
+            require_current_result(self._store, product_id, current.product_revision_id)
+        except KeyError:
+            return []
         return [
             play
             for play in current.plays
@@ -173,6 +184,7 @@ class InMemoryDistributionPlayService:
         ready_count = sum(play.status == DistributionPlayStatus.READY for play in plays)
         return DistributionPlayGenerationResponse(
             product_id=product_id,
+            product_revision_id=next((p.product_revision_id for p in plays if p.product_revision_id), None),
             play_count=len(plays),
             ready_count=ready_count,
             blocked_count=len(plays) - ready_count,

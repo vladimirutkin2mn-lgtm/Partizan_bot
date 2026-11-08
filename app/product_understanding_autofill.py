@@ -52,11 +52,11 @@ def infer_telegram_channel(
     project_type: str, source_url: str,
 ) -> ProductAutofill | None:
     brief = " ".join((description or "").split()).strip()
-    is_telegram = (
-        project_type == "TELEGRAM_COMMUNITY"
-        or (source_url or "").lower().startswith(("https://t.me/", "http://t.me/"))
-        or bool(_TELEGRAM_WORDS.search(brief))
-    )
+    # A Telegram URL is a delivery surface, not a product category. Only an
+    # explicit channel description supports this narrow deterministic fallback.
+    is_telegram = bool(re.search(r"(?i)\bchannel\b|канал", brief))
+    if re.search(r"(?i)\bbot\b|\bбот\b|AI companion|AI tutor", brief):
+        return None
     topic = _topic(project_name, saved_name)
     if not is_telegram or not topic:
         return None

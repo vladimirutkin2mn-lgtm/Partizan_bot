@@ -66,3 +66,17 @@ class CustomerProductRescanConfirmRequest(BaseModel):
         if not normalized:
             raise ValueError("A concrete product fact is required")
         return normalized
+
+
+class CustomerProductCardDraftRequest(BaseModel):
+    refresh_source: bool = False
+    analyze: bool = False
+    description: str | None = Field(default=None, min_length=20, max_length=2000)
+
+
+class CustomerProductCardConfirmRequest(CustomerProductRescanConfirmRequest):
+    product_type: str | None = Field(default=None, max_length=160)
+    problem_or_desire: str | None = Field(default=None, max_length=1600)
+    usp: str | None = Field(default=None, max_length=1600)
+    use_cases: list[str] = Field(default_factory=list, max_length=12)
+    customer_hypotheses: list[str] = Field(default_factory=list, max_length=12)

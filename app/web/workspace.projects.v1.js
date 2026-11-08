@@ -222,6 +222,22 @@
     const actionPanel = activationCard.querySelector('.activation-action-primary');
     const progress = document.getElementById('activation-progress');
 
+    if (project.understanding_confirmed === false) {
+      document.getElementById('activation-heading').textContent = 'Review your product.';
+      document.getElementById('activation-copy').textContent =
+        'Partizan prepared the product details. Confirm or correct them before it researches your audience.';
+      if (progress) progress.textContent = '1 of 3';
+      if (actionPanel) actionPanel.classList.add('hidden');
+      list.innerHTML = '<li class="current customer-journey-stage"><span class="activation-index">1</span>' +
+        '<div><strong>Understand your product</strong><small>Review what Partizan understood.</small></div>' +
+        '<button id="activation-review-product" class="button button-primary" type="button">Review product</button></li>';
+      document.getElementById('activation-review-product').addEventListener('click', () => {
+        document.querySelector('.tab-button[data-tab="settings"]')?.click();
+        document.getElementById('project-details-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      return;
+    }
+
     document.getElementById('activation-heading').textContent = researchComplete
       ? 'Choose how you want to reach customers.'
       : 'Partizan is finding where your customers already are.';
@@ -363,15 +379,17 @@
       <div class="project-description-block"><span>Description</span><p id="project-details-brief">—</p></div>
       <section class="product-rescan-panel" id="product-rescan-panel">
         <div class="product-rescan-head">
-          <div><strong>Product understanding</strong><p>Partizan uses your product link and a short description. No marketing brief needed.</p></div>
-          <button id="product-rescan-start" class="button button-secondary" type="button">Rescan product</button>
+          <div><strong>Product card</strong><p>Review what Partizan understands about your product. Edit it whenever your offer changes.</p></div>
+          <button id="product-rescan-start" class="button button-secondary" type="button">Edit product</button>
+          <button id="product-card-refresh-source" class="button button-secondary" type="button">Update from link</button>
         </div>
+        <div id="product-card-summary" class="product-rescan-inference"></div>
         <p id="product-rescan-status" class="product-rescan-status" aria-live="polite"></p>
         <form id="product-rescan-form" class="product-rescan-form hidden">
           <input type="hidden" id="product-rescan-scan-id">
           <p id="product-rescan-source" class="product-rescan-source"></p>
           <p id="product-rescan-evidence" class="product-rescan-evidence hidden"></p>
-          <label class="product-rescan-main-field"><span>What are you promoting?</span><textarea id="product-rescan-description" minlength="3" maxlength="2000" rows="2" required placeholder="Example: Telegram channel about FemDom"></textarea><small>One sentence is enough. Partizan will infer the audience and the basic value.</small></label>
+          <label class="product-rescan-main-field"><span>What are you promoting?</span><textarea id="product-rescan-description" minlength="20" maxlength="2000" rows="3" required placeholder="Describe what your product helps people do"></textarea><small>Partizan prepares the details. Correct anything it misunderstood.</small></label>
           <div class="product-rescan-inference">
             <span class="product-rescan-overline">What Partizan understood</span>
             <div><b>For whom</b><p id="product-rescan-inferred-audience"></p></div>
@@ -384,9 +402,12 @@
               <label><span>Product name</span><input id="product-rescan-name" minlength="2" maxlength="120" required></label>
               <label><span>What people get</span><textarea id="product-rescan-value" maxlength="1600" rows="2"></textarea></label>
               <label><span>Who it is for</span><input id="product-rescan-audience" maxlength="500"></label>
+              <label><span>Product type</span><input id="product-card-type" maxlength="160"></label>
+              <label><span>Need it addresses</span><textarea id="product-card-problem" maxlength="1600" rows="2"></textarea></label>
+              <label><span>Ways to use it (one per line)</span><textarea id="product-card-use-cases" rows="3"></textarea></label>
             </div>
           </details>
-          <p class="product-rescan-disclaimer">No changes are applied until you confirm. Existing voice and publications are not changed automatically.</p>
+          <p class="product-rescan-disclaimer">Review and save your product details. Your updates guide future audience research and writing.</p>
           <div id="product-rescan-error" class="project-form-error hidden" role="alert"></div>
           <div class="product-rescan-actions">
             <button id="product-rescan-cancel" class="button button-secondary" type="button">Cancel</button>
@@ -422,7 +443,7 @@
         status.textContent = 'Not generated yet';
         const note = document.createElement('p');
         note.className = 'product-voice-hint';
-        note.textContent = 'Rescan creates a product draft; it does not generate a new character. No author voice is saved for this product yet.';
+        note.textContent = 'No writing style has been generated for this product yet.';
         container.appendChild(note);
         return;
       }
@@ -486,7 +507,7 @@
       const card = document.getElementById('project-details-card');
       if (!projectId || !card || card.dataset.projectId !== String(projectId)) return;
       const current = await api(
-        `/customer/account/projects/${encodeURIComponent(projectId)}/product/rescan`,
+        `/customer/account/projects/${encodeURIComponent(projectId)}/product`,
       );
       if (card.dataset.projectId === String(projectId)) renderSavedVoices(current.voice);
     };
@@ -495,6 +516,27 @@
     const rescanStatus = document.getElementById('product-rescan-status');
     const rescanError = document.getElementById('product-rescan-error');
     let rescanInitial = {};
+    const renderProductSummary = (product) => {
+      const summary = document.getElementById('product-card-summary');
+      summary.replaceChildren();
+      if (!product) {
+        summary.textContent = 'Review the prepared product details below to finish setup.';
+        return;
+      }
+      [['Product', product.name], ['What it does', product.description],
+        ['Type', product.product_type], ['Need it addresses', product.problem_or_desire],
+        ['What people get', product.value_proposition], ['Who it is for', (product.known_audience || []).join('; ')],
+        ['Ways to use it', (product.use_cases || []).join('; ')]].forEach(([label, value]) => {
+        const field = document.createElement('div');
+        const heading = document.createElement('b');
+        const text = document.createElement('p');
+        heading.textContent = label;
+        text.textContent = value || 'Not established yet';
+        field.append(heading, text);
+        summary.appendChild(field);
+      });
+    };
+    card.renderProductSummary = renderProductSummary;
     const showRescan = (draft) => {
       if (!draft || draft.status !== 'PENDING') return;
       rescanInitial = { ...draft.proposed };
@@ -503,21 +545,25 @@
       document.getElementById('product-rescan-description').value = draft.proposed.description || '';
       document.getElementById('product-rescan-value').value = draft.proposed.value_proposition || '';
       document.getElementById('product-rescan-audience').value = draft.proposed.known_audience || '';
+      document.getElementById('product-card-type').value = draft.proposed.product_type || '';
+      document.getElementById('product-card-problem').value = draft.proposed.problem_or_desire || '';
+      document.getElementById('product-card-use-cases').value = (draft.proposed.use_cases || []).join('\n');
       document.getElementById('product-rescan-inferred-value').textContent =
         draft.proposed.value_proposition || 'Not enough source information yet.';
       document.getElementById('product-rescan-inferred-audience').textContent =
         draft.proposed.known_audience || 'Not enough source information yet.';
       const sourceStatus = draft.source_status || '';
-      document.getElementById('product-rescan-source').textContent = draft.inference_basis
-        ? 'Based on the saved name and description. The channel\'s private posts were not read.'
-        : sourceStatus === 'PUBLIC_SOURCE_READ'
-          ? 'Public product page checked. Review Partizan\'s interpretation.'
-          : 'Public source incomplete. A short description is enough to continue.';
+      document.getElementById('product-rescan-source').textContent = sourceStatus === 'PUBLIC_SOURCE_READ'
+        ? 'Product page checked. Review the proposed changes before saving.'
+        : sourceStatus === 'SOURCE_UNAVAILABLE' ? 'The page is unavailable. Your saved details remain available.'
+          : 'Based on your description and available product information.';
       const evidence = document.getElementById('product-rescan-evidence');
       evidence.textContent = draft.source_excerpt ? 'Public evidence: ' + draft.source_excerpt : '';
       evidence.classList.toggle('hidden', !draft.source_excerpt);
       document.getElementById('product-rescan-inference-notice').textContent =
-        draft.inference_notice || 'Partizan only uses confirmed or clearly inferred facts.';
+        draft.inference_notice || ((draft.proposed.customer_hypotheses || []).length
+          ? 'Audience suggestions are hypotheses for you to review.'
+          : 'Missing facts are shown as not established yet.');
       document.getElementById('product-rescan-advanced').open = !draft.can_confirm;
       rescanForm.classList.remove('hidden');
       rescanStatus.textContent = 'Review the short description and confirm when ready.';
@@ -525,25 +571,27 @@
     };
     card.showProductRescan = showRescan;
 
-    rescanStart.addEventListener('click', async () => {
+    const openProductDraft = async (refreshSource = false) => {
       const projectId = document.getElementById('project-details-card').dataset.projectId;
       if (!projectId) return;
       rescanStart.disabled = true;
-      rescanStart.textContent = 'Scanning…';
+      rescanStart.textContent = refreshSource ? 'Updating…' : 'Opening…';
       rescanError.classList.add('hidden');
       try {
         const draft = await api(
-          `/customer/account/projects/${encodeURIComponent(projectId)}/product/rescan`,
-          { method: 'POST' },
+          `/customer/account/projects/${encodeURIComponent(projectId)}/product/draft`,
+          { method: 'POST', body: JSON.stringify({ refresh_source: refreshSource }) },
         );
-        showRescan(draft);
+        if (card.dataset.projectId === String(projectId)) showRescan(draft);
       } catch (error) {
         rescanStatus.textContent = error.message;
       } finally {
         rescanStart.disabled = false;
-        rescanStart.textContent = 'Rescan product';
+        rescanStart.textContent = 'Edit product';
       }
-    });
+    };
+    rescanStart.addEventListener('click', () => openProductDraft(false));
+    document.getElementById('product-card-refresh-source').addEventListener('click', () => openProductDraft(true));
     document.getElementById('product-rescan-cancel').addEventListener('click', () => {
       rescanForm.classList.add('hidden');
       rescanStatus.textContent = 'No product changes applied.';
@@ -566,20 +614,31 @@
         const customAudience = document.getElementById('product-rescan-audience').value.trim();
         // If the short brief was updated, let the server infer again from it
         // rather than sending stale automatic suggestions.
-        if (customValue && customValue !== (rescanInitial.value_proposition || '')) {
+        if (customValue !== (rescanInitial.value_proposition || '')) {
           payload.value_proposition = customValue;
         }
-        if (customAudience && customAudience !== (rescanInitial.known_audience || '')) {
+        if (customAudience !== (rescanInitial.known_audience || '')) {
           payload.known_audience = customAudience;
         }
+        [['product_type', 'product-card-type'], ['problem_or_desire', 'product-card-problem']]
+          .forEach(([field, id]) => {
+            const value = document.getElementById(id).value.trim();
+            if (value !== (rescanInitial[field] || '')) payload[field] = value || null;
+          });
+        const uses = document.getElementById('product-card-use-cases').value
+          .split('\n').map((value) => value.trim()).filter(Boolean);
+        if (JSON.stringify(uses) !== JSON.stringify(rescanInitial.use_cases || [])) payload.use_cases = uses;
         await api(
-          `/customer/account/projects/${encodeURIComponent(projectId)}/product/rescan/confirm`,
+          `/customer/account/projects/${encodeURIComponent(projectId)}/product/confirm`,
           { method: 'POST', body: JSON.stringify(payload) },
         );
         rescanForm.classList.add('hidden');
-        rescanStatus.textContent = 'Saved. Your previous character remains unchanged until evaluated separately.';
+        rescanStatus.textContent = 'Saved. Partizan will use the updated product for future research.';
+        const current = await api(`/customer/account/projects/${encodeURIComponent(projectId)}/product`);
+        if (card.dataset.projectId === String(projectId)) card.renderProductSummary(current.product);
         await refreshProjectLabels();
         await refreshSavedVoices(projectId);
+        window.dispatchEvent(new CustomEvent('partizan:workspace-ready'));
       } catch (error) {
         const needsFact = String(error.message).includes('PRODUCT_FACTS_NOT_INFERABLE');
         rescanError.textContent = needsFact
@@ -635,6 +694,7 @@
     card.dataset.projectId = String(project.project_id);
     document.getElementById('project-details-name').textContent = project.name || 'Project details';
     document.getElementById('project-details-type').textContent = projectTypeLabels[project.project_type] || 'Project';
+    document.getElementById('product-card-refresh-source').classList.toggle('hidden', !project.reference_url);
     const link = document.getElementById('project-details-link');
     if (project.reference_url) {
       link.innerHTML = `<a href="${escapeHtml(project.reference_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(project.reference_url)}</a>`;
@@ -649,10 +709,11 @@
       card.dataset.rescanLoadedFor = String(project.project_id);
       document.getElementById('product-rescan-form').classList.add('hidden');
       document.getElementById('product-rescan-status').textContent = '';
-      void api(`/customer/account/projects/${encodeURIComponent(project.project_id)}/product/rescan`)
+      void api(`/customer/account/projects/${encodeURIComponent(project.project_id)}/product`)
         .then((result) => {
           if (card.dataset.projectId !== String(project.project_id)) return;
           card.renderSavedVoices(result.voice);
+          card.renderProductSummary(result.product);
           if (result.pending && result.pending.status === 'PENDING') {
             card.showProductRescan(result.pending);
           }

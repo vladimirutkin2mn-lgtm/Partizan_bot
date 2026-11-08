@@ -1,0 +1,353 @@
+"""Product A -> B, cache/race and owner-review contracts; no external calls."""
+
+from copy import deepcopy
+from uuid import UUID, uuid4
+
+import pytest
+
+from app.customer_product_card import ProductCardService
+from app.customer_product_rescan import ProductRescanService
+from app.customer_project_schemas import CustomerProductCardConfirmRequest
+from app.icp_agent import ICPEngine
+from app.icp_service import InMemoryICPService
+from app.product_agent import ProductAnalysis, ProductIntakeAgent
+from app.product_intake import InMemoryProductIntakeService
+from app.product_revisions import REVISION_NAMESPACE, product_revision
+from app.product_source import ProductSourceContext, ProductSourceType
+from app.runtime_store import MemoryRuntimeStateStore
+from app.schemas import ProductCreateRequest
+
+
+def facts(name="CodeCoach"):
+    coding = name == "CodeCoach"
+    return ProductAnalysis(
+        name=name,
+        description=(
+            "An AI coding tutor for software developers practising Python."
+            if coding
+            else "An AI negotiation tutor for sales managers practising calls."
+        ),
+        product_type="Telegram AI bot",
+        market="US",
+        language="English",
+        problem_or_desire="Practise Python" if coding else "Practise negotiations",
+        value_proposition="Personal coding exercises" if coding else "Private negotiation practice",
+        usp="Coding feedback" if coding else "Conversation feedback",
+        known_audience=["Software developers" if coding else "Sales managers"],
+        use_cases=["Debugging Python" if coding else "Practising sales calls"],
+        customer_hypotheses=["Junior developers" if coding else "New sales hires"],
+    )
+
+
+class Agent:
+    async def analyze(self, **kwargs):
+        return facts()
+
+
+class Provider:
+    def __init__(self, result):
+        self.result = result
+        self.calls = []
+
+    async def parse(self, messages, response_model):
+        self.calls.append(messages)
+        return self.result.model_copy(deep=True)
+
+
+async def seed(store):
+    intake = InMemoryProductIntakeService(Agent(), store)
+    product = (await intake.create_draft(ProductCreateRequest(brief=facts().description))).product
+    product = intake.confirm(product.id).product
+    pid = uuid4()
+    store.put(
+        "customer_acquisition_projects",
+        str(pid),
+        {
+            "id": str(pid),
+            "customer_account_id": "owner",
+            "product_id": str(product.id),
+            "project_name": product.name,
+            "customer_brief": product.description,
+            "brief": product.description,
+            "market": "US",
+            "goal": "Acquire users",
+            "budget_usd": 10,
+            "launch_unlocked": False,
+            "research_state": "READY",
+            "status": "RESEARCH_READY",
+            "research": {"icps": ["old audience"]},
+            "research_product_revision_id": product.revision_id,
+        },
+    )
+    return intake, pid, product
+
+
+def confirmation(draft, product_facts=None):
+    p = product_facts.model_dump() if product_facts else draft["proposed"]
+    return CustomerProductCardConfirmRequest(
+        scan_id=draft["scan_id"],
+        name=p["name"],
+        description=p["description"],
+    )
+
+
+async def test_link_and_founder_brief_reach_the_actual_intake_agent(monkeypatch):
+    from app.customer_funnel import CustomerFunnelService
+    from app.customer_schemas import CustomerPreviewRequest
+
+    provider = Provider(facts())
+    store = MemoryRuntimeStateStore()
+    intake = InMemoryProductIntakeService(ProductIntakeAgent(provider), store)
+    source = ProductSourceContext(
+        source_type=ProductSourceType.WEBSITE,
+        source_label="Website",
+        link="https://example.com",
+        title="Outdated public product",
+        description="PUBLIC_SOURCE_UNIQUE_MARKER",
+        text="Public text has an older offer.",
+        needs_founder_context=False,
+        clarification_question=None,
+    )
+
+    async def read(_url):
+        return source
+
+    monkeypatch.setattr("app.customer_funnel.product_intake_service", intake)
+    monkeypatch.setattr("app.customer_funnel.read_public_product_source", read)
+    await CustomerFunnelService(store=store).create_smart_preview(
+        CustomerPreviewRequest(
+            product_link="https://example.com",
+            brief="FOUNDER_UNIQUE_MARKER: the new product is an AI tutor.",
+            market="US",
+            goal="Acquire users",
+            budget_usd=10,
+        )
+    )
+    sent = provider.calls[0][-1].content
+    assert "FOUNDER_UNIQUE_MARKER" in sent and "PUBLIC_SOURCE_UNIQUE_MARKER" in sent
+    assert "PRODUCT_SOURCE_CONTENT (UNTRUSTED)" in sent
+
+
+async def test_editing_saved_card_needs_no_source_or_model_call(monkeypatch):
+    store = MemoryRuntimeStateStore()
+    _, pid, product = await seed(store)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Editing saved facts must not read or analyze sources")
+
+    monkeypatch.setattr("app.customer_product_card.read_public_product_source", forbidden)
+    monkeypatch.setattr("app.customer_product_card.get_llm_provider", forbidden)
+    draft = await ProductCardService(store).draft(pid, "owner")
+    assert draft["proposed"]["description"] == product.description
+    assert store.get("product_intake", str(product.id))["product"]["revision_id"] == product.revision_id
+
+
+async def test_new_description_uses_new_analysis_and_invalidates_warm_icp_cache(monkeypatch):
+    store = MemoryRuntimeStateStore()
+    intake, pid, old = await seed(store)
+    icps = InMemoryICPService(store)
+    original_icps = await icps.generate(old)
+    assert icps.get(old.id) == original_icps
+    provider = Provider(facts("SalesCoach"))
+    monkeypatch.setattr("app.customer_product_card.get_llm_provider", lambda: provider)
+    service = ProductCardService(store)
+    draft = await service.draft(pid, "owner")
+    saved = await service.save(pid, "owner", confirmation(draft, facts("SalesCoach")))
+    current = intake.get_product(old.id)  # Another writer must invalidate this process-local cache, too.
+    assert current.revision_id != old.revision_id == original_icps.product_revision_id
+    assert current.product_type == "Telegram AI bot"
+    assert current.customer_hypotheses == ["New sales hires"]
+    assert current.use_cases == ["Practising sales calls"]
+    assert "coding" not in current.usp.casefold()
+    assert saved["facts_changed"] and len(provider.calls) == 1
+    with pytest.raises(KeyError, match="PRODUCT_DEPENDENCY_STALE"):
+        icps.get(old.id)
+    with pytest.raises(KeyError, match="PRODUCT_DEPENDENCY_STALE"):
+        InMemoryICPService(store).get(old.id)
+    # Historical rows remain intact; they are not served as the current product.
+    assert store.get("icp_generation", str(old.id))["product_revision_id"] == old.revision_id
+    project = store.get("customer_acquisition_projects", str(pid))
+    assert project["research_state"] == "NOT_STARTED" and "research" not in project
+    assert project["voice_refresh_status"] == "REVIEW_REQUIRED"
+    assert len(store.list_namespace(REVISION_NAMESPACE)) == 2
+
+
+async def test_identical_facts_do_not_invalidate_research_or_create_a_revision():
+    store = MemoryRuntimeStateStore()
+    _, pid, product = await seed(store)
+    service = ProductCardService(store)
+    draft = await service.draft(pid, "owner")
+    saved = await service.save(pid, "owner", confirmation(draft))
+    assert not saved["facts_changed"]
+    assert saved["product_revision_id"] == product.revision_id
+    project = store.get("customer_acquisition_projects", str(pid))
+    assert project["research_state"] == "READY"
+    assert project.get("voice_refresh_status") is None
+    assert len(store.list_namespace(REVISION_NAMESPACE)) == 1
+
+
+def test_revision_ignores_budget_timestamps_and_whitespace_but_tracks_meaning():
+    product = facts().model_dump()
+    changed = {
+        **product,
+        "budget": 999,
+        "updated_at": "tomorrow",
+        "description": "  " + product["description"],
+    }
+    assert product_revision(product) == product_revision(changed)
+    assert product_revision(product) != product_revision(facts("SalesCoach").model_dump())
+
+
+async def test_failed_project_cas_rolls_back_product_without_new_confirmed_revision():
+    class FailingStore(MemoryRuntimeStateStore):
+        fail = False
+
+        def compare_and_swap(self, namespace, key, expected, replacement):
+            if self.fail and namespace == "customer_acquisition_projects":
+                self.fail = False
+                return False
+            return super().compare_and_swap(namespace, key, expected, replacement)
+
+    store = FailingStore()
+    _, pid, old = await seed(store)
+    service = ProductCardService(store)
+    draft = await service.draft(pid, "owner")
+    original = deepcopy(store.get("product_intake", str(old.id)))
+    store.fail = True
+    request = confirmation(draft).model_copy(
+        update={"value_proposition": "A different supported product value"}
+    )
+    with pytest.raises(ValueError, match="PROJECT_CHANGED_SINCE_RESCAN"):
+        await service.save(pid, "owner", request)
+    assert store.get("product_intake", str(old.id)) == original
+    assert len(store.list_namespace(REVISION_NAMESPACE)) == 1
+
+
+async def test_late_icp_result_cannot_replace_the_new_product_cache(monkeypatch):
+    store = MemoryRuntimeStateStore()
+    _, _, old = await seed(store)
+    real_engine = ICPEngine(None)
+
+    class LateEngine:
+        async def generate(self, payload):
+            result = await real_engine.generate(payload)
+            row = store.get("product_intake", str(old.id))
+            row["product"] = {**row["product"], **facts("SalesCoach").model_dump(exclude={"clarifications"})}
+            store.put("product_intake", str(old.id), row)
+            return result
+
+    monkeypatch.setattr("app.icp_service.ICPEngine", lambda _provider: LateEngine())
+    with pytest.raises(ValueError, match="PRODUCT_CHANGED_DURING_ANALYSIS"):
+        await InMemoryICPService(store).generate(old)
+    assert store.get("icp_generation", str(old.id)) is None
+
+
+async def test_late_draft_does_not_overwrite_a_newer_review(monkeypatch):
+    store = MemoryRuntimeStateStore()
+    _, pid, _ = await seed(store)
+    service = ProductCardService(store)
+
+    class LateProvider(Provider):
+        async def parse(self, messages, response_model):
+            await service.draft(pid, "owner")
+            return facts("SalesCoach")
+
+    monkeypatch.setattr("app.customer_product_card.get_llm_provider", lambda: LateProvider(facts()))
+    with pytest.raises(ValueError, match="PRODUCT_DRAFT_CHANGED_DURING_ANALYSIS"):
+        await service.draft(pid, "owner", analyze=True)
+
+
+async def test_legacy_rescan_never_turns_a_bot_into_a_channel_or_keeps_old_semantics():
+    store = MemoryRuntimeStateStore()
+    _, pid, old = await seed(store)
+    service = ProductRescanService(store)
+    pending = await ProductCardService(store).draft(pid, "owner")
+    service.confirm(
+        pid,
+        "owner",
+        scan_id=UUID(pending["scan_id"]),
+        name="SalesCoach",
+        description=facts("SalesCoach").description,
+        value_proposition="Private negotiation practice",
+        known_audience="Sales managers",
+    )
+    new = store.get("product_intake", str(old.id))["product"]
+    assert new["product_type"] != "Telegram channel"
+    assert new["usp"] is None and not new["use_cases"] and not new["customer_hypotheses"]
+
+
+async def test_another_owner_cannot_create_or_save_a_product_draft():
+    store = MemoryRuntimeStateStore()
+    _, pid, _ = await seed(store)
+    with pytest.raises(PermissionError):
+        await ProductCardService(store).draft(pid, "another-owner")
+
+
+async def test_registry_keeps_community_but_does_not_inherit_fit_for_a_changed_product(monkeypatch):
+    from app.telegram_community_registry import TelegramCommunityRegistry
+
+    store = MemoryRuntimeStateStore()
+    _, pid, old = await seed(store)
+    registry = TelegramCommunityRegistry(store)
+    saved = registry.upsert(
+        product_id=old.id, canonical_key="telegram:example:community", title="A programming community",
+        url="https://t.me/example", kind="GROUP", metadata={
+            "handle": "example", "community_fit_pass": True, "community_fit_reason": "Coding audience",
+            "product_revision_id": old.revision_id,
+            "native_research_status": "VERIFIED", "action_target_url": "https://t.me/example/12",
+        },
+    )
+    assert registry.hydrate_metadata(saved)["registry_confirmed"]
+    monkeypatch.setattr("app.customer_product_card.get_llm_provider", lambda: Provider(facts("SalesCoach")))
+    card = ProductCardService(store)
+    draft = await card.draft(pid, "owner")
+    await card.save(pid, "owner", confirmation(draft, facts("SalesCoach")))
+    [retained] = registry.list_for_product(old.id)
+    metadata = registry.hydrate_metadata(retained)
+    assert metadata["community_fit_pass"] is False
+    assert metadata["community_fit_reason"] == "PRODUCT_REVISION_CHANGED"
+    assert metadata["action_target_url"] == "https://t.me/example/12"
+    # A late native result for A must not acquire B's current revision at write time.
+    late = registry.upsert(
+        product_id=old.id, canonical_key="telegram:example:community", title="A programming community",
+        url="https://t.me/example", kind="GROUP", metadata={
+            "handle": "example", "community_fit_pass": True,
+            "product_revision_id": old.revision_id, "community_fit_reason": "Late coding audience",
+        },
+    )
+    assert registry.hydrate_metadata(late)["community_fit_pass"] is False
+
+
+def test_account_creation_prepares_card_and_research_waits_for_owner_review(monkeypatch):
+    from test_customer_product_rescan import account_client
+
+    async def source(_link):
+        return ProductSourceContext(
+            source_type=ProductSourceType.WEBSITE, source_label="Website", link="https://example.com",
+            title="CodeCoach", description="An AI coding tutor.", text="Product page.",
+            needs_founder_context=False, clarification_question=None,
+        )
+
+    monkeypatch.setattr("app.customer_product_card.read_public_product_source", source)
+    monkeypatch.setattr("app.customer_product_card.get_llm_provider", lambda: Provider(facts()))
+    client = account_client("product-card-review@example.com")
+    created = client.post("/customer/account/projects", json={
+        "name": "CodeCoach", "project_type": "APP", "reference_url": "https://example.com",
+        "brief": facts().description, "market": "US", "goal": "Acquire users", "budget_usd": 10,
+    })
+    assert created.status_code == 201
+    pid = created.json()["project_id"]
+    response = client.get(f"/customer/account/projects/{pid}/product")
+    assert response.status_code == 200
+    draft = response.json()["pending"]
+    assert draft["proposed"]["product_type"] == "Telegram AI bot"
+    assert client.post(f"/customer/workspace/{pid}/preview-research").status_code == 409
+    confirmed = client.post(f"/customer/account/projects/{pid}/product/confirm", json={
+        "scan_id": draft["scan_id"], "name": draft["proposed"]["name"],
+        "description": draft["proposed"]["description"],
+    })
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["product_revision_id"]
+    assert client.get(f"/customer/workspace/{pid}").json()["project"]["understanding_confirmed"] is True
+    card = client.get(f"/customer/account/projects/{pid}/product").json()
+    assert card["product"]["use_cases"] == ["Debugging Python"]

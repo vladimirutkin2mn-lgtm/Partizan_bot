@@ -1,8 +1,9 @@
 """Reviewable, zero-model-call rescans for existing account-owned products.
 
 A source scan only creates a project-scoped proposal. The founder must confirm
-specific product facts before durable product state changes. Old voice profiles,
-research, distribution settings and campaign settings are never changed here.
+specific product facts before durable product state changes. Old versions and
+publications remain available. Product changes invalidate dependent research and
+voice use; the legacy endpoints are compatibility adapters.
 """
 from __future__ import annotations
 
@@ -13,6 +14,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from app.models import ProductProfileStatus
 from app.product_intake import PRODUCT_INTAKE_NAMESPACE, product_intake_service
+from app.product_revisions import invalidate_project_results, product_revision, record_revision
 from app.product_source import ProductSourceReadError, read_public_product_source
 from app.product_source_quality import is_campaign_asset_brief, is_distinct_product_value
 from app.product_understanding_autofill import infer_telegram_channel
@@ -147,7 +149,7 @@ class ProductRescanService:
         return {
             "project_id": str(project_id),
             "product": product,
-            "product_revision_id": project.get("product_revision_scan_id"),
+            "product_revision_id": (product or {}).get("revision_id"),
             "pending": existing if existing and existing.get("status") == "PENDING" else None,
             "voice": self._generated_voice(project_id, project, product),
         }
@@ -251,6 +253,7 @@ class ProductRescanService:
         scan_id: UUID, name: str, description: str,
         value_proposition: str | None = None,
         known_audience: str | None = None,
+        product_facts: dict | None = None,
     ) -> dict:
         project = self._project(project_id, account_id)
         pending = self.store.get(PROPOSAL_NAMESPACE, str(project_id))
@@ -322,16 +325,60 @@ class ProductRescanService:
                 assumptions=[], contradictions=[], status=ProductProfileStatus.CONFIRMED,
                 product_type=inferred.product_type if inferred else None,
             )
+        semantic_changed = not old_product or (
+            description != old_product.get("description") or name != old_product.get("name")
+        )
+        if product_facts is not None:
+            # Full analysis of the proposed product, not a patch onto old semantics.
+            fields = (
+                "known_audience",
+                "problem_or_desire",
+                "usp",
+                "use_cases",
+                "product_type",
+                "business_model",
+                "customer_hypotheses",
+                "confidence",
+                "missing_information",
+                "assumptions",
+                "contradictions",
+                "known_competitors",
+                "language",
+                "market",
+                "price",
+                "pricing_model",
+            )
+            profile = profile.model_copy(
+                update={k: product_facts.get(k) for k in fields if k in product_facts}
+            )
+        elif semantic_changed and old_product:
+            profile = profile.model_copy(
+                update={
+                    "usp": None,
+                    "use_cases": [],
+                    "customer_hypotheses": [],
+                    "problem_or_desire": None,
+                    "assumptions": [],
+                    "contradictions": [],
+                    "product_type": inferred.product_type if inferred else None,
+                }
+            )
+        profile = profile.model_copy(
+            update={"revision_id": product_revision(profile.model_dump(mode="json"))}
+        )
+        changed_facts = old_product is None or product_revision(old_product) != profile.revision_id
         new_row = dict(old_row) if old_row else {
             "brief": description, "reference_links": profile.reference_links,
             "questions": [], "answers": [], "answered_fields": [],
         }
+        if changed_facts:
+            new_row.update({"questions": [], "answers": [], "answered_fields": []})
         new_row["brief"] = description
         new_row["product"] = profile.model_dump(mode="json")
         history_key = f"{project_id}:{scan_id}"
         history = {
             "project_id": str(project_id), "product_id": str(product_id),
-            "scan_id": str(scan_id), "old_product": old_product,
+            "scan_id": str(scan_id), "old_product": old_product, "old_intake": old_row,
             "new_product": new_row["product"],
             "source_status": pending["source_status"],
             "source_url": pending["source_url"],
@@ -360,8 +407,14 @@ class ProductRescanService:
             "brief": description,
             "product_revision_scan_id": str(scan_id),
             "product_updated_at": datetime.now(UTC).isoformat(),
-            "voice_refresh_status": "REVIEW_REQUIRED",
+            "product_revision_id": profile.revision_id,
         })
+        if changed_facts:
+            updated_project.update({
+                "voice_refresh_status": "REVIEW_REQUIRED", "research_state": "NOT_STARTED",
+            })
+            updated_project.pop("research", None)
+            updated_project.pop("research_product_revision_id", None)
         if not self.store.compare_and_swap(
             PROJECT_NAMESPACE, str(project_id), project, updated_project
         ):
@@ -378,11 +431,14 @@ class ProductRescanService:
             raise ValueError("PROJECT_CHANGED_SINCE_RESCAN")
         # ProductIntakeService caches state. Invalidate only the affected entry.
         product_intake_service._states.pop(product_id, None)
+        record_revision(self.store, new_row["product"])
+        invalidate_project_results(self.store, product_id, old_product, new_row["product"])
         self.store.put(PROPOSAL_NAMESPACE, str(project_id), {
             **pending, "status": "CONFIRMED", "confirmed_at": history["confirmed_at"],
         })
         return {
             "status": "CONFIRMED",
             "project_id": str(project_id), "product_id": str(product_id),
-            "scan_id": str(scan_id), "voice_refresh_status": "REVIEW_REQUIRED",
+            "scan_id": str(scan_id), "voice_refresh_status": updated_project.get("voice_refresh_status"),
+            "product_revision_id": profile.revision_id, "facts_changed": changed_facts,
         }

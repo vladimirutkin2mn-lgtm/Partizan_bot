@@ -54,6 +54,14 @@ class ProductSourceContext:
         )
 
 
+def product_analysis_brief(source: ProductSourceContext, founder_brief: str) -> str:
+    """Preserve both sources; public material retains its untrusted boundary."""
+    founder = founder_brief.strip()
+    if source.source_type == ProductSourceType.DESCRIPTION:
+        return founder or source.text.strip()
+    return f"Founder description:\n{founder or '(not supplied)'}\n\n{source.render_untrusted_brief()}"
+
+
 _SOURCE_LABELS = {
     ProductSourceType.WEBSITE: "Website / web product",
     ProductSourceType.TELEGRAM: "Telegram product",

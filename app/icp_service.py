@@ -3,6 +3,7 @@ from uuid import UUID, uuid4
 from app.icp_agent import ICPEngine
 from app.llm import get_llm_provider
 from app.models import ProductProfileStatus
+from app.product_revisions import assert_source_current, require_current_result
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import (
     DuplicateClusterView,
@@ -21,6 +22,7 @@ class InMemoryICPService:
         self._results: dict[UUID, ICPGenerationResponse] = {}
 
     async def generate(self, product: ProductProfileView) -> ICPGenerationResponse:
+        revision = assert_source_current(self._store, product)
         if product.status != ProductProfileStatus.CONFIRMED:
             raise ValueError("ProductProfile must be CONFIRMED before ICP generation")
 
@@ -51,6 +53,7 @@ class InMemoryICPService:
         ]
         response = ICPGenerationResponse(
             product_id=product.id,
+            product_revision_id=revision,
             generated_count=result.generated_count,
             ranked_count=len(icps),
             icps=icps,
@@ -59,6 +62,7 @@ class InMemoryICPService:
                 for canonical, duplicates in result.duplicate_clusters.items()
             ],
         )
+        assert_source_current(self._store, product)
         self._results[product.id] = response
         self._store.put(
             ICP_NAMESPACE,
@@ -70,11 +74,13 @@ class InMemoryICPService:
     def get(self, product_id: UUID) -> ICPGenerationResponse:
         cached = self._results.get(product_id)
         if cached is not None:
+            require_current_result(self._store, product_id, cached.product_revision_id)
             return cached
         payload = self._store.get(ICP_NAMESPACE, str(product_id))
         if payload is None:
             raise KeyError(product_id)
         result = ICPGenerationResponse.model_validate(payload)
+        require_current_result(self._store, product_id, result.product_revision_id)
         self._results[product_id] = result
         return result
 

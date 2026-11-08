@@ -31,12 +31,14 @@ from app.icp_service import icp_service
 from app.models import ProductProfileStatus
 from app.product_agent import GAP_RULES
 from app.product_intake import product_intake_service
+from app.product_revisions import assert_source_current, require_current_result
 from app.product_source import (
     ProductSourceContext,
     ProductSourceType,
     description_source_context,
     detect_product_source_type,
     normalize_product_link,
+    product_analysis_brief,
     read_public_product_source,
 )
 from app.runtime_store import RuntimeStateStore, get_runtime_store
@@ -94,7 +96,7 @@ class CustomerFunnelService:
         reference_links = [source.link] if source.link else []
         intake = await product_intake_service.create_draft(
             ProductCreateRequest(
-                brief=source.render_untrusted_brief(),
+                brief=product_analysis_brief(source, founder_brief),
                 reference_links=reference_links,
             )
         )
@@ -681,6 +683,8 @@ class CustomerFunnelService:
     ) -> CustomerResearchResponse:
         project = self._authorized_project(project_id, customer_token)
         self._require_launch_entitlement(project)
+        if project.get("understanding_confirmed") is False:
+            raise ValueError("Review and save the product card before starting research.")
         if project.get("research_state") == "READY":
             return self._cached_research(project)
 
@@ -756,6 +760,7 @@ class CustomerFunnelService:
             self._broad_research.reset()
 
     async def _finish_research(self, project: dict, product_id: UUID) -> CustomerResearchResponse:
+        baseline = self._store.get(CUSTOMER_PROJECT_NAMESPACE, project["id"])
         product = product_intake_service.get_product(product_id)
         try:
             icp_result = icp_service.get(product_id)
@@ -831,12 +836,17 @@ class CustomerFunnelService:
         ):
             project["market"] = product.market
         project["research_state"] = "READY"
+        project["research_product_revision_id"] = assert_source_current(
+            self._store, product.model_dump(mode="json"),
+        )
         project["status"] = "RESEARCH_READY"
         project["research"] = {
             "icps": [item.model_dump(mode="json") for item in icps],
             "opportunities": [item.model_dump(mode="json") for item in opportunities],
         }
-        self._persist(project)
+        project["updated_at"] = datetime.now(UTC).isoformat()
+        if not self._store.compare_and_swap(CUSTOMER_PROJECT_NAMESPACE, project["id"], baseline, project):
+            raise ValueError("PROJECT_CHANGED_DURING_RESEARCH")
         return CustomerResearchResponse(
             project_id=UUID(project["id"]),
             state="READY",
@@ -868,6 +878,9 @@ class CustomerFunnelService:
         return evidence
 
     def _cached_research(self, project: dict) -> CustomerResearchResponse:
+        require_current_result(
+            self._store, project["product_id"], project.get("research_product_revision_id"),
+        )
         research = project.get("research", {})
         return CustomerResearchResponse(
             project_id=UUID(project["id"]),
@@ -909,7 +922,16 @@ class CustomerFunnelService:
         return project
 
     def _load(self, project_id: UUID) -> dict | None:
-        return self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
+        project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
+        if project and project.get("product_id") and project.get("research_state") == "READY":
+            try:
+                require_current_result(
+                    self._store, project["product_id"], project.get("research_product_revision_id"),
+                )
+            except KeyError:
+                project = {**project, "research_state": "NOT_STARTED", "research_requires_refresh": True}
+                project.pop("research", None)
+        return project
 
     def _persist(self, project: dict) -> None:
         project["updated_at"] = datetime.now(UTC).isoformat()
@@ -919,6 +941,7 @@ class CustomerFunnelService:
         settings = get_settings()
         return CustomerProjectView(
             project_id=UUID(project["id"]),
+            understanding_confirmed=project.get("understanding_confirmed"),
             status=project["status"],
             brief=project["brief"],
             product_link=project.get("product_link") or project.get("website_url"),

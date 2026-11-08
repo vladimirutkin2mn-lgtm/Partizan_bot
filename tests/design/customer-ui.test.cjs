@@ -91,6 +91,85 @@ const submit = (ui, id) => {
 };
 const mutations = ui => ui.calls.filter(call => !['GET', 'HEAD'].includes(call.method));
 
+const productCard = {
+  name: 'CodeCoach', description: 'An AI coding tutor for software developers practising Python.',
+  product_type: 'Telegram AI bot', problem_or_desire: 'Practise Python',
+  value_proposition: 'Personal coding practice', known_audience: ['Software developers'],
+  use_cases: ['Debugging Python'],
+};
+const productDraft = {
+  status: 'PENDING', scan_id: 'draft-1', source_status: 'SAVED_PRODUCT', can_confirm: true,
+  proposed: { ...productCard, known_audience: 'Software developers' },
+};
+
+test('product card editing opens saved facts without refreshing the source or applying changes', async t => {
+  const ui = await open('/workspace', { respond(call) {
+    if (call.url.endsWith('/product')) return { product: productCard, voice: { versions: [] } };
+    if (call.url.endsWith('/product/draft')) return productDraft;
+  } }); t.after(ui.close);
+  assert.match(ui.d.getElementById('product-card-summary').textContent, /Telegram AI bot/);
+  assert.equal(ui.d.getElementById('product-rescan-start').textContent, 'Edit product');
+  ui.d.getElementById('product-rescan-start').click(); await flush();
+  const writes = mutations(ui);
+  assert.equal(writes.length, 1);
+  assert.ok(writes[0].url.endsWith('/product/draft'));
+  assert.deepEqual(writes[0].body, { refresh_source: false });
+  assert.equal(ui.d.getElementById('product-card-type').value, 'Telegram AI bot');
+  ui.d.getElementById('product-rescan-cancel').click(); await flush();
+  assert.equal(mutations(ui).length, 1, 'cancelling must not save or publish');
+  assert.deepEqual(ui.errors, []);
+});
+
+test('changing the product description does not silently submit old audience and value as edits', async t => {
+  const ui = await open('/workspace', { respond(call) {
+    if (call.url.endsWith('/product')) return { product: productCard, voice: { versions: [] } };
+    if (call.url.endsWith('/product/draft')) return productDraft;
+    if (call.url.endsWith('/product/confirm')) return { facts_changed: true };
+  } }); t.after(ui.close);
+  ui.d.getElementById('product-rescan-start').click(); await flush();
+  ui.d.getElementById('product-rescan-description').value = 'An AI negotiation tutor for sales managers.';
+  submit(ui, 'product-rescan-form'); await flush(); await flush();
+  const save = mutations(ui).find(call => call.url.endsWith('/product/confirm'));
+  assert.equal(save.body.description, 'An AI negotiation tutor for sales managers.');
+  assert.equal(save.body.value_proposition, undefined);
+  assert.equal(save.body.known_audience, undefined);
+  assert.equal(save.body.product_type, undefined);
+  assert.equal(mutations(ui).length, 2);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('source refresh is an explicit product-card action', async t => {
+  const ui = await open('/workspace', { respond(call) {
+    if (call.url === '/customer/account/projects') return [{ ...project, reference_url: 'https://example.test' }];
+    if (call.url.endsWith('/product')) return { product: productCard, voice: { versions: [] } };
+    if (call.url.endsWith('/product/draft')) return { ...productDraft, source_status: 'PUBLIC_SOURCE_READ' };
+  } }); t.after(ui.close);
+  const button = ui.d.getElementById('product-card-refresh-source');
+  assert.equal(button.classList.contains('hidden'), false);
+  assert.equal(mutations(ui).length, 0);
+  button.click(); await flush();
+  assert.deepEqual(mutations(ui)[0].body, { refresh_source: true });
+  assert.match(ui.d.getElementById('product-rescan-source').textContent, /Review the proposed changes/);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('a new project reviews its prepared product card before researching an audience', async t => {
+  const ui = await open('/workspace', {
+    fixture: { ...fixture, project: { ...project, understanding_confirmed: false },
+      autopilot: { ...fixture.autopilot, paid_customers: 0,
+        growth_balance: { ...balance, acquisition_spend_usd: 0 } } },
+    respond(call) {
+      if (call.url.endsWith('/product')) return { product: null, pending: productDraft, voice: { versions: [] } };
+    },
+  }); t.after(ui.close);
+  assert.equal(ui.d.getElementById('activation-heading').textContent, 'Review your product.');
+  assert.equal(ui.d.getElementById('product-rescan-form').classList.contains('hidden'), false);
+  ui.d.getElementById('activation-review-product').click();
+  assert.equal(ui.d.querySelector('[data-tab-panel=settings]').classList.contains('hidden'), false);
+  assert.equal(mutations(ui).length, 0, 'opening the prepared card must not start analysis or research');
+  assert.deepEqual(ui.errors, []);
+});
+
 test('landing tabs, FAQ and calculator work without any write request', async t => {
   const ui = await open('/'); t.after(ui.close);
   const { d, w } = ui;

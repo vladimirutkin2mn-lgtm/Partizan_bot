@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
+from app.product_revisions import require_current_result
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 
 TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE = "telegram_community_registry"
@@ -69,6 +70,19 @@ class TelegramCommunityRegistry:
             metadata.update(native_snapshot)
 
         fit = row.get("audience_fit")
+        if isinstance(fit, dict) or metadata.get("community_fit_pass") is True:
+            try:
+                require_current_result(
+                    self._store, row.get("product_id"),
+                    (fit.get("product_revision_id") if isinstance(fit, dict)
+                     else metadata.get("product_revision_id")),
+                )
+            except KeyError:
+                metadata.update({"registry_confirmed": False, "community_fit_pass": False,
+                                 "community_fit_reason": "PRODUCT_REVISION_CHANGED",
+                                 "research_audience_status": "UNVERIFIED"})
+                metadata.pop("semantic_audience_fit", None)
+                return metadata
         if isinstance(fit, dict) and fit.get("confirmed") is True:
             metadata["registry_confirmed"] = True
             metadata["community_fit_pass"] = True
@@ -275,10 +289,22 @@ class TelegramCommunityRegistry:
         for row in rows:
             fit = row.get("audience_fit")
             if isinstance(fit, dict):
+                try:
+                    require_current_result(
+                        self._store, incoming.get("product_id"), fit.get("product_revision_id"),
+                    )
+                except KeyError:
+                    continue
                 historical.append(dict(fit))
                 continue
             metadata = dict(row.get("metadata") or {})
             if metadata.get("community_fit_pass") is True:
+                try:
+                    require_current_result(
+                        self._store, incoming.get("product_id"), metadata.get("product_revision_id"),
+                    )
+                except KeyError:
+                    continue
                 historical.append(
                     {
                         "confirmed": True,
@@ -297,6 +323,12 @@ class TelegramCommunityRegistry:
         )
         incoming_metadata = dict(incoming.get("metadata") or {})
         incoming_pass = incoming_metadata.get("community_fit_pass") is True
+        try:
+            require_current_result(
+                self._store, incoming.get("product_id"), incoming_metadata.get("product_revision_id"),
+            )
+        except KeyError:
+            incoming_pass = False
         incoming_reason = str(incoming_metadata.get("community_fit_reason") or "")
         confirmed = incoming_pass or bool(prior)
 
@@ -318,6 +350,8 @@ class TelegramCommunityRegistry:
             confirmed_at = ""
 
         return {
+            "product_revision_id": (incoming_metadata.get("product_revision_id") if incoming_pass
+                                    else prior.get("product_revision_id")),
             "confirmed": confirmed,
             "reason": reason,
             "terms": terms[:20],

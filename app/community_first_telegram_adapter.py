@@ -20,6 +20,7 @@ from app.platform_discovery import (
     PlatformDiscoveryRequest,
     TelegramDiscoveryAdapter,
 )
+from app.product_revisions import assert_source_current
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.search import SearchHit
 from app.telegram_audience_semantic_fit import TelegramAudienceSemanticFit
@@ -93,9 +94,11 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         self._registry = TelegramCommunityRegistry(self._store)
         self._semantic_fit = TelegramAudienceSemanticFit(store=self._store)
         self._product_id: UUID | None = None
+        self._source_revision: str | None = None
 
     def build_requests(self, product, icp) -> list[PlatformDiscoveryRequest]:
         self._product_id = getattr(product, "id", None)
+        self._source_revision = assert_source_current(self._store, product) if self._product_id else None
         market, language = self._market_language(product)
         discussion_terms, learning_terms, community_terms = self._participation_terms(language)
         stable_anchor = self._stable_search_anchor(product, icp)
@@ -192,6 +195,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
 
             updated = {
                 **metadata,
+                "product_revision_id": assert_source_current(self._store, product),
                 "registry_confirmed": True,
                 "community_fit_pass": True,
                 "community_fit_reason": "SEMANTIC_DIRECT_FIT_CACHED",
@@ -873,7 +877,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             title=candidate.title,
             url=candidate.url,
             kind=candidate.kind.value,
-            metadata=dict(candidate.metadata or {}),
+            metadata={**dict(candidate.metadata or {}), "product_revision_id": self._source_revision},
         )
 
     def _known_bad_targets(self) -> set[str]:

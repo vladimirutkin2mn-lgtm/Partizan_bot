@@ -4,6 +4,9 @@ Read [docs/context/README.md](docs/context/README.md) before continuing project 
 It links current decisions, the human feedback corpus, quality evidence and unresolved
 pipeline findings. Read the relevant linked source before relying on a chat summary.
 
+- The user requires the explicit word `мержи` for each presented PR before merge.
+  Prepare code, tests and review evidence first; agreement with the plan or an older
+  PR does not authorize merging this one. Never enable auto-merge.
 - Record a changed product decision, implementation state, experiment or newly verified
   runtime result in the same PR as the work. Update the context index and affected open
   issues; do not leave the only explanation in a conversation or expiring Actions artifact.
@@ -20,7 +23,7 @@ pipeline findings. Read the relevant linked source before relying on a chat summ
   known cases are calibration data, not an unseen holdout or evidence of actual clicks.
 - Generator selection does not authorize channel activation or publication. Follow the
   user's current channel and sending instructions; do not infer permission from a benchmark.
-- Product understanding updates belong in the customer UI/Rescan flow. Do not repair a
+- Product understanding updates belong in the customer product card and its optional source-refresh flow. Do not repair a
   project's facts by inventing fields or directly editing production database records.
 - This repository is public. Never commit credentials, sessions, private invite tokens,
   customer access tokens or raw production database dumps. Preserve scoped, redacted

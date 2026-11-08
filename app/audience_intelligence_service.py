@@ -12,6 +12,7 @@ from app.distribution_schemas import (
     DistributionOpportunityView,
 )
 from app.openai_usage import openai_usage_context
+from app.product_revisions import assert_source_current, require_current_result
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import ICPGenerationResponse, ProductProfileView
 from app.search import get_search_provider
@@ -98,6 +99,8 @@ class InMemoryAudienceIntelligenceService:
         top_icp_count: int,
         merge_existing: bool,
     ) -> AudienceDistributionMapView:
+        revision = assert_source_current(self._store, product)
+        require_current_result(self._store, product.id, getattr(icp_result, "product_revision_id", None))
         top_icps = icp_result.icps[:top_icp_count]
         if not top_icps:
             raise ValueError("ICP generation must contain at least one segment")
@@ -132,11 +135,13 @@ class InMemoryAudienceIntelligenceService:
 
         response = AudienceDistributionMapView(
             product_id=product.id,
+            product_revision_id=revision,
             top_icp_count=len(top_icps),
             opportunity_count=len(opportunities),
             opportunities=opportunities,
             diagnostics=diagnostics,
         )
+        assert_source_current(self._store, product)
         self._results[product.id] = response
         self._persist_map(response)
         for opportunity in opportunities:
@@ -154,13 +159,10 @@ class InMemoryAudienceIntelligenceService:
         return response
 
     def _existing_map(self, product_id: UUID) -> AudienceDistributionMapView | None:
-        cached = self._results.get(product_id)
-        if cached is not None:
-            return cached
-        payload = self._store.get(AUDIENCE_MAP_NAMESPACE, str(product_id))
-        if payload is None:
+        try:
+            return self.get(product_id)
+        except KeyError:
             return None
-        return AudienceDistributionMapView.model_validate(payload)
 
     @staticmethod
     def _opportunity_key(
@@ -314,11 +316,13 @@ class InMemoryAudienceIntelligenceService:
     def get(self, product_id: UUID) -> AudienceDistributionMapView:
         cached = self._results.get(product_id)
         if cached is not None:
+            require_current_result(self._store, product_id, cached.product_revision_id)
             return cached
         payload = self._store.get(AUDIENCE_MAP_NAMESPACE, str(product_id))
         if payload is None:
             raise KeyError(product_id)
         result = AudienceDistributionMapView.model_validate(payload)
+        require_current_result(self._store, product_id, result.product_revision_id)
         self._results[product_id] = result
         for opportunity in result.opportunities:
             self._opportunities[opportunity.id] = opportunity

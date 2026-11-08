@@ -402,6 +402,7 @@ class OutreachBriefService:
     def _build_play(self, product, target, opportunity, offer_type) -> DistributionPlayView:
         goal = product.goal or "measurable activated and paid users"
         return DistributionPlayView(
+            product_revision_id=product.revision_id,
             id=uuid4(),
             product_id=product.id,
             icp_id=opportunity.icp_id,

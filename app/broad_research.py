@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.distribution_types import DistributionPlatform
 from app.openai_usage import openai_usage_context
+from app.product_revisions import assert_source_current, require_current_result
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import ICPGenerationResponse, ICPView, ProductProfileView
 from app.search import (
@@ -69,6 +70,7 @@ class BroadResearchOpportunityView(BaseModel):
 
 class BroadResearchMapView(BaseModel):
     product_id: UUID
+    product_revision_id: str | None = None
     icp_count: int = Field(ge=1)
     opportunity_count: int = Field(ge=0)
     opportunities: list[BroadResearchOpportunityView] = Field(default_factory=list)
@@ -168,7 +170,12 @@ class BroadResearchService:
         payload = self._store.get(BROAD_RESEARCH_NAMESPACE, str(product_id))
         if payload is None:
             return None
-        return BroadResearchMapView.model_validate(payload)
+        result = BroadResearchMapView.model_validate(payload)
+        try:
+            require_current_result(self._store, product_id, result.product_revision_id)
+        except KeyError:
+            return None
+        return result
 
     async def discover_preview(
         self,
@@ -266,6 +273,8 @@ class BroadResearchService:
         product: ProductProfileView,
         icp_result: ICPGenerationResponse,
     ) -> BroadResearchMapView:
+        assert_source_current(self._store, product)
+        require_current_result(self._store, product.id, getattr(icp_result, "product_revision_id", None))
         icps = list(icp_result.icps[:2])
         queries = [query for icp in icps for query in self._queries(product, icp)]
         provider = self._search_provider or get_search_provider()
@@ -301,6 +310,7 @@ class BroadResearchService:
         )
         view = BroadResearchMapView(
             product_id=product.id,
+            product_revision_id=assert_source_current(self._store, product),
             icp_count=len(icps),
             opportunity_count=len(opportunities),
             opportunities=opportunities,
