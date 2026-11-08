@@ -682,9 +682,9 @@ class CustomerFunnelService:
         customer_token: str,
     ) -> CustomerResearchResponse:
         project = self._authorized_project(project_id, customer_token)
+        self._require_launch_entitlement(project)
         if project.get("understanding_confirmed") is False:
             raise ValueError("Review and save the product card before starting research.")
-        self._require_launch_entitlement(project)
         if project.get("research_state") == "READY":
             return self._cached_research(project)
 
