@@ -22,10 +22,10 @@ def customer_growth_balance_execution_readiness(
 ) -> tuple[bool, str, dict | None]:
     """Return the effective paid-execution readiness for a customer-linked product.
 
-    Non-customer products intentionally keep the existing paid-provider behavior. Once a
-    product belongs to a customer project, however, the Partizan-funded Growth Balance
-    rail is an execution prerequisite and must be physically active, unpaused and bound
-    to Meta before a paid provider mutation is allowed.
+    Partizan-managed connections stay setup-only until direct-billing budget controls
+    are implemented, including products without a customer binding. Legacy connections
+    retain the previous behavior: customer-linked products need an active, unpaused
+    Growth Balance rail bound to Meta; other products keep their operator boundary.
     """
 
     connection = PaidProviderConnectionService(store).get_meta(product_id)

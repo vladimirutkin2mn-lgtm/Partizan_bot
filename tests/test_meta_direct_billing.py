@@ -15,6 +15,7 @@ from app.customer_channels import CustomerChannelService
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_service
 from app.customer_meta_oauth import CustomerMetaOAuthError, CustomerMetaOAuthService
 from app.customer_schemas import CustomerMetaConnectionRequest
+from app.growth_balance import GROWTH_BALANCE_RAIL_NAMESPACE
 from app.growth_balance_execution_safety import customer_growth_balance_execution_readiness
 from app.main import app
 from app.meta_direct_billing import (
@@ -113,7 +114,7 @@ def test_verified_payment_setup_does_not_create_issuing_or_enable_execution(setu
     assert result.execution_ready is False
     assert result.account_currency == "USD"
     assert result.account_country == "US"
-    assert setup.store.list_namespace("growth_balance_rail") == []
+    assert setup.store.list_namespace(GROWTH_BALANCE_RAIL_NAMESPACE) == []
     assert "synthetic-secret" not in json.dumps(setup.store.list_namespace(META_DIRECT_BILLING_NAMESPACE))
     assert "access_token" not in result.model_dump_json()
 
