@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field, HttpUrl, model_validator
 from app.channel_execution import ChannelCapability, PublisherMode
 from app.customer_schemas import CustomerResearchEvidenceView
 from app.distribution_types import DistributionPlatform
+from app.meta_campaign_delivery import MetaCampaignDelivery, MetaPlacement
 from app.paid_provider_connections import MetaAccountMode
 
 CustomerChannelMode = Literal["AUTO", "RESEARCH_ONLY", "OFF"]
@@ -21,11 +22,14 @@ class CustomerChannelPreferenceInput(BaseModel):
     platform: DistributionPlatform
     mode: CustomerChannelMode | None = None
     publisher_mode: PublisherMode | None = None
+    meta_placement: MetaPlacement | None = None
 
     @model_validator(mode="after")
     def validate_change_present(self) -> CustomerChannelPreferenceInput:
-        if self.mode is None and self.publisher_mode is None:
-            raise ValueError("Set channel mode, publisher mode, or both")
+        if self.mode is None and self.publisher_mode is None and self.meta_placement is None:
+            raise ValueError("Set channel mode, publisher mode, or Meta placement")
+        if self.meta_placement is not None and self.platform != DistributionPlatform.INSTAGRAM:
+            raise ValueError("Meta placement can only be set for the Meta Ads channel")
         return self
 
 
@@ -135,6 +139,7 @@ class CustomerChannelView(BaseModel):
     connected: bool | None = None
     meta_account_mode: MetaAccountMode | None = None
     meta_payment_setup_ready: bool | None = None
+    meta_delivery: MetaCampaignDelivery | None = None
     experiment_count: int = Field(default=0, ge=0)
     spend_usd: float = Field(default=0, ge=0)
     paid_customers: int = Field(default=0, ge=0)

@@ -412,6 +412,16 @@ class MetaAdsExecutionAdapter:
         if spec.launch_mode != PaidCampaignLaunchMode.CREATE_PAUSED:
             return self._failed(action, "Meta adapter only supports CREATE_PAUSED")
 
+        managed = connection.account_mode == MetaAccountMode.PARTIZAN_MANAGED
+        delivery = getattr(spec, "meta_delivery", None)
+        if managed and delivery is None:
+            return self._unavailable(action, "Choose Meta placements and prepare a new campaign")
+        if delivery is not None:
+            if not managed:
+                return self._unavailable(action, "The prepared campaign requires a Partizan Meta account")
+            if delivery.placement.requires_instagram and not connection.instagram_actor_id:
+                return self._unavailable(action, "The selected placement requires an Instagram identity")
+
         readiness = creative_asset_service.readiness(action.id)
         action_image_url = None
         if (
@@ -426,7 +436,10 @@ class MetaAdsExecutionAdapter:
                 action,
                 "Meta staging requires a provider-ready action CreativeAsset with a public image URL",
             )
-        creative_connection = connection.model_copy(update={"default_image_url": image_url})
+        creative_settings = {"default_image_url": image_url}
+        if delivery is not None and not delivery.placement.requires_instagram:
+            creative_settings["instagram_actor_id"] = None
+        creative_connection = connection.model_copy(update=creative_settings)
 
         access_token = self._secret_resolver.resolve(connection.access_token_env)
         if access_token is None:
@@ -447,7 +460,6 @@ class MetaAdsExecutionAdapter:
             ),
         )
         provider_ids: dict[str, str] = {}
-        managed = connection.account_mode == MetaAccountMode.PARTIZAN_MANAGED
         budget: dict | None = None
         if managed:
             try:
@@ -475,10 +487,11 @@ class MetaAdsExecutionAdapter:
             if managed:
                 self._budget_service.bind_campaign(action.id, provider_ids["campaign_id"])
             budget_options = {}
-            if budget is not None:
+            if budget is not None and delivery is not None:
                 budget_options = {
                     "lifetime_budget_minor_units": budget["media_cap_cents"],
                     "end_time": budget["end_time"],
+                    "placement": delivery.placement,
                 }
             provider_ids["ad_set_id"] = self._client.create_ad_set(
                 connection=connection,
@@ -488,6 +501,14 @@ class MetaAdsExecutionAdapter:
                 daily_budget_minor_units=daily_budget_minor_units,
                 **budget_options,
             )
+            if delivery is not None:
+                self._client.verify_staged_ad_set(
+                    connection=connection,
+                    access_token=access_token,
+                    ad_set_id=provider_ids["ad_set_id"],
+                    campaign_id=provider_ids["campaign_id"],
+                    placement=delivery.placement,
+                )
             provider_ids["creative_id"] = self._client.create_ad_creative(
                 connection=creative_connection,
                 access_token=access_token,
@@ -535,6 +556,9 @@ class MetaAdsExecutionAdapter:
                 "lifetime_budget_minor_units": budget["media_cap_cents"],
                 "end_time": budget["end_time"],
             })
+        if delivery is not None:
+            metadata["meta_delivery"] = delivery.model_dump(mode="json")
+            metadata["meta_ad_set_verified"] = True
 
         return ExecutionAdapterReceipt(
             action_id=action.id,

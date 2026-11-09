@@ -7,6 +7,9 @@ from app.distribution_analytics_schemas import (
 from app.distribution_analytics_service import DISTRIBUTION_ANALYTICS_EVENT_NAMESPACE
 from app.distribution_execution_schemas import DistributionExperimentStatus
 from app.distribution_execution_service import distribution_execution_service
+from app.execution_adapters import EXECUTION_ADAPTER_RECEIPT_NAMESPACE, AdapterExecutionOutcome
+from app.meta_campaign_delivery import META_MEASUREMENT_EVENT
+from app.paid_provider_connections import MetaAccountMode
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 
 
@@ -34,7 +37,21 @@ class DistributionEventVerificationService:
             raise DistributionEventProductMismatchError(
                 "Distribution event key cannot validate another product"
             )
-        if experiment.status not in {
+        staged_signup = False
+        if (
+            experiment.status == DistributionExperimentStatus.APPROVED
+            and payload.event_type == META_MEASUREMENT_EVENT
+        ):
+            receipt = self._store.get(EXECUTION_ADAPTER_RECEIPT_NAMESPACE, str(experiment.action_id)) or {}
+            metadata = receipt.get("metadata") or {}
+            staged_signup = (
+                receipt.get("provider") == "meta-marketing-api"
+                and receipt.get("outcome") == AdapterExecutionOutcome.STAGED
+                and metadata.get("account_mode") == MetaAccountMode.PARTIZAN_MANAGED
+                and metadata.get("meta_ad_set_verified") is True
+                and (metadata.get("meta_delivery") or {}).get("measurement_event") == payload.event_type
+            )
+        if not staged_signup and experiment.status not in {
             DistributionExperimentStatus.RUNNING,
             DistributionExperimentStatus.FINISHED,
         }:
@@ -56,6 +73,11 @@ class DistributionEventVerificationService:
             event_type=payload.event_type,
             attributed_by=attributed_by,
             duplicate=duplicate,
+            detail=(
+                "Signup verified for a staged Meta experiment"
+                if staged_signup
+                else "Event is valid and was not persisted"
+            ),
         )
 
     def _assert_same_event(

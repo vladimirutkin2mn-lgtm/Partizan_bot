@@ -13,6 +13,11 @@ from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_serv
 from app.customer_schemas import CustomerPreviewRequest
 from app.growth_balance import growth_balance_service
 from app.main import app
+from app.paid_provider_connections import (
+    MetaAccountMode,
+    PaidProviderConnectionCreateRequest,
+    paid_provider_connection_service,
+)
 from app.runtime_store import get_runtime_store
 
 
@@ -247,6 +252,50 @@ def test_customer_cannot_enable_auto_for_channel_without_customer_execution_path
     assert "Autonomous execution is not available" in response.json()["detail"]
     current = client.get(f"/customer/workspace/{preview.project_id}/channels").json()
     assert next(item for item in current if item["platform"] == "REDDIT")["mode"] == "RESEARCH_ONLY"
+
+
+def test_customer_can_save_managed_meta_placements_without_triggering_channel_policy(monkeypatch):
+    client, preview = _registered_client()
+    store = get_runtime_store()
+    project_id = str(preview.project_id)
+    project = store.get(CUSTOMER_PROJECT_NAMESPACE, project_id)
+    product_id = uuid4()
+    project["product_id"] = str(product_id)
+    store.put(CUSTOMER_PROJECT_NAMESPACE, project_id, project)
+    paid_provider_connection_service.upsert_meta(
+        product_id,
+        PaidProviderConnectionCreateRequest(
+            account_mode=MetaAccountMode.PARTIZAN_MANAGED,
+            ad_account_id="123",
+            page_id="456",
+            access_token_env="META_TEST_PLACEMENTS_TOKEN",
+            api_version="v25.0",
+            country_codes=["US"],
+        ),
+    )
+
+    def unexpected_refresh(*_args, **_kwargs):
+        raise AssertionError("saving Meta placements should not refresh the execution policy")
+
+    monkeypatch.setattr(
+        customer_channel_routes_module.customer_autopilot_service,
+        "refresh_channel_policy",
+        unexpected_refresh,
+    )
+    url = f"/customer/workspace/{project_id}/channels"
+    payload = {"channels": [{"platform": "INSTAGRAM", "meta_placement": "FACEBOOK"}]}
+    assert TestClient(app).put(url, json=payload).status_code == 401
+    assert client.put(
+        url, json={"channels": [{"platform": "TELEGRAM", "meta_placement": "FACEBOOK"}]}
+    ).status_code == 422
+    saved = client.put(url, json=payload)
+    assert saved.status_code == 200
+    channels = client.get(url).json()
+    meta = next(row for row in channels if row["platform"] == "INSTAGRAM")
+    assert meta["meta_delivery"]["placement"] == "FACEBOOK"
+    assert meta["meta_delivery"]["measurement_event"] == "SIGNUP"
+    assert meta["execution_ready"] is False
+    assert meta["mode"] == "RESEARCH_ONLY"
 
 
 def test_channel_view_exposes_per_platform_spend_customers_cac_revenue_and_roas(monkeypatch) -> None:
