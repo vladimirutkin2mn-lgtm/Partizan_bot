@@ -252,17 +252,22 @@ def test_service_charge_and_meta_reservation_use_same_lock(wallet):
     assert wallet.budgets.project_totals(wallet.project)["available_micros"] >= 0
 
 
-def test_other_persisted_provider_spend_is_counted_with_direct_spend(wallet):
-    wallet.store.put(
-        "distribution_experiment_spend",
-        "old-spend",
-        {
+def test_only_observed_other_provider_spend_is_counted_with_direct_spend(wallet):
+    for entry_id, amount, evidence in (
+        ("observed-spend", 4.005, "OBSERVED"),
+        ("legacy-spend", 5.995, None),
+        ("estimated-spend", 100, "ESTIMATE"),
+        ("synthetic-spend", 100, "SYNTHETIC"),
+    ):
+        payload = {
             "experiment_id": str(wallet.experiment),
-            "amount": 10,
+            "amount": amount,
             "category": "DISTRIBUTION_SPEND",
             "properties": {"source": "ANOTHER_PROVIDER"},
-        },
-    )
+        }
+        if evidence is not None:
+            payload["evidence_kind"] = evidence
+        wallet.store.put("distribution_experiment_spend", entry_id, payload)
     action = staged(wallet, amount=90)
     observe(wallet, action, 20)
     balance = wallet.balance.summary(wallet.project, 0)

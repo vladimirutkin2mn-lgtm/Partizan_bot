@@ -6,6 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import TYPE_CHECKING
 from uuid import NAMESPACE_URL, UUID, uuid5
 
+from app.distribution_analytics_schemas import DistributionCostCategory, DistributionEvidenceKind
 from app.growth_balance_budget_lock import growth_balance_budget_lock
 from app.paid_provider_connections import MetaAccountMode, PaidProviderConnectionView
 from app.runtime_store import RuntimeStateStore, get_runtime_store
@@ -67,7 +68,7 @@ class MetaBudgetService:
 
         rows = self.project_rows(project_id) if rows is None else rows
         project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
-        # Persisted non-managed spend + authoritative direct ledger. The analytics
+        # Observed non-managed spend + authoritative direct ledger. The analytics
         # projection can lag/retry without either hiding other spend or double billing Meta.
         experiments = {
             r["id"]
@@ -75,16 +76,22 @@ class MetaBudgetService:
             if r.get("product_id") == project.get("product_id")
         }
         campaigns = {r.get("campaign_id") for r in rows if r.get("campaign_id")}
-        other_cents = 0
+        other_spend_usd = 0.0
         for entry in self._store.list_namespace("distribution_experiment_spend"):
             if entry.get("experiment_id") not in experiments:
                 continue
-            if entry.get("category", "DISTRIBUTION_SPEND") != "DISTRIBUTION_SPEND":
+            category = entry.get("category") or DistributionCostCategory.DISTRIBUTION_SPEND
+            evidence = entry.get("evidence_kind") or DistributionEvidenceKind.OBSERVED
+            if (
+                category != DistributionCostCategory.DISTRIBUTION_SPEND
+                or evidence != DistributionEvidenceKind.OBSERVED
+            ):
                 continue
             props = entry.get("properties") or {}
             if props.get("source") == "META_MARKETING_API" and props.get("campaign_id") in campaigns:
                 continue
-            other_cents += usd_cents(entry["amount"])
+            other_spend_usd += float(entry["amount"])
+        other_cents = self._balance._usd_to_cents(round(other_spend_usd, 3), allow_zero=True)
         spent = other_cents + sum(r["spent_cents"] for r in rows)
         committed = other_cents + sum(
             r["spent_cents"] if r["state"] == "RECONCILED" else max(r["media_cap_cents"], r["spent_cents"])
