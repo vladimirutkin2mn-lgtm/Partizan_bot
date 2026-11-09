@@ -91,6 +91,19 @@ const submit = (ui, id) => {
 };
 const mutations = ui => ui.calls.filter(call => !['GET', 'HEAD'].includes(call.method));
 
+test('workspace explains reserved campaign budget separately from actual spend', async t => {
+  const data = structuredClone(fixture);
+  data.autopilot.growth_balance = { ...balance, available_usd: 9.8, reserved_usd: 44 };
+  const ui = await open('/workspace', { fixture: data });
+  t.after(ui.close);
+  assert.match(ui.d.getElementById('balance-available').textContent, /9\.8/);
+  assert.match(ui.d.getElementById('balance-available').title, /44.*reserved/);
+  assert.match(ui.d.getElementById('overview-balance-benefit').textContent, /44.*reserved/);
+  assert.match(ui.d.getElementById('metric-spend').textContent, /42/);
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
 test('Partizan Meta setup removes customer connection prompts without enabling paid actions', async t => {
   const meta = {
     ...channels[0], platform: 'INSTAGRAM', label: 'Instagram & Facebook',

@@ -5,6 +5,7 @@ from app.creative_assets import CreativeReadinessStatus
 from app.distribution_types import DistributionActionType, DistributionPlatform
 from app.execution_adapters import AdapterExecutionOutcome, MetaAdsExecutionAdapter
 from app.paid_campaign import PaidCampaignLaunchMode
+from app.paid_provider_connections import MetaAccountMode
 
 
 class FakeSecretResolver:
@@ -15,6 +16,7 @@ class FakeSecretResolver:
 
 class FakeConnection:
     def __init__(self, default_image_url=None) -> None:
+        self.account_mode = MetaAccountMode.CUSTOMER_OWNED
         self.status = SimpleNamespace(value="ACTIVE")
         self.default_image_url = default_image_url
         self.access_token_env = "META_TEST_TOKEN"

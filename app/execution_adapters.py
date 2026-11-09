@@ -26,13 +26,15 @@ from app.distribution_types import (
     DistributionActionType,
     DistributionPlatform,
 )
+from app.meta_budget import MetaBudgetService
+from app.meta_direct_billing import MetaDirectBillingService
 from app.meta_marketing_api import (
     HttpxMetaMarketingApiClient,
     MetaMarketingApiClient,
     MetaMarketingApiError,
 )
 from app.paid_campaign import PaidCampaignLaunchMode, PaidCampaignSpecService
-from app.paid_provider_connections import PaidProviderConnectionService
+from app.paid_provider_connections import MetaAccountMode, PaidProviderConnectionService
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.tiktok_marketing_api import (
     HttpxTikTokMarketingApiClient,
@@ -378,11 +380,13 @@ class MetaAdsExecutionAdapter:
         secret_resolver: SecretResolver | None = None,
         connection_service: PaidProviderConnectionService | None = None,
         spec_service: PaidCampaignSpecService | None = None,
+        budget_service: MetaBudgetService | None = None,
     ) -> None:
         self._client = client or HttpxMetaMarketingApiClient()
         self._secret_resolver = secret_resolver or EnvironmentSecretResolver()
         self._connection_service = connection_service or PaidProviderConnectionService()
         self._spec_service = spec_service or PaidCampaignSpecService()
+        self._budget_service = budget_service or MetaBudgetService()
 
     def supports(self, action: DistributionActionView) -> bool:
         return (
@@ -443,18 +447,46 @@ class MetaAdsExecutionAdapter:
             ),
         )
         provider_ids: dict[str, str] = {}
+        managed = connection.account_mode == MetaAccountMode.PARTIZAN_MANAGED
+        budget: dict | None = None
+        if managed:
+            try:
+                setup = MetaDirectBillingService(
+                    self._budget_service._store, secret_resolver=self._secret_resolver,
+                ).view(experiment.product_id)
+                if not setup.payment_setup_ready:
+                    raise ValueError("Verify the Partizan Meta payment setup before staging")
+                budget = self._budget_service.reserve(
+                    action_id=action.id, product_id=experiment.product_id,
+                    experiment_id=experiment.id,
+                    connection=connection, media_budget_usd=spec.budget_cap,
+                )
+                self._budget_service.begin_creation(action.id)
+            except (ValueError, KeyError) as exc:
+                return self._unavailable(action, str(exc))
         try:
+            campaign_budget = {"spend_cap_minor_units": budget["media_cap_cents"]} if budget else {}
             provider_ids["campaign_id"] = self._client.create_campaign(
                 connection=connection,
                 access_token=access_token,
                 name=f"{name_prefix} campaign",
+                **campaign_budget,
             )
+            if managed:
+                self._budget_service.bind_campaign(action.id, provider_ids["campaign_id"])
+            budget_options = {}
+            if budget is not None:
+                budget_options = {
+                    "lifetime_budget_minor_units": budget["media_cap_cents"],
+                    "end_time": budget["end_time"],
+                }
             provider_ids["ad_set_id"] = self._client.create_ad_set(
                 connection=connection,
                 access_token=access_token,
                 campaign_id=provider_ids["campaign_id"],
                 name=f"{name_prefix} ad set",
                 daily_budget_minor_units=daily_budget_minor_units,
+                **budget_options,
             )
             provider_ids["creative_id"] = self._client.create_ad_creative(
                 connection=creative_connection,
@@ -471,13 +503,17 @@ class MetaAdsExecutionAdapter:
                 creative_id=provider_ids["creative_id"],
                 name=f"{name_prefix} ad",
             )
-        except MetaMarketingApiError as exc:
+        except (MetaMarketingApiError, ValueError) as exc:
+            if managed:
+                self._budget_service.creation_finished(action.id, success=False)
             return self._failed(
                 action,
                 str(exc),
                 partial_provider_ids=provider_ids,
-                provider_result_ambiguous=exc.ambiguous,
+                provider_result_ambiguous=getattr(exc, "ambiguous", False),
             )
+        if managed:
+            self._budget_service.creation_finished(action.id, success=True)
 
         metadata = {
             "provider_ids": provider_ids,
@@ -490,6 +526,15 @@ class MetaAdsExecutionAdapter:
         }
         if action_image_url is not None and readiness.selected_asset is not None:
             metadata["creative_asset_id"] = str(readiness.selected_asset.id)
+        if budget is not None:
+            metadata.pop("daily_budget_minor_units")
+            metadata.update({
+                "account_mode": connection.account_mode.value,
+                "ad_account_id": connection.ad_account_id,
+                "budget_reservation_action_id": str(action.id),
+                "lifetime_budget_minor_units": budget["media_cap_cents"],
+                "end_time": budget["end_time"],
+            })
 
         return ExecutionAdapterReceipt(
             action_id=action.id,

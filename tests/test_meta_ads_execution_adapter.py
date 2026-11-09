@@ -1,9 +1,11 @@
-from uuid import UUID
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.audience_intelligence_service import audience_intelligence_service
+from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_service
 from app.distribution_control_plane_service import distribution_control_plane_service
 from app.distribution_execution_service import distribution_execution_service
 from app.distribution_play_service import distribution_play_service
@@ -15,11 +17,15 @@ from app.execution_adapters import (
     MetaAdsExecutionAdapter,
     distribution_execution_adapter_service,
 )
+from app.growth_balance import GROWTH_BALANCE_TOPUP_NAMESPACE, growth_balance_service
 from app.icp_service import icp_service
 from app.main import app
+from app.meta_budget import MetaBudgetService
+from app.meta_direct_billing import META_DIRECT_BILLING_NAMESPACE, MetaDirectBillingService
 from app.meta_marketing_api import HttpxMetaMarketingApiClient, MetaMarketingApiError
 from app.paid_campaign import paid_campaign_spec_service
 from app.paid_provider_connections import (
+    MetaAccountMode,
     PaidProviderConnectionCreateRequest,
     paid_provider_connection_service,
 )
@@ -64,6 +70,8 @@ class FakeMetaClient:
 
 @pytest.fixture(autouse=True)
 def reset_state() -> None:
+    customer_funnel_service.reset()
+    growth_balance_service.reset()
     product_intake_service.reset()
     icp_service.reset()
     audience_intelligence_service.reset()
@@ -229,6 +237,95 @@ def test_partial_meta_failure_preserves_ids_and_blocks_blind_retry() -> None:
             UUID(action_id),
             DistributionAdapterExecuteRequest(retry=True),
         )
+
+
+def _managed_action():
+    product_id = _product()
+    action_id = UUID(_approved_instagram_paid_action(product_id))
+    _connect_meta(product_id)
+    old = paid_provider_connection_service.get_meta(UUID(product_id))
+    payload = PaidProviderConnectionCreateRequest(
+        **{**old.model_dump(exclude={"product_id", "provider", "status"}),
+           "account_mode": MetaAccountMode.PARTIZAN_MANAGED},
+    )
+    connection = paid_provider_connection_service.upsert_meta(UUID(product_id), payload)
+    store = get_runtime_store()
+    project = uuid4()
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project), {"id": str(project), "product_id": product_id})
+    store.put(GROWTH_BALANCE_TOPUP_NAMESPACE, "synthetic-checkout", {
+        "project_id": str(project), "amount_cents": 110_000, "state": "PAID",
+    })
+    store.put(META_DIRECT_BILLING_NAMESPACE, product_id, {
+        "fingerprint": MetaDirectBillingService._fingerprint(connection, "top-secret-token"),
+        "checked_at": datetime.now(UTC).isoformat(), "blocker": None,
+        "confirmation_source": "META_BILLING_UI", "currency": "USD", "country": "US",
+    })
+    budgets = MetaBudgetService(store)
+    budgets.allocate_treasury(
+        connection.ad_account_id, reference="synthetic-pool", amount_usd=1000,
+        evidence_ref="synthetic-allocation", verified_until=datetime.now(UTC) + timedelta(hours=24),
+    )
+    return action_id, project, budgets
+
+
+def test_managed_staging_reserves_before_provider_and_sends_fixed_lifetime_limit():
+    action, project, budgets = _managed_action()
+    fake = FakeMetaClient()
+    result = _service(fake, "top-secret-token").execute(action, DistributionAdapterExecuteRequest())
+    assert result.receipt.outcome == AdapterExecutionOutcome.STAGED
+    budget = budgets.get(action)
+    assert budget["state"] == "STAGED"
+    assert budget["campaign_id"] == "cmp_123"
+    assert fake.calls[0][1]["spend_cap_minor_units"] == budget["media_cap_cents"]
+    assert fake.calls[1][1]["lifetime_budget_minor_units"] == budget["media_cap_cents"]
+    assert fake.calls[1][1]["end_time"] == budget["end_time"]
+    assert "daily_budget_minor_units" not in result.receipt.metadata
+    assert growth_balance_service.summary(project, 0).reserved_usd > 0
+
+
+def test_managed_failed_creation_preserves_reserve_and_campaign_identity():
+    action, project, budgets = _managed_action()
+    fake = FakeMetaClient(fail_at="adset")
+    result = _service(fake, "top-secret-token").execute(action, DistributionAdapterExecuteRequest())
+    assert result.receipt.outcome == AdapterExecutionOutcome.FAILED
+    assert budgets.get(action)["state"] == "UNKNOWN"
+    assert budgets.get(action)["campaign_id"] == "cmp_123"
+    assert growth_balance_service.summary(project, 0).reserved_usd > 0
+
+
+def test_managed_insufficient_funds_stops_before_any_provider_mutation():
+    action, _, _ = _managed_action()
+    get_runtime_store().clear_namespace(GROWTH_BALANCE_TOPUP_NAMESPACE)
+    fake = FakeMetaClient()
+    result = _service(fake, "top-secret-token").execute(action, DistributionAdapterExecuteRequest())
+    assert result.receipt.outcome == AdapterExecutionOutcome.UNAVAILABLE
+    assert fake.calls == []
+
+
+def test_managed_http_payload_has_campaign_cap_lifetime_budget_and_end(monkeypatch):
+    # Use a normal validated connection, then select the managed mode.
+    product = uuid4()
+    _connect_meta(str(product))
+    connection = paid_provider_connection_service.get_meta(product).model_copy(
+        update={"account_mode": MetaAccountMode.PARTIZAN_MANAGED},
+    )
+    api = HttpxMetaMarketingApiClient()
+    calls = []
+    monkeypatch.setattr(api, "_post_id", lambda **kwargs: calls.append(kwargs) or "id")
+    end = (datetime.now(UTC) + timedelta(days=3)).isoformat()
+    api.create_campaign(
+        connection=connection, access_token="synthetic", name="cap", spend_cap_minor_units=10000,
+    )
+    api.create_ad_set(connection=connection, access_token="synthetic", campaign_id="id", name="set",
+                      daily_budget_minor_units=1, lifetime_budget_minor_units=10000, end_time=end)
+    assert calls[0]["data"]["spend_cap"] == "10000"
+    assert calls[1]["data"]["lifetime_budget"] == "10000"
+    assert calls[1]["data"]["end_time"] == end
+    assert "daily_budget" not in calls[1]["data"]
+    assert all(call["data"]["status"] == "PAUSED" for call in calls)
+    with pytest.raises(MetaMarketingApiError, match="lifetime budget"):
+        api.create_ad_set(connection=connection, access_token="synthetic", campaign_id="id", name="set",
+                          daily_budget_minor_units=10000)
 
 
 def test_meta_http_client_sends_paused_objects_and_explicit_geo(monkeypatch) -> None:

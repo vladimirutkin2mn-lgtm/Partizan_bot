@@ -557,6 +557,9 @@
       : `${balance.management_fee_pct}% of actual paid-media spend`;
 
     $('balance-available').textContent = money(balance.available_usd);
+    $('balance-available').title = balance.reserved_usd > 0
+      ? `${money(balance.reserved_usd)} reserved for prepared campaigns, including the fee`
+      : '';
     $('balance-capacity').textContent = money(balance.remaining_acquisition_capacity_usd);
     $('balance-used').textContent = money(balance.used_usd);
     $('fund-amount').value = String(project.budget_usd || 1000);
@@ -566,7 +569,9 @@
     const balanceBenefit = $('overview-balance-benefit');
     const balanceBenefitText = balanceBenefit ? balanceBenefit.querySelector('span') : null;
     if (balanceBenefitText) {
-      balanceBenefitText.textContent = funded
+      balanceBenefitText.textContent = balance.reserved_usd > 0
+        ? `${money(balance.reserved_usd)} reserved for prepared campaigns`
+        : funded
         ? 'Available for recommended paid tests'
         : 'Fund a recommended paid test when needed';
     }

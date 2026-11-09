@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Protocol
 
 import httpx
@@ -39,6 +40,7 @@ class MetaMarketingApiClient(Protocol):
         connection: PaidProviderConnectionView,
         access_token: str,
         name: str,
+        spend_cap_minor_units: int | None = None,
     ) -> str: ...
 
     def create_ad_set(
@@ -49,6 +51,8 @@ class MetaMarketingApiClient(Protocol):
         campaign_id: str,
         name: str,
         daily_budget_minor_units: int,
+        lifetime_budget_minor_units: int | None = None,
+        end_time: str | None = None,
     ) -> str: ...
 
     def create_ad_creative(
@@ -108,7 +112,13 @@ class HttpxMetaMarketingApiClient:
         connection: PaidProviderConnectionView,
         access_token: str,
         name: str,
+        spend_cap_minor_units: int | None = None,
     ) -> str:
+        budget = {}
+        if connection.account_mode == MetaAccountMode.PARTIZAN_MANAGED:
+            if not spend_cap_minor_units or spend_cap_minor_units <= 0:
+                raise MetaMarketingApiError("Managed Meta campaigns require a spend cap")
+            budget = {"spend_cap": str(spend_cap_minor_units)}
         return self._post_id(
             connection=connection,
             access_token=access_token,
@@ -119,6 +129,7 @@ class HttpxMetaMarketingApiClient:
                 "special_ad_categories": json.dumps(connection.special_ad_categories),
                 "status": "PAUSED",
                 "buying_type": "AUCTION",
+                **budget,
             },
         )
 
@@ -130,8 +141,21 @@ class HttpxMetaMarketingApiClient:
         campaign_id: str,
         name: str,
         daily_budget_minor_units: int,
+        lifetime_budget_minor_units: int | None = None,
+        end_time: str | None = None,
     ) -> str:
         targeting = {"geo_locations": {"countries": connection.country_codes}}
+        budget = {"daily_budget": str(daily_budget_minor_units)}
+        if connection.account_mode == MetaAccountMode.PARTIZAN_MANAGED:
+            if not lifetime_budget_minor_units or lifetime_budget_minor_units <= 0 or not end_time:
+                raise MetaMarketingApiError("Managed Meta ad sets require a lifetime budget and end_time")
+            deadline = datetime.fromisoformat(end_time)
+            if deadline.tzinfo is None or deadline <= datetime.now(UTC):
+                raise MetaMarketingApiError("Managed Meta end_time must be in the future with timezone")
+            budget = {
+                "lifetime_budget": str(lifetime_budget_minor_units), "end_time": end_time,
+                "start_time": datetime.now(UTC).isoformat(),
+            }
         return self._post_id(
             connection=connection,
             access_token=access_token,
@@ -143,7 +167,7 @@ class HttpxMetaMarketingApiClient:
                 "billing_event": "IMPRESSIONS",
                 "optimization_goal": "LINK_CLICKS",
                 "bid_strategy": "LOWEST_COST_WITHOUT_CAP",
-                "daily_budget": str(daily_budget_minor_units),
+                **budget,
                 "targeting": json.dumps(targeting),
             },
         )
@@ -212,7 +236,7 @@ class HttpxMetaMarketingApiClient:
     ) -> None:
         if status.upper() == "ACTIVE" and connection.account_mode == MetaAccountMode.PARTIZAN_MANAGED:
             # Includes raw operator activation and customer resume paths. PAUSED
-            # remains available even while the new budget controls are incomplete.
+            # remains available while the final launch preflight is still pending.
             raise MetaMarketingApiError(META_DIRECT_BILLING_EXECUTION_BLOCKER)
         self._post_json(
             connection=connection,
@@ -258,6 +282,17 @@ class HttpxMetaMarketingApiClient:
         )
         rows = payload.get("data") if isinstance(payload, dict) else None
         row = rows[0] if isinstance(rows, list) and rows and isinstance(rows[0], dict) else {}
+        if connection.account_mode == MetaAccountMode.PARTIZAN_MANAGED:
+            from app.meta_budget import usd_cents
+
+            try:
+                if len(rows or []) != 1 or row.get("campaign_id") != campaign_id:
+                    raise ValueError("Expected one exact campaign insight row")
+                if row.get("account_currency") != "USD":
+                    raise ValueError("Expected a USD campaign report")
+                usd_cents(row.get("spend"))
+            except (ValueError, TypeError) as exc:
+                raise MetaMarketingApiError("Managed Meta spend report could not be verified") from exc
         return MetaCampaignInsights(
             campaign_id=str(row.get("campaign_id") or campaign_id),
             spend=self._float(row.get("spend")),

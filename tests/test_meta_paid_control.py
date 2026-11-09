@@ -1,10 +1,11 @@
-from datetime import UTC, datetime
-from uuid import UUID
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.audience_intelligence_service import audience_intelligence_service
+from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_service
 from app.distribution_analytics_service import distribution_analytics_service
 from app.distribution_control_plane_service import distribution_control_plane_service
 from app.distribution_execution_schemas import DistributionActionExecutionRequest
@@ -16,8 +17,10 @@ from app.execution_adapters import (
     ExecutionAdapterReceipt,
     distribution_execution_adapter_service,
 )
+from app.growth_balance import GROWTH_BALANCE_TOPUP_NAMESPACE, growth_balance_service
 from app.icp_service import icp_service
 from app.main import app
+from app.meta_budget import MetaBudgetService
 from app.meta_marketing_api import (
     MetaCampaignInsights,
     MetaCampaignState,
@@ -25,7 +28,11 @@ from app.meta_marketing_api import (
 )
 from app.meta_paid_control import MetaPaidControlService, meta_paid_control_service
 from app.paid_campaign import paid_campaign_spec_service
-from app.paid_provider_connections import paid_provider_connection_service
+from app.paid_provider_connections import (
+    MetaAccountMode,
+    PaidProviderConnectionCreateRequest,
+    paid_provider_connection_service,
+)
 from app.product_intake import product_intake_service
 from app.runtime_store import get_runtime_store
 
@@ -81,6 +88,8 @@ class FakeMetaControlClient:
 
 @pytest.fixture(autouse=True)
 def reset_state() -> None:
+    customer_funnel_service.reset()
+    growth_balance_service.reset()
     product_intake_service.reset()
     icp_service.reset()
     audience_intelligence_service.reset()
@@ -201,6 +210,106 @@ def _service(fake: FakeMetaControlClient) -> MetaPaidControlService:
         meta_client=fake,
         secret_resolver=StaticSecretResolver(),
     )
+
+
+def _managed_control_action():
+    product_id, action_id, experiment_id = _meta_action(running=False, budget=100)
+    old = paid_provider_connection_service.get_meta(UUID(product_id))
+    connection = paid_provider_connection_service.upsert_meta(UUID(product_id),
+        PaidProviderConnectionCreateRequest(**{
+            **old.model_dump(exclude={"product_id", "provider", "status"}),
+            "account_mode": MetaAccountMode.PARTIZAN_MANAGED,
+        }),
+    )
+    store = get_runtime_store()
+    project = uuid4()
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project), {"id": str(project), "product_id": product_id})
+    store.put(GROWTH_BALANCE_TOPUP_NAMESPACE, "synthetic-checkout", {
+        "project_id": str(project), "amount_cents": 11000, "state": "PAID",
+    })
+    budgets = MetaBudgetService(store)
+    budgets.allocate_treasury(
+        "123", reference="synthetic-pool", amount_usd=100,
+        evidence_ref="synthetic", verified_until=datetime.now(UTC) + timedelta(hours=24),
+    )
+    budgets.reserve(
+        action_id=action_id, product_id=UUID(product_id), experiment_id=experiment_id,
+        connection=connection, media_budget_usd=paid_campaign_spec_service.get(action_id).budget_cap,
+    )
+    budgets.begin_creation(action_id)
+    budgets.bind_campaign(action_id, "cmp-1")
+    budgets.creation_finished(action_id, success=True)
+    return project, action_id, experiment_id, budgets
+
+
+def test_managed_control_records_unexpected_spend_and_pauses_without_double_debit():
+    project, action, experiment, budgets = _managed_control_action()
+    fake = FakeMetaControlClient(spend=10)
+    service = _service(fake)
+    first = service.sync(action)
+    second = service.sync(action)
+    assert first.pause_state == "CONFIRMED"
+    assert first.requires_reconciliation is True
+    assert second.last_spend_delta == 0
+    assert fake.status_calls == [("cmp-1", "PAUSED")]
+    assert growth_balance_service.summary(project, 0).used_usd == 11
+    assert distribution_analytics_service.experiment_analytics(experiment).metrics.spend == 10
+    assert budgets.get(action)["spent_cents"] == 1000
+
+
+def test_confirmed_pause_does_not_clear_managed_financial_reconciliation():
+    _, action, _, _ = _managed_control_action()
+    service = _service(FakeMetaControlClient(spend=10))
+    assert service.sync(action).requires_reconciliation is True
+    assert service.pause(action).requires_reconciliation is True
+
+
+def test_managed_report_failure_requests_and_verifies_pause_retaining_hold(monkeypatch):
+    project, action, _, budgets = _managed_control_action()
+    fake = FakeMetaControlClient()
+
+    def unavailable(**kwargs):
+        raise MetaMarketingApiError("synthetic insights unavailable")
+
+    monkeypatch.setattr(fake, "get_campaign_insights", unavailable)
+    result = _service(fake).sync(action)
+    assert result.sync_state == "UNKNOWN"
+    assert result.pause_state == "CONFIRMED"
+    assert result.requires_reconciliation is True
+    assert fake.status_calls == [("cmp-1", "PAUSED")]
+    assert budgets.get(action)["issue"] == "PROVIDER_STATE_UNKNOWN"
+    assert growth_balance_service.summary(project, 0).reserved_usd > 0
+
+
+def test_managed_control_uses_original_account_after_connection_changes(monkeypatch):
+    _, action, _, budgets = _managed_control_action()
+    row = budgets.get(action)
+    product = UUID(row["product_id"])
+    old = paid_provider_connection_service.get_meta(product)
+    paid_provider_connection_service.upsert_meta(product, PaidProviderConnectionCreateRequest(**{
+        **old.model_dump(exclude={"product_id", "provider", "status"}), "ad_account_id": "999",
+    }))
+    fake = FakeMetaControlClient(spend=10, configured_status="PAUSED")
+    original = fake.get_campaign_state
+
+    def pinned(**kwargs):
+        assert kwargs["connection"].ad_account_id == "123"
+        return original(**kwargs)
+
+    monkeypatch.setattr(fake, "get_campaign_state", pinned)
+    assert _service(fake).sync(action).synced_spend == 10
+
+
+def test_managed_deadline_keeps_hold_pending_final_reconciliation():
+    project, action, _, budgets = _managed_control_action()
+    row = budgets.get(action)
+    row["end_time"] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+    budgets._put(row)
+    fake = FakeMetaControlClient(spend=0, configured_status="PAUSED")
+    result = _service(fake).sync(action)
+    assert result.pause_reason == "END_TIME"
+    assert result.pause_state == "CONFIRMED"
+    assert growth_balance_service.summary(project, 0).reserved_usd > 0
 
 
 def test_cumulative_spend_sync_is_idempotent_and_only_adds_delta() -> None:

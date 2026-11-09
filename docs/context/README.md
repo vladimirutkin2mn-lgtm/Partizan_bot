@@ -41,10 +41,12 @@
   программные бюджеты проектов, комиссия 10% от фактических расходов. Stripe Issuing
   с отдельной картой на проект — [Post-MVP](../GROWTH_BALANCE_ISSUING_POST_MVP.md),
   [#160](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/160).
-  Подготовлен [первый этап реализации](../META_MANAGED_SETUP.md): назначение аккаунта,
+  [Первый этап реализации](../META_MANAGED_SETUP.md) слит в main через #611: назначение аккаунта,
   независимая read-only проверка настройки оплаты и отображение managed-режима клиенту.
-  Запуск/resume остаются закрыты до бюджетных резервов и сверки. Это состояние PR,
-  а не подтверждение готовности production, карты или реальных показов.
+  [Второй этап](../META_BUDGET_CONTROLS.md) подготовлен в PR: атомарные резервы и общий
+  пул средств, cap/lifetime budget/end_time, расход/комиссия и банковская сверка.
+  Запуск/resume остаются закрыты до площадок/цели/событий, финансовых исключений
+  и ограниченного пилота. Production, карта и реальные показы ещё не подтверждены.
 
 ## Что читать
 
@@ -57,6 +59,7 @@
 | Сравнения v18.3–v18.6 | [Результаты](../../benchmarks/telegram_comments/2026-11-04/results/README.md) | Все тексты, модельные оценки, слепые ключи, параметры и ограничения |
 | Meta Ads MVP и оплата | [META_ADS_MVP.md](../META_ADS_MVP.md) | Аккаунт Партизана, Facebook/Instagram, прямая оплата без Issuing, бюджеты, комиссия и критерии готовности |
 | Первый этап Meta managed setup | [META_MANAGED_SETUP.md](../META_MANAGED_SETUP.md) | Operator-only назначение, проверка аккаунта/оплаты, срок проверки, защита от перезаписи и закрытый paid execution |
+| Второй этап Meta budget controls | [META_BUDGET_CONTROLS.md](../META_BUDGET_CONTROLS.md) | Резервы с комиссией, cap/lifetime/end_time, выделенная ликвидность, cumulative ledger и банковская сверка; до мержа состояние PR |
 | Прежний платёжный контур | [GROWTH_BALANCE_ISSUING_POST_MVP.md](../GROWTH_BALANCE_ISSUING_POST_MVP.md) | Отложенная схема отдельных виртуальных карт на проект и сохранённый технический план |
 | Принятые решения | [DECISIONS.md](DECISIONS.md) | Почему выбрана эта конфигурация |
 | B2B-привлечение после MVP | [B2B_OUTBOUND_POST_MVP.md](../B2B_OUTBOUND_POST_MVP.md) | Границы модуля, тип клиента, данные компаний/ЛПР/email, переиспользование и будущие этапы |

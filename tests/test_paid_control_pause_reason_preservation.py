@@ -5,6 +5,7 @@ from uuid import UUID
 from app.customer_paid_campaign_lifecycle import AUTOPILOT_CUSTOMER_PAUSE_REASON
 from app.distribution_types import DistributionActionStatus
 from app.meta_paid_control import MetaPaidControlService, MetaPaidControlSnapshotView
+from app.paid_provider_connections import MetaAccountMode
 from app.runtime_store import MemoryRuntimeStateStore
 from app.tiktok_paid_control import TikTokPaidControlService, TikTokPaidControlSnapshotView
 
@@ -63,7 +64,7 @@ def _context(campaign_id: str):
         campaign_id=campaign_id,
         receipt=SimpleNamespace(metadata={}),
         spec=SimpleNamespace(budget_cap=100.0),
-        connection=SimpleNamespace(),
+        connection=SimpleNamespace(account_mode=MetaAccountMode.CUSTOMER_OWNED),
         access_token="token",
     )
 

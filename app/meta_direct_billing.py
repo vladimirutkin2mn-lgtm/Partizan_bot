@@ -25,7 +25,7 @@ from app.provider_secret_store import (
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 
 META_DIRECT_BILLING_NAMESPACE = "meta_direct_billing_verification"
-META_DIRECT_BILLING_EXECUTION_BLOCKER = "PARTIZAN_DIRECT_BILLING_BUDGET_CONTROLS_PENDING"
+META_DIRECT_BILLING_EXECUTION_BLOCKER = "PARTIZAN_DIRECT_BILLING_LAUNCH_PREFLIGHT_PENDING"
 VERIFICATION_TTL = timedelta(hours=24)
 
 
