@@ -676,8 +676,14 @@
     select.disabled = true;
     focusedPlatform = platform;
     try {
-      await updateChannel(platform, isPlacement ? { meta_placement: value } : { publisher_mode: value });
-      showNotice(isPlacement ? 'Ad placements saved.' : `${platform}: ${publisherModeLabel(value)} selected.`);
+      if (isPlacement) {
+        await updateChannel(platform, { meta_placement: value });
+        showNotice('Ad placements saved.');
+      } else {
+        const publisher_mode = value;
+        await updateChannel(platform, { publisher_mode });
+        showNotice(`${platform}: ${publisherModeLabel(publisher_mode)} selected.`);
+      }
       await refresh();
     } catch (error) {
       showNotice(error.message, true);
