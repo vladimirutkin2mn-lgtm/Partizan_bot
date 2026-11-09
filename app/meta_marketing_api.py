@@ -7,6 +7,11 @@ from typing import Protocol
 
 import httpx
 
+from app.meta_campaign_delivery import (
+    META_AD_SET_OPTIMIZATION,
+    META_CAMPAIGN_OBJECTIVE,
+    MetaPlacement,
+)
 from app.meta_direct_billing import META_DIRECT_BILLING_EXECUTION_BLOCKER
 from app.paid_provider_connections import MetaAccountMode, PaidProviderConnectionView
 
@@ -53,7 +58,18 @@ class MetaMarketingApiClient(Protocol):
         daily_budget_minor_units: int,
         lifetime_budget_minor_units: int | None = None,
         end_time: str | None = None,
+        placement: MetaPlacement | None = None,
     ) -> str: ...
+
+    def verify_staged_ad_set(
+        self,
+        *,
+        connection: PaidProviderConnectionView,
+        access_token: str,
+        ad_set_id: str,
+        campaign_id: str,
+        placement: MetaPlacement,
+    ) -> None: ...
 
     def create_ad_creative(
         self,
@@ -125,7 +141,7 @@ class HttpxMetaMarketingApiClient:
             path=f"act_{connection.ad_account_id}/campaigns",
             data={
                 "name": name,
-                "objective": "OUTCOME_TRAFFIC",
+                "objective": META_CAMPAIGN_OBJECTIVE,
                 "special_ad_categories": json.dumps(connection.special_ad_categories),
                 "status": "PAUSED",
                 "buying_type": "AUCTION",
@@ -143,10 +159,16 @@ class HttpxMetaMarketingApiClient:
         daily_budget_minor_units: int,
         lifetime_budget_minor_units: int | None = None,
         end_time: str | None = None,
+        placement: MetaPlacement | None = None,
     ) -> str:
-        targeting = {"geo_locations": {"countries": connection.country_codes}}
+        targeting: dict[str, object] = {"geo_locations": {"countries": connection.country_codes}}
         budget = {"daily_budget": str(daily_budget_minor_units)}
         if connection.account_mode == MetaAccountMode.PARTIZAN_MANAGED:
+            if placement is None:
+                raise MetaMarketingApiError("Managed Meta ad sets require an explicit placement")
+            if placement.requires_instagram and not connection.instagram_actor_id:
+                raise MetaMarketingApiError("The selected placement requires an Instagram identity")
+            targeting["publisher_platforms"] = list(placement.publisher_platforms)
             if not lifetime_budget_minor_units or lifetime_budget_minor_units <= 0 or not end_time:
                 raise MetaMarketingApiError("Managed Meta ad sets require a lifetime budget and end_time")
             deadline = datetime.fromisoformat(end_time)
@@ -165,12 +187,39 @@ class HttpxMetaMarketingApiClient:
                 "campaign_id": campaign_id,
                 "status": "PAUSED",
                 "billing_event": "IMPRESSIONS",
-                "optimization_goal": "LINK_CLICKS",
+                "optimization_goal": META_AD_SET_OPTIMIZATION,
                 "bid_strategy": "LOWEST_COST_WITHOUT_CAP",
                 **budget,
                 "targeting": json.dumps(targeting),
             },
         )
+
+    def verify_staged_ad_set(
+        self,
+        *,
+        connection: PaidProviderConnectionView,
+        access_token: str,
+        ad_set_id: str,
+        campaign_id: str,
+        placement: MetaPlacement,
+    ) -> None:
+        payload = self._get_json(
+            connection=connection,
+            access_token=access_token,
+            path=ad_set_id,
+            params={"fields": "id,campaign_id,configured_status,optimization_goal,targeting"},
+        )
+        targeting = payload.get("targeting")
+        platforms = targeting.get("publisher_platforms") if isinstance(targeting, dict) else None
+        if (
+            str(payload.get("id")) != ad_set_id
+            or str(payload.get("campaign_id")) != campaign_id
+            or payload.get("configured_status") != "PAUSED"
+            or payload.get("optimization_goal") != META_AD_SET_OPTIMIZATION
+            or not isinstance(platforms, list)
+            or sorted(str(platform) for platform in platforms) != sorted(placement.publisher_platforms)
+        ):
+            raise MetaMarketingApiError("Meta ad set did not confirm its paused placement and optimization")
 
     def create_ad_creative(
         self,
@@ -194,7 +243,12 @@ class HttpxMetaMarketingApiClient:
             "link_data": link_data,
         }
         if connection.instagram_actor_id:
-            object_story_spec["instagram_actor_id"] = connection.instagram_actor_id
+            instagram_field = "instagram_actor_id"
+            if connection.account_mode == MetaAccountMode.PARTIZAN_MANAGED:
+                major_version = int(connection.api_version.split(".", 1)[0][1:])
+                if major_version >= 22:
+                    instagram_field = "instagram_user_id"
+            object_story_spec[instagram_field] = connection.instagram_actor_id
         return self._post_id(
             connection=connection,
             access_token=access_token,

@@ -1,12 +1,18 @@
+import json
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.audience_intelligence_service import audience_intelligence_service
+from app.config import get_settings
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_service
+from app.distribution_analytics_service import distribution_analytics_service
 from app.distribution_control_plane_service import distribution_control_plane_service
+from app.distribution_event_ingestion import DISTRIBUTION_EVENT_KEY_HEADER, distribution_event_key_service
+from app.distribution_execution_schemas import DistributionActionExecutionRequest
 from app.distribution_execution_service import distribution_execution_service
 from app.distribution_play_service import distribution_play_service
 from app.execution_adapters import (
@@ -21,8 +27,9 @@ from app.growth_balance import GROWTH_BALANCE_TOPUP_NAMESPACE, growth_balance_se
 from app.icp_service import icp_service
 from app.main import app
 from app.meta_budget import MetaBudgetService
+from app.meta_campaign_delivery import META_PLACEMENT_KEY, MetaPlacement
 from app.meta_direct_billing import META_DIRECT_BILLING_NAMESPACE, MetaDirectBillingService
-from app.meta_marketing_api import HttpxMetaMarketingApiClient, MetaMarketingApiError
+from app.meta_marketing_api import HttpxMetaMarketingApiClient, MetaMarketingApiClient, MetaMarketingApiError
 from app.paid_campaign import paid_campaign_spec_service
 from app.paid_provider_connections import (
     MetaAccountMode,
@@ -61,6 +68,9 @@ class FakeMetaClient:
     def create_ad_set(self, **kwargs) -> str:
         return self._record("adset", kwargs, "set_123")
 
+    def verify_staged_ad_set(self, **kwargs) -> None:
+        self._record("verify_adset", kwargs, "set_123")
+
     def create_ad_creative(self, **kwargs) -> str:
         return self._record("creative", kwargs, "creative_123")
 
@@ -78,6 +88,7 @@ def reset_state() -> None:
     distribution_play_service.reset()
     distribution_control_plane_service.reset()
     distribution_execution_service.reset()
+    distribution_analytics_service.reset()
     distribution_execution_adapter_service.reset()
     paid_campaign_spec_service.reset()
     paid_provider_connection_service.reset()
@@ -141,7 +152,7 @@ def _connect_meta(product_id: str) -> None:
     )
 
 
-def _service(fake_client: FakeMetaClient, secret: str | None) -> DistributionExecutionAdapterService:
+def _service(fake_client: MetaMarketingApiClient, secret: str | None) -> DistributionExecutionAdapterService:
     adapter = MetaAdsExecutionAdapter(
         client=fake_client,
         secret_resolver=FakeSecretResolver(secret),
@@ -239,19 +250,22 @@ def test_partial_meta_failure_preserves_ids_and_blocks_blind_retry() -> None:
         )
 
 
-def _managed_action():
+def _managed_action(placement=MetaPlacement.BOTH, *, instagram_identity=True):
     product_id = _product()
-    action_id = UUID(_approved_instagram_paid_action(product_id))
     _connect_meta(product_id)
     old = paid_provider_connection_service.get_meta(UUID(product_id))
     payload = PaidProviderConnectionCreateRequest(
         **{**old.model_dump(exclude={"product_id", "provider", "status"}),
-           "account_mode": MetaAccountMode.PARTIZAN_MANAGED},
+           "account_mode": MetaAccountMode.PARTIZAN_MANAGED,
+           "instagram_actor_id": old.instagram_actor_id if instagram_identity else None},
     )
     connection = paid_provider_connection_service.upsert_meta(UUID(product_id), payload)
     store = get_runtime_store()
     project = uuid4()
-    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project), {"id": str(project), "product_id": product_id})
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project), {
+        "id": str(project), "product_id": product_id, META_PLACEMENT_KEY: placement,
+    })
+    action_id = UUID(_approved_instagram_paid_action(product_id))
     store.put(GROWTH_BALANCE_TOPUP_NAMESPACE, "synthetic-checkout", {
         "project_id": str(project), "amount_cents": 110_000, "state": "PAID",
     })
@@ -270,6 +284,10 @@ def _managed_action():
 
 def test_managed_staging_reserves_before_provider_and_sends_fixed_lifetime_limit():
     action, project, budgets = _managed_action()
+    store = get_runtime_store()
+    project_payload = store.get(CUSTOMER_PROJECT_NAMESPACE, str(project))
+    project_payload[META_PLACEMENT_KEY] = MetaPlacement.FACEBOOK
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project), project_payload)
     fake = FakeMetaClient()
     result = _service(fake, "top-secret-token").execute(action, DistributionAdapterExecuteRequest())
     assert result.receipt.outcome == AdapterExecutionOutcome.STAGED
@@ -279,6 +297,13 @@ def test_managed_staging_reserves_before_provider_and_sends_fixed_lifetime_limit
     assert fake.calls[0][1]["spend_cap_minor_units"] == budget["media_cap_cents"]
     assert fake.calls[1][1]["lifetime_budget_minor_units"] == budget["media_cap_cents"]
     assert fake.calls[1][1]["end_time"] == budget["end_time"]
+    assert fake.calls[1][1]["placement"] == MetaPlacement.BOTH
+    assert fake.calls[2][0] == "verify_adset"
+    assert result.receipt.metadata["meta_delivery"] == {
+        "placement": "BOTH", "objective": "OUTCOME_TRAFFIC",
+        "optimization_goal": "LINK_CLICKS", "measurement_event": "SIGNUP",
+    }
+    assert paid_campaign_spec_service.get(action).optimization_event == "LINK_CLICKS"
     assert "daily_budget_minor_units" not in result.receipt.metadata
     assert growth_balance_service.summary(project, 0).reserved_usd > 0
 
@@ -302,7 +327,12 @@ def test_managed_insufficient_funds_stops_before_any_provider_mutation():
     assert fake.calls == []
 
 
-def test_managed_http_payload_has_campaign_cap_lifetime_budget_and_end(monkeypatch):
+@pytest.mark.parametrize(
+    ("placement", "platforms"),
+    [(MetaPlacement.FACEBOOK, ["facebook"]), (MetaPlacement.INSTAGRAM, ["instagram"]),
+     (MetaPlacement.BOTH, ["facebook", "instagram"])],
+)
+def test_managed_http_payload_has_campaign_cap_lifetime_budget_and_end(monkeypatch, placement, platforms):
     # Use a normal validated connection, then select the managed mode.
     product = uuid4()
     _connect_meta(str(product))
@@ -317,15 +347,110 @@ def test_managed_http_payload_has_campaign_cap_lifetime_budget_and_end(monkeypat
         connection=connection, access_token="synthetic", name="cap", spend_cap_minor_units=10000,
     )
     api.create_ad_set(connection=connection, access_token="synthetic", campaign_id="id", name="set",
-                      daily_budget_minor_units=1, lifetime_budget_minor_units=10000, end_time=end)
+                      daily_budget_minor_units=1, lifetime_budget_minor_units=10000, end_time=end,
+                      placement=placement)
     assert calls[0]["data"]["spend_cap"] == "10000"
     assert calls[1]["data"]["lifetime_budget"] == "10000"
     assert calls[1]["data"]["end_time"] == end
     assert "daily_budget" not in calls[1]["data"]
+    assert json.loads(calls[1]["data"]["targeting"])["publisher_platforms"] == platforms
     assert all(call["data"]["status"] == "PAUSED" for call in calls)
     with pytest.raises(MetaMarketingApiError, match="lifetime budget"):
         api.create_ad_set(connection=connection, access_token="synthetic", campaign_id="id", name="set",
-                          daily_budget_minor_units=10000)
+                          daily_budget_minor_units=10000, placement=placement)
+
+
+@pytest.mark.parametrize(
+    ("placement", "instagram_identity", "message"),
+    [(None, True, "Choose Meta placements"), (MetaPlacement.INSTAGRAM, False, "Instagram identity")],
+)
+def test_managed_placement_requires_explicit_selection_and_compatible_identity(
+    placement, instagram_identity, message,
+):
+    action, _, budgets = _managed_action(placement, instagram_identity=instagram_identity)
+    fake = FakeMetaClient()
+    result = _service(fake, "top-secret-token").execute(action, DistributionAdapterExecuteRequest())
+    assert result.receipt.outcome == AdapterExecutionOutcome.UNAVAILABLE
+    assert message in result.receipt.message
+    assert budgets.get(action) is None
+    assert fake.calls == []
+
+
+def test_managed_facebook_stages_without_an_instagram_identity():
+    action, _, _ = _managed_action(MetaPlacement.FACEBOOK, instagram_identity=False)
+    fake = FakeMetaClient()
+    result = _service(fake, "top-secret-token").execute(action, DistributionAdapterExecuteRequest())
+    assert result.receipt.outcome == AdapterExecutionOutcome.STAGED
+    assert fake.calls[1][1]["placement"] == MetaPlacement.FACEBOOK
+    creative = next(call for step, call in fake.calls if step == "creative")
+    assert creative["connection"].instagram_actor_id is None
+
+
+def test_managed_staging_stops_if_meta_returns_different_placements(monkeypatch):
+    action, _, budgets = _managed_action(MetaPlacement.INSTAGRAM)
+    api = HttpxMetaMarketingApiClient()
+    posted = []
+    ids = iter(["cmp_123", "set_123"])
+    monkeypatch.setattr(api, "_post_id", lambda **kwargs: posted.append(kwargs) or next(ids))
+    monkeypatch.setattr(api, "_get_json", lambda **_kwargs: {
+        "id": "set_123", "campaign_id": "cmp_123", "configured_status": "PAUSED",
+        "optimization_goal": "LINK_CLICKS", "targeting": {"publisher_platforms": ["facebook", "instagram"]},
+    })
+
+    result = _service(api, "top-secret-token").execute(action, DistributionAdapterExecuteRequest())
+
+    assert result.receipt.outcome == AdapterExecutionOutcome.FAILED
+    assert result.receipt.requires_operator_confirmation is True
+    assert budgets.get(action)["state"] == "UNKNOWN"
+    assert len(posted) == 2
+
+
+def test_managed_paused_campaign_link_verifies_signup_in_the_same_experiment(monkeypatch):
+    settings = get_settings().model_copy(update={"partizan_public_base_url": "https://partizan.test"})
+    monkeypatch.setattr("app.distribution_execution_service.get_settings", lambda: settings)
+    action, _, _ = _managed_action(MetaPlacement.INSTAGRAM)
+    spec = paid_campaign_spec_service.get(action)
+    api = HttpxMetaMarketingApiClient()
+    posted = []
+    ids = iter(["cmp_123", "set_123", "creative_123", "ad_123"])
+    monkeypatch.setattr(api, "_post_id", lambda **kwargs: posted.append(kwargs) or next(ids))
+    monkeypatch.setattr(api, "_get_json", lambda **_kwargs: {
+        "id": "set_123", "campaign_id": "cmp_123", "configured_status": "PAUSED",
+        "optimization_goal": "LINK_CLICKS", "targeting": {"publisher_platforms": ["instagram"]},
+    })
+
+    result = _service(api, "top-secret-token").execute(action, DistributionAdapterExecuteRequest())
+    assert result.receipt.outcome == AdapterExecutionOutcome.STAGED
+    assert result.plan.experiment.status.value == "APPROVED"
+    assert result.receipt.metadata["meta_ad_set_verified"] is True
+    story = json.loads(posted[2]["data"]["object_story_spec"])
+    assert story["instagram_user_id"] == "ig_123"
+    redirect = client.get(urlsplit(story["link_data"]["link"]).path, follow_redirects=False)
+    assert redirect.status_code == 302
+    destination = parse_qs(urlsplit(redirect.headers["location"]).query)
+    payload = {
+        "event_id": str(uuid4()), "event_type": "SIGNUP", "actor_id": "synthetic-signup",
+        "experiment_id": destination["ptz_experiment"][0], "action_id": destination["ptz_action"][0],
+    }
+    assert payload["experiment_id"] == str(spec.experiment_id)
+    assert payload["action_id"] == str(action)
+    event_url = f"/v1/products/{spec.product_id}/distribution-events"
+    key = distribution_event_key_service.rotate(spec.product_id).event_key
+    headers = {DISTRIBUTION_EVENT_KEY_HEADER: key}
+    rehearsal = client.post(f"{event_url}/verify", headers=headers, json=payload)
+    assert rehearsal.status_code == 200
+    assert rehearsal.json()["experiment_id"] == payload["experiment_id"]
+    assert rehearsal.json()["persisted"] is False
+    assert client.post(event_url, headers=headers, json=payload).status_code == 409
+    assert distribution_analytics_service.experiment_analytics(spec.experiment_id).metrics.signups == 0
+
+    # A local fixture simulates the later active lifecycle; no Meta activation is called.
+    distribution_execution_service.mark_executed(
+        action, DistributionActionExecutionRequest(external_reference="synthetic-active-ad"),
+    )
+    assert client.post(event_url, headers=headers, json=payload).status_code == 201
+    assert client.post(event_url, headers=headers, json=payload).json()["duplicate"] is True
+    assert distribution_analytics_service.experiment_analytics(spec.experiment_id).metrics.signups == 1
 
 
 def test_meta_http_client_sends_paused_objects_and_explicit_geo(monkeypatch) -> None:

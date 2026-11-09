@@ -268,7 +268,26 @@
   const connectionHtml = (channel) => {
     if (channel.meta_account_mode === 'PARTIZAN_MANAGED') {
       const verified = channel.meta_payment_setup_ready === true;
-      return `<div class="channel-connection-box"><div class="channel-connection-head"><div><strong>Partizan advertising account</strong><small>You do not need to connect a Meta account</small></div><span class="channel-detail-status ${verified ? 'connected' : 'needs'}">${verified ? 'Setup verified' : 'Setup pending'}</span></div><p>${escapeHtml(channel.execution_blocker || 'Partizan is preparing your advertising setup.')}</p></div>`;
+      const placement = channel.meta_delivery?.placement;
+      const options = [
+        ['FACEBOOK', 'Facebook'],
+        ['INSTAGRAM', 'Instagram'],
+        ['BOTH', 'Facebook and Instagram'],
+      ].map(([value, label]) => `<option value="${value}" ${placement === value ? 'selected' : ''}>${label}</option>`).join('');
+      return `<div class="channel-connection-box">
+        <div class="channel-connection-head">
+          <div><strong>Partizan advertising account</strong><small>You do not need to connect a Meta account</small></div>
+          <span class="channel-detail-status ${verified ? 'connected' : 'needs'}">${verified ? 'Setup verified' : 'Setup pending'}</span>
+        </div>
+        <label>Ad placements
+          <select data-meta-placement>
+            <option value="" disabled ${placement ? '' : 'selected'}>Choose placements</option>
+            ${options}
+          </select>
+        </label>
+        <p>Applies to newly prepared campaigns. Meta optimizes for link clicks and Partizan measures signups.</p>
+        <p>${escapeHtml(channel.execution_blocker || 'Partizan is preparing your advertising setup.')}</p>
+      </div>`;
     }
     if (channel.publisher_mode === 'PARTIZAN_MANAGED') {
       const managed = managedMode(channel);
@@ -648,15 +667,17 @@
   });
 
   tableBody.addEventListener('change', async (event) => {
-    const select = event.target.closest('.channel-publisher-select');
+    const select = event.target.closest('.channel-publisher-select, [data-meta-placement]');
     if (!select) return;
-    const platform = select.dataset.platform;
-    const publisher_mode = select.value;
+    const isPlacement = select.hasAttribute('data-meta-placement');
+    const platform = isPlacement ? 'INSTAGRAM' : select.dataset.platform;
+    const value = select.value;
+    if (!value) return;
     select.disabled = true;
     focusedPlatform = platform;
     try {
-      await updateChannel(platform, { publisher_mode });
-      showNotice(`${platform}: ${publisherModeLabel(publisher_mode)} selected.`);
+      await updateChannel(platform, isPlacement ? { meta_placement: value } : { publisher_mode: value });
+      showNotice(isPlacement ? 'Ad placements saved.' : `${platform}: ${publisherModeLabel(value)} selected.`);
       await refresh();
     } catch (error) {
       showNotice(error.message, true);

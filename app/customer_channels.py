@@ -18,6 +18,7 @@ from app.distribution_analytics_service import distribution_analytics_service
 from app.distribution_types import DistributionPlatform
 from app.growth_balance import GrowthBalanceService
 from app.managed_distribution import managed_distribution_service
+from app.meta_campaign_delivery import META_PLACEMENT_KEY, MetaCampaignDelivery, read_meta_placement
 from app.meta_direct_billing import MetaDirectBillingService, MetaDirectBillingSetupView
 from app.paid_provider_connections import (
     MetaAccountMode,
@@ -102,6 +103,7 @@ class CustomerChannelService:
         metrics = self._metrics_by_platform(project)
         meta_connected = self._meta_connected(project)
         managed_meta = self._managed_meta_setup(project_id)
+        meta_placement = read_meta_placement(project) if managed_meta else None
         telegram_connected = customer_telegram_client_publish_service.is_connected(project_id)
         telegram_automation = customer_telegram_governance_service.automation_status(
             project_id,
@@ -172,6 +174,10 @@ class CustomerChannelService:
                         managed_meta.payment_setup_ready
                         if platform == DistributionPlatform.INSTAGRAM and managed_meta else None
                     ),
+                    meta_delivery=(
+                        MetaCampaignDelivery(placement=meta_placement)
+                        if platform == DistributionPlatform.INSTAGRAM and meta_placement else None
+                    ),
                     experiment_count=(item.experiment_count if item is not None else 0),
                     spend_usd=(item.spend if item is not None else 0.0),
                     paid_customers=(item.paid_users if item is not None else 0),
@@ -206,6 +212,22 @@ class CustomerChannelService:
         payload: CustomerChannelPreferencesUpdateRequest,
     ) -> list[CustomerChannelView]:
         project = customer_funnel_service.get_project_payload(project_id, customer_token)
+        placement = next(
+            (item.meta_placement for item in payload.channels if item.meta_placement is not None),
+            None,
+        )
+        previous = None
+        if placement is not None:
+            if self._managed_meta_setup(project_id) is None:
+                raise ValueError("Placement selection requires a Partizan-managed Meta account")
+            previous = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
+            if (
+                previous is None
+                or previous.get("customer_token_hash") != project.get("customer_token_hash")
+                or previous.get("product_id") != project.get("product_id")
+            ):
+                raise ValueError("Project settings changed. Refresh and try again.")
+            project = previous.copy()
         preferences = self._preferences(project)
         publisher_modes = self._publisher_modes(project)
         meta_connected = self._meta_connected(project)
@@ -269,7 +291,9 @@ class CustomerChannelService:
         project[CHANNEL_PUBLISHER_MODES_KEY] = {
             platform.value: mode.value for platform, mode in publisher_modes.items()
         }
-        self._persist(project)
+        if placement is not None:
+            project[META_PLACEMENT_KEY] = placement.value
+        self._persist(project, previous=previous)
         return self.list(project_id, customer_token)
 
     def enable_telegram_auto_internal(self, project_id: UUID) -> dict:
@@ -711,8 +735,14 @@ class CustomerChannelService:
             return telegram_connected
         return None
 
-    def _persist(self, project: dict) -> None:
+    def _persist(self, project: dict, *, previous: dict | None = None) -> None:
         project["updated_at"] = datetime.now(UTC).isoformat()
+        if previous is not None:
+            if not self._store.compare_and_swap(
+                CUSTOMER_PROJECT_NAMESPACE, str(project["id"]), previous, project
+            ):
+                raise ValueError("Channel settings changed. Refresh and try again.")
+            return
         self._store.put(
             CUSTOMER_PROJECT_NAMESPACE,
             str(project["id"]),

@@ -12,6 +12,8 @@ from app.distribution_play_schemas import DistributionTacticClass
 from app.distribution_play_service import distribution_play_service
 from app.distribution_types import DistributionActionType, DistributionPlatform
 from app.icp_service import icp_service
+from app.meta_campaign_delivery import MetaCampaignDelivery, read_meta_placement
+from app.paid_provider_connections import MetaAccountMode, PaidProviderConnectionService
 from app.product_intake import product_intake_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 
@@ -45,6 +47,7 @@ class PaidCampaignSpec(BaseModel):
     success_metric: str = Field(min_length=3, max_length=1000)
     kill_criteria: str = Field(min_length=5, max_length=1500)
     provider_metadata: dict = Field(default_factory=dict)
+    meta_delivery: MetaCampaignDelivery | None = None
     created_at: datetime
 
     @model_validator(mode="after")
@@ -92,6 +95,7 @@ class PaidCampaignSpecService:
 
         budget_cap = self._budget_cap(product.budget, play.estimated_cost_max)
         target_cac = product.max_cac if product.max_cac and product.max_cac > 0 else None
+        meta_delivery = self._meta_delivery(product.id, action.platform)
         spec = PaidCampaignSpec(
             action_id=action.id,
             experiment_id=experiment.id,
@@ -101,6 +105,7 @@ class PaidCampaignSpecService:
             platform=action.platform,
             tactic_id=play.tactic_id,
             launch_mode=PaidCampaignLaunchMode.CREATE_PAUSED,
+            optimization_event=meta_delivery.optimization_goal if meta_delivery else "PAID",
             destination_url=destination,
             budget_cap=budget_cap,
             target_cac=target_cac,
@@ -114,17 +119,44 @@ class PaidCampaignSpecService:
                 "cta": "Use the attributed destination URL",
                 "constraints": list(product.constraints),
             },
-            success_metric=play.success_metric,
-            kill_criteria=self._kill_criteria(budget_cap, target_cac),
+            success_metric="Attributed website signups" if meta_delivery else play.success_metric,
+            kill_criteria=(
+                f"Stop at the approved test cap of {budget_cap:.2f} and review attributed signups."
+                if meta_delivery
+                else self._kill_criteria(budget_cap, target_cac)
+            ),
             provider_metadata={},
+            meta_delivery=meta_delivery,
             created_at=datetime.now(UTC),
         )
-        self._store.put(
+        if self._store.put_if_absent(
             PAID_CAMPAIGN_SPEC_NAMESPACE,
             str(action.id),
             spec.model_dump(mode="json"),
-        )
-        return spec
+        ):
+            return spec
+        saved = self.get(action_id)
+        if saved is None:
+            raise RuntimeError("Paid campaign spec disappeared after concurrent preparation")
+        return saved
+
+    def _meta_delivery(
+        self, product_id: UUID, platform: DistributionPlatform
+    ) -> MetaCampaignDelivery | None:
+        if platform != DistributionPlatform.INSTAGRAM:
+            return None
+        connection = PaidProviderConnectionService(self._store).get_meta(product_id)
+        if connection is None or connection.account_mode != MetaAccountMode.PARTIZAN_MANAGED:
+            return None
+
+        from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
+
+        projects = [
+            row for row in self._store.list_namespace(CUSTOMER_PROJECT_NAMESPACE)
+            if row.get("product_id") == str(product_id)
+        ]
+        placement = read_meta_placement(projects[0]) if len(projects) == 1 else None
+        return MetaCampaignDelivery(placement=placement) if placement else None
 
     def get(self, action_id: UUID) -> PaidCampaignSpec | None:
         payload = self._store.get(PAID_CAMPAIGN_SPEC_NAMESPACE, str(action_id))

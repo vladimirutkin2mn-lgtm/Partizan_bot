@@ -104,7 +104,7 @@ test('workspace explains reserved campaign budget separately from actual spend',
   assert.deepEqual(ui.errors, []);
 });
 
-test('Partizan Meta setup removes customer connection prompts without enabling paid actions', async t => {
+test('Partizan Meta placement saves independently of account connections and paid actions', async t => {
   const meta = {
     ...channels[0], platform: 'INSTAGRAM', label: 'Instagram & Facebook',
     meta_account_mode: 'PARTIZAN_MANAGED', meta_payment_setup_ready: true,
@@ -112,7 +112,11 @@ test('Partizan Meta setup removes customer connection prompts without enabling p
     execution_blocker: 'Paid advertising is being prepared. Research and planning remain available.',
   };
   const ui = await open('/workspace', { respond(call) {
-    if (call.url.endsWith('/channels')) return [...channels, meta];
+    if (!call.url.endsWith('/channels')) return;
+    if (call.method === 'PUT') {
+      meta.meta_delivery = { placement: call.body.channels[0].meta_placement };
+    }
+    return [...channels, meta];
   } });
   t.after(ui.close);
   const panel = ui.d.querySelector('[data-execution-platform="INSTAGRAM"]');
@@ -125,6 +129,16 @@ test('Partizan Meta setup removes customer connection prompts without enabling p
   assert.equal(button.textContent, 'Managed by Partizan');
   button.click(); await flush();
   assert.equal(mutations(ui).length, 0);
+  const placement = panel.querySelector('[data-meta-placement]');
+  assert.deepEqual([...placement.options].map(option => option.value), ['', 'FACEBOOK', 'INSTAGRAM', 'BOTH']);
+  assert.match(panel.textContent, /Meta optimizes for link clicks and Partizan measures signups/);
+  placement.value = 'INSTAGRAM';
+  placement.dispatchEvent(new ui.w.Event('change', { bubbles: true }));
+  await flush(); await flush();
+  assert.deepEqual(mutations(ui).map(call => [call.method, call.url, call.body]), [
+    ['PUT', '/customer/workspace/project-1/channels', { channels: [{ platform: 'INSTAGRAM', meta_placement: 'INSTAGRAM' }] }],
+  ]);
+  assert.equal(ui.d.querySelector('[data-meta-placement]').value, 'INSTAGRAM');
   assert.deepEqual(ui.errors, []);
 });
 

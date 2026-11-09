@@ -270,10 +270,14 @@ def update_customer_channel_controls(
     try:
         project = customer_funnel_service.get_project_payload(project_id, customer_token)
         manually_paused = project.get("autopilot_pause_reason") == "CUSTOMER"
-        customer_channel_service.update(project_id, customer_token, payload)
-        if not manually_paused:
+        channels = customer_channel_service.update(project_id, customer_token, payload)
+        policy_changed = any(
+            item.mode is not None or item.publisher_mode is not None for item in payload.channels
+        )
+        if policy_changed and not manually_paused:
             customer_autopilot_service.refresh_channel_policy(project_id, customer_token)
-        return customer_channel_service.list(project_id, customer_token)
+            return customer_channel_service.list(project_id, customer_token)
+        return channels
     except (CustomerProjectNotFoundError, CustomerProjectAccessError, ValueError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
