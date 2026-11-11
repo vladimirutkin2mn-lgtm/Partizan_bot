@@ -1,0 +1,98 @@
+{
+ "schema_version": 1,
+ "date": "2026-11-10",
+ "configuration": "v18_6_plus_examples_v1",
+ "examples_file": "ops/femdom/telegram_writer_examples_v1.json",
+ "examples_version": "human_examples_v1",
+ "model": "gpt-6.1-sol, reasoning medium (production task routing)",
+ "human_review": "pending",
+ "note": "Same ten posts as blind_review.json. The system prompt was the production v18.6 request plus the block rendered by app/telegram_writer_examples.py from this branch. Generated in the production API container without Telegram access, prepared actions or store writes.",
+ "measured": {
+  "variants": 20,
+  "with_any_emoji": 0,
+  "closing_period": 0,
+  "with_dash": 0
+ },
+ "posts": [
+  {
+   "url": "https://t.me/a_sfera/2129",
+   "surface": "CHANNEL_COMMENT",
+   "variants": [
+    "Шибари-песочница звучит заманчиво. Хочется самой взять верёвки в руки",
+    "Шибари-песочница звучит заманчиво. Верёвки я бы взяла в свои руки"
+   ]
+  },
+  {
+   "url": "https://t.me/a_sfera/2127",
+   "surface": "CHANNEL_COMMENT",
+   "variants": [
+    "Живая музыка и гости в тематических нарядах… Хочется и самой придумать образ посмелее к вашему юбилею",
+    "После такого рассказа хочется на юбилей выбрать наряд посмелее"
+   ]
+  },
+  {
+   "url": "https://t.me/play_hard_community/421",
+   "surface": "CHANNEL_COMMENT",
+   "variants": [
+    "Здорово, что даёте больше времени на практику. Мне хочется успеть распробовать то, что зацепило, и попробовать по-своему",
+    "Классно, что даёте больше времени на взаимодействие. Мне нравится пробовать неспешно, с вниманием к реакции другого человека"
+   ]
+  },
+  {
+   "url": "https://t.me/play_hard_community/420",
+   "surface": "CHANNEL_COMMENT",
+   "variants": [
+    "Здорово, что делаете отдельный вечер для тех, кто уже в теме. Мне нравится перспектива глубже увлечься взаимодействием с человеком, с которым есть взаимный интерес",
+    "Классно, что сделали формат без вводной теории. Мне нравится перспектива спокойно пробовать что-то новое с человеком, с которым уже есть взаимный интерес"
+   ]
+  },
+  {
+   "url": "https://t.me/bizarreclubmsk/8674",
+   "surface": "CHANNEL_COMMENT",
+   "variants": [
+    "Теперь хочется проверить свой ник. Вдруг он рассказывает обо мне больше, чем я собиралась",
+    "За напоминание про никнеймы отдельное спасибо. Мне нравится самой решать, что обо мне узнают при знакомстве"
+   ]
+  },
+  {
+   "url": "https://t.me/bizarreclubmsk/8671",
+   "surface": "CHANNEL_COMMENT",
+   "variants": [
+    "Я бы сначала зависла на аромате малины с розой, пусть романтика немного подождёт",
+    "После такого свидания я бы ещё долго поддразнивала его при виде любого тюбика"
+   ]
+  },
+  {
+   "url": "https://t.me/findom_gospoja0/546176",
+   "surface": "STANDALONE_POST",
+   "variants": [
+    "Мне нравится командовать, но рассмешить меня тебе разрешается",
+    "Люблю командовать, но хорошей шуткой меня вполне можно обезоружить"
+   ]
+  },
+  {
+   "url": "https://t.me/findom_gospoja0/546174",
+   "surface": "STANDALONE_POST",
+   "variants": [
+    "Хочу послушного собеседника, с которым можно и покомандовать, и посмеяться",
+    "Люблю задавать правила в чате, но за хорошую шутку готова простить немного дерзости"
+   ]
+  },
+  {
+   "url": "https://t.me/poiskrabovirabin/2751545",
+   "surface": "STANDALONE_POST",
+   "variants": [
+    "Мне нравится, когда мужчина с удовольствием уступает мне последнее слово. Особенно если до этого заставил меня рассмеяться",
+    "Люблю командовать с улыбкой. Хочу познакомиться с мужчиной, которому такое по душе"
+   ]
+  },
+  {
+   "url": "https://t.me/poiskrabovirabin/2751540",
+   "surface": "STANDALONE_POST",
+   "variants": [
+    "Люблю, когда ко мне на «вы», даже если я уже вовсю тебя поддразниваю",
+    "Мне нравится командовать, но рассмешить меня тебе всё-таки разрешается"
+   ]
+  }
+ ]
+}

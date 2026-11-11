@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     # Production Compose defaults to v18.6; offline/mock runtimes keep the
     # legacy fixture unless explicitly enabled. False is a rollback switch.
     telegram_writer_v18_enabled: bool = False
+    # Optional reviewed examples file appended to the v18 writer prompt for the one
+    # product named inside it (app/telegram_writer_examples.py). Empty keeps plain v18.6.
+    telegram_writer_examples_path: str = ""
     # Reservation on confirmed product is free; separate worker + finite budget
     # flags are needed before any paid initial voice generation.
     voice_initial_reservation_enabled: bool = False

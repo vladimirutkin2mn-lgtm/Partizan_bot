@@ -57,6 +57,7 @@ from app.reddit_research import action_target_is_fresh
 from app.schemas import ProductProfileView
 from app.telegram_message_precheck import precheck_telegram_target
 from app.telegram_target_excerpt import compact_telegram_target
+from app.telegram_writer_examples import writer_examples
 from app.telegram_writer_media import SelectedPhoto, read_selected_photo
 from app.telegram_writer_v18 import telegram_v18_enabled, writer_prompt, writer_version
 from app.voice_draft_cache import VoiceDraftCache
@@ -472,6 +473,9 @@ class DistributionActionComposer:
         )
         if use_v18:
             community_prompt = writer_prompt(play.action_type, persisted_voice=use_persisted_voice)
+            examples = writer_examples(product.id)
+            if examples is not None:
+                community_prompt += f"\n\nExamples version: {examples.version}\n{examples.block}"
         elif use_persisted_voice:
             community_prompt = (
                 f"Prompt version: {PERSISTED_COMMUNITY_PROMPT_VERSION}\n"
