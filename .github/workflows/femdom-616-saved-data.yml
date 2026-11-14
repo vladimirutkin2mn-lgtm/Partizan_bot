@@ -47,7 +47,7 @@ jobs:
           remote += " && bash tools/compose_shared_host.sh exec -T api sh -c " + shlex.quote(isolated)
           result = subprocess.run(
               ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", os.environ["DEPLOY_HOST"], remote],
-              input=archive.getvalue(), capture_output=True, timeout=135,
+              input=archive.getvalue(), capture_output=True, timeout=215,
           )
           if result.returncode:
               error = result.stderr.decode(errors="replace")

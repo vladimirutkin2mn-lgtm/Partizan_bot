@@ -189,7 +189,7 @@ async def main():
     records = read_snapshot()
     provider = get_llm_provider(max_retries=0)
     if provider is not None:
-        provider._client = provider._client.with_options(timeout=75)
+        provider._client = provider._client.with_options(timeout=165)
     report = await compare(records, provider)
     report.update({
         "status": "COMPLETE" if report["model_error"] is None else "PARTIAL",
