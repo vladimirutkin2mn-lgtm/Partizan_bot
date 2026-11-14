@@ -403,7 +403,6 @@ class OutreachBriefService:
         goal = product.goal or "measurable activated and paid users"
         return DistributionPlayView(
             product_revision_id=product.revision_id,
-            audience_revision_id=opportunity.audience_revision_id,
             id=uuid4(),
             product_id=product.id,
             icp_id=opportunity.icp_id,

@@ -4,7 +4,6 @@ from datetime import UTC, datetime
 from urllib.parse import urlparse
 from uuid import UUID
 
-from app.audience_revisions import require_current_audience
 from app.broad_research import BroadResearchService, broad_research_service
 from app.customer_channel_schemas import CustomerStartingMoveView
 from app.customer_channels import (
@@ -83,12 +82,6 @@ class CustomerStartingMoveService:
         )
         key = self._research_key(project, platform)
         searched_at = datetime.now(UTC).isoformat()
-        audience_revision = getattr(icp_result, "audience_revision_id", None)
-        source = {
-            "product_revision_id": getattr(icp_result, "product_revision_id", None),
-            "audience_revision_id": str(audience_revision) if audience_revision else None,
-            "icp_id": str(opportunity.icp_id) if opportunity else None,
-        }
         if opportunity is None:
             self._store.put(
                 CUSTOMER_STARTING_MOVE_RESEARCH_NAMESPACE,
@@ -97,7 +90,6 @@ class CustomerStartingMoveService:
                     "status": "NO_MATCH",
                     "platform": platform.value,
                     "searched_at": searched_at,
-                    **source,
                 },
             )
             return self._needs_research_move(project, platform, searched=True)
@@ -137,7 +129,6 @@ class CustomerStartingMoveService:
                 "status": "FOUND",
                 "platform": platform.value,
                 "searched_at": searched_at,
-                **source,
                 "move": move.model_dump(mode="json"),
             },
         )
@@ -214,10 +205,7 @@ class CustomerStartingMoveService:
             CUSTOMER_STARTING_MOVE_RESEARCH_NAMESPACE,
             self._research_key(project, platform),
         )
-        if (
-            not isinstance(payload, dict) or payload.get("status") != "FOUND"
-            or not self._current_research(project, payload)
-        ):
+        if not isinstance(payload, dict) or payload.get("status") != "FOUND":
             return None
         raw_move = payload.get("move")
         if not isinstance(raw_move, dict):
@@ -275,8 +263,6 @@ class CustomerStartingMoveService:
                 self._research_key(project, platform),
             )
             searched = isinstance(payload, dict) and payload.get("status") == "NO_MATCH"
-            if searched:
-                searched = self._current_research(project, payload)
         label = CHANNEL_LABELS[platform]
         if searched:
             title = f"No strong {label} opportunity found yet"
@@ -312,18 +298,6 @@ class CustomerStartingMoveService:
                 "is required to close this evidence gap."
             ),
         )
-
-    def _current_research(self, project: dict, payload: dict) -> bool:
-        if not project.get("product_id"):
-            return True
-        try:
-            require_current_audience(
-                self._store, project["product_id"], payload.get("product_revision_id"),
-                payload.get("audience_revision_id"), icp_id=payload.get("icp_id"),
-            )
-        except KeyError:
-            return False
-        return True
 
     @classmethod
     def _opportunity_matches_platform(

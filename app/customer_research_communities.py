@@ -8,7 +8,6 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, HttpUrl
 
-from app.audience_revisions import require_current_audience
 from app.distribution_schemas import AudienceDistributionMapView
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
@@ -69,13 +68,6 @@ class CustomerResearchCommunityService:
             return []
 
         audience_map = AudienceDistributionMapView.model_validate(payload)
-        try:
-            require_current_audience(
-                self._store, product_id, audience_map.product_revision_id,
-                audience_map.audience_revision_id,
-            )
-        except KeyError:
-            return []
         result: list[CustomerResearchCommunityView] = []
         seen_urls: set[str] = set()
         for opportunity in audience_map.opportunities:

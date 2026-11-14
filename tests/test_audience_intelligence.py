@@ -2,8 +2,6 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
-from test_broad_research import _icp_result as research_icps
-from test_broad_research import _product as research_product
 
 import app.audience_intelligence_service as audience_service_module
 from app.audience_intelligence import AudienceIntelligenceEngine
@@ -78,8 +76,8 @@ async def test_service_persists_zero_execution_opportunities_as_valid_research(
     )
     store = MemoryRuntimeStateStore()
     service = InMemoryAudienceIntelligenceService(store)
-    product = research_product()
-    icp_result = research_icps()
+    product = SimpleNamespace(id=uuid4())
+    icp_result = SimpleNamespace(icps=[_icp()])
 
     result = await service.discover(product, icp_result)
 
