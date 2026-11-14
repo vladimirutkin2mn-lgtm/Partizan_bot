@@ -318,7 +318,7 @@ def main() -> int:
         result = asyncio.run(recover(
             store=store, project_id=args.project_id, product_id=args.product_id,
             product=product_intake_service.get_product(args.product_id),
-            icps=icp_service.get(args.product_id).icps[:1],
+            icps=icp_service.get(args.product_id).prioritized_icps[:1],
             connector=get_telegram_research_connector(),
             max_groups=args.max_groups, authorized_oneoff=args.authorized_oneoff,
         ))

@@ -12,6 +12,7 @@ from uuid import UUID
 
 from telethon.tl.functions.channels import JoinChannelRequest
 
+from app.audience_revisions import require_current_audience
 from app.distribution_schemas import AudienceDistributionMapView, DistributionActionView
 from app.distribution_types import (
     DistributionActionStatus,
@@ -68,6 +69,12 @@ class TelegramAutonomousMembershipRecovery:
         if not isinstance(raw, dict):
             raise TelegramAutonomousJoinBlocked("AUDIENCE_MAP_MISSING")
         mapping = AudienceDistributionMapView.model_validate(raw)
+        try:
+            require_current_audience(
+                self.store, product_id, mapping.product_revision_id, mapping.audience_revision_id,
+            )
+        except KeyError as exc:
+            raise TelegramAutonomousJoinBlocked("AUDIENCE_MAP_STALE") from exc
         selected = [opp for opp in mapping.opportunities if opp.id == action.opportunity_id]
         if len(selected) != 1 or selected[0].platform != DistributionPlatform.TELEGRAM:
             raise TelegramAutonomousJoinBlocked("OPPORTUNITY_NOT_VERIFIED")

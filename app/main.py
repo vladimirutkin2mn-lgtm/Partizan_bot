@@ -176,7 +176,7 @@ async def generate_icps(product_id: UUID) -> ICPGenerationResponse:
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Product not found") from exc
     try:
-        return await icp_service.generate(product)
+        return await icp_service.generate(product, refresh=True)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from app.audience_intelligence_service import audience_intelligence_service
+from app.audience_revisions import require_current_audience
 from app.broad_research import BroadResearchService, PreviewResearchUnavailableError
 from app.config import get_settings
 from app.customer_schemas import (
@@ -31,7 +32,6 @@ from app.icp_service import icp_service
 from app.models import ProductProfileStatus
 from app.product_agent import GAP_RULES
 from app.product_intake import product_intake_service
-from app.product_revisions import assert_source_current, require_current_result
 from app.product_source import (
     ProductSourceContext,
     ProductSourceType,
@@ -318,6 +318,11 @@ class CustomerFunnelService:
             "directions": [item.model_dump(mode="json") for item in directions],
             "free_research_status": research_status,
             "free_research_message": research_message,
+            "product_revision_id": getattr(icp_result, "product_revision_id", None),
+            "audience_revision_id": (
+                str(icp_result.audience_revision_id)
+                if getattr(icp_result, "audience_revision_id", None) else None
+            ),
             "free_opportunity": (
                 free_opportunity.model_dump(mode="json")
                 if free_opportunity is not None
@@ -475,6 +480,11 @@ class CustomerFunnelService:
             )
             preview["free_research_status"] = research_status
             preview["free_research_message"] = research_message
+            preview["product_revision_id"] = getattr(icp_result, "product_revision_id", None)
+            preview["audience_revision_id"] = (
+                str(icp_result.audience_revision_id)
+                if getattr(icp_result, "audience_revision_id", None) else None
+            )
             preview["free_opportunity"] = (
                 free_opportunity.model_dump(mode="json")
                 if free_opportunity is not None
@@ -777,15 +787,19 @@ class CustomerFunnelService:
 
         icps = [
             CustomerICPView(
+                icp_id=item.id,
                 title=item.title,
                 description=item.description,
                 score=item.score,
                 message_hook=item.message_hook,
+                score_explanation=item.score_explanation,
+                rationale=item.rationale,
             )
-            for item in icp_result.icps[:5]
+            for item in icp_result.prioritized_icps
         ]
         execution_opportunities = [
             CustomerOpportunityView(
+                icp_id=item.icp_id,
                 platform=item.platform.value,
                 kind=item.kind.value,
                 title=item.title,
@@ -805,6 +819,7 @@ class CustomerFunnelService:
         ]
         broad_opportunities = [
             CustomerOpportunityView(
+                icp_id=item.icp_id,
                 platform=None,
                 kind=item.kind,
                 title=item.title,
@@ -836,9 +851,17 @@ class CustomerFunnelService:
         ):
             project["market"] = product.market
         project["research_state"] = "READY"
-        project["research_product_revision_id"] = assert_source_current(
-            self._store, product.model_dump(mode="json"),
+        try:
+            require_current_audience(
+                self._store, product_id, icp_result.product_revision_id, icp_result.audience_revision_id,
+            )
+        except KeyError as exc:
+            raise ValueError(exc.args[0]) from exc
+        project["research_product_revision_id"] = icp_result.product_revision_id
+        project["research_audience_revision_id"] = (
+            str(icp_result.audience_revision_id) if icp_result.audience_revision_id else None
         )
+        project.pop("research_requires_refresh", None)
         project["status"] = "RESEARCH_READY"
         project["research"] = {
             "icps": [item.model_dump(mode="json") for item in icps],
@@ -852,6 +875,7 @@ class CustomerFunnelService:
             state="READY",
             message="Acquisition research is ready.",
             product_id=product_id,
+            audience_revision_id=icp_result.audience_revision_id,
             icps=icps,
             opportunities=opportunities,
         )
@@ -878,8 +902,9 @@ class CustomerFunnelService:
         return evidence
 
     def _cached_research(self, project: dict) -> CustomerResearchResponse:
-        require_current_result(
+        require_current_audience(
             self._store, project["product_id"], project.get("research_product_revision_id"),
+            project.get("research_audience_revision_id"),
         )
         research = project.get("research", {})
         return CustomerResearchResponse(
@@ -887,6 +912,7 @@ class CustomerFunnelService:
             state="READY",
             message="Acquisition research is ready.",
             product_id=UUID(project["product_id"]),
+            audience_revision_id=project.get("research_audience_revision_id"),
             icps=[CustomerICPView.model_validate(item) for item in research.get("icps", [])],
             opportunities=[
                 CustomerOpportunityView.model_validate(item)
@@ -925,12 +951,28 @@ class CustomerFunnelService:
         project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
         if project and project.get("product_id") and project.get("research_state") == "READY":
             try:
-                require_current_result(
+                require_current_audience(
                     self._store, project["product_id"], project.get("research_product_revision_id"),
+                    project.get("research_audience_revision_id"),
                 )
             except KeyError:
                 project = {**project, "research_state": "NOT_STARTED", "research_requires_refresh": True}
                 project.pop("research", None)
+                if project.get("status") == "RESEARCH_READY":
+                    project["status"] = "UNLOCKED" if project.get("launch_unlocked") else "PREVIEW"
+        if project and project.get("product_id"):
+            preview = project.get("preview") or {}
+            if preview.get("free_opportunity"):
+                try:
+                    require_current_audience(
+                        self._store, project["product_id"], preview.get("product_revision_id"),
+                        preview.get("audience_revision_id"),
+                    )
+                except KeyError:
+                    project["preview"] = {
+                        **preview, "free_opportunity": None, "free_research_status": "NOT_RUN",
+                        "free_research_message": None,
+                    }
         return project
 
     def _persist(self, project: dict) -> None:
@@ -1126,6 +1168,7 @@ class CustomerFunnelService:
             "SEARCH": "Search impressions, qualified organic visits, signups or direct product questions.",
         }[opportunity.surface.value]
         return CustomerFreeOpportunityView(
+            icp_id=opportunity.icp_id,
             surface=opportunity.surface.value,
             title=opportunity.title,
             url=opportunity.url,

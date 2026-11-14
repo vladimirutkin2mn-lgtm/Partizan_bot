@@ -71,8 +71,13 @@ def assert_source_current(store: RuntimeStateStore, product) -> str:
         product = product.model_dump(mode="json") if hasattr(product, "model_dump") else vars(product)
     revision = product_revision(product)
     current = store.get("product_intake", str(product["id"]))
-    if current and product_revision(current["product"]) != revision:
-        raise ValueError("PRODUCT_CHANGED_DURING_ANALYSIS")
+    if current:
+        facts = current["product"]
+        if (
+            product_revision(facts) != revision
+            or str(facts.get("status")) != str(product.get("status"))
+        ):
+            raise ValueError("PRODUCT_CHANGED_DURING_ANALYSIS")
     return revision
 
 
@@ -102,6 +107,7 @@ def invalidate_project_results(store: RuntimeStateStore, product_id, old: dict |
         }
         updated.pop("research", None)
         updated.pop("research_product_revision_id", None)
+        updated.pop("research_audience_revision_id", None)
         preview = dict(updated.get("preview") or {})
         preview.update({"free_research_status": "NOT_RUN", "free_opportunity": None, "directions": []})
         updated["preview"] = preview

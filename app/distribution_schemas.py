@@ -46,11 +46,15 @@ class DistributionOpportunitySeed(BaseModel):
 class DistributionOpportunityView(DistributionOpportunitySeed):
     id: UUID
     legacy_channel_id: UUID | None = None
+    product_id: UUID | None = None
+    product_revision_id: str | None = None
+    audience_revision_id: UUID | None = None
 
 
 class AudienceDistributionMapView(BaseModel):
     product_id: UUID
     product_revision_id: str | None = None
+    audience_revision_id: UUID | None = None
     top_icp_count: int = Field(ge=1)
     opportunity_count: int = Field(ge=0)
     opportunities: list[DistributionOpportunityView] = Field(default_factory=list)

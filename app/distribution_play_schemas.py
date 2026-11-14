@@ -28,6 +28,7 @@ class DistributionPlayView(BaseModel):
     id: UUID
     product_id: UUID
     product_revision_id: str | None = None
+    audience_revision_id: UUID | None = None
     icp_id: UUID
     opportunity_id: UUID
     platform: DistributionPlatform
@@ -70,6 +71,7 @@ class DistributionPlayView(BaseModel):
 class DistributionPlayGenerationResponse(BaseModel):
     product_id: UUID
     product_revision_id: str | None = None
+    audience_revision_id: UUID | None = None
     play_count: int = Field(ge=1)
     ready_count: int = Field(ge=0)
     blocked_count: int = Field(ge=0)

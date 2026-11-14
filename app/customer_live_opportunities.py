@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
+from app.audience_revisions import require_current_audience
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 
 CUSTOMER_LIVE_OPPORTUNITY_NAMESPACE = "customer_live_opportunities"
@@ -326,7 +327,23 @@ class CustomerLiveOpportunityService:
             for row in self._store.list_namespace(CUSTOMER_LIVE_OPPORTUNITY_NAMESPACE)
             if str(row.get("project_id") or "") == str(project_id)
         ]
-        views = [self._view(row, now=current) for row in rows]
+        project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
+        product_id = project.get("product_id")
+        views = []
+        for row in rows:
+            metadata = row.get("metadata") or {}
+            if product_id and row.get("source") == "RESEARCH" and row.get("status") == "ACTIVE":
+                try:
+                    require_current_audience(
+                        self._store, product_id, metadata.get("product_revision_id"),
+                        metadata.get("audience_revision_id"), icp_id=metadata.get("icp_id"),
+                    )
+                except KeyError:
+                    row = {
+                        **row, "status": "STALE", "publishability": "NEEDS_REVIEW",
+                        "publishability_detail": "Audience research needs to be refreshed.",
+                    }
+            views.append(self._view(row, now=current))
         freshness_rank = {"NEW": 0, "FRESH": 1, "EXPIRING_SOON": 2, "STALE": 3}
         status_rank = {"ACTIVE": 0, "PUBLISHED": 1, "DISMISSED": 2, "STALE": 3}
         views.sort(

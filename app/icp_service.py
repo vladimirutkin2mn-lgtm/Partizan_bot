@@ -1,5 +1,6 @@
 from uuid import UUID, uuid4
 
+from app.audience_revisions import ICP_NAMESPACE as ICP_NAMESPACE
 from app.icp_agent import ICPEngine
 from app.llm import get_llm_provider
 from app.models import ProductProfileStatus
@@ -13,18 +14,25 @@ from app.schemas import (
     ProductProfileView,
 )
 
-ICP_NAMESPACE = "icp_generation"
-
 
 class InMemoryICPService:
     def __init__(self, store: RuntimeStateStore | None = None) -> None:
         self._store = store or get_runtime_store()
-        self._results: dict[UUID, ICPGenerationResponse] = {}
 
-    async def generate(self, product: ProductProfileView) -> ICPGenerationResponse:
+    async def generate(
+        self, product: ProductProfileView, *, refresh: bool = False,
+    ) -> ICPGenerationResponse:
         revision = assert_source_current(self._store, product)
         if product.status != ProductProfileStatus.CONFIRMED:
             raise ValueError("ProductProfile must be CONFIRMED before ICP generation")
+        key = str(product.id)
+        baseline = self._store.get(ICP_NAMESPACE, key)
+        if not refresh and baseline is not None:
+            try:
+                return self._current(product.id, baseline)
+            except KeyError:
+                pass
+        audience_revision_id = uuid4()
 
         engine = ICPEngine(get_llm_provider())
         result = await engine.generate(product.model_dump(mode="json"))
@@ -32,6 +40,7 @@ class InMemoryICPService:
             ICPView(
                 id=uuid4(),
                 product_id=product.id,
+                audience_revision_id=audience_revision_id,
                 rank=index,
                 title=item.candidate.title,
                 description=item.candidate.description,
@@ -54,6 +63,12 @@ class InMemoryICPService:
         response = ICPGenerationResponse(
             product_id=product.id,
             product_revision_id=revision,
+            audience_revision_id=audience_revision_id,
+            selected_icp_ids=[item.id for item in icps if item.duplicate_of is None][:3],
+            selection_reason=(
+                "Highest-ranked distinct hypotheses, ordered by the existing weighted score. "
+                "See each selected segment's score explanation and rationale."
+            ),
             generated_count=result.generated_count,
             ranked_count=len(icps),
             icps=icps,
@@ -63,29 +78,36 @@ class InMemoryICPService:
             ],
         )
         assert_source_current(self._store, product)
-        self._results[product.id] = response
-        self._store.put(
-            ICP_NAMESPACE,
-            str(product.id),
-            response.model_dump(mode="json"),
+        payload = response.model_dump(mode="json")
+        saved = (
+            self._store.put_if_absent(ICP_NAMESPACE, key, payload)
+            if baseline is None
+            else self._store.compare_and_swap(ICP_NAMESPACE, key, baseline, payload)
         )
-        return response
+        assert_source_current(self._store, product)
+        if saved:
+            return response
+        # A concurrent generation already published a selection. Use it only if
+        # its inputs are current. Do not replace it with a late result.
+        try:
+            return self.get(product.id)
+        except KeyError as exc:
+            raise ValueError("AUDIENCE_CHANGED_DURING_GENERATION") from exc
 
     def get(self, product_id: UUID) -> ICPGenerationResponse:
-        cached = self._results.get(product_id)
-        if cached is not None:
-            require_current_result(self._store, product_id, cached.product_revision_id)
-            return cached
         payload = self._store.get(ICP_NAMESPACE, str(product_id))
         if payload is None:
             raise KeyError(product_id)
+        return self._current(product_id, payload)
+
+    def _current(self, product_id: UUID, payload: dict) -> ICPGenerationResponse:
         result = ICPGenerationResponse.model_validate(payload)
+        if result.product_id != product_id:
+            raise KeyError("AUDIENCE_PRODUCT_MISMATCH")
         require_current_result(self._store, product_id, result.product_revision_id)
-        self._results[product_id] = result
         return result
 
     def reset(self) -> None:
-        self._results.clear()
         if self._store.ephemeral:
             self._store.clear_namespace(ICP_NAMESPACE)
 

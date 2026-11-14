@@ -96,7 +96,7 @@ def main() -> int:
     result = asyncio.run(review_stored_audiences(
         store=get_runtime_store(),
         product=product_intake_service.get_product(_PRODUCT),
-        icp=icp_service.get(_PRODUCT).icps[0],
+        icp=icp_service.get(_PRODUCT).prioritized_icps[0],
         v2_calibration=args.v2_calibration_once,
         cache_only=args.cache_only,
     ))

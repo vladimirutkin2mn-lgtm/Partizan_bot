@@ -2,6 +2,7 @@ import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from urllib.parse import unquote, urlsplit
+from uuid import UUID
 
 from app.distribution_types import DistributionPlatform, OpportunityKind
 from app.schemas import ICPView, ProductProfileView
@@ -22,6 +23,10 @@ class PlatformDiscoveryRequest:
     kind: OpportunityKind
     discovery_query: DiscoveryQuery
     topic: str | None = None
+    product_id: UUID | None = None
+    product_revision_id: str | None = None
+    audience_revision_id: UUID | None = None
+    icp_id: UUID | None = None
 
 
 @dataclass(slots=True)
