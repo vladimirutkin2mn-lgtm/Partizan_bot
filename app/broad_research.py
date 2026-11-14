@@ -9,9 +9,9 @@ from uuid import UUID, uuid5
 
 from pydantic import BaseModel, Field
 
-from app.audience_revisions import assert_current_selection, require_current_audience
 from app.distribution_types import DistributionPlatform
 from app.openai_usage import openai_usage_context
+from app.product_revisions import assert_source_current, require_current_result
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import ICPGenerationResponse, ICPView, ProductProfileView
 from app.search import (
@@ -71,7 +71,6 @@ class BroadResearchOpportunityView(BaseModel):
 class BroadResearchMapView(BaseModel):
     product_id: UUID
     product_revision_id: str | None = None
-    audience_revision_id: UUID | None = None
     icp_count: int = Field(ge=1)
     opportunity_count: int = Field(ge=0)
     opportunities: list[BroadResearchOpportunityView] = Field(default_factory=list)
@@ -173,9 +172,7 @@ class BroadResearchService:
             return None
         result = BroadResearchMapView.model_validate(payload)
         try:
-            require_current_audience(
-                self._store, product_id, result.product_revision_id, result.audience_revision_id,
-            )
+            require_current_result(self._store, product_id, result.product_revision_id)
         except KeyError:
             return None
         return result
@@ -192,13 +189,11 @@ class BroadResearchService:
         flow can say that more research is needed. If real web search cannot run at all,
         raise PreviewResearchUnavailableError and keep that state distinct.
         """
+        if not icp_result.icps:
+            return None
         provider = self._search_provider or get_search_provider()
         if isinstance(provider, MockSearchProvider):
             raise PreviewResearchUnavailableError("Public-web research is not configured.")
-        assert_current_selection(self._store, product, icp_result)
-        icps = icp_result.prioritized_icps
-        if not icps:
-            return None
 
         preferred = (
             ResearchSurface.COMMUNITY,
@@ -208,20 +203,18 @@ class BroadResearchService:
             ResearchSurface.PARTNERSHIP,
             ResearchSurface.SEARCH,
         )
-        queries = self._queries(product, icps[0])
+        queries = self._queries(product, icp_result.icps[0])
         by_surface = {query.surface: query for query in queries}
         attempted = False
         successful_search = False
         for surface in preferred:
             query = by_surface[surface]
             attempted = True
-            assert_current_selection(self._store, product, icp_result)
             try:
                 with openai_usage_context("preview_scan", product.id):
                     hits = await provider.search(query.discovery_query, limit=2)
             except Exception:
                 continue
-            assert_current_selection(self._store, product, icp_result)
             successful_search = True
             if not hits:
                 continue
@@ -245,16 +238,14 @@ class BroadResearchService:
         platform: DistributionPlatform,
     ) -> BroadResearchOpportunityView | None:
         """Research only the selected customer channel using real public-web evidence."""
-        assert_current_selection(self._store, product, icp_result)
-        icps = icp_result.prioritized_icps
-        if not icps:
+        if not icp_result.icps:
             return None
         provider = self._search_provider or get_search_provider()
         if isinstance(provider, MockSearchProvider):
             raise PreviewResearchUnavailableError("Public-web research is not configured.")
 
         surface, kind, source_class, suffix, allowed_hosts = _PLATFORM_RESEARCH[platform]
-        icp = icps[0]
+        icp = icp_result.icps[0]
         query = self._query(
             surface,
             kind,
@@ -269,7 +260,6 @@ class BroadResearchService:
             raise PreviewResearchUnavailableError(
                 "Selected-channel public-web research is temporarily unavailable."
             ) from exc
-        assert_current_selection(self._store, product, icp_result)
 
         matching_hits = [
             hit for hit in hits if self._host_matches(hit.url, allowed_hosts)
@@ -283,10 +273,9 @@ class BroadResearchService:
         product: ProductProfileView,
         icp_result: ICPGenerationResponse,
     ) -> BroadResearchMapView:
-        revision = assert_current_selection(self._store, product, icp_result)
-        key = str(product.id)
-        baseline = self._store.get(BROAD_RESEARCH_NAMESPACE, key)
-        icps = icp_result.prioritized_icps[:2]
+        assert_source_current(self._store, product)
+        require_current_result(self._store, product.id, getattr(icp_result, "product_revision_id", None))
+        icps = list(icp_result.icps[:2])
         queries = [query for icp in icps for query in self._queries(product, icp)]
         provider = self._search_provider or get_search_provider()
         with openai_usage_context("broad_research", product.id):
@@ -321,25 +310,16 @@ class BroadResearchService:
         )
         view = BroadResearchMapView(
             product_id=product.id,
-            product_revision_id=revision,
-            audience_revision_id=icp_result.audience_revision_id,
+            product_revision_id=assert_source_current(self._store, product),
             icp_count=len(icps),
             opportunity_count=len(opportunities),
             opportunities=opportunities,
         )
-        assert_current_selection(self._store, product, icp_result)
-        payload = view.model_dump(mode="json")
-        saved = (
-            self._store.put_if_absent(BROAD_RESEARCH_NAMESPACE, key, payload)
-            if baseline is None
-            else self._store.compare_and_swap(BROAD_RESEARCH_NAMESPACE, key, baseline, payload)
+        self._store.put(
+            BROAD_RESEARCH_NAMESPACE,
+            str(product.id),
+            view.model_dump(mode="json"),
         )
-        if not saved:
-            current = self.get(product.id)
-            if current is None:
-                raise ValueError("BROAD_RESEARCH_CHANGED")
-            return current
-        assert_current_selection(self._store, product, icp_result)
         return view
 
     def reset(self) -> None:

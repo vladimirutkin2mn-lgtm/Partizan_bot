@@ -196,8 +196,7 @@ async def test_unverified_or_invalid_cache_never_promotes(
         use_default_research_connector=False, store=store
     )
     adapter._product_id = product.id
-    request = adapter.build_requests(product, icp)[0]
-    assert await adapter._reconcile_cached_direct_audiences(product, icp, request) == 0
+    assert await adapter._reconcile_cached_direct_audiences(product, icp) == 0
     row = TelegramCommunityRegistry(store).list_for_product(product.id)[0]
     assert row["audience_fit"]["confirmed"] is False
 
@@ -210,9 +209,8 @@ async def test_cached_direct_reconciliation_is_idempotent_and_preserves_no_send(
         use_default_research_connector=False, store=store
     )
     adapter._product_id = product.id
-    request = adapter.build_requests(product, icp)[0]
-    assert await adapter._reconcile_cached_direct_audiences(product, icp, request) == 1
-    assert await adapter._reconcile_cached_direct_audiences(product, icp, request) == 0
+    assert await adapter._reconcile_cached_direct_audiences(product, icp) == 1
+    assert await adapter._reconcile_cached_direct_audiences(product, icp) == 0
     row = TelegramCommunityRegistry(store).list_for_product(product.id)[0]
     assert row["audience_fit"]["reason"] == "SEMANTIC_DIRECT_FIT_CACHED"
     meta = TelegramCommunityRegistry(store).hydrate_metadata(row)

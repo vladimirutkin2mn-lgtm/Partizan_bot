@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from app.audience_revisions import require_current_audience
 from app.customer_live_opportunities import (
     CUSTOMER_PROJECT_NAMESPACE,
     CustomerLiveOpportunityUpsert,
@@ -35,24 +34,6 @@ def sync_community_first_live_opportunities(
         metadata = getattr(opportunity, "metadata", None)
         if not isinstance(metadata, dict):
             continue
-        revision = getattr(opportunity, "audience_revision_id", None)
-        product_revision = getattr(opportunity, "product_revision_id", None)
-        if revision is not None and metadata.get("community_fit_pass") is not True:
-            continue
-        source = {}
-        if product_revision is not None:
-            try:
-                require_current_audience(
-                    runtime_store, product_id, product_revision,
-                    revision, icp_id=opportunity.icp_id,
-                )
-            except KeyError:
-                continue
-            source = {
-                "product_revision_id": product_revision,
-                "audience_revision_id": str(revision) if revision is not None else None,
-                "icp_id": str(opportunity.icp_id),
-            }
         checked_at = _parse_datetime(metadata.get("source_checked_at")) or now
         title = str(getattr(opportunity, "title", "") or "Telegram community")[:420]
         score = getattr(opportunity, "relevance_score", None)
@@ -82,7 +63,7 @@ def sync_community_first_live_opportunities(
                 expires_at=checked_at + RECHECK_INTERVAL,
                 last_checked_at=checked_at,
                 status="ACTIVE",
-                metadata={"access_state": "JOIN_REQUIRED", **source},
+                metadata={"access_state": "JOIN_REQUIRED"},
             )
             synced += _upsert(project_ids, request)
             continue
@@ -129,7 +110,6 @@ def sync_community_first_live_opportunities(
             last_checked_at=checked_at,
             status="ACTIVE",
             metadata={
-                **source,
                 "telegram_entity_id": metadata.get("telegram_entity_id"),
                 "handle": metadata.get("handle"),
                 "linked_discussion_id": metadata.get("linked_discussion_id"),

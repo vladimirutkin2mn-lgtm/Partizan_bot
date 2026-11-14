@@ -194,10 +194,7 @@ async def main():
         known_audience="Sales managers practising commercial negotiations",
     )
     current = store.get("product_intake", str(product_id))["product"]
-    try:
-        cached = InMemoryICPService(store).get(product_id)
-    except KeyError:
-        cached = None
+    cached = InMemoryICPService(store).get(product_id)
     after = store.get("customer_acquisition_projects", str(project_id))
     findings.extend(
         [
@@ -214,7 +211,7 @@ async def main():
                 "expected": "Old coding ICPs become stale after a product/audience revision",
                 "observed": {
                     "current_audience": current["known_audience"],
-                    "cached_icp_title": cached.icps[0].title if cached is not None else None,
+                    "cached_icp_title": cached.icps[0].title,
                 },
             },
             {

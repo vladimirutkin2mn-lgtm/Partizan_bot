@@ -1,8 +1,7 @@
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
-from test_broad_research import _icp_result as research_icps
-from test_broad_research import _product as research_product
 
 import app.audience_intelligence_service as audience_service_module
 from app.audience_intelligence_service import InMemoryAudienceIntelligenceService
@@ -87,12 +86,12 @@ async def test_service_enriches_before_persisted_intelligence_recompute(monkeypa
     )
     store = MemoryRuntimeStateStore()
     service = InMemoryAudienceIntelligenceService(store)
-    product = research_product()
-    icp_result = research_icps()
-    icp_id = icp_result.icps[0].id
+    product = SimpleNamespace(id=uuid4())
+    icp_id = uuid4()
+    icp = SimpleNamespace(id=icp_id)
     result = await service._discover_with_engine(
         product,
-        icp_result,
+        SimpleNamespace(icps=[icp]),
         engine=FakeEngine(_opportunity(icp_id)),
         top_icp_count=1,
         merge_existing=False,

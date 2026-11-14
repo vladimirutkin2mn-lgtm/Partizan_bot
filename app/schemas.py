@@ -1,7 +1,7 @@
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, HttpUrl, model_validator
+from pydantic import BaseModel, Field, HttpUrl
 
 from app.models import ProductProfileStatus
 
@@ -75,7 +75,6 @@ class ICPScoreBreakdownView(BaseModel):
 class ICPView(BaseModel):
     id: UUID
     product_id: UUID
-    audience_revision_id: UUID | None = None
     rank: int = Field(ge=1)
     title: str
     description: str
@@ -100,40 +99,10 @@ class DuplicateClusterView(BaseModel):
 class ICPGenerationResponse(BaseModel):
     product_id: UUID
     product_revision_id: str | None = None
-    audience_revision_id: UUID | None = None
-    selected_icp_ids: list[UUID] = Field(default_factory=list, max_length=3)
-    selection_reason: str | None = None
     generated_count: int = Field(ge=10)
     ranked_count: int = Field(ge=10)
     icps: list[ICPView] = Field(min_length=10)
     duplicate_clusters: list[DuplicateClusterView] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def validate_selection(self) -> "ICPGenerationResponse":
-        if self.audience_revision_id is not None:
-            selectable = {item.id for item in self.icps if item.duplicate_of is None}
-            if (
-                not self.product_revision_id
-                or not self.selection_reason
-                or not self.selected_icp_ids
-                or len(set(self.selected_icp_ids)) != len(self.selected_icp_ids)
-                or not set(self.selected_icp_ids) <= selectable
-                or any(
-                    item.product_id != self.product_id
-                    or item.audience_revision_id != self.audience_revision_id
-                    for item in self.icps
-                )
-            ):
-                raise ValueError("Invalid audience revision or priority segments")
-        return self
-
-    @property
-    def prioritized_icps(self) -> list[ICPView]:
-        """Return the persisted selection in order, with a legacy ranking fallback."""
-        if not self.selected_icp_ids:
-            return self.icps[:3]
-        by_id = {item.id: item for item in self.icps}
-        return [by_id[icp_id] for icp_id in self.selected_icp_ids]
 
 
 class ChannelEvidenceView(BaseModel):

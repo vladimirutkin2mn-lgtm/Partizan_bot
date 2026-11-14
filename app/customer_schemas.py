@@ -148,13 +148,10 @@ class CustomerClarificationView(BaseModel):
 
 
 class CustomerICPView(BaseModel):
-    icp_id: UUID | None = None
     title: str
     description: str
     score: float
     message_hook: str
-    score_explanation: str | None = None
-    rationale: list[str] = Field(default_factory=list)
 
 
 class CustomerResearchEvidenceView(BaseModel):
@@ -165,7 +162,6 @@ class CustomerResearchEvidenceView(BaseModel):
 
 
 class CustomerFreeOpportunityView(BaseModel):
-    icp_id: UUID | None = None
     surface: Literal["CREATOR", "MEDIA", "PARTNERSHIP", "SEARCH", "DIRECTORY", "COMMUNITY"]
     title: str
     url: HttpUrl | None = None
@@ -193,7 +189,6 @@ class CustomerPreviewConfirmationResponse(BaseModel):
 
 
 class CustomerOpportunityView(BaseModel):
-    icp_id: UUID | None = None
     platform: str | None = None
     kind: str
     title: str
@@ -224,7 +219,6 @@ class CustomerResearchResponse(BaseModel):
     state: Literal["NEEDS_INPUT", "READY"]
     message: str
     product_id: UUID
-    audience_revision_id: UUID | None = None
     clarifications: list[CustomerClarificationView] = Field(default_factory=list)
     icps: list[CustomerICPView] = Field(default_factory=list)
     opportunities: list[CustomerOpportunityView] = Field(default_factory=list)

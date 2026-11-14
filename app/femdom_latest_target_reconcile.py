@@ -117,7 +117,7 @@ async def run(*, store: RuntimeStateStore, connector, product, icp) -> dict:
 
         metadata = adapter._native_metadata(requests[0], snapshot)
         original_fit = original.get("audience_fit") or {}
-        direct_registry = registry.hydrate_metadata(original).get("community_fit_pass") is True
+        direct_registry = original_fit.get("confirmed") is True
         manual_confirmation = (
             direct_registry
             and str(original_fit.get("reason") or "") == "USER_MANUALLY_CONFIRMED"
@@ -129,7 +129,6 @@ async def run(*, store: RuntimeStateStore, connector, product, icp) -> dict:
         direct_llm = verdict.get("status") == "CACHED" and verdict.get("direct_fit") is True
         confirmed = direct_registry or direct_llm
         metadata.update({
-            **adapter._request_fit_context(requests[0]),
             "registry_refresh_attempted": True,
             "registry_refresh_status": "VERIFIED",
             "community_fit_pass": confirmed,
@@ -227,7 +226,7 @@ def main() -> int:
         store=get_runtime_store(),
         connector=get_telegram_research_connector(),
         product=product_intake_service.get_product(_PRODUCT),
-        icp=icp_service.get(_PRODUCT).prioritized_icps[0],
+        icp=icp_service.get(_PRODUCT).icps[0],
     ))
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 0

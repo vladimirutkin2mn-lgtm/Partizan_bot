@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from app.audience_intelligence import AudienceIntelligenceEngine
-from app.audience_revisions import require_current_audience
 from app.community_first_telegram_adapter import (
     TELEGRAM_NATIVE_QUERY_CACHE_TTL,
     TELEGRAM_NATIVE_REPLENISH_NAMESPACE,
@@ -163,7 +162,16 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             self.last_catalog_status = str(catalog_result["status"])
             if queue is not None:
                 self._record_catalog_stage(queue, catalog_result)
-            registry_raw = self._registry_seeds(icps, [*registered, *new_communities])
+            registry_raw = [
+                self._candidate_to_seed(icp, candidate)
+                for candidate in [*registered, *new_communities]
+                if not candidate.metadata.get("legacy_audience_map_lead")
+                or (
+                    candidate.metadata.get("native_research_status") == "VERIFIED"
+                    and candidate.metadata.get("community_fit_pass") is True
+                )
+                for icp in icps
+            ]
             if registered or new_communities or catalog_result["staged_count"]:
                 eligible = [
                     adapter
@@ -288,30 +296,6 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         propagated = propagate_surface_corroboration(final_accepted)
         collapsed = collapse_telegram_communities(propagated)
         return self._coverage_first_limit(collapsed, max_opportunities)
-
-    def _registry_seeds(self, icps, candidates) -> list:
-        by_id = {str(icp.id): icp for icp in icps}
-        seeds = []
-        for candidate in candidates:
-            metadata = candidate.metadata
-            confirmed = metadata.get("community_fit_pass") is True
-            if metadata.get("legacy_audience_map_lead") and (
-                not confirmed or metadata.get("native_research_status") != "VERIFIED"
-            ):
-                continue
-            if metadata.get("audience_revision_id"):
-                matched = by_id.get(str(metadata.get("fit_icp_id")))
-                if matched is not None:
-                    seeds.append(self._candidate_to_seed(matched, candidate))
-                continue
-            if getattr(icps[0], "audience_revision_id", None):
-                # Keep unqualified peers visible under the segment used for research.
-                if not confirmed:
-                    metadata["audience_revision_id"] = str(icps[0].audience_revision_id)
-                seeds.append(self._candidate_to_seed(icps[0], candidate))
-            else:
-                seeds.extend(self._candidate_to_seed(icp, candidate) for icp in icps)
-        return seeds
 
     @staticmethod
     def _record_registry_stage(queue: TelegramDiscoveryStageQueue, registered: list) -> None:
@@ -479,13 +463,6 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         if state.get("last_status") != "NO_FIT_MATCH":
             return False
         try:
-            require_current_audience(
-                self._store, str(product_id), state.get("product_revision_id"),
-                state.get("audience_revision_id"), icp_id=state.get("fit_icp_id"),
-            )
-        except KeyError:
-            return False
-        try:
             completed = datetime.fromisoformat(str(state.get("last_attempt_at") or ""))
         except ValueError:
             return False
@@ -543,29 +520,23 @@ def collapse_telegram_communities(opportunities: list) -> list:
         current = merged.get(key)
         if current is None:
             metadata = dict(item.metadata) if isinstance(item.metadata, dict) else {}
-            metadata["matched_icp_ids"] = (
-                [] if metadata.get("audience_revision_id")
-                and metadata.get("community_fit_pass") is not True else [str(item.icp_id)]
-            )
+            metadata["matched_icp_ids"] = [str(item.icp_id)]
             item.metadata = metadata
             merged[key] = item
             order.append(key)
             continue
-        versioned = item.metadata.get("audience_revision_id") or current.metadata.get("audience_revision_id")
-        incoming_fit = bool(versioned and item.metadata.get("community_fit_pass") is True)
-        current_fit = bool(versioned and current.metadata.get("community_fit_pass") is True)
-        preferred = item if (
-            (incoming_fit, item.relevance_score or 0) > (current_fit, current.relevance_score or 0)
-        ) else current
+        preferred = (
+            item
+            if (item.relevance_score or 0) > (current.relevance_score or 0)
+            else current
+        )
         other = current if preferred is item else item
         metadata = dict(preferred.metadata) if isinstance(preferred.metadata, dict) else {}
-        ids = list(metadata.get("matched_icp_ids", [str(preferred.icp_id)]))
-        matched_icp_values = list(other.metadata.get("matched_icp_ids", [str(other.icp_id)]))
-        if versioned:
-            if metadata.get("community_fit_pass") is not True:
-                ids = []
-            if other.metadata.get("community_fit_pass") is not True:
-                matched_icp_values = []
+        ids = list(metadata.get("matched_icp_ids") or [str(preferred.icp_id)])
+        matched_icp_values = [
+            str(other.icp_id),
+            *list(getattr(other, "metadata", {}).get("matched_icp_ids") or []),
+        ]
         for value in matched_icp_values:
             if value not in ids:
                 ids.append(value)
