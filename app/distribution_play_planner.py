@@ -271,6 +271,9 @@ class DistributionPlayPlanner:
         # Native surface capability gating is mandatory for client-owned automation.
         # Existing manual/customer-review and Telegram Bot API flows retain their
         # established identity/adapter authorization model.
+        metadata = opportunity.metadata
+        if opportunity.audience_revision_id and metadata.get("community_fit_pass") is not True:
+            return ["Telegram audience fit must be confirmed for the current priority segment"]
         profile_config = (
             identity.profile_config
             if identity is not None and isinstance(identity.profile_config, dict)
@@ -279,7 +282,6 @@ class DistributionPlayPlanner:
         if str(profile_config.get("publisher_mode") or "").upper() != "CLIENT_OWNED":
             return []
 
-        metadata = opportunity.metadata if isinstance(opportunity.metadata, dict) else {}
         if str(metadata.get("native_research_status") or "").upper() != "VERIFIED":
             return ["Telegram native research must be VERIFIED before community execution"]
 

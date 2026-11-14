@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field
 from telethon.tl.functions.channels import JoinChannelRequest
 
+from app.audience_revisions import require_current_audience
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
 from app.distribution_schemas import AudienceDistributionMapView
 from app.distribution_types import DistributionPlatform, OpportunityKind
@@ -76,6 +77,12 @@ class TelegramMembershipService:
         if not isinstance(raw, dict):
             raise TelegramMembershipError("AUDIENCE_MAP_NOT_FOUND")
         mapping = AudienceDistributionMapView.model_validate(raw)
+        try:
+            require_current_audience(
+                self.store, product_id, mapping.product_revision_id, mapping.audience_revision_id,
+            )
+        except KeyError as exc:
+            raise TelegramMembershipError("AUDIENCE_MAP_STALE") from exc
         candidates = [
             opp for opp in mapping.opportunities
             if opp.platform == DistributionPlatform.TELEGRAM
@@ -96,7 +103,7 @@ class TelegramMembershipService:
             row for row in registry.list_for_product(product_id)
             if str(registry.hydrate_metadata(row).get("handle") or "").casefold() == handle
         ]
-        if len(rows) != 1 or (rows[0].get("audience_fit") or {}).get("confirmed") is not True:
+        if len(rows) != 1 or registry.hydrate_metadata(rows[0]).get("community_fit_pass") is not True:
             raise TelegramMembershipError("REGISTRY_AUDIENCE_NOT_CONFIRMED")
         registry_id = int(registry.hydrate_metadata(rows[0]).get("telegram_entity_id") or 0)
         if registry_id != entity_id:

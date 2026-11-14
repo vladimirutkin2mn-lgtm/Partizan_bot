@@ -62,6 +62,12 @@ def _fingerprint(product, icp, *, title: str, about: str) -> str:
         "community_title": title,
         "community_about": about,
     }
+    if getattr(icp, "audience_revision_id", None):
+        payload.update({
+            "product_revision_id": _str(product, "revision_id"),
+            "audience_revision_id": _str(icp, "audience_revision_id"),
+            "icp_id": _str(icp, "id"),
+        })
     value = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 

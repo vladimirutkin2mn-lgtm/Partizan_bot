@@ -415,6 +415,7 @@ class ProductRescanService:
             })
             updated_project.pop("research", None)
             updated_project.pop("research_product_revision_id", None)
+            updated_project.pop("research_audience_revision_id", None)
         if not self.store.compare_and_swap(
             PROJECT_NAMESPACE, str(project_id), project, updated_project
         ):

@@ -14,6 +14,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
+from app.audience_revisions import require_current_audience
 from app.distribution_schemas import AudienceDistributionMapView
 from app.distribution_types import DistributionPlatform, OpportunityKind
 from app.runtime_store import RuntimeStateStore
@@ -154,6 +155,17 @@ def sync_verified_telegram_opportunity(
         # before the full audience map schema is generated. Never mutate or
         # derail discovery when such a historical payload is encountered.
         return {"status": "LEGACY_AUDIENCE_MAP_NOT_MATERIALIZED"}
+    try:
+        require_current_audience(
+            store, product_id, mapping.product_revision_id, mapping.audience_revision_id,
+        )
+    except KeyError:
+        return {"status": "STALE_AUDIENCE_MAP"}
+    if mapping.audience_revision_id and (
+        observed.get("audience_revision_id") != str(mapping.audience_revision_id)
+        or observed.get("product_revision_id") != mapping.product_revision_id
+    ):
+        return {"status": "STALE_AUDIENCE_OBSERVATION"}
     matches = [
         opportunity
         for opportunity in mapping.opportunities
@@ -164,6 +176,8 @@ def sync_verified_telegram_opportunity(
     if len(matches) != 1 or entity_id <= 0:
         return {"status": "AMBIGUOUS_OR_MISSING_OPPORTUNITY", "matches": len(matches)}
     old = matches[0]
+    if mapping.audience_revision_id and observed.get("fit_icp_id") != str(old.icp_id):
+        return {"status": "AUDIENCE_SEGMENT_CHANGED"}
     candidate_kind = getattr(candidate, "kind", None)
     if candidate_kind not in (OpportunityKind.CHANNEL, OpportunityKind.GROUP):
         return {"status": "INVALID_NATIVE_KIND"}
@@ -233,7 +247,10 @@ def sync_verified_telegram_opportunity(
         if audience_intelligence_service._store is store
         else InMemoryAudienceIntelligenceService(store)
     )
-    service.update_opportunity(updated)
+    try:
+        service.update_opportunity(updated)
+    except KeyError:
+        return {"status": "AUDIENCE_MAP_CHANGED_DURING_UPDATE"}
     return {
         "status": "SAVED_TARGET_SYNCED",
         "handle": handle,

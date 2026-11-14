@@ -146,10 +146,10 @@ class _TraceCommunityFirstTelegramDiscoveryAdapter(CommunityFirstTelegramDiscove
         self._execution_context = execution_context
         super().__init__(*args, **kwargs)
 
-    def _remember_community(self, candidate) -> None:
+    def _remember_community(self, candidate, *, product_id=None) -> None:
         if not self._execution_context.policy.allow_state_writes:
             return
-        super()._remember_community(candidate)
+        super()._remember_community(candidate, product_id=product_id)
 
 
 class _TracingSearchProvider(SearchProvider):
@@ -298,7 +298,7 @@ async def build_trace(
     )
     product = product_intake_service.get_product(product_id)
     icp_result = icp_service.get(product_id)
-    icps = list(icp_result.icps[:top_icp_count])
+    icps = icp_result.prioritized_icps[:top_icp_count]
     if not icps:
         raise ValueError("ICP generation must contain at least one segment")
 

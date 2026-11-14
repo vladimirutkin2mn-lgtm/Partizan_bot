@@ -287,7 +287,7 @@ class AutonomousOpportunityRefreshService:
 
         hints.extend(self._learning_hints(product_id))
 
-        top_icps = list(getattr(icps, "icps", []) or [])[:3]
+        top_icps = list(getattr(icps, "prioritized_icps", getattr(icps, "icps", [])))[:3]
         if round_number == 2:
             for icp in top_icps:
                 for alternative in list(getattr(icp, "alternatives", []) or [])[:3]:

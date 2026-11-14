@@ -194,7 +194,7 @@ def restore_fixture(
 
 async def run(*, store: RuntimeStateStore, commit: bool) -> dict:
     product = product_intake_service.get_product(PRODUCT_ID)
-    icp = icp_service.get(PRODUCT_ID).icps[0]
+    icp = icp_service.get(PRODUCT_ID).prioritized_icps[0]
     registry = TelegramCommunityRegistry(store)
     before = registry.list_for_product(PRODUCT_ID)
     before_confirmed = sum(

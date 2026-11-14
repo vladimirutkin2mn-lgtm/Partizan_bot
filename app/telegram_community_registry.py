@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
-from app.product_revisions import require_current_result
+from app.audience_revisions import require_current_audience
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 
 TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE = "telegram_community_registry"
@@ -41,10 +41,14 @@ _DYNAMIC_METADATA_KEYS = {
 }
 
 _FIT_METADATA_KEYS = {
+    "product_revision_id",
+    "audience_revision_id",
+    "fit_icp_id",
     "community_fit_pass",
     "community_fit_reason",
     "community_fit_terms",
     "registry_confirmed",
+    "semantic_audience_fit",
 }
 
 
@@ -71,19 +75,24 @@ class TelegramCommunityRegistry:
 
         fit = row.get("audience_fit")
         if isinstance(fit, dict) or metadata.get("community_fit_pass") is True:
+            evidence = fit if isinstance(fit, dict) else metadata
             try:
-                require_current_result(
-                    self._store, row.get("product_id"),
-                    (fit.get("product_revision_id") if isinstance(fit, dict)
-                     else metadata.get("product_revision_id")),
-                )
-            except KeyError:
-                metadata.update({"registry_confirmed": False, "community_fit_pass": False,
-                                 "community_fit_reason": "PRODUCT_REVISION_CHANGED",
-                                 "research_audience_status": "UNVERIFIED"})
+                self._require_current_fit(row.get("product_id"), evidence)
+            except KeyError as exc:
+                metadata.update({
+                    "registry_confirmed": False,
+                    "community_fit_pass": False,
+                    "community_fit_reason": (
+                        "AUDIENCE_REVISION_CHANGED"
+                        if exc.args[0] == "AUDIENCE_DEPENDENCY_STALE"
+                        else "PRODUCT_REVISION_CHANGED"
+                    ),
+                    "research_audience_status": "UNVERIFIED",
+                })
                 metadata.pop("semantic_audience_fit", None)
                 return metadata
         if isinstance(fit, dict) and fit.get("confirmed") is True:
+            self._copy_fit_context(metadata, fit)
             metadata["registry_confirmed"] = True
             metadata["community_fit_pass"] = True
             metadata["community_fit_reason"] = str(
@@ -95,6 +104,20 @@ class TelegramCommunityRegistry:
                 fit.get("terms") or metadata.get("community_fit_terms") or []
             )
         return metadata
+
+    def _require_current_fit(self, product_id: object, evidence: dict) -> None:
+        require_current_audience(
+            self._store, str(product_id), evidence.get("product_revision_id"),
+            evidence.get("audience_revision_id"), icp_id=evidence.get("fit_icp_id"),
+        )
+        if evidence.get("audience_revision_id") and not evidence.get("fit_icp_id"):
+            raise KeyError("AUDIENCE_DEPENDENCY_STALE")
+
+    @staticmethod
+    def _copy_fit_context(metadata: dict, evidence: dict) -> None:
+        for key in ("product_revision_id", "audience_revision_id", "fit_icp_id"):
+            if evidence.get(key) is not None:
+                metadata[key] = evidence[key]
 
     def upsert(
         self,
@@ -114,15 +137,22 @@ class TelegramCommunityRegistry:
             "kind": str(kind or ""),
             "metadata": dict(metadata or {}),
         }
-        matched = self._matching_rows(product_id, incoming)
-        merged = self._merge_rows(product_id, matched, incoming)
-        storage_key = str(merged["id"])
-
-        self._store.put(
-            TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE,
-            storage_key,
-            merged,
-        )
+        for _ in range(3):
+            matched = self._matching_rows(product_id, incoming)
+            merged = self._merge_rows(product_id, matched, incoming)
+            storage_key = str(merged["id"])
+            prior = next((row for row in matched if str(row.get("id")) == storage_key), None)
+            saved = (
+                self._store.put_if_absent(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, storage_key, merged)
+                if prior is None
+                else self._store.compare_and_swap(
+                    TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, storage_key, prior, merged,
+                )
+            )
+            if saved:
+                break
+        else:
+            raise RuntimeError("TELEGRAM_COMMUNITY_CHANGED_DURING_UPDATE")
         self._index_aliases(product_id, merged)
         for row in matched:
             old_key = str(row.get("id") or "")
@@ -285,78 +315,54 @@ class TelegramCommunityRegistry:
         }
 
     def _merged_audience_fit(self, rows: list[dict], incoming: dict, now: str) -> dict:
-        historical: list[dict] = []
+        prior: dict = {}
         for row in rows:
             fit = row.get("audience_fit")
-            if isinstance(fit, dict):
-                try:
-                    require_current_result(
-                        self._store, incoming.get("product_id"), fit.get("product_revision_id"),
-                    )
-                except KeyError:
+            if not isinstance(fit, dict):
+                metadata = row.get("metadata") or {}
+                if metadata.get("community_fit_pass") is not True:
                     continue
-                historical.append(dict(fit))
+                fit = {
+                    "confirmed": True,
+                    "reason": str(metadata.get("community_fit_reason") or "REGISTRY_CONFIRMED"),
+                    "terms": list(metadata.get("community_fit_terms") or []),
+                    "confirmed_at": str(row.get("updated_at") or now),
+                }
+                self._copy_fit_context(fit, metadata)
+            if fit.get("confirmed") is not True:
                 continue
-            metadata = dict(row.get("metadata") or {})
-            if metadata.get("community_fit_pass") is True:
-                try:
-                    require_current_result(
-                        self._store, incoming.get("product_id"), metadata.get("product_revision_id"),
-                    )
-                except KeyError:
-                    continue
-                historical.append(
-                    {
-                        "confirmed": True,
-                        "reason": str(
-                            metadata.get("community_fit_reason")
-                            or "REGISTRY_CONFIRMED"
-                        ),
-                        "terms": list(metadata.get("community_fit_terms") or []),
-                        "confirmed_at": str(row.get("updated_at") or now),
-                    }
-                )
+            try:
+                self._require_current_fit(incoming.get("product_id"), fit)
+            except KeyError:
+                continue
+            prior = fit
 
-        prior = next(
-            (item for item in reversed(historical) if item.get("confirmed") is True),
-            {},
-        )
         incoming_metadata = dict(incoming.get("metadata") or {})
         incoming_pass = incoming_metadata.get("community_fit_pass") is True
         try:
-            require_current_result(
-                self._store, incoming.get("product_id"), incoming_metadata.get("product_revision_id"),
-            )
+            self._require_current_fit(incoming.get("product_id"), incoming_metadata)
         except KeyError:
             incoming_pass = False
         incoming_reason = str(incoming_metadata.get("community_fit_reason") or "")
-        confirmed = incoming_pass or bool(prior)
-
         if incoming_pass and incoming_reason != "REGISTRY_CONFIRMED":
-            reason = incoming_reason or "COMMUNITY_FIT"
-            terms = list(incoming_metadata.get("community_fit_terms") or [])
-            confirmed_at = now
-        elif prior:
-            reason = str(prior.get("reason") or "")
-            terms = list(prior.get("terms") or [])
-            confirmed_at = str(prior.get("confirmed_at") or "")
-        elif incoming_pass:
-            reason = incoming_reason or "REGISTRY_CONFIRMED"
-            terms = list(incoming_metadata.get("community_fit_terms") or [])
-            confirmed_at = now
-        else:
-            reason = ""
-            terms = []
-            confirmed_at = ""
+            return self._confirmed_fit(incoming_metadata, now)
+        if prior:
+            return prior
+        if incoming_pass:
+            return self._confirmed_fit(incoming_metadata, now)
+        return {"confirmed": False, "reason": "", "terms": [], "confirmed_at": ""}
 
-        return {
-            "product_revision_id": (incoming_metadata.get("product_revision_id") if incoming_pass
-                                    else prior.get("product_revision_id")),
-            "confirmed": confirmed,
-            "reason": reason,
-            "terms": terms[:20],
-            "confirmed_at": confirmed_at,
+    def _confirmed_fit(self, metadata: dict, now: str) -> dict:
+        fit = {
+            "confirmed": True,
+            "reason": str(metadata.get("community_fit_reason") or "COMMUNITY_FIT"),
+            "terms": list(metadata.get("community_fit_terms") or [])[:20],
+            "confirmed_at": now,
         }
+        if metadata.get("semantic_audience_fit"):
+            fit["semantic_audience_fit"] = metadata["semantic_audience_fit"]
+        self._copy_fit_context(fit, metadata)
+        return fit
 
     def _latest_native_snapshot(self, rows: list[dict], incoming: dict) -> dict:
         candidates: list[dict] = []
@@ -411,6 +417,9 @@ class TelegramCommunityRegistry:
             metadata.pop(key, None)
         metadata.update(native_snapshot)
         if audience_fit.get("confirmed") is True:
+            self._copy_fit_context(metadata, audience_fit)
+            if audience_fit.get("semantic_audience_fit"):
+                metadata["semantic_audience_fit"] = audience_fit["semantic_audience_fit"]
             metadata.update(
                 {
                     "registry_confirmed": True,
