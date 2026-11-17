@@ -4,11 +4,12 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
 
-from app.icp_agent import ICPCandidate, ICPDimensionScores, ICPEngine
+from app.icp_agent import ICPCandidate, ICPEngine
 from app.icp_service import icp_service
 from app.llm import LLMMessage, LLMProvider
 from app.main import app
 from app.product_intake import product_intake_service
+from app.schemas import AudiencePriorityScores, CommunicationHypothesis
 
 client = TestClient(app)
 StructuredModelT = TypeVar("StructuredModelT", bound=BaseModel)
@@ -53,20 +54,16 @@ def _candidate(title: str, description: str, score: int = 8) -> ICPCandidate:
     return ICPCandidate(
         title=title,
         description=description,
-        pain="Relationship uncertainty",
-        desired_outcome="Get clarity quickly",
-        trigger="A confusing interaction with a partner",
-        willingness_to_pay_hypothesis="Higher when uncertainty feels urgent",
-        alternatives=["friends", "generic AI"],
-        message_hook="Get a personalized perspective now",
-        dimensions=ICPDimensionScores(
-            pain_intensity=score,
-            purchase_intent=score,
-            willingness_to_pay=score,
-            ease_of_targeting=score,
-            market_size=score,
-            competitive_headroom=score,
-            speed_of_validation=score,
+        audience_terms=["relationships", "astrology"],
+        communication_hypotheses=[CommunicationHypothesis(
+            title="A confusing interaction",
+            pain="Relationship uncertainty", desired_outcome="Get clarity quickly",
+            trigger="A confusing interaction with a partner",
+            willingness_to_pay="Unknown", alternatives=["friends"],
+            message_hook="Get a personalized perspective now",
+        )],
+        dimensions=AudiencePriorityScores(
+            product_fit=score, evidence_strength=score, ease_of_targeting=score,
         ),
         rationale=["Test hypothesis"],
     )
@@ -75,15 +72,7 @@ def _candidate(title: str, description: str, score: int = 8) -> ICPCandidate:
 def test_icp_score_explanation_is_english() -> None:
     engine = ICPEngine(None)
     explanation = engine.explain_score(
-        ICPDimensionScores(
-            pain_intensity=9,
-            purchase_intent=8,
-            willingness_to_pay=7,
-            ease_of_targeting=6,
-            market_size=5,
-            competitive_headroom=4,
-            speed_of_validation=3,
-        )
+        AudiencePriorityScores(product_fit=9, evidence_strength=8, ease_of_targeting=6)
     )
 
     assert explanation.startswith("Main drivers:")
@@ -105,8 +94,10 @@ async def test_icp_engine_falls_back_when_structured_provider_fails() -> None:
         }
     )
 
-    assert result.generated_count >= 10
-    assert len(result.ranked) >= 10
+    assert result.generated_count == 1
+    assert result.generation_source == "local_fallback"
+    assert len(result.ranked) == 1
+    assert result.ranked[0].candidate.communication_hypotheses == []
 
 
 def test_icp_generation_requires_confirmed_product() -> None:
@@ -122,16 +113,18 @@ def test_icp_generation_returns_ranked_explainable_segments() -> None:
     response = client.post(f"/v1/products/{product_id}/icps/generate")
     assert response.status_code == 200
     body = response.json()
-    assert body["generated_count"] >= 10
-    assert body["ranked_count"] >= 10
-    assert len(body["icps"]) >= 10
+    assert body["generated_count"] == 1
+    assert body["ranked_count"] == 1
+    assert len(body["icps"]) == 1
+    assert body["portrait_version"] == "audience_portrait_v2"
     assert [item["rank"] for item in body["icps"]] == list(
         range(1, len(body["icps"]) + 1)
     )
     scores = [item["score"] for item in body["icps"]]
     assert scores == sorted(scores, reverse=True)
     assert all(item["score_explanation"] for item in body["icps"])
-    assert all(item["message_hook"] for item in body["icps"])
+    assert all(item["audience_terms"] for item in body["icps"])
+    assert body["generation_source"] == "local_fallback"
 
 
 def test_icp_generation_can_be_retrieved() -> None:
@@ -145,24 +138,8 @@ def test_icp_generation_can_be_retrieved() -> None:
 
 def test_score_is_deterministic_and_bounded() -> None:
     engine = ICPEngine(provider=None)
-    perfect = ICPDimensionScores(
-        pain_intensity=10,
-        purchase_intent=10,
-        willingness_to_pay=10,
-        ease_of_targeting=10,
-        market_size=10,
-        competitive_headroom=10,
-        speed_of_validation=10,
-    )
-    weak = ICPDimensionScores(
-        pain_intensity=1,
-        purchase_intent=1,
-        willingness_to_pay=1,
-        ease_of_targeting=1,
-        market_size=1,
-        competitive_headroom=1,
-        speed_of_validation=1,
-    )
+    perfect = AudiencePriorityScores(product_fit=10, evidence_strength=10, ease_of_targeting=10)
+    weak = AudiencePriorityScores(product_fit=1, evidence_strength=1, ease_of_targeting=1)
     assert engine.calculate_score(perfect) == 100.0
     assert engine.calculate_score(weak) == 10.0
 

@@ -33,7 +33,7 @@ _FEMDOM_CALIBRATION_HANDLES = frozenset({
 })
 MODEL_DEFAULT = "gpt-6-luna"
 CACHE_TTL = timedelta(days=60)
-PROMPT_VERSION = "multilingual-fit-v2"
+PROMPT_VERSION = "multilingual-fit-v3-audience"
 MAX_INPUT_CHARS = 2600
 MAX_CALLS_PER_PRODUCT_DAY = 12
 
@@ -58,7 +58,8 @@ def _fingerprint(product, icp, *, title: str, about: str) -> str:
         "product_description": _str(product, "description"),
         "known_audience": getattr(product, "known_audience", []),
         "icp_title": _str(icp, "title"),
-        "icp_pain": _str(icp, "pain"),
+        "icp_description": _str(icp, "description"),
+        "audience_terms": sorted(getattr(icp, "audience_terms", [])),
         "community_title": title,
         "community_about": about,
     }
@@ -188,7 +189,8 @@ class TelegramAudienceSemanticFit:
             },
             "ideal_audience": {
                 "title": _str(icp, "title")[:180],
-                "pain": _str(icp, "pain")[:180],
+                "description": _str(icp, "description")[:300],
+                "interests_or_roles": [str(term)[:70] for term in getattr(icp, "audience_terms", [])[:5]],
             },
             "telegram_community": {
                 "title": title[:180], "description": about[:500],
@@ -208,6 +210,9 @@ class TelegramAudienceSemanticFit:
             return {"status": "CONTEXT_TOO_LARGE"}
         system = (
             "Assess whether the actual COMMUNITY AUDIENCE matches the product, "
+            "using the supplied audience portrait. Purchase triggers, willingness to pay, "
+            "explicit demand and losing access to another resource are optional communication "
+            "situations and are never prerequisites for community audience fit. "
             "not whether its latest post asks a question. Read Russian and English. "
             "DIRECT only when native community evidence shows that the people "
             "participating include the product's actual intended audience, even if "

@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import dataclass
 
+from app.audience_portraits import audience_text, telegram_audience
 from app.distribution_schemas import DistributionOpportunitySeed
 from app.distribution_types import DistributionPlatform
 from app.marketing_intelligence import MarketingTask, skill_router
@@ -273,9 +274,14 @@ class AudienceIntelligenceEngine:
         icp: ICPView,
         candidate: PlatformCandidate,
     ) -> DistributionOpportunitySeed:
+        if candidate.platform == DistributionPlatform.TELEGRAM:
+            icp = telegram_audience(icp)
         score, rationale, summary = self._score(icp, candidate.hits, candidate.platform)
         metadata = dict(candidate.metadata)
         metadata["research_signals"] = summary.as_metadata()
+        if (candidate.platform == DistributionPlatform.TELEGRAM
+                and icp.portrait_version == "audience_portrait_v2"):
+            metadata["research_signals"]["audience_only"] = True
         metadata["marketing_intelligence_skills"] = [
             pack.name for pack in skill_router.select(MarketingTask.AUDIENCE_DISCOVERY)
         ]
@@ -336,11 +342,20 @@ class AudienceIntelligenceEngine:
         hits: list[SearchHit],
         platform: DistributionPlatform,
     ) -> tuple[float, str, AudienceEvidenceSummary]:
+        if platform == DistributionPlatform.TELEGRAM:
+            icp = telegram_audience(icp)
         summary = self._summarize_evidence(icp, hits)
         repeated_evidence_bonus = min(
             12.0,
             max(0, summary.independent_evidence_count - 1) * 3.0,
         )
+        if platform == DistributionPlatform.TELEGRAM:
+            score = round(min(100.0, 10.0 + summary.fit_ratio * 65.0 + repeated_evidence_bonus), 1)
+            return score, (
+                f"TELEGRAM audience evidence: fit={summary.fit_ratio:.2f}; "
+                f"evidence_count={summary.evidence_count}; audience-only assessment. "
+                "Purchase situations do not determine community suitability."
+            ), summary
         score = round(
             min(
                 100.0,
@@ -371,7 +386,7 @@ class AudienceIntelligenceEngine:
         icp: ICPView,
         hits: list[SearchHit],
     ) -> AudienceEvidenceSummary:
-        fit_tokens = self._tokens(f"{icp.title} {icp.description}")
+        fit_tokens = self._tokens(audience_text(icp))
         pain_tokens = self._tokens(icp.pain)
         trigger_tokens = self._tokens(icp.trigger)
         alternative_tokens = self._tokens(" ".join(icp.alternatives))

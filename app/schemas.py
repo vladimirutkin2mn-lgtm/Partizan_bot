@@ -72,6 +72,23 @@ class ICPScoreBreakdownView(BaseModel):
     speed_of_validation: int = Field(ge=1, le=10)
 
 
+class AudiencePriorityScores(BaseModel):
+    product_fit: int = Field(ge=1, le=10)
+    evidence_strength: int = Field(ge=1, le=10)
+    ease_of_targeting: int = Field(ge=1, le=10)
+
+
+class CommunicationHypothesis(BaseModel):
+    title: str = Field(min_length=3)
+    pain: str
+    desired_outcome: str
+    trigger: str
+    willingness_to_pay: str
+    alternatives: list[str] = Field(default_factory=list)
+    message_hook: str
+    rationale: list[str] = Field(default_factory=list)
+
+
 class ICPView(BaseModel):
     id: UUID
     product_id: UUID
@@ -85,10 +102,13 @@ class ICPView(BaseModel):
     alternatives: list[str]
     message_hook: str
     score: float = Field(ge=0, le=100)
-    score_breakdown: ICPScoreBreakdownView
+    score_breakdown: ICPScoreBreakdownView | AudiencePriorityScores
     score_explanation: str
     rationale: list[str]
     duplicate_of: str | None = None
+    portrait_version: str = "legacy"
+    audience_terms: list[str] = Field(default_factory=list)
+    communication_hypotheses: list[CommunicationHypothesis] = Field(default_factory=list)
 
 
 class DuplicateClusterView(BaseModel):
@@ -99,10 +119,12 @@ class DuplicateClusterView(BaseModel):
 class ICPGenerationResponse(BaseModel):
     product_id: UUID
     product_revision_id: str | None = None
-    generated_count: int = Field(ge=10)
-    ranked_count: int = Field(ge=10)
-    icps: list[ICPView] = Field(min_length=10)
+    generated_count: int = Field(ge=1)
+    ranked_count: int = Field(ge=1)
+    icps: list[ICPView] = Field(min_length=1)
     duplicate_clusters: list[DuplicateClusterView] = Field(default_factory=list)
+    portrait_version: str = "legacy"
+    generation_source: str = "legacy"
 
 
 class ChannelEvidenceView(BaseModel):

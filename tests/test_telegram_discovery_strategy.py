@@ -62,8 +62,9 @@ def test_expanded_telegram_discovery_searches_participation_and_adjacent_topics(
     assert "новички" in queries
     assert "границы" in queries
     assert "сообщество" in queries
-    assert "шибари" in queries or "шибари" in topics
-    assert "kink" in queries or "kink" in topics
+    assert "femdom" in queries and "bdsm" in queries
+    assert "шибари" not in queries + topics  # Communication alternatives do not define the audience.
+    assert "kink" not in queries + topics
 
 
 def test_generated_prompt_boilerplate_does_not_pollute_telegram_queries() -> None:

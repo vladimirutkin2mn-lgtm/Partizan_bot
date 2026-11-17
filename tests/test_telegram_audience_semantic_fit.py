@@ -178,7 +178,8 @@ async def test_direct_fit_accepts_model_citation_wrapped_in_native_quotes():
 
 
 @pytest.mark.asyncio
-async def test_femdom_v2_calibration_uses_its_own_nine_slot_budget_only_for_allowlist():
+async def test_femdom_v2_calibration_uses_its_own_nine_slot_budget_only_for_allowlist(monkeypatch):
+    monkeypatch.setattr("app.telegram_audience_semantic_fit.PROMPT_VERSION", "multilingual-fit-v2")
     from app.telegram_audience_semantic_fit import (
         _FEMDOM_CALIBRATION_PRODUCT,
         _FEMDOM_V2_CALIBRATION_NAMESPACE,
@@ -228,7 +229,8 @@ async def test_femdom_v2_calibration_uses_its_own_nine_slot_budget_only_for_allo
 
 
 @pytest.mark.asyncio
-async def test_cache_only_rerun_never_spends_tokens_even_for_missing_outcome():
+async def test_cache_only_rerun_never_spends_tokens_even_for_missing_outcome(monkeypatch):
+    monkeypatch.setattr("app.telegram_audience_semantic_fit.PROMPT_VERSION", "multilingual-fit-v2")
     from app.telegram_audience_semantic_fit import _FEMDOM_CALIBRATION_PRODUCT
 
     store = MemoryRuntimeStateStore()

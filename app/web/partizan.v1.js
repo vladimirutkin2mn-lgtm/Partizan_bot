@@ -307,7 +307,14 @@
       const top = node("div", "card-topline");
       top.append(tag(`ICP ${icp.rank}`), node("span", "score", formatScore(icp.score)));
       card.append(top, node("h3", "", icp.title), node("p", "", icp.description));
-      card.append(node("p", "hook", `Хук: ${icp.message_hook}`));
+      if (icp.portrait_version === "audience_portrait_v2") {
+        (icp.communication_hypotheses || []).forEach((hypothesis) => {
+          card.append(node("p", "hook", `Гипотеза коммуникации: ${hypothesis.title}`));
+          card.append(node("p", "", hypothesis.message_hook));
+        });
+      } else {
+        card.append(node("p", "hook", `Прежняя версия портрета. Хук: ${icp.message_hook}`));
+      }
       list.append(card);
     });
   }

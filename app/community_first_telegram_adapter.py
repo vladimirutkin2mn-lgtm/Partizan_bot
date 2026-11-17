@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
+from app.audience_portraits import telegram_audience
 from app.customer_live_opportunities import (
     CUSTOMER_LIVE_OPPORTUNITY_NAMESPACE,
     CUSTOMER_PROJECT_NAMESPACE,
@@ -97,6 +98,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         self._source_revision: str | None = None
 
     def build_requests(self, product, icp) -> list[PlatformDiscoveryRequest]:
+        icp = telegram_audience(icp)
         self._product_id = getattr(product, "id", None)
         self._source_revision = assert_source_current(self._store, product) if self._product_id else None
         market, language = self._market_language(product)
@@ -107,7 +109,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         alternatives = self._compact_alternatives(getattr(icp, "alternatives", []))
         hints = self._relevance_learning.filter_hints(
             getattr(product, "id", None), self._adaptive_hints
-        )
+        ) if icp.portrait_version == "legacy" else []
         third_anchor = stable_anchor
         third_intent = discussion_terms
         if hints:

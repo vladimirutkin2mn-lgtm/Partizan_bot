@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from urllib.parse import unquote, urlsplit
 
+from app.audience_portraits import audience_text
 from app.distribution_types import DistributionPlatform, OpportunityKind
 from app.schemas import ICPView, ProductProfileView
 from app.search import DiscoveryQuery, SearchHit, SourceClass
@@ -85,23 +86,24 @@ class TelegramDiscoveryAdapter(PlatformDiscoveryAdapter):
         icp: ICPView,
     ) -> list[PlatformDiscoveryRequest]:
         market, language = self._market_language(product)
+        audience = audience_text(icp)
         return [
             PlatformDiscoveryRequest(
                 platform=self.platform,
                 kind=OpportunityKind.CHANNEL,
-                topic=f"{icp.title} {icp.pain}",
+                topic=audience,
                 discovery_query=DiscoveryQuery(
                     SourceClass.COMMUNITY,
-                    f"site:t.me {icp.title} {icp.pain} Telegram channel {market} {language}",
+                    f"site:t.me {audience} Telegram channel {market} {language}",
                 ),
             ),
             PlatformDiscoveryRequest(
                 platform=self.platform,
                 kind=OpportunityKind.GROUP,
-                topic=f"{icp.title} {icp.trigger}",
+                topic=audience,
                 discovery_query=DiscoveryQuery(
                     SourceClass.COMMUNITY,
-                    f"site:t.me {icp.title} {icp.trigger} Telegram group chat {market} {language}",
+                    f"site:t.me {audience} Telegram group chat {market} {language}",
                 ),
             ),
         ]

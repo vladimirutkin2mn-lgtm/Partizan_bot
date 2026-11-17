@@ -781,6 +781,9 @@ class CustomerFunnelService:
                 description=item.description,
                 score=item.score,
                 message_hook=item.message_hook,
+                portrait_version=item.portrait_version,
+                audience_terms=item.audience_terms,
+                communication_hypotheses=item.communication_hypotheses,
             )
             for item in icp_result.icps[:5]
         ]

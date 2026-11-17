@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
+from app.audience_portraits import audience_text
 from app.config import Settings, get_settings
 from app.distribution_types import DistributionPlatform
 
@@ -177,18 +178,7 @@ class TelegramParticipantResearchService:
 
     @classmethod
     def _icp_terms(cls, icp: Any) -> set[str]:
-        values = [
-            getattr(icp, "title", ""),
-            getattr(icp, "description", ""),
-            getattr(icp, "pain", ""),
-            getattr(icp, "trigger", ""),
-            getattr(icp, "desired_outcome", ""),
-            " ".join(getattr(icp, "alternatives", []) or []),
-        ]
-        terms: set[str] = set()
-        for value in values:
-            terms.update(cls._tokens(str(value or "")))
-        return terms
+        return cls._tokens(audience_text(icp))
 
     @staticmethod
     def _tokens(value: str) -> set[str]:

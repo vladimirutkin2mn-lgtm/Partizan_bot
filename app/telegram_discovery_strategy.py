@@ -5,6 +5,7 @@ import re
 from datetime import UTC, datetime, timedelta
 
 from app.audience_intelligence import AudienceIntelligenceEngine
+from app.audience_portraits import telegram_audience
 from app.discovery_intelligence import (
     annotate_base_intelligence,
     exploration_slot_count,
@@ -143,6 +144,7 @@ class ExpandedTelegramDiscoveryAdapter(TelegramDiscoveryAdapter):
         product: ProductProfileView,
         icp: ICPView,
     ) -> list[PlatformDiscoveryRequest]:
+        icp = telegram_audience(icp)
         market, language = self._market_language(product)
         discussion_terms, learning_terms, community_terms = self._participation_terms(language)
 
@@ -173,7 +175,7 @@ class ExpandedTelegramDiscoveryAdapter(TelegramDiscoveryAdapter):
         adaptive_hints = self._relevance_learning.filter_hints(
             getattr(product, "id", None),
             self._adaptive_hints,
-        )
+        ) if icp.portrait_version == "legacy" else []
         expansions: list[tuple[OpportunityKind, str, str]] = []
         for index, hint in enumerate(adaptive_hints[:4]):
             if index % 2 == 0:
@@ -617,6 +619,11 @@ class ExpandedTelegramDiscoveryAdapter(TelegramDiscoveryAdapter):
 
     @classmethod
     def _stable_search_anchor(cls, product: ProductProfileView, icp: ICPView) -> str:
+        if getattr(icp, "portrait_version", "legacy") == "audience_portrait_v2":
+            return cls._bounded_anchor(
+                *getattr(icp, "audience_terms", []),
+                cls._concise_fragment(getattr(icp, "title", ""), 100),
+            )
         product_name = cls._product_name_anchor(getattr(product, "name", ""))
         problem = cls._concise_fragment(getattr(product, "problem_or_desire", ""), 96)
         known_audience = cls._audience_fragments(getattr(product, "known_audience", []))

@@ -1,0 +1,64 @@
+name: Audience portrait generation comparison
+on:
+  push:
+    branches: [research/audience-portraits-20261118]
+permissions:
+  contents: read
+concurrency:
+  group: audience-portraits-20261118
+  cancel-in-progress: false
+jobs:
+  compare:
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Pin the deployment host
+        env:
+          HOST_KEYS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$HOST_KEYS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+      - name: Compare audience portraits in memory
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        run: |
+          umask 077
+          python - <<'PY'
+          import io, json, os, shlex, subprocess, tarfile
+          from pathlib import Path
+
+          candidate = os.environ["GITHUB_SHA"]
+          archive = io.BytesIO(subprocess.check_output(["git", "archive", candidate, "app", "tools/validate_audience_portraits.py"]))
+          isolated = 'set -eu; t=$(mktemp -d); trap \'rm -rf "$t"\' EXIT; tar -xf - -C "$t"; '
+          isolated += 'cd "$t"; PYTHONPATH="$t" python -B tools/validate_audience_portraits.py --femdom-readonly --real-model'
+          remote = "cd " + shlex.quote(os.environ["DEPLOY_PATH"])
+          remote += " && bash tools/compose_shared_host.sh exec -T api sh -c " + shlex.quote(isolated)
+          result = subprocess.run(
+              ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", os.environ["DEPLOY_HOST"], remote],
+              input=archive.getvalue(), capture_output=True, timeout=395,
+          )
+          if result.returncode:
+              error = result.stderr.decode(errors="replace")
+              import re
+              kind = re.search(r'(?m)^([A-Za-z][A-Za-z0-9_.]*(?:Error|Exception)):', error)
+              raise SystemExit(f"Isolated replay failed (exit {result.returncode}, type "
+                               f"{kind.group(1) if kind else 'unknown'}).")
+          report = json.loads(result.stdout)
+          assert report["production_data_writes"] == report["telegram_calls"] == report["web_search_calls"] == 0
+          Path("audience-portrait-report.json").write_bytes(result.stdout)
+          print("Compared products:", len(report["results"]), "source unchanged:", report["source_unchanged"])
+          PY
+          openssl cms -encrypt -binary -aes256 -outform DER \
+            -in audience-portrait-report.json -out audience-portrait-report.cms tools/femdom_616_report.crt
+          rm audience-portrait-report.json
+          printf 'AUDIENCE_PORTRAIT_REPORT_CMS %s\n' "$(base64 -w0 audience-portrait-report.cms)"
