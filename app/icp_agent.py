@@ -7,33 +7,22 @@ from pydantic import BaseModel, Field
 from app.llm import LLMMessage, LLMProvider
 from app.marketing_intelligence import MarketingTask, render_marketing_guidance
 from app.openai_usage import openai_usage_context
+from app.schemas import AudiencePriorityScores, CommunicationHypothesis
 
-
-class ICPDimensionScores(BaseModel):
-    pain_intensity: int = Field(ge=1, le=10)
-    purchase_intent: int = Field(ge=1, le=10)
-    willingness_to_pay: int = Field(ge=1, le=10)
-    ease_of_targeting: int = Field(ge=1, le=10)
-    market_size: int = Field(ge=1, le=10)
-    competitive_headroom: int = Field(ge=1, le=10)
-    speed_of_validation: int = Field(ge=1, le=10)
+PORTRAIT_VERSION = "audience_portrait_v2"
 
 
 class ICPCandidate(BaseModel):
     title: str = Field(min_length=3, max_length=200)
     description: str = Field(min_length=10)
-    pain: str
-    desired_outcome: str
-    trigger: str
-    willingness_to_pay_hypothesis: str
-    alternatives: list[str] = Field(default_factory=list)
-    message_hook: str
-    dimensions: ICPDimensionScores
+    audience_terms: list[str] = Field(min_length=1, max_length=12)
+    communication_hypotheses: list[CommunicationHypothesis] = Field(default_factory=list)
+    dimensions: AudiencePriorityScores
     rationale: list[str] = Field(default_factory=list)
 
 
 class ICPGeneration(BaseModel):
-    candidates: list[ICPCandidate] = Field(min_length=12, max_length=30)
+    candidates: list[ICPCandidate] = Field(min_length=1, max_length=20)
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,48 +38,45 @@ class ICPRankingResult:
     generated_count: int
     ranked: list[RankedICPCandidate]
     duplicate_clusters: dict[str, list[str]]
+    generation_source: str = "llm"
 
 
-SCORE_WEIGHTS = {
-    "pain_intensity": 0.20,
-    "purchase_intent": 0.20,
-    "willingness_to_pay": 0.15,
-    "ease_of_targeting": 0.15,
-    "market_size": 0.10,
-    "competitive_headroom": 0.10,
-    "speed_of_validation": 0.10,
-}
+SYSTEM_PROMPT = """You describe who could be interested in a product for Partizan.
+Prompt version: audience_portrait_v2.
 
-SYSTEM_PROMPT = """You are the ICP Agent for Partizan Bot, an AI growth operator.
+Produce audience portraits and their associated communication hypotheses in ONE response.
+Use the language of the product description. Produce only as many genuinely different
+audiences as the product supports. ONE portrait is sufficient. Never pad the list.
 
-Given a founder-confirmed ProductProfile, generate 12-20 meaningfully distinct target
-customer segments that can later be mapped to concrete acquisition channels.
+Audience portraits answer WHO could be interested in the product. Describe stable shared
+interests, roles, activities, needs or contexts that identify a group of people. Include
+only material language, geography or eligibility constraints grounded in the product.
+The title, description and audience_terms are used to find and assess communities.
+audience_terms must name audience interests, roles or activities in natural search language.
+Avoid generic product brand names unless that brand itself identifies an audience interest.
 
-Rules:
-1. Segment by pain/desire, trigger, context, behavior, intent and alternatives. Do not rely
-   primarily on broad demographics such as "men 25-40".
-2. Every segment must be specific enough to search for communities, creators, queries or
-   other distribution points later.
-3. Separate current urgent demand from curiosity, repeat use and switcher segments.
-4. Do not invent product capabilities that are absent from the ProductProfile.
-5. Treat every segment as a hypothesis, not a proven market fact.
-6. Make segments meaningfully different; avoid paraphrased duplicates.
-7. For each scoring dimension return an integer from 1 to 10.
-8. competitive_headroom means how favorable the competitive situation is: 10 is attractive,
-   differentiated or underserved; 1 is saturated and hard to win.
-9. Give concise rationale for the most important assumptions behind each segment.
-10. If no external customer evidence is present, do not claim observed demand, validated personas,
-    measured willingness to pay, or confirmed market size. State the relevant uncertainty in rationale.
-11. A high score is a prioritization hypothesis for testing, not evidence that the segment will convert.
+Communication hypotheses describe possible pains, desires, purchase situations, triggers,
+alternatives and message hooks WITHIN an audience. Put these ONLY in communication_hypotheses.
+Different urgency, willingness to pay, switching or access-loss situations do not create
+different portraits when the people share the same underlying interests and needs.
+For a FemDom product, interest in FemDom can define one adult audience. Looking for a paid
+channel and losing access to a previous channel are possible hypotheses within that audience.
+Community suitability requires audience overlap. It does not require explicit purchase
+intent, a request for recommendations or evidence of a particular communication hypothesis.
 
-Scoring dimensions:
-- pain_intensity: urgency/strength of the underlying problem or desire;
-- purchase_intent: likelihood the segment is already looking for a solution;
-- willingness_to_pay: expected propensity to pay for this product category;
-- ease_of_targeting: how concretely this segment can be found online;
-- market_size: plausible relative size of the reachable segment;
-- competitive_headroom: ability to win versus existing alternatives;
-- speed_of_validation: how quickly a cheap acquisition experiment can produce a signal.
+For each portrait return three integer priority scores from 1 to 10:
+- product_fit: how directly the described people could benefit from or enjoy the actual offer;
+- evidence_strength: support for this audience in supplied product facts or customer evidence;
+- ease_of_targeting: how concretely this audience can be located through observable interests or roles.
+Their equally weighted average determines priority. Purchase urgency and willingness to pay
+are communication hypotheses and do not determine audience suitability.
+
+Use only product capabilities and commercial terms supported by the input. A goal of getting
+paying customers does not establish paid channel access, subscriptions, pricing or features.
+Keep uncertainties explicit in rationale. A high score is a prioritization hypothesis
+for testing. Scores and communication hypotheses are proposals
+for testing. Do not claim observed demand, validated personas or measured conversion without evidence.
+If product facts are sparse, keep the portrait broad and state the missing information.
 
 Return the requested structured schema only.
 """
@@ -101,6 +87,7 @@ class ICPEngine:
         self._provider = provider
 
     async def generate(self, product_profile: dict[str, Any]) -> ICPRankingResult:
+        source = "local_fallback"
         if self._provider is None:
             generation = self._fallback_generation(product_profile)
         else:
@@ -110,62 +97,54 @@ class ICPEngine:
                         messages=self._build_messages(product_profile),
                         response_model=ICPGeneration,
                     )
+                source = "llm"
             except Exception:
                 generation = self._fallback_generation(product_profile)
-        return self.rank(generation.candidates)
+        return self.rank(generation.candidates, generation_source=source)
 
-    def rank(self, candidates: list[ICPCandidate]) -> ICPRankingResult:
+    def rank(
+        self, candidates: list[ICPCandidate], *, generation_source: str = "llm"
+    ) -> ICPRankingResult:
         scored = [
             RankedICPCandidate(
-                candidate=candidate,
+                candidate=candidate.model_copy(deep=True),
                 total_score=self.calculate_score(candidate.dimensions),
                 score_explanation=self.explain_score(candidate.dimensions),
             )
             for candidate in candidates
         ]
         scored.sort(key=lambda item: (-item.total_score, item.candidate.title.lower()))
-
         unique: list[RankedICPCandidate] = []
-        duplicates: list[RankedICPCandidate] = []
         clusters: dict[str, list[str]] = {}
-
         for item in scored:
             canonical = self._find_near_duplicate(item.candidate, unique)
             if canonical is None:
                 unique.append(item)
                 continue
-            marked = RankedICPCandidate(
-                candidate=item.candidate,
-                total_score=item.total_score,
-                score_explanation=item.score_explanation,
-                duplicate_of=canonical.candidate.title,
-            )
-            duplicates.append(marked)
             clusters.setdefault(canonical.candidate.title, []).append(item.candidate.title)
-
-        if len(unique) < 10:
-            unique.extend(duplicates[: 10 - len(unique)])
-
-        unique.sort(key=lambda item: (-item.total_score, item.candidate.title.lower()))
+            for hypothesis in item.candidate.communication_hypotheses:
+                if hypothesis not in canonical.candidate.communication_hypotheses:
+                    canonical.candidate.communication_hypotheses.append(hypothesis)
         return ICPRankingResult(
             generated_count=len(candidates),
             ranked=unique,
             duplicate_clusters=clusters,
+            generation_source=generation_source,
         )
 
-    def calculate_score(self, dimensions: ICPDimensionScores) -> float:
+    def calculate_score(self, dimensions: AudiencePriorityScores) -> float:
         values = dimensions.model_dump()
-        weighted = sum(values[name] * weight for name, weight in SCORE_WEIGHTS.items())
-        return round(weighted * 10, 1)
+        return round(sum(values.values()) / len(values) * 10, 1)
 
-    def explain_score(self, dimensions: ICPDimensionScores) -> str:
+    def explain_score(self, dimensions: AudiencePriorityScores) -> str:
         values = dimensions.model_dump()
         strongest = sorted(values.items(), key=lambda item: (-item[1], item[0]))[:2]
         weakest = min(values.items(), key=lambda item: (item[1], item[0]))
         strong_text = ", ".join(f"{name}={score}/10" for name, score in strongest)
         return (
             f"Main drivers: {strong_text}. "
-            f"Main constraint: {weakest[0]}={weakest[1]}/10."
+            f"Main constraint: {weakest[0]}={weakest[1]}/10. "
+            "Priority is the equal-weight mean of audience fit, evidence and findability."
         )
 
     def _build_messages(self, product_profile: dict[str, Any]) -> list[LLMMessage]:
@@ -176,96 +155,44 @@ class ICPEngine:
         )
         marketing_guidance = render_marketing_guidance(MarketingTask.ICP_GENERATION)
         return [
-            LLMMessage(
-                role="system",
-                content=f"{SYSTEM_PROMPT}\n\n{marketing_guidance}",
-            ),
-            LLMMessage(
-                role="user",
-                content=f"Founder-confirmed ProductProfile:\n{facts}",
-            ),
+            LLMMessage(role="system", content=f"{marketing_guidance}\n\n{SYSTEM_PROMPT}"),
+            LLMMessage(role="user", content=f"Confirmed ProductProfile:\n{facts}"),
         ]
 
     def _find_near_duplicate(
-        self,
-        candidate: ICPCandidate,
-        existing: list[RankedICPCandidate],
+        self, candidate: ICPCandidate, existing: list[RankedICPCandidate]
     ) -> RankedICPCandidate | None:
         candidate_tokens = self._tokens(f"{candidate.title} {candidate.description}")
         for item in existing:
-            other_tokens = self._tokens(
-                f"{item.candidate.title} {item.candidate.description}"
-            )
-            if self._jaccard(candidate_tokens, other_tokens) >= 0.72:
+            other_tokens = self._tokens(f"{item.candidate.title} {item.candidate.description}")
+            union = candidate_tokens | other_tokens
+            if union and len(candidate_tokens & other_tokens) / len(union) >= 0.72:
                 return item
         return None
 
-    def _tokens(self, text: str) -> set[str]:
+    @staticmethod
+    def _tokens(text: str) -> set[str]:
         words = re.findall(r"[a-zA-Zа-яА-ЯёЁ0-9]+", text.lower())
-        stopwords = {
-            "and",
-            "the",
-            "for",
-            "with",
-            "that",
-            "this",
-            "who",
-            "для",
-            "или",
-            "это",
-            "которые",
-            "пользователи",
-            "люди",
-        }
+        stopwords = {"and", "the", "for", "with", "that", "this", "who",
+                     "для", "или", "это", "которые", "пользователи", "люди"}
         return {word for word in words if len(word) > 2 and word not in stopwords}
 
-    def _jaccard(self, left: set[str], right: set[str]) -> float:
-        if not left or not right:
-            return 0.0
-        return len(left & right) / len(left | right)
-
     def _fallback_generation(self, product: dict[str, Any]) -> ICPGeneration:
-        problem = product.get("problem_or_desire") or product.get("value_proposition") or "need"
-        value = product.get("value_proposition") or product.get("description") or "the product"
-        alternatives = product.get("known_competitors") or ["manual solution", "generic tool"]
-        templates = [
-            ("Urgent problem solvers", 10, 9, 8, 8, 7, 7, 10),
-            ("Active alternative switchers", 8, 9, 8, 9, 7, 8, 9),
-            ("High-frequency power users", 8, 8, 9, 8, 6, 8, 8),
-            ("Outcome-maximizing buyers", 8, 8, 9, 7, 6, 7, 8),
-            ("Convenience-first users", 7, 7, 7, 8, 8, 7, 9),
-            ("Category enthusiasts", 6, 7, 7, 9, 7, 6, 9),
-            ("Curious early adopters", 5, 6, 6, 9, 8, 7, 10),
-            ("Repeat habit builders", 7, 7, 8, 7, 6, 8, 7),
-            ("Budget-conscious testers", 6, 7, 4, 8, 8, 6, 10),
-            ("Community-led discoverers", 6, 6, 6, 10, 7, 7, 9),
-            ("Lapsed category users", 6, 6, 6, 7, 7, 8, 7),
-            ("Premium experience seekers", 7, 7, 10, 6, 5, 8, 7),
-        ]
-        candidates: list[ICPCandidate] = []
-        for title, pain, intent, wtp, targeting, size, headroom, speed in templates:
-            candidates.append(
-                ICPCandidate(
-                    title=title,
-                    description=f"Hypothesis segment around {problem}: {title.lower()}.",
-                    pain=str(problem),
-                    desired_outcome=str(value),
-                    trigger=f"A moment makes {problem} salient enough to seek a solution.",
-                    willingness_to_pay_hypothesis=(
-                        "Willingness to pay depends on urgency and perceived outcome quality."
-                    ),
-                    alternatives=list(alternatives),
-                    message_hook=f"Get {value} when the need becomes relevant.",
-                    dimensions=ICPDimensionScores(
-                        pain_intensity=pain,
-                        purchase_intent=intent,
-                        willingness_to_pay=wtp,
-                        ease_of_targeting=targeting,
-                        market_size=size,
-                        competitive_headroom=headroom,
-                        speed_of_validation=speed,
-                    ),
-                    rationale=["Deterministic local fallback for contract testing."],
-                )
+        audiences = list(dict.fromkeys(
+            term.strip() for item in product.get("known_audience", [])
+            for term in str(item).split(";") if term.strip()
+        ))
+        name = str(product.get("name") or "Product")
+        description = str(product.get("description") or product.get("value_proposition") or name)
+        audience_interest = str(product.get("problem_or_desire") or description)
+        return ICPGeneration(candidates=[
+            ICPCandidate(
+                title=audience[:200],
+                description=f"Audience to validate from supplied facts: {audience}",
+                audience_terms=[audience[:160]],
+                communication_hypotheses=[],
+                dimensions=AudiencePriorityScores(product_fit=5, evidence_strength=1, ease_of_targeting=1),
+                rationale=["Local fallback from supplied facts. Audience needs analysis."],
             )
-        return ICPGeneration(candidates=candidates)
+            for audience in (audiences or [f"People interested in {audience_interest}"])[:20]
+        ])

@@ -54,7 +54,7 @@ def test_distribution_discovery_returns_only_mvp_platforms() -> None:
 
     assert response.status_code == 200
     body = response.json()
-    assert body["top_icp_count"] == 3
+    assert body["top_icp_count"] == min(3, generated.json()["ranked_count"])
     assert body["opportunity_count"] > 0
     assert {item["platform"] for item in body["opportunities"]} == {
         "TELEGRAM",

@@ -151,7 +151,8 @@ def _category_for(product, icps) -> str | None:
     ]
     for icp in list(icps)[:3]:
         values.extend(
-            (getattr(icp, "title", ""), getattr(icp, "pain", ""), getattr(icp, "description", ""))
+            (getattr(icp, "title", ""), getattr(icp, "description", ""),
+             " ".join(getattr(icp, "audience_terms", [])))
         )
     text = " ".join(str(value or "") for value in values).casefold()
     for category, terms in _CATEGORY_TERMS:

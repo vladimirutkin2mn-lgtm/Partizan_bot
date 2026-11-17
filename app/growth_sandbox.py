@@ -35,6 +35,7 @@ Monetization: Monthly digital subscription.
 Market: US.
 Language: English.
 Target audience: English-speaking US adults who pay for productivity software.
+Audience: Freelance designers; independent consultants
 Business goal: Acquire 30 paid users.
 Budget: $300.
 Max CAC: $15.
