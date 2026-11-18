@@ -87,3 +87,7 @@ async def test_negative_fit_still_describes_community_and_returning_portrait_reu
     third = await fit.evaluate(icp=original, **args)
     assert third["status"] == "CACHED"
     assert len(calls) == 2
+    product.price = 10
+    changed_product = await fit.evaluate(icp=original, **args)
+    assert changed_product["status"] == "EVALUATED"
+    assert len(calls) == 3

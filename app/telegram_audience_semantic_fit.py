@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.openai_usage import capture_openai_usage_rows, log_openai_usage
+from app.product_revisions import product_revision
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.telegram_audience_catalog import CommunityAudienceDescription, TelegramAudienceCatalog
 
@@ -55,6 +56,9 @@ def _fingerprint(product, icp, *, title: str, about: str) -> str:
     """Ignore changing last-post IDs: one evaluation per stable audience identity."""
     payload = {
         "version": PROMPT_VERSION,
+        "product_revision": product_revision(
+            product.model_dump(mode="json") if hasattr(product, "model_dump") else vars(product)
+        ),
         "product_name": _str(product, "name"),
         "product_problem": _str(product, "problem_or_desire"),
         "product_description": _str(product, "description"),
