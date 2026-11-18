@@ -377,6 +377,18 @@ class DiscoveryRelevanceLearningService:
         independent_evidence = int(signals.get("independent_evidence_count") or 0)
         confidence = str(signals.get("confidence") or "LOW").upper()
 
+        if platform.upper() == "TELEGRAM" and signals.get("audience_only") is True:
+            if metadata.get("community_fit_pass") is True or (
+                ratios["fit"] >= 0.35 and len(matched_terms) >= 2
+            ):
+                return {
+                    "accepted": True,
+                    "reason": "AUDIENCE_PORTRAIT_OVERLAP",
+                    "signal_families": ["fit"],
+                    "direct_product_anchor_count": len(matched_terms & set(product_anchor_terms or set())),
+                }
+            return self._rejected("INSUFFICIENT_SEMANTIC_EVIDENCE", signal_families=["fit"])
+
         diversified_match = len(signal_families) >= 2 and len(matched_terms) >= 2
         direct_problem_match = (
             max(ratios["pain"], ratios["trigger"]) >= 0.25

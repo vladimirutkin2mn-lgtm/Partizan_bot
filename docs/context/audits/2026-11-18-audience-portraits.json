@@ -1,0 +1,290 @@
+{
+  "observed_at": "2026-11-17T21:41:53.026398+00:00",
+  "production_data_writes": 0,
+  "telegram_calls": 0,
+  "web_search_calls": 0,
+  "source_unchanged": true,
+  "real_model": true,
+  "runtime_release": "feb889c7cd07259ecac46c88cdc4a6308fb61a77",
+  "usage": [],
+  "previous_femdom_portraits": [
+    {
+      "title": "Срочная замена: прежний тематический канал стал недоступен",
+      "description": "Гипотеза: взрослые 18+, которые недавно потеряли доступ к привычному femdom-каналу и публично ищут замену.",
+      "pain": "Прервался привычный способ получать интересующие тематические материалы.",
+      "trigger": "Удаление канала, прекращение публикаций или неработающая ссылка.",
+      "score": 56.0
+    },
+    {
+      "title": "Текущий спрос: взрослые, которые прямо сейчас ищут femdom-канал в Telegram",
+      "description": "Гипотеза: пользователи 18+, вводящие запросы «femdom telegram» или «фемдом телеграм» и выбирающие тематический канал для подписки.",
+      "pain": "Сложно быстро определить, какой из найденных каналов соответствует интересам и ожиданиям.",
+      "trigger": "Актуальный поисковый запрос или просьба порекомендовать канал.",
+      "score": 56.0
+    },
+    {
+      "title": "Переключение тематики: подписчики слишком широких BDSM-ресурсов",
+      "description": "Гипотеза: взрослые 18+, которым интересна именно тема femdom, но текущие ресурсы посвящены более широкому кругу тем.",
+      "pain": "Большая часть материалов в текущих источниках не соответствует основному интересу.",
+      "trigger": "Усталость от нерелевантной ленты или запрос на более узкий тематический канал.",
+      "score": 51.5
+    },
+    {
+      "title": "Платежный интерес: опытные покупатели тематических подписок",
+      "description": "Гипотеза: пользователи 18+, уже оплачивающие тематические материалы и рассматривающие еще одну подписку по теме femdom.",
+      "pain": "Неясно, даст ли новая подписка достаточную ценность по сравнению с уже оплачиваемыми альтернативами.",
+      "trigger": "Поиск новой платной подписки или пересмотр текущего набора подписок.",
+      "score": 51.0
+    },
+    {
+      "title": "Языковой барьер: ищущие русскоязычный ресурс вместо англоязычных",
+      "description": "Гипотеза: взрослые 18+, уже интересующиеся femdom, но ищущие русскоязычный Telegram-ресурс из-за неудобства англоязычных источников.",
+      "pain": "Язык текущих ресурсов мешает комфортному знакомству с материалами.",
+      "trigger": "Запросы «фемдом канал на русском» или просьба о русскоязычных рекомендациях.",
+      "score": 48.5
+    },
+    {
+      "title": "Переключение среды: тематический интерес есть, но текущие ресурсы неудобны вне Telegram",
+      "description": "Гипотеза: взрослые 18+, которые уже интересуются femdom, ежедневно используют Telegram и не хотят отдельно посещать другие площадки.",
+      "pain": "Приходится переключаться между приложениями и сайтами ради интересующей темы.",
+      "trigger": "Поиск Telegram-альтернативы используемому сайту или другой социальной платформе.",
+      "score": 47.5
+    },
+    {
+      "title": "Ценовые переключатели: пересматривающие расходы на тематические подписки",
+      "description": "Гипотеза: пользователи 18+, которые уже платят за тематические материалы, но ищут альтернативу из-за стоимости или неудовлетворенности ценностью.",
+      "pain": "Текущие расходы не оправдываются субъективной пользой от подписки.",
+      "trigger": "Повышение цены, окончание подписки или решение сократить расходы.",
+      "score": 45.0
+    },
+    {
+      "title": "Повторное потребление: регулярно открывающие новые тематические каналы",
+      "description": "Гипотеза: взрослые 18+, уже подписанные на несколько femdom-ресурсов и периодически ищущие дополнительные источники, не отказываясь от прежних.",
+      "pain": "Привычный набор источников перестал удовлетворять желание находить что-то новое по интересующей теме.",
+      "trigger": "Просмотр подборки каналов или очередной поиск рекомендаций.",
+      "score": 44.0
+    },
+    {
+      "title": "Возвращающийся интерес: взрослые после перерыва в тематических подписках",
+      "description": "Гипотеза: пользователи 18+, ранее следившие за темой femdom, затем прекратившие и теперь заново выбирающие источники.",
+      "pain": "Старые источники забыты, перестали подходить или больше не используются.",
+      "trigger": "Возобновившийся интерес и первый поиск после длительного перерыва.",
+      "score": 39.5
+    },
+    {
+      "title": "Любопытство: совершеннолетние новички после первого знакомства с темой",
+      "description": "Гипотеза: взрослые 18+, недавно встретившие термин femdom в материале или обсуждении и решившие изучить тему дальше.",
+      "pain": "Неясно, соответствует ли тема личному интересу и стоит ли подписываться на специализированный ресурс.",
+      "trigger": "Недавнее знакомство с термином через статью, подкаст или обсуждение для взрослых.",
+      "score": 35.0
+    },
+    {
+      "title": "Смежный интерес: участники обсуждений отношений с женским лидерством",
+      "description": "Гипотеза: взрослые 18+, интересующиеся отношениями с женским лидерством и самостоятельно проявляющие дополнительный интерес именно к femdom-ресурсам.",
+      "pain": "Неочевидно, какие смежные ресурсы соответствуют их интересу, а какие относятся к другой теме.",
+      "trigger": "Прямой запрос участника такого обсуждения на femdom-каналы или рекомендации.",
+      "score": 31.5
+    },
+    {
+      "title": "Совместный интерес: взрослые партнеры, выбирающие тематический ресурс вдвоем",
+      "description": "Гипотеза: совершеннолетние партнеры 18+, которые уже согласовали интерес к теме femdom и ищут ресурс для совместного знакомства с ней.",
+      "pain": "Индивидуально найденные ресурсы могут не соответствовать интересам обоих партнеров.",
+      "trigger": "Совместное обсуждение темы и решение посмотреть тематические ресурсы.",
+      "score": 31.5
+    }
+  ],
+  "results": [
+    {
+      "case": "FemDom saved card",
+      "product_facts": {
+        "name": "Promoted asset: FemDom",
+        "description": "Promoted asset: FemDom\nAsset type: Telegram channel or group\n\nЭто телеграмм канал для тех, кому нравится femdom\n\nMarket: any\n\nTest budget: $50\n\nBusiness goal: Get paying customers\n\nProduct link: [URL_REDACTED]",
+        "problem_or_desire": null,
+        "value_proposition": "Promoted asset: FemDom\nAsset type: Telegram channel or group\n\nЭто телеграмм канал для тех, кому нравится femdom\n\nMarket: any\n\nTest budget: $50\n\nBusiness goal: Get paying customers\n\nProduct link: [URL_REDACTED]",
+        "use_cases": [],
+        "price": null,
+        "pricing_model": null,
+        "known_audience": [],
+        "product_type": null
+      },
+      "generation_source": "llm",
+      "generated_count": 1,
+      "ranked_count": 1,
+      "portraits": [
+        {
+          "rank": 1,
+          "title": "Совершеннолетние, интересующиеся FemDom",
+          "description": "Люди старше 18 лет, которым интересна тема женского доминирования и тематические каналы в Telegram. Географические и языковые ограничения не установлены: язык самого канала в описании не указан.",
+          "pain": "Гипотеза: среди множества тематических площадок человеку непросто найти канал, соответствующий его предпочтениям. Содержание продвигаемого канала необходимо уточнить, прежде чем обещать такое соответствие.",
+          "desired_outcome": "Найти интересный FemDom-канал в Telegram и понять, подходит ли его содержание личным предпочтениям.",
+          "trigger": "Поиск новых тематических каналов или знакомство с упоминанием канала в сообществе по интересам.",
+          "willingness_to_pay": "Неизвестна. Интерес к FemDom сам по себе не подтверждает готовность платить. Не указаны платное предложение, цена и условия покупки.",
+          "alternatives": [
+            "Другие FemDom-каналы в Telegram",
+            "Тематические форумы и сообщества",
+            "Страницы авторов по теме FemDom"
+          ],
+          "message_hook": "Интересует FemDom? Познакомьтесь с тематическим каналом в Telegram. Только для совершеннолетних.",
+          "score": 80.0,
+          "score_breakdown": {
+            "product_fit": 9,
+            "evidence_strength": 7,
+            "ease_of_targeting": 8
+          },
+          "score_explanation": "Main drivers: product_fit=9/10, ease_of_targeting=8/10. Main constraint: evidence_strength=7/10. Priority is the equal-weight mean of audience fit, evidence and findability.",
+          "rationale": [
+            "Аудитория напрямую соответствует заявленному назначению: канал для тех, кому нравится FemDom.",
+            "Интерес к теме позволяет искать релевантные сообщества; наличие в них аудитории не означает подтверждённой готовности покупать.",
+            "Данных о подписчиках, покупателях, содержании канала и результатах продвижения нет. Оценки отражают приоритет проверки, а не доказанный спрос.",
+            "Оснований разделять аудиторию на дополнительные портреты по срочности, готовности платить или причинам смены канала нет.",
+            "Для оценки экономики теста необходимо уточнить, что продаётся и что считается активацией: вступление в канал, другое действие или оплата. Цель привлечения платящих клиентов сама по себе не подтверждает платный доступ."
+          ],
+          "duplicate_of": null,
+          "portrait_version": "audience_portrait_v2",
+          "audience_terms": [
+            "фемдом",
+            "femdom",
+            "женское доминирование",
+            "сообщества фемдом",
+            "любители FemDom"
+          ],
+          "communication_hypotheses": [
+            {
+              "title": "Поиск канала по своему тематическому интересу",
+              "pain": "Гипотеза: среди множества тематических площадок человеку непросто найти канал, соответствующий его предпочтениям. Содержание продвигаемого канала необходимо уточнить, прежде чем обещать такое соответствие.",
+              "desired_outcome": "Найти интересный FemDom-канал в Telegram и понять, подходит ли его содержание личным предпочтениям.",
+              "trigger": "Поиск новых тематических каналов или знакомство с упоминанием канала в сообществе по интересам.",
+              "willingness_to_pay": "Неизвестна. Интерес к FemDom сам по себе не подтверждает готовность платить. Не указаны платное предложение, цена и условия покупки.",
+              "alternatives": [
+                "Другие FemDom-каналы в Telegram",
+                "Тематические форумы и сообщества",
+                "Страницы авторов по теме FemDom"
+              ],
+              "message_hook": "Интересует FemDom? Познакомьтесь с тематическим каналом в Telegram. Только для совершеннолетних.",
+              "rationale": [
+                "Тема FemDom и формат Telegram-канала прямо указаны в описании продукта.",
+                "Сложности поиска, мотив знакомства с новым каналом и реакция на сообщение — гипотезы для проверки, а не наблюдаемые факты.",
+                "До уточнения содержания нельзя обещать конкретные форматы, эксклюзивность, регулярность публикаций или общение с авторами."
+              ]
+            }
+          ],
+          "telegram_queries": [
+            "site:t.me фемдом femdom женское доминирование сообщества фемдом любители FemDom Совершеннолетние, интересующиеся FemDom community meetups introductions experience Telegram group community audience any",
+            "site:t.me фемдом femdom женское доминирование сообщества фемдом любители FemDom Совершеннолетние, интересующиеся FemDom newcomers education rules boundaries advice Telegram channel community audience any",
+            "site:t.me фемдом femdom женское доминирование сообщества фемдом любители FemDom Совершеннолетние, интересующиеся FemDom discussion comments questions Telegram adjacent community any"
+          ]
+        }
+      ]
+    },
+    {
+      "case": "ReviewFlow synthetic card",
+      "product_facts": {
+        "name": "ReviewFlow",
+        "description": "Software for freelance designers and small design agencies to collect client feedback and organize design approvals in one place.",
+        "problem_or_desire": "Scattered client feedback slows design approvals",
+        "value_proposition": "Centralized feedback and approvals",
+        "use_cases": [
+          "Client design review"
+        ],
+        "price": null,
+        "pricing_model": null,
+        "known_audience": [
+          "Freelance designers",
+          "Small design agencies"
+        ],
+        "product_type": null
+      },
+      "generation_source": "llm",
+      "generated_count": 1,
+      "ranked_count": 1,
+      "portraits": [
+        {
+          "rank": 1,
+          "title": "Freelance designers and small design-agency teams",
+          "description": "Freelance designers, small design-agency owners, and client-facing agency team members in the US who create design deliverables for clients and coordinate design reviews and approvals.",
+          "pain": "Client feedback may arrive across separate conversations and documents, making it difficult to assemble a clear set of requested changes.",
+          "desired_outcome": "Keep client feedback and design approvals together so review coordination requires less searching and reconciliation.",
+          "trigger": "A design project slows down because feedback is scattered across several places.",
+          "willingness_to_pay": "Unknown. Test whether the effort spent consolidating feedback makes a dedicated tool worth paying for; no pricing or customer purchase evidence was supplied.",
+          "alternatives": [
+            "Email threads",
+            "Client messaging conversations",
+            "Shared documents",
+            "Manually consolidated feedback notes"
+          ],
+          "message_hook": "Scattered client feedback? Bring design feedback and approvals into one place.",
+          "score": 76.7,
+          "score_breakdown": {
+            "product_fit": 10,
+            "evidence_strength": 7,
+            "ease_of_targeting": 6
+          },
+          "score_explanation": "Main drivers: product_fit=10/10, evidence_strength=7/10. Main constraint: ease_of_targeting=6/10. Priority is the equal-weight mean of audience fit, evidence and findability.",
+          "rationale": [
+            "Freelance designers and small design agencies are explicitly named in the supplied product description and known audience.",
+            "One combined portrait is appropriate because both groups share client-facing design review work; the input does not establish materially different needs requiring separate portraits.",
+            "The US market and English language are supplied targeting context. No narrower design specialty or agency-size threshold is established.",
+            "Role and activity terms provide concrete discovery criteria, but no relevant Telegram communities, audience overlap, or accessibility have been verified.",
+            "Evidence strength reflects explicit product-to-audience alignment, not independent customer validation. The brief is synthetic and supplies no interviews, usage data, or purchase evidence.",
+            "Scores are prioritization hypotheses for testing. Pricing, detailed review workflows, and differentiation from existing tools remain unspecified."
+          ],
+          "duplicate_of": null,
+          "portrait_version": "audience_portrait_v2",
+          "audience_terms": [
+            "freelance designers",
+            "small design agencies",
+            "design agency owners",
+            "client-facing designers",
+            "client design review",
+            "design project management"
+          ],
+          "communication_hypotheses": [
+            {
+              "title": "Bring scattered client feedback together",
+              "pain": "Client feedback may arrive across separate conversations and documents, making it difficult to assemble a clear set of requested changes.",
+              "desired_outcome": "Keep client feedback and design approvals together so review coordination requires less searching and reconciliation.",
+              "trigger": "A design project slows down because feedback is scattered across several places.",
+              "willingness_to_pay": "Unknown. Test whether the effort spent consolidating feedback makes a dedicated tool worth paying for; no pricing or customer purchase evidence was supplied.",
+              "alternatives": [
+                "Email threads",
+                "Client messaging conversations",
+                "Shared documents",
+                "Manually consolidated feedback notes"
+              ],
+              "message_hook": "Scattered client feedback? Bring design feedback and approvals into one place.",
+              "rationale": [
+                "The supplied product problem explicitly identifies scattered feedback as a cause of slower approvals.",
+                "Centralizing feedback and approvals is the stated value proposition.",
+                "The specific feedback sources and purchase trigger are hypotheses, not observed customer behavior."
+              ]
+            },
+            {
+              "title": "Make client approval easier to coordinate",
+              "pain": "A designer or agency team may struggle to distinguish ongoing review comments from a client's approval when the review process is fragmented.",
+              "desired_outcome": "Have one place to organize client feedback and approvals throughout a design review.",
+              "trigger": "A client review becomes difficult to coordinate, or a recent project exposes confusion about whether a design has been approved.",
+              "willingness_to_pay": "Unknown. Test whether clearer approval coordination is valuable enough to justify purchasing dedicated software rather than continuing with existing tools.",
+              "alternatives": [
+                "Approval requests in email",
+                "Manual approval checklists",
+                "General project-management tools",
+                "Shared review documents"
+              ],
+              "message_hook": "Give client design reviews one place for feedback and approvals.",
+              "rationale": [
+                "Organizing design approvals is an explicit product capability and part of the stated use case.",
+                "This is a different communication angle within the same audience, not evidence of a separate customer segment.",
+                "Approval confusion and willingness to switch remain unvalidated hypotheses; no automated reminders, approval audit trails, or other advanced capabilities are assumed."
+              ]
+            }
+          ],
+          "telegram_queries": [
+            "site:t.me freelance designers small design agencies design agency owners client-facing designers client design review design project management Freelance designers and small design-agency community meetups introductions experience Telegram group community audience US English",
+            "site:t.me freelance designers small design agencies design agency owners client-facing designers client design review design project management Freelance designers and small design-agency newcomers education rules boundaries advice Telegram channel community audience US English",
+            "site:t.me freelance designers small design agencies design agency owners client-facing designers client design review design project management Freelance designers and small design-agency discussion comments questions Telegram adjacent community US English"
+          ]
+        }
+      ]
+    }
+  ]
+}

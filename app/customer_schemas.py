@@ -4,6 +4,8 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
+from app.schemas import CommunicationHypothesis
+
 
 class CustomerPreviewRequest(BaseModel):
     brief: str | None = Field(default=None, max_length=6000)
@@ -152,6 +154,10 @@ class CustomerICPView(BaseModel):
     description: str
     score: float
     message_hook: str
+    portrait_version: str = "legacy"
+    generation_source: str = "legacy"
+    audience_terms: list[str] = Field(default_factory=list)
+    communication_hypotheses: list[CommunicationHypothesis] = Field(default_factory=list)
 
 
 class CustomerResearchEvidenceView(BaseModel):
