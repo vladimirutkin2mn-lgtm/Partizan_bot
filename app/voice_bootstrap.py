@@ -23,7 +23,6 @@ from app.voice_profiles import (
     VoiceGenerationJob,
     VoiceProfileService,
     fingerprint,
-    source_snapshot,
 )
 
 APPROVAL = "GENERATE_ONE_PAID_INITIAL_VOICE_NO_TELEGRAM"
@@ -54,7 +53,7 @@ class VoiceInitialBootstrap:
             raise PermissionError("VOICE_PRODUCT_ID_MISMATCH")
         if str(product.get("status") or "").upper() != "CONFIRMED":
             raise PermissionError("VOICE_PRODUCT_PROFILE_NOT_CONFIRMED")
-        digest = fingerprint(source_snapshot(product))
+        digest = fingerprint(self.profiles.source_snapshot(product, product_id=product_id))
         return product, digest
 
     def plan(self, *, project_id: UUID, product_id: UUID) -> dict:
@@ -73,15 +72,22 @@ class VoiceInitialBootstrap:
             "voice_profile_assignments", f"{project_id}:{product_id}"
         )
         if assignment is not None:
-            current = self.profiles.active(
-                project_id=project_id, product_id=product_id,
-                product_data=product,
-            )
-            return {
-                **result, "status": "ACTIVE",
-                "voice_profile_version_id": str(current.id),
-                "voice_profile_content_hash": current.content_hash,
-            }
+            try:
+                current = self.profiles.active(
+                    project_id=project_id, product_id=product_id,
+                    product_data=product,
+                )
+            except RuntimeError as exc:
+                if str(exc) != "VOICE_SOURCE_CHANGED":
+                    raise
+                result["previous_voice_version_id"] = str(assignment["active_version_id"])
+                result["refresh_required"] = True
+            else:
+                return {
+                    **result, "status": "ACTIVE",
+                    "voice_profile_version_id": str(current.id),
+                    "voice_profile_content_hash": current.content_hash,
+                }
         matches = sorted(
             (
                 VoiceGenerationJob.model_validate(row)
@@ -90,6 +96,10 @@ class VoiceInitialBootstrap:
                 and str(row.get("product_id")) == str(product_id)
                 and row.get("source_fingerprint") == digest
                 and row.get("generator_prompt_version") == VOICE_GENERATOR_PROMPT_VERSION
+                and (assignment is None or (
+                    str(row.get("parent_version_id")) == str(assignment["active_version_id"])
+                    and row.get("expected_assignment_revision") == assignment["assignment_revision"]
+                ))
             ),
             key=lambda job: job.created_at,
         )

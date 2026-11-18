@@ -392,3 +392,31 @@ async def test_failed_old_prompt_job_remains_in_history_but_cannot_block_v2_rese
     assert paid["status"] == "VOICE_INITIAL_CREATED"
     assert provider.calls == 1
     assert store.get("voice_profile_generation_jobs", old["id"]) == before
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_and_worker_share_audience_source_and_allow_refresh():
+    from app.product_revisions import product_revision
+
+    store, project_id, product_id, product = fixture_data()
+    audience = {
+        "portrait_version": "audience_portrait_v2",
+        "product_revision_id": product_revision(product),
+        "icps": [{"title": "Dialogue enthusiasts", "description": "People who enjoy dialogue",
+                  "audience_terms": ["dialogue"]}],
+    }
+    store.put("icp_generation", str(product_id), audience)
+    bootstrap = VoiceInitialBootstrap(store)
+    plan = bootstrap.reserve(project_id=project_id, product_id=product_id)
+    profiles = VoiceProfileService(store)
+    assert plan["source_fingerprint"] == profiles.job(plan["job_id"]).source_fingerprint
+    first = await profiles.generate_reserved(
+        plan["job_id"], provider=VoiceLLM(), allow_llm_call=True, activate_initial=True,
+    )
+    audience["icps"][0]["title"] = "Comedy enthusiasts"
+    store.put("icp_generation", str(product_id), audience)
+    refresh = bootstrap.reserve(project_id=project_id, product_id=product_id)
+    assert refresh["refresh_required"] is True
+    assert refresh["status"] == "RESERVED"
+    assert profiles.job(refresh["job_id"]).parent_version_id == first.id
+    assert bootstrap.plan(project_id=project_id, product_id=product_id)["job_id"] == refresh["job_id"]

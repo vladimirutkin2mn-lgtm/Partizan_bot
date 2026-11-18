@@ -1,8 +1,7 @@
-"""Versioned product-derived author voice. No automatic paid calls or sends.
+"""Versioned author voice from product facts and current audience portraits.
 
-Deliberately internal-only in this phase. Calling reserve_initial creates a durable,
-idempotent job; only an explicitly constructed generator with an injected provider
-may run it. No background worker or HTTP route invokes it yet.
+Reservations are unpaid. Generation runs through the separately configured,
+budgeted initial worker. Versions retain their immutable source snapshots.
 """
 from __future__ import annotations
 
@@ -17,6 +16,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.llm import LLMMessage, LLMProvider
 from app.openai_usage import openai_usage_context, summarize_openai_usage
+from app.product_revisions import product_revision, require_current_result
 from app.product_source_quality import is_campaign_asset_brief, is_distinct_product_value
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 
@@ -25,7 +25,7 @@ VOICE_VERSION_NAMESPACE = "voice_profile_versions"
 VOICE_ASSIGNMENT_NAMESPACE = "voice_profile_assignments"
 VOICE_GENERATION_JOB_NAMESPACE = "voice_profile_generation_jobs"
 VOICE_SCHEMA_VERSION = "voice_profile_schema_v1"
-VOICE_GENERATOR_PROMPT_VERSION = "voice_generator_prompt_v2_explicit_schema"
+VOICE_GENERATOR_PROMPT_VERSION = "voice_generator_prompt_v3_audience_portraits"
 VOICE_WRITER_STYLE_VERSION = "persisted_voice_style_v1"
 VOICE_CHALLENGER_PROMPT_VERSION = "voice_generator_v3_topic_first_challenger"
 
@@ -75,6 +75,9 @@ without re-deriving the style. Do NOT write placeholder meta-instructions like
 'find a voice based on product'. Give 2-4 short synthetic examples, never
 pretend they are published customer stories. The examples are demonstrations,
 not factual evidence. Maintain one underlying style across community languages.
+When audience_portraits is supplied, use those stable interests, roles and needs
+alongside the product facts. A buying trigger or acquisition pain does not define
+the author's character. Do not appoint a moderator, teacher or adviser by default.
 Do not insert sales pitches, links, promotional CTAs or instructions for
 sending, joining, spending or bypassing a community's rules.
 
@@ -224,6 +227,8 @@ def source_snapshot(product: dict) -> dict:
         ]
     if len(normalized["description"]) < 20 or not normalized["name"]:
         raise ValueError("PRODUCT_UNDERSTANDING_REQUIRED")
+    if product.get("audience_portraits"):
+        normalized["audience_portraits"] = product["audience_portraits"]
     return normalized
 
 
@@ -241,7 +246,7 @@ def voice_source_readiness_issues(product: dict) -> list[str]:
     """
     source = source_snapshot(product)
     issues: list[str] = []
-    if not (source["known_audience"] or source["use_cases"]):
+    if not (source["known_audience"] or source["use_cases"] or source.get("audience_portraits")):
         issues.append("STRUCTURED_AUDIENCE_MISSING")
     if not (
         source["product_type"]
@@ -272,6 +277,29 @@ class VoiceProfileService:
     def __init__(self, store: RuntimeStateStore | None = None) -> None:
         self._store = store if store is not None else get_runtime_store()
 
+    def source_snapshot(self, product_data: dict, *, product_id=None) -> dict:
+        source = source_snapshot(product_data)
+        portraits = self.audience_portraits(product_data, product_id=product_id)
+        if portraits:
+            source["audience_portraits"] = portraits
+        return source
+
+    def audience_portraits(self, product_data: dict, *, product_id=None) -> list[dict]:
+        product_id = product_id or product_data.get("id")
+        audience = self._store.get("icp_generation", str(product_id)) if product_id else None
+        if audience and audience.get("portrait_version") == "audience_portrait_v2":
+            revision = audience.get("product_revision_id")
+            require_current_result(self._store, product_id, revision)
+            if revision != product_revision(product_data):
+                raise RuntimeError("VOICE_AUDIENCE_SOURCE_CHANGED")
+            portraits = [{
+                "title": str(item.get("title") or "")[:200],
+                "description": str(item.get("description") or "")[:650],
+                "audience_terms": sorted(set(item.get("audience_terms") or []))[:12],
+            } for item in audience.get("icps", [])[:3]]
+            return sorted(portraits, key=lambda item: json.dumps(item, sort_keys=True))
+        return []
+
     @staticmethod
     def _scope(project_id: UUID, product_id: UUID) -> str:
         return f"{project_id}:{product_id}"
@@ -290,20 +318,27 @@ class VoiceProfileService:
     ) -> VoiceGenerationJob:
         """No model call. Safe across concurrent workers and process restarts."""
         self._verify_project(project_id, product_id)
-        source = source_snapshot(product_data)
+        source = self.source_snapshot(product_data, product_id=product_id)
         digest = fingerprint(source)
         scope = self._scope(project_id, product_id)
         assignment = self._store.get(VOICE_ASSIGNMENT_NAMESPACE, scope)
+        parent = None
         if assignment:
-            raise ValueError("VOICE_ALREADY_ACTIVE")
+            parent = self.get_version(project_id=project_id, product_id=product_id,
+                                      version_id=UUID(str(assignment["active_version_id"])))
+            if parent.source_fingerprint == digest:
+                raise ValueError("VOICE_ALREADY_ACTIVE")
         key = hashlib.sha256(
-            f"{scope}:{digest}:{VOICE_GENERATOR_PROMPT_VERSION}:{VOICE_SCHEMA_VERSION}".encode()
+            (f"{scope}:{digest}:{VOICE_GENERATOR_PROMPT_VERSION}:{VOICE_SCHEMA_VERSION}"
+             + (f":{parent.id}:{assignment['assignment_revision']}" if parent else "")).encode()
         ).hexdigest()
         new = VoiceGenerationJob(
             id=key, project_id=project_id, product_id=product_id,
             source_fingerprint=digest, source_snapshot=source,
             generator_prompt_version=VOICE_GENERATOR_PROMPT_VERSION,
             status="RESERVED", created_at=utcnow(),
+            parent_version_id=parent.id if parent else None,
+            expected_assignment_revision=assignment["assignment_revision"] if assignment else None,
         )
         if not self._store.put_if_absent(
             VOICE_GENERATION_JOB_NAMESPACE, key, new.model_dump(mode="json")
@@ -350,8 +385,8 @@ class VoiceProfileService:
             return False
         try:
             return (
-                fingerprint(source_snapshot(product)) == source_fingerprint
-                and fingerprint(source_snapshot(reviewed)) == source_fingerprint
+                fingerprint(self.source_snapshot(product, product_id=product_id)) == source_fingerprint
+                and fingerprint(self.source_snapshot(reviewed, product_id=product_id)) == source_fingerprint
             )
         except (TypeError, ValueError):
             return False
@@ -374,7 +409,7 @@ class VoiceProfileService:
             project_id=project_id, product_id=product_id,
             version_id=assigned.active_version_id,
         )
-        digest = fingerprint(source_snapshot(product_data))
+        digest = fingerprint(self.source_snapshot(product_data, product_id=product_id))
         if parent.source_fingerprint != digest and not self._reviewed_rescan_matches(
             project_id=project_id, product_id=product_id,
             source_fingerprint=digest,
@@ -387,7 +422,7 @@ class VoiceProfileService:
     ) -> VoiceGenerationJob:
         """Idempotent unpaid candidate reservation; never changes active voice."""
         self._verify_project(project_id, product_id)
-        source = source_snapshot(product_data)
+        source = self.source_snapshot(product_data, product_id=product_id)
         issues = voice_source_readiness_issues(product_data)
         if issues:
             raise RuntimeError("VOICE_CHALLENGER_PRODUCT_UNDERSTANDING_REQUIRED")
@@ -461,6 +496,17 @@ class VoiceProfileService:
                 raise RuntimeError("VOICE_JOB_STALE_GENERATOR_PROMPT")
             prompt = VOICE_GENERATOR_PROMPT
             version_number = 1
+            if before.parent_version_id is not None:
+                parent = self.get_version(project_id=before.project_id, product_id=before.product_id,
+                                          version_id=before.parent_version_id)
+                version_number = parent.version + 1
+                assigned = self._store.get(
+                    VOICE_ASSIGNMENT_NAMESPACE, self._scope(before.project_id, before.product_id),
+                )
+                if (not assigned or str(assigned["active_version_id"]) != str(parent.id)
+                        or assigned["assignment_revision"] != before.expected_assignment_revision):
+                    raise RuntimeError("VOICE_ASSIGNMENT_CONFLICT")
+            self._require_job_source(before)
         elif before.origin == VoiceOrigin.AUTORESEARCH:
             if before.generator_prompt_version != VOICE_CHALLENGER_PROMPT_VERSION:
                 raise RuntimeError("VOICE_JOB_STALE_GENERATOR_PROMPT")
@@ -494,7 +540,7 @@ class VoiceProfileService:
             if (
                 not isinstance(live_product, dict)
                 or str(live_product.get("status") or "").upper() != "CONFIRMED"
-                or fingerprint(source_snapshot(live_product))
+                or fingerprint(self.source_snapshot(live_product, product_id=before.product_id))
                 != before.source_fingerprint
             ):
                 raise RuntimeError("VOICE_CHALLENGER_PRODUCT_SOURCE_CHANGED")
@@ -532,6 +578,7 @@ class VoiceProfileService:
                     response_model=VoiceProfileDraft,
                 )
             profile = VoiceProfileDraft.model_validate(result)
+            self._require_job_source(before)
             if before.origin == VoiceOrigin.AUTORESEARCH:
                 allowed = {"CHANNEL_COMMENT", "GROUP_REPLY", "STANDALONE_POST"}
                 if any(example.surface not in allowed for example in profile.examples):
@@ -608,6 +655,13 @@ class VoiceProfileService:
                                   version_id=version.id)
         return version
 
+    def _require_job_source(self, job):
+        intake = self._store.get("product_intake", str(job.product_id))
+        if intake and fingerprint(self.source_snapshot(
+            intake["product"], product_id=job.product_id,
+        )) != job.source_fingerprint:
+            raise RuntimeError("VOICE_SOURCE_CHANGED")
+
     def get_version(
         self, *, project_id: UUID, product_id: UUID, version_id: UUID
     ) -> VoiceProfileVersion:
@@ -628,6 +682,20 @@ class VoiceProfileService:
         )
         if version.origin != VoiceOrigin.INITIAL:
             raise ValueError("VOICE_INITIAL_VERSION_REQUIRED")
+        job = self.job(version.generation_job_id)
+        self._require_job_source(job)
+        if version.parent_version_id is not None:
+            scope = self._scope(project_id, product_id)
+            current = self._store.get(VOICE_ASSIGNMENT_NAMESPACE, scope)
+            if (not current or str(current["active_version_id"]) != str(version.parent_version_id)
+                    or current["assignment_revision"] != job.expected_assignment_revision):
+                raise RuntimeError("VOICE_ASSIGNMENT_CONFLICT")
+            replacement = {**current, "active_version_id": str(version.id),
+                           "assignment_revision": current["assignment_revision"] + 1,
+                           "updated_at": utcnow(), "reason": "product_audience_source_refreshed"}
+            if not self._store.compare_and_swap(VOICE_ASSIGNMENT_NAMESPACE, scope, current, replacement):
+                raise RuntimeError("VOICE_ASSIGNMENT_CONFLICT")
+            return VoiceAssignment.model_validate(replacement)
         assignment = VoiceAssignment(
             project_id=project_id, product_id=product_id,
             tenant_scope_id=str(project_id), active_version_id=version_id,
@@ -655,7 +723,8 @@ class VoiceProfileService:
             project_id=project_id, product_id=product_id,
             version_id=assignment.active_version_id,
         )
-        if version.source_fingerprint != fingerprint(source_snapshot(product_data)):
+        current_source = self.source_snapshot(product_data, product_id=product_id)
+        if version.source_fingerprint != fingerprint(current_source):
             raise RuntimeError("VOICE_SOURCE_CHANGED")
         return version
 

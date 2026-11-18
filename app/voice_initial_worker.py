@@ -21,7 +21,6 @@ from app.voice_profiles import (
     VoiceGenerationJob,
     VoiceProfileService,
     fingerprint,
-    source_snapshot,
     voice_source_readiness_issues,
 )
 
@@ -83,12 +82,16 @@ class VoiceInitialGenerationWorker:
             if not product_record or not isinstance(product_record.get("product"), dict):
                 continue
             try:
-                latest = fingerprint(source_snapshot(product_record["product"]))
-            except ValueError:
+                latest = fingerprint(self._profiles.source_snapshot(
+                    product_record["product"], product_id=job.product_id,
+                ))
+            except (ValueError, KeyError, RuntimeError):
                 continue
             if latest != job.source_fingerprint:
                 continue
-            if voice_source_readiness_issues(product_record["product"]):
+            if voice_source_readiness_issues(self._profiles.source_snapshot(
+                product_record["product"], product_id=job.product_id
+            )):
                 continue
             # Claim before spending. A competing worker sees the changed
             # status and cannot start the same charge, even across processes.

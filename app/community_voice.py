@@ -95,6 +95,8 @@ def build_voice_context(
             "known_audience": items("known_audience", 3, 130),
             "use_cases": items("use_cases", 2, 120),
             "language": field("language", 60),
+            **({"audience_portraits": product_data["audience_portraits"]}
+               if product_data.get("audience_portraits") else {}),
         },
         "voice": {
             "profile_version": VOICE_PROFILE_VERSION,
