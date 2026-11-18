@@ -24,6 +24,7 @@ from app.platform_discovery import (
 from app.product_revisions import assert_source_current
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.search import SearchHit
+from app.telegram_audience_catalog import TelegramAudienceCatalog
 from app.telegram_audience_semantic_fit import TelegramAudienceSemanticFit
 from app.telegram_community_registry import (
     TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE as _TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE,
@@ -206,7 +207,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     key: cached.get(key)
                     for key in (
                         "verdict", "confidence", "rationale", "evidence",
-                        "model", "checked_at", "prompt_version",
+                        "model", "checked_at", "prompt_version", "community_audience",
                     )
                 },
                 # A cached AUDIENCE judgment must never be misread as
@@ -256,6 +257,22 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             return []
         request = requests[0]
 
+        catalog = TelegramAudienceCatalog(self._store)
+        selected = {
+            item["handle"] for icp in icps
+            for item in catalog.search(product.id, icp, limit=20)
+        }
+        audience_key = hashlib.sha256("\n".join(sorted(
+            str(getattr(icp, "title", "")) + " " + str(getattr(icp, "description", ""))
+            + " " + " ".join(getattr(icp, "audience_terms", [])) for icp in icps
+        )).encode()).hexdigest()
+        order_namespace = "telegram_catalog_refresh_order"
+        order_key = f"{product.id}:{audience_key}"
+        self._store.put_if_absent(order_namespace, order_key, {"handles": sorted(selected)})
+        selected = set(self._store.get(order_namespace, order_key)["handles"])
+        # Prioritize reusable catalog matches within the existing three-peer budget.
+        # Unclassified and nonmatching rows retain the normal rotation path.
+
         # Only public handles can be inspected directly. Unverified invite
         # links remain in the registry and cannot become READY by refresh.
         by_handle: dict[str, dict] = {}
@@ -271,7 +288,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             if not handle:
                 continue
             by_handle.setdefault(handle, row)
-        handles = sorted(by_handle)
+        handles = sorted(by_handle, key=lambda handle: (handle not in selected, handle))
         cursor_namespace = "telegram_registered_native_refresh_cursor"
         cursor_key = str(self._product_id)
         cursor = self._store.get(cursor_namespace, cursor_key) or {}
@@ -485,7 +502,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                                 key: semantic.get(key)
                                 for key in (
                                     "verdict", "confidence", "rationale", "evidence",
-                                    "model", "checked_at", "prompt_version",
+                                    "model", "checked_at", "prompt_version", "community_audience",
                                 )
                             }
                             if semantic.get("direct_fit") is True:
@@ -498,6 +515,16 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                                 metadata["community_fit_reason"] = (
                                     "SEMANTIC_" + str(semantic.get("verdict"))
                                 )
+
+                catalog_row = catalog.get(product.id, handle)
+                if (has_fit and getattr(self._semantic_fit, "enabled", False)
+                        and (not catalog_row or catalog_row["description_status"] != "DESCRIBED"
+                             or catalog.needs_refresh(catalog_row))):
+                    # A known thematic fit still needs a reusable audience description.
+                    # The same budgeted assessor caches this independently of newest post IDs.
+                    await self._semantic_fit.evaluate(
+                        product=product, icp=icps[0], handle=handle, title=title, metadata=metadata,
+                    )
 
                 metadata["registry_confirmed"] = bool(has_fit)
                 metadata["community_fit_pass"] = bool(has_fit)
