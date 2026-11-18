@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, HttpUrl
 
 from app.distribution_schemas import AudienceDistributionMapView
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_audience_catalog import CommunityAudienceDescription, TelegramAudienceCatalog
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
 
 CUSTOMER_PROJECT_NAMESPACE = "customer_acquisition_projects"
@@ -29,6 +30,9 @@ class CustomerResearchCommunityView(BaseModel):
     rationale: str | None = Field(default=None, max_length=4000)
     relevance_score: float | None = Field(default=None, ge=0, le=100)
     audience_fit: float | None = Field(default=None, ge=0, le=100)
+    community_audience: CommunityAudienceDescription | None = None
+    audience_description_status: str | None = None
+    audience_description_checked_at: datetime | None = None
     context_fit: float | None = Field(default=None, ge=0, le=100)
     actionability_score: float | None = Field(default=None, ge=0, le=100)
     confidence_score: float | None = Field(default=None, ge=0, le=100)
@@ -89,6 +93,7 @@ class CustomerResearchCommunityService:
             seen_urls.add(normalized_url)
 
             restriction = self._restrictions.get(project_id, handle)
+            audience_record = TelegramAudienceCatalog(self._store).get(product_id, handle) or {}
             write_access: ResearchCommunityWriteAccess = "UNKNOWN"
             write_access_detail = None
             if restriction is not None:
@@ -111,6 +116,9 @@ class CustomerResearchCommunityService:
                     rationale=opportunity.rationale,
                     relevance_score=opportunity.relevance_score,
                     audience_fit=self._score(scores, "audience_fit"),
+                    community_audience=audience_record.get("audience"),
+                    audience_description_status=audience_record.get("description_status"),
+                    audience_description_checked_at=audience_record.get("checked_at"),
                     context_fit=self._score(scores, "context_fit"),
                     actionability_score=self._score(scores, "actionability"),
                     confidence_score=self._score(scores, "confidence"),

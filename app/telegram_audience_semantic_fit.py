@@ -19,7 +19,9 @@ from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.openai_usage import capture_openai_usage_rows, log_openai_usage
+from app.product_revisions import product_revision
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_audience_catalog import CommunityAudienceDescription, TelegramAudienceCatalog
 
 AUDIENCE_FIT_CACHE_NAMESPACE = "telegram_audience_semantic_fit_v1"
 AUDIENCE_FIT_BUDGET_NAMESPACE = "telegram_audience_semantic_budget_v1"
@@ -33,7 +35,7 @@ _FEMDOM_CALIBRATION_HANDLES = frozenset({
 })
 MODEL_DEFAULT = "gpt-6-luna"
 CACHE_TTL = timedelta(days=60)
-PROMPT_VERSION = "multilingual-fit-v3-audience"
+PROMPT_VERSION = "multilingual-fit-v4-catalog"
 MAX_INPUT_CHARS = 2600
 MAX_CALLS_PER_PRODUCT_DAY = 12
 
@@ -43,6 +45,7 @@ class AudienceFitJudgment(BaseModel):
     confidence: float = Field(ge=0, le=1)
     rationale: str = Field(max_length=420)
     evidence: list[str] = Field(max_length=4)
+    community_audience: CommunityAudienceDescription = Field(default_factory=CommunityAudienceDescription)
 
 
 def _str(obj: object, key: str) -> str:
@@ -53,6 +56,9 @@ def _fingerprint(product, icp, *, title: str, about: str) -> str:
     """Ignore changing last-post IDs: one evaluation per stable audience identity."""
     payload = {
         "version": PROMPT_VERSION,
+        "product_revision": product_revision(
+            product.model_dump(mode="json") if hasattr(product, "model_dump") else vars(product)
+        ),
         "product_name": _str(product, "name"),
         "product_problem": _str(product, "problem_or_desire"),
         "product_description": _str(product, "description"),
@@ -157,12 +163,19 @@ class TelegramAudienceSemanticFit:
             return {"status": "UNVERIFIED_NATIVE"}
         about = str(metadata.get("about") or "").strip()
         title = title.strip()
-        key = f"{product_id}:{str(handle).lstrip('@').casefold()}"
+        legacy_key = f"{product_id}:{str(handle).lstrip('@').casefold()}"
         digest = _fingerprint(product, icp, title=title, about=about)
-        old = self.store.get(AUDIENCE_FIT_CACHE_NAMESPACE, key)
+        key = f"{legacy_key}:{digest}"
+        old = (self.store.get(AUDIENCE_FIT_CACHE_NAMESPACE, key)
+               or self.store.get(AUDIENCE_FIT_CACHE_NAMESPACE, legacy_key))
         if not force:
             previous = _cached(old, digest, now)
             if previous is not None:
+                if not cache_only:
+                    TelegramAudienceCatalog(self.store).record(
+                        product_id, handle, title, metadata, previous.get("community_audience"),
+                        checked_at=previous["checked_at"],
+                    )
                 return {**previous, "status": "CACHED", "cache_hit": True}
         if cache_only:
             # Never spend tokens in a report-retrieval-only workflow.
@@ -215,6 +228,11 @@ class TelegramAudienceSemanticFit:
         if len(prompt) > MAX_INPUT_CHARS:
             return {"status": "CONTEXT_TOO_LARGE"}
         system = (
+            "Also describe the COMMUNITY AUDIENCE independently of the promoted product. "
+            "In community_audience record observed interests, roles, language and geography. "
+            "Use null for unknown constraints. Cite exact short native evidence snippets. "
+            "Preserve an audience description even if the product-fit verdict is UNRELATED. "
+            "Do not copy the desired target audience into the community description. "
             "Assess whether the actual COMMUNITY AUDIENCE matches the product, "
             "using the supplied audience portrait. Purchase triggers, willingness to pay, "
             "explicit demand and losing access to another resource are optional communication "
@@ -250,7 +268,7 @@ class TelegramAudienceSemanticFit:
                             {"role": "user", "content": prompt},
                         ],
                         text_format=AudienceFitJudgment,
-                        max_output_tokens=400,
+                        max_output_tokens=900,
                     )
                     log_openai_usage(
                         response, options={"model": self.model},
@@ -295,6 +313,10 @@ class TelegramAudienceSemanticFit:
             "direct_fit": direct, "checked_at": now.isoformat(),
             "input_tokens": sum(int(item.get("input_tokens") or 0) for item in usage_rows),
             "output_tokens": sum(int(item.get("output_tokens") or 0) for item in usage_rows),
+            "community_audience": verdict.community_audience.model_dump(),
         }
         self.store.put(AUDIENCE_FIT_CACHE_NAMESPACE, key, row)
+        TelegramAudienceCatalog(self.store).record(
+            product_id, handle, title, metadata, row["community_audience"], checked_at=row["checked_at"],
+        )
         return {**row, "status": "EVALUATED", "cache_hit": False}

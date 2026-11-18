@@ -228,6 +228,7 @@
       <div class="live-opportunity-meta">TELEGRAM${members ? ` · ${escapeHtml(members)} members` : ''}${checked ? ` · checked ${escapeHtml(checked)}` : ''}</div>
       ${scores ? `<div class="research-score-row">${scores}</div>` : ''}
       ${participants}
+      ${item.community_audience?.description ? `<p><b>Community audience</b> ${escapeHtml(item.community_audience.description)}</p>` : '<p>Audience description pending</p>'}
       ${item.rationale ? `<p>${escapeHtml(item.rationale)}</p>` : ''}
       ${item.write_access_detail ? `<div class="research-community-note">${escapeHtml(item.write_access_detail)}</div>` : ''}
       <div class="live-opportunity-links"><a href="${escapeHtml(item.community_url)}" target="_blank" rel="noopener noreferrer">Open community ↗</a></div>

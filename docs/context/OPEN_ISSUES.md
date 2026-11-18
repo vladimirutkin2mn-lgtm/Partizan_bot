@@ -58,3 +58,7 @@ writer, после этого — сквозной trace и проверка Aut
 |---|---|---|
 | [#160](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/160) — Stripe Issuing | **Post-MVP / backlog** | [Прежний план](../GROWTH_BALANCE_ISSUING_POST_MVP.md): отдельные карты проектов, авторизации, финансовая изоляция и сверка. Не блокирует выбор новой MVP-схемы Meta; её собственная реализация и проверка оплаты остаются обязательными |
 | [#604](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/604) — B2B Outbound / Email | **Post-MVP / backlog** | [Спецификация](../B2B_OUTBOUND_POST_MVP.md): тип клиента B2C/B2B/BOTH, компании, ЛПР, рабочие email, кампании и ответы. Вернуться после MVP; модуль не блокирует текущий запуск, реализация не начата |
+
+Каталог аудиторий подготовлен 19.11.2026 в следующем draft поверх #618.
+[Ограничения и проверки](../TELEGRAM_AUDIENCE_CATALOG.md) включают прежний обход
+реестра, неизвестные описания при отключённом анализе и отсутствие нового реального прогона.

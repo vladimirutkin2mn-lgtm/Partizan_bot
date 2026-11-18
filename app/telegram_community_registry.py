@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from app.product_revisions import require_current_result
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_audience_catalog import TelegramAudienceCatalog
 
 TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE = "telegram_community_registry"
 TELEGRAM_COMMUNITY_ALIAS_NAMESPACE = "telegram_community_registry_alias"
@@ -63,6 +64,11 @@ class TelegramCommunityRegistry:
 
     def hydrate_metadata(self, row: dict) -> dict:
         metadata = dict(row.get("metadata") or {})
+        handle = metadata.get("handle") or (row.get("native_snapshot") or {}).get("handle")
+        if handle:
+            profile = TelegramAudienceCatalog(self._store).get(row.get("product_id"), handle)
+            if profile:
+                metadata["community_audience"] = profile
         native_snapshot = row.get("native_snapshot")
         if isinstance(native_snapshot, dict):
             for key in _DYNAMIC_METADATA_KEYS:
@@ -124,6 +130,13 @@ class TelegramCommunityRegistry:
             merged,
         )
         self._index_aliases(product_id, merged)
+        observed = dict(merged.get("metadata") or {})
+        observed.update(merged.get("native_snapshot") or {})
+        if observed.get("handle"):
+            TelegramAudienceCatalog(self._store).record(
+                product_id, observed["handle"], title, observed,
+                (observed.get("semantic_audience_fit") or {}).get("community_audience"),
+            )
         for row in matched:
             old_key = str(row.get("id") or "")
             if old_key and old_key != storage_key:
