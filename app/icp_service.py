@@ -2,6 +2,7 @@ import hashlib
 import json
 from uuid import UUID, uuid4
 
+from app.config import get_settings
 from app.icp_agent import PORTRAIT_VERSION, ICPEngine
 from app.llm import get_llm_provider
 from app.models import ProductProfileStatus
@@ -85,7 +86,38 @@ class InMemoryICPService:
         )
         if not saved:
             raise ValueError("Audience changed during generation. Retrieve the current result and retry.")
+        await self._prepare_voices(product)
         return response
+
+    async def _prepare_voices(self, product):
+        if not get_settings().voice_initial_reservation_enabled:
+            return
+        from app.voice_initial_worker import VoiceInitialGenerationWorker
+        from app.voice_profiles import VoiceProfileService, voice_source_readiness_issues
+
+        profiles = VoiceProfileService(self._store)
+        for project in self._store.list_namespace("customer_acquisition_projects"):
+            if (project.get("deleted_at") or not project.get("understanding_confirmed")
+                    or str(project.get("product_id")) != str(product.id)):
+                continue
+            source = profiles.source_snapshot(product.model_dump(mode="json"), product_id=product.id)
+            if voice_source_readiness_issues(source):
+                continue
+            try:
+                job = profiles.reserve_initial(
+                    project_id=UUID(str(project["id"])), product_id=product.id,
+                    product_data=product.model_dump(mode="json"),
+                )
+            except ValueError as exc:
+                if str(exc) == "VOICE_ALREADY_ACTIVE":
+                    continue
+                raise
+            result = await VoiceInitialGenerationWorker(store=self._store).run_once(expected_job_id=job.id)
+            updated = {**project, "voice_initial_job_id": job.id,
+                       "voice_initial_status": result["status"]}
+            self._store.compare_and_swap(
+                "customer_acquisition_projects", str(project["id"]), project, updated,
+            )
 
     def get(self, product_id: UUID) -> ICPGenerationResponse:
         payload = self._store.get(ICP_NAMESPACE, str(product_id))

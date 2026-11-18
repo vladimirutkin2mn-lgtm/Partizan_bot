@@ -61,7 +61,7 @@ from app.telegram_writer_examples import writer_examples
 from app.telegram_writer_media import SelectedPhoto, read_selected_photo
 from app.telegram_writer_v18 import telegram_v18_enabled, writer_prompt, writer_version
 from app.voice_draft_cache import VoiceDraftCache
-from app.voice_profiles import VoiceProfileService, fingerprint, source_snapshot
+from app.voice_profiles import VoiceProfileService, fingerprint
 
 
 class DistributionAutoPrepareRequest(BaseModel):
@@ -490,6 +490,10 @@ class DistributionActionComposer:
             # Telegram messages and full discovery history. Keep only product
             # facts, community identity and the exact selected native target.
             product_data = product.model_dump(mode="json")
+            profiles = self._voice_profiles or VoiceProfileService()
+            source = {"audience_portraits": profiles.audience_portraits(product_data, product_id=product.id)}
+            if source.get("audience_portraits"):
+                product_data["audience_portraits"] = source["audience_portraits"]
             community_metadata = getattr(opportunity, "metadata", {}) or {}
             voice_input = build_voice_context(
                 product_data,
@@ -507,7 +511,7 @@ class DistributionActionComposer:
                         version_id=voice_version_id,
                     )
                     if active_version.source_fingerprint != fingerprint(
-                        source_snapshot(product_data)
+                        profiles.source_snapshot(product_data, product_id=product.id)
                     ):
                         raise RuntimeError("VOICE_SOURCE_CHANGED")
                 else:
@@ -542,6 +546,8 @@ class DistributionActionComposer:
                     **writer_context,
                     "product": voice_input["product_positioning"],
                     "author_voice": voice_payload,
+                    **({"audience_portraits": source["audience_portraits"]}
+                       if source.get("audience_portraits") else {}),
                     "community_title": opportunity.title,
                     "community_about": str(community_metadata.get("about") or "")[:220],
                     "audience_fit_hint": str(

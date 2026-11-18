@@ -82,6 +82,32 @@ class Recorder:
         )
 
 
+async def test_current_audience_reaches_canonical_writer_without_communication_hypotheses(enabled):
+    from app.product_revisions import product_revision
+    from app.runtime_store import MemoryRuntimeStateStore
+    from app.voice_profiles import VoiceProfileService
+
+    store = MemoryRuntimeStateStore()
+    product_id = uuid4()
+    data = {"name": "Dialogue", "description": "An entertainment product for people enjoying dialogue"}
+    store.put("icp_generation", str(product_id), {
+        "portrait_version": "audience_portrait_v2", "product_revision_id": product_revision(data),
+        "icps": [{"title": "Adults enjoying dialogue", "description": "People interested in conversation",
+                  "audience_terms": ["dialogue"], "pain": "PAIN_SENTINEL", "trigger": "TRIGGER_SENTINEL"}],
+    })
+    provider = Recorder()
+    play, opportunity, target = case(Action.COMMENT, "The latest community post.")
+    composer = DistributionActionComposer(provider=provider, voice_profiles=VoiceProfileService(store))
+    await composer.compose(
+        product=SimpleNamespace(id=product_id, model_dump=lambda mode: data), play=play,
+        opportunity=opportunity, target=target, policy=None,
+    )
+    assert len(provider.calls) == 1
+    payload = json.loads(provider.calls[0][1].content)
+    assert payload["audience_portraits"][0]["audience_terms"] == ["dialogue"]
+    assert "SENTINEL" not in provider.calls[0][1].content
+
+
 @pytest.mark.parametrize("action", [Action.COMMENT, Action.REPLY, Action.STANDALONE_POST])
 async def test_canonical_one_call_with_surface_specific_context(action, enabled, monkeypatch):
     play, opportunity, target = case(action, "The most recent public contribution.")

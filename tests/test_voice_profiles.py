@@ -29,6 +29,128 @@ def product_data():
     }
 
 
+def store_audience(store, product_id, data, title="People who enjoy dialogue"):
+    from app.product_revisions import product_revision
+
+    store.put("product_intake", str(product_id), {"product": {
+        **data, "id": str(product_id), "status": "CONFIRMED",
+    }})
+    row = {"portrait_version": "audience_portrait_v2",
+           "product_revision_id": product_revision(data),
+           "icps": [{"title": title, "description": f"Adults interested in {title}",
+                     "audience_terms": [title], "pain": "PAIN_SENTINEL"}]}
+    store.put("icp_generation", str(product_id), row)
+    return row
+
+
+def test_voice_source_uses_portraits_and_ignores_communication_hypotheses():
+    from app.voice_profiles import fingerprint
+
+    store = MemoryRuntimeStateStore()
+    pid, product_id = setup(store)
+    data = product_data()
+    row = store_audience(store, product_id, data)
+    profiles = VoiceProfileService(store)
+    before = profiles.source_snapshot(data, product_id=product_id)
+    assert "audience_portraits" in before
+    assert "SENTINEL" not in json.dumps(before)
+    row["icps"][0].update({"pain": "Another pain", "score": 99, "id": str(uuid4())})
+    store.put("icp_generation", str(product_id), row)
+    assert fingerprint(profiles.source_snapshot(data, product_id=product_id)) == fingerprint(before)
+
+
+@pytest.mark.asyncio
+async def test_changed_audience_refreshes_voice_once_and_retains_previous_version():
+    store = MemoryRuntimeStateStore()
+    pid, product_id = setup(store)
+    store_audience(store, product_id, product_data())
+    profiles, _, _, first = await initial(store, pid, product_id)
+    store_audience(store, product_id, product_data(), "People who enjoy dry humour")
+    with pytest.raises(RuntimeError, match="VOICE_SOURCE_CHANGED"):
+        profiles.active(project_id=pid, product_id=product_id, product_data=product_data())
+    job = profiles.reserve_initial(project_id=pid, product_id=product_id, product_data=product_data())
+    assert profiles.reserve_initial(
+        project_id=pid, product_id=product_id, product_data=product_data(),
+    ).id == job.id
+    provider = VoiceLLM()
+    second = await profiles.generate_reserved(
+        job.id, provider=provider, allow_llm_call=True, activate_initial=True,
+    )
+    assert provider.calls == 1
+    assert second.version == first.version + 1
+    assert second.parent_version_id == first.id
+    assert profiles.get_version(project_id=pid, product_id=product_id, version_id=first.id) == first
+    assert profiles.active(project_id=pid, product_id=product_id, product_data=product_data()) == second
+
+
+@pytest.mark.asyncio
+async def test_audience_changes_before_generation_prevent_provider_call():
+    store = MemoryRuntimeStateStore()
+    pid, product_id = setup(store)
+    store_audience(store, product_id, product_data())
+    profiles = VoiceProfileService(store)
+    job = profiles.reserve_initial(project_id=pid, product_id=product_id, product_data=product_data())
+    store_audience(store, product_id, product_data(), "Different people")
+    provider = VoiceLLM()
+    with pytest.raises(RuntimeError, match="VOICE_SOURCE_CHANGED"):
+        await profiles.generate_reserved(
+            job.id, provider=provider, allow_llm_call=True, activate_initial=True,
+        )
+    assert provider.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_audience_changes_during_generation_cannot_activate_stale_voice():
+    store = MemoryRuntimeStateStore()
+    pid, product_id = setup(store)
+    store_audience(store, product_id, product_data())
+    profiles, _, _, previous = await initial(store, pid, product_id)
+    store_audience(store, product_id, product_data(), "Second audience")
+    job = profiles.reserve_initial(project_id=pid, product_id=product_id, product_data=product_data())
+
+    class ChangingProvider(VoiceLLM):
+        async def parse(self, messages, response_model):
+            result = await super().parse(messages, response_model)
+            store_audience(store, product_id, product_data(), "Third audience")
+            return result
+
+    provider = ChangingProvider()
+    with pytest.raises(RuntimeError, match="VOICE_SOURCE_CHANGED"):
+        await profiles.generate_reserved(
+            job.id, provider=provider, allow_llm_call=True, activate_initial=True,
+        )
+    assignment = store.get(VOICE_ASSIGNMENT_NAMESPACE, f"{pid}:{product_id}")
+    assert assignment["active_version_id"] == str(previous.id)
+    assert provider.calls == 1
+    assert profiles.job(job.id).status == "PROVIDER_OUTCOME_UNKNOWN"
+
+
+@pytest.mark.asyncio
+async def test_audience_handoff_reserves_current_voice_with_paid_worker_disabled(monkeypatch):
+    from app.icp_service import InMemoryICPService
+
+    store = MemoryRuntimeStateStore()
+    pid, product_id = setup(store)
+    project = store.get("customer_acquisition_projects", str(pid))
+    store.put("customer_acquisition_projects", str(pid), {**project, "understanding_confirmed": True})
+    store_audience(store, product_id, product_data())
+    monkeypatch.setattr("app.icp_service.get_settings", lambda: SimpleNamespace(
+        voice_initial_reservation_enabled=True,
+    ))
+    monkeypatch.setattr("app.voice_initial_worker.get_settings", lambda: SimpleNamespace(
+        voice_generation_worker_enabled=False,
+    ))
+    product = SimpleNamespace(id=product_id, model_dump=lambda **kwargs: product_data())
+    service = InMemoryICPService(store)
+    await service._prepare_voices(product)
+    await service._prepare_voices(product)
+    jobs = store.list_namespace(VOICE_GENERATION_JOB_NAMESPACE)
+    assert len(jobs) == 1
+    assert jobs[0]["source_snapshot"]["audience_portraits"]
+    assert jobs[0]["status"] == "RESERVED"
+    assert store.get("customer_acquisition_projects", str(pid))["voice_initial_status"] == "DISABLED"
+
+
 def draft():
     return VoiceProfileDraft(
         character_summary="A confident, observant conversationalist whose "
@@ -90,6 +212,7 @@ class WriterLLM:
             context_text="Current native post about the group's event",
             content_text="И дресс-код стал главной интригой вечера.",
             rationale="Specific reaction in the saved communication style.",
+            creative_plan={"intent": "Interest in the author", "attention_technique": "Dry observation"},
         )
 
 
@@ -213,10 +336,13 @@ async def test_manual_assignment_requires_exact_revision():
 
 
 @pytest.mark.asyncio
-async def test_explicit_persisted_writer_uses_version_and_one_llm_call(monkeypatch):
+@pytest.mark.parametrize("use_v18", [False, True])
+async def test_explicit_persisted_writer_uses_version_and_one_llm_call(monkeypatch, use_v18):
     store = MemoryRuntimeStateStore()
     pid, prod = setup(store)
+    store_audience(store, prod, product_data())
     svc, _, generated, version = await initial(store, pid, prod)
+    monkeypatch.setattr("app.action_drafting.telegram_v18_enabled", lambda: use_v18)
     monkeypatch.setattr(
         "app.action_drafting.get_settings",
         lambda: SimpleNamespace(persisted_voice_writer_enabled=True)
@@ -248,8 +374,15 @@ async def test_explicit_persisted_writer_uses_version_and_one_llm_call(monkeypat
     assert writer.calls == 1 and generated.calls == 1
     system = writer.messages[0].content
     payload = json.loads(writer.messages[1].content)
-    assert "community_message_v17_persisted_voice" in system
-    assert "DO NOT infer a new" in system
+    if use_v18:
+        from app.telegram_writer_v18 import writer_prompt
+
+        assert system == writer_prompt(DistributionActionType.COMMENT, persisted_voice=True)
+    else:
+        assert "community_message_v17_persisted_voice" in system
+        assert "DO NOT infer a new" in system
+    assert payload["audience_portraits"] == version.source_snapshot["audience_portraits"]
+    assert "PAIN_SENTINEL" not in json.dumps(payload)
     assert payload["author_voice"]["voice_profile_version_id"] == str(version.id)
     assert payload["author_voice"]["style_instruction"] == draft().style_instruction
     assert "derive_from_product_audience_and_community_in_same_generation" not in (
