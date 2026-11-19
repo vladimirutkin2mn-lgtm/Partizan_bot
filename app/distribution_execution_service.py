@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import UUID, uuid4
@@ -108,6 +109,7 @@ class InMemoryDistributionExecutionService:
         customer_execution_request_id: UUID | None = None,
         voice_profile_version_id: UUID | None = None,
         voice_profile_content_hash: str | None = None,
+        profile_context_fingerprint: str | None = None,
     ) -> DistributionExecutionPlanView:
         if play.status != DistributionPlayStatus.READY:
             raise ValueError("Only READY DistributionPlay objects can be prepared")
@@ -155,6 +157,10 @@ class InMemoryDistributionExecutionService:
             content_payload["expected_user_next_step"] = payload.expected_user_next_step.strip()
         if payload.creative_plan is not None:
             content_payload["creative_plan"] = payload.creative_plan.model_dump(mode="json")
+        if profile_context_fingerprint is not None:
+            if not re.fullmatch(r"[a-f0-9]{64}", profile_context_fingerprint):
+                raise ValueError("PROFILE_CONTEXT_PROVENANCE_REQUIRED")
+            content_payload["profile_context_fingerprint"] = profile_context_fingerprint
         if voice_profile_version_id is not None:
             if not voice_profile_content_hash or len(voice_profile_content_hash) != 64:
                 raise ValueError("VOICE_PROVENANCE_REQUIRED")

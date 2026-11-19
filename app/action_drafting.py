@@ -78,6 +78,8 @@ class DistributionContentDraft(BaseModel):
     voice_profile_version_id: UUID | None = None
     voice_profile_content_hash: str | None = None
     creative_plan: MessageCreativePlan | None = None
+    profile_context_fingerprint: str | None = None
+    profile_review_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -419,6 +421,7 @@ class DistributionActionComposer:
         voice_variant_id: VoiceVariantId = "adaptive",
         project_id: UUID | None = None,
         voice_version_id: UUID | None = None,
+        profile_review_plan_id: str | None = None,
     ) -> DistributionContentDraft:
         self._validate_ai_policy(policy)
         if voice_version_id is not None and not get_settings().persisted_voice_writer_enabled:
@@ -430,6 +433,8 @@ class DistributionActionComposer:
                 DistributionActionType.STANDALONE_POST,
             }
         )
+        if profile_review_plan_id and not telegram_organic:
+            raise ValueError("PROFILE_REVIEW_TELEGRAM_ONLY")
         use_v18 = telegram_organic and telegram_v18_enabled()
         if self._provider is None:
             if use_v18:
@@ -485,6 +490,7 @@ class DistributionActionComposer:
             "" if community_prompt else render_marketing_guidance(marketing_task)
         )
         photo = SelectedPhoto()
+        profile_context = None
         if community_prompt:
             # The generic opportunity payload can include dozens of older
             # Telegram messages and full discovery history. Keep only product
@@ -522,6 +528,15 @@ class DistributionActionComposer:
                 voice_payload = writer_voice_payload(active_version)
             else:
                 voice_payload = voice_input["voice"]
+            if project_id is not None:
+                from app.telegram_profile_context import TelegramProfileContextService
+
+                profile_context = TelegramProfileContextService(profiles._store).writer_context(
+                    project_id=project_id, product_id=product.id, review_plan_id=profile_review_plan_id,
+                    identity_id=getattr(play, "selected_identity_id", None),
+                )
+            elif profile_review_plan_id:
+                raise RuntimeError("PROFILE_REVIEW_SCOPE_REQUIRED")
             compacted = compact_telegram_target(target.context_text)
             conversion_variant = variant or (TELEGRAM_PROFILE_INTEREST if use_v18 else None)
             writer_context = {}
@@ -546,6 +561,7 @@ class DistributionActionComposer:
                     **writer_context,
                     "product": voice_input["product_positioning"],
                     "author_voice": voice_payload,
+                    **({"telegram_profile_context": profile_context} if profile_context else {}),
                     **({"audience_portraits": source["audience_portraits"]}
                        if source.get("audience_portraits") else {}),
                     "community_title": opportunity.title,
@@ -643,6 +659,10 @@ class DistributionActionComposer:
                     or cached.voice_profile_content_hash != active_version.content_hash
                 ):
                     raise RuntimeError("VOICE_DRAFT_CACHE_PROVENANCE_CONFLICT")
+                if (cached.profile_context_fingerprint != (
+                    profile_context["fingerprint"] if profile_context else None
+                ) or cached.profile_review_only != (profile_review_plan_id is not None)):
+                    raise RuntimeError("PROFILE_DRAFT_CACHE_PROVENANCE_CONFLICT")
                 return cached
         try:
             with openai_usage_context(
@@ -657,6 +677,13 @@ class DistributionActionComposer:
                 cache.stop(reservation, status="PROVIDER_OUTCOME_UNKNOWN")
             raise
         try:
+            if profile_context:
+                current_profile = TelegramProfileContextService(profiles._store).writer_context(
+                    project_id=project_id, product_id=product.id, review_plan_id=profile_review_plan_id,
+                    identity_id=getattr(play, "selected_identity_id", None),
+                )
+                if not current_profile or current_profile["fingerprint"] != profile_context["fingerprint"]:
+                    raise RuntimeError("PROFILE_CONTEXT_CHANGED_DURING_DRAFT")
             if use_v18 and draft.creative_plan is None:
                 raise ValueError("TELEGRAM_CREATIVE_PLAN_REQUIRED")
             # Creative guidance does not own compliance. Reject drafts that
@@ -686,6 +713,10 @@ class DistributionActionComposer:
             if reservation is not None:
                 cache.stop(reservation, status="POLICY_REJECTED")
             raise
+        draft = draft.model_copy(update={
+            "profile_context_fingerprint": profile_context["fingerprint"] if profile_context else None,
+            "profile_review_only": profile_review_plan_id is not None,
+        })
         if use_persisted_voice:
             draft = draft.model_copy(update={
                 "voice_profile_version_id": active_version.id,
@@ -890,6 +921,8 @@ class DistributionActionDraftingService:
             project_id=selected_project,
             voice_version_id=voice_version_id,
         )
+        if draft.profile_review_only:
+            raise RuntimeError("PROFILE_REVIEW_DRAFT_NOT_SENDABLE")
         return target, draft
 
     async def preview_persisted_voice(
@@ -935,6 +968,7 @@ class DistributionActionDraftingService:
             "content_text": draft.content_text,
             "rationale": draft.rationale,
             "creative_plan": draft.creative_plan.model_dump(mode="json") if draft.creative_plan else None,
+            "profile_context_fingerprint": draft.profile_context_fingerprint,
             "voice_profile_version_id": str(draft.voice_profile_version_id),
             "voice_profile_content_hash": draft.voice_profile_content_hash,
             "prompt_version": (
@@ -969,6 +1003,8 @@ class DistributionActionDraftingService:
                 ai_disclosure_included=draft.ai_disclosure_included,
                 creative_plan=draft.creative_plan,
             ),
+            **({"profile_context_fingerprint": draft.profile_context_fingerprint}
+               if draft.profile_context_fingerprint else {}),
             **(
                 {
                     "voice_profile_version_id": draft.voice_profile_version_id,
@@ -1038,6 +1074,8 @@ class DistributionActionDraftingService:
                     draft_variant=brief.variant_name,
                     expected_user_next_step=brief.expected_user_next_step,
                 ),
+                **({"profile_context_fingerprint": draft.profile_context_fingerprint}
+                   if draft.profile_context_fingerprint else {}),
                 **(
                     {
                         "voice_profile_version_id": draft.voice_profile_version_id,
