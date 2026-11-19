@@ -24,6 +24,22 @@ class CustomerTelegramClientPublishService(_BaseCustomerTelegramClientPublishSer
             community_restrictions or TelegramCommunityRestrictionMemory(self._store)
         )
 
+    async def profile_internal(self, project_id):
+        from datetime import UTC, datetime
+
+        from app.telegram_profile_context import TelegramProfileContextService
+
+        contexts = TelegramProfileContextService(self._store)
+        connection = contexts.connection_fingerprint(project_id)
+        scope = contexts.scope_fingerprint(project_id)
+        started_at = datetime.now(UTC).isoformat()
+        profile = await super().profile_internal(project_id)
+        contexts.record_readback(
+            project_id, profile, connection_fingerprint=connection, started_at=started_at,
+            scope_fingerprint=scope,
+        )
+        return profile
+
     async def publish(
         self,
         project_id: _impl.UUID,
