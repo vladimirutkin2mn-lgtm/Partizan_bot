@@ -489,6 +489,8 @@ class DistributionActionComposer:
         marketing_guidance = (
             "" if community_prompt else render_marketing_guidance(marketing_task)
         )
+        if profile_review_plan_id and not use_persisted_voice:
+            raise RuntimeError("PROFILE_REVIEW_PERSISTED_VOICE_REQUIRED")
         photo = SelectedPhoto()
         profile_context = None
         if community_prompt:
@@ -534,7 +536,12 @@ class DistributionActionComposer:
                 profile_context = TelegramProfileContextService(profiles._store).writer_context(
                     project_id=project_id, product_id=product.id, review_plan_id=profile_review_plan_id,
                     identity_id=getattr(play, "selected_identity_id", None),
+                    voice_version_id=active_version.id if use_persisted_voice else None,
                 )
+                if profile_context:
+                    TelegramProfileContextService(profiles._store).remember(
+                        project_id=project_id, product_id=product.id, context=profile_context,
+                    )
             elif profile_review_plan_id:
                 raise RuntimeError("PROFILE_REVIEW_SCOPE_REQUIRED")
             compacted = compact_telegram_target(target.context_text)
@@ -681,6 +688,7 @@ class DistributionActionComposer:
                 current_profile = TelegramProfileContextService(profiles._store).writer_context(
                     project_id=project_id, product_id=product.id, review_plan_id=profile_review_plan_id,
                     identity_id=getattr(play, "selected_identity_id", None),
+                    voice_version_id=active_version.id if use_persisted_voice else None,
                 )
                 if not current_profile or current_profile["fingerprint"] != profile_context["fingerprint"]:
                     raise RuntimeError("PROFILE_CONTEXT_CHANGED_DURING_DRAFT")

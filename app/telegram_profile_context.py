@@ -8,6 +8,7 @@ from app.telegram_profile_generation import ASSET_NAMESPACE, TelegramProfileGene
 from app.voice_profiles import VoiceProfileService, fingerprint
 
 OBSERVATION_NAMESPACE = "telegram_profile_writer_observation"
+CONTEXT_HISTORY_NAMESPACE = "telegram_profile_writer_context_history"
 CONNECTION_NAMESPACE = "customer_telegram_connection"
 
 
@@ -62,13 +63,28 @@ class TelegramProfileContextService:
         }
         # No avatar access_hash/file_reference, session or connection credentials.
         row["fingerprint"] = fingerprint(row)
+        self.store.put_if_absent(
+            f"{OBSERVATION_NAMESPACE}_history",
+            f"{project_id}:{row['fingerprint']}",
+            row,
+        )
         old = self.store.get(OBSERVATION_NAMESPACE, str(project_id))
         if old is None:
             self.store.put_if_absent(OBSERVATION_NAMESPACE, str(project_id), row)
         elif old["observed_at"] <= started_at:
             self.store.compare_and_swap(OBSERVATION_NAMESPACE, str(project_id), old, row)
 
-    def writer_context(self, *, project_id, product_id, review_plan_id=None, identity_id=None):
+    def remember(self, *, project_id, product_id, context):
+        VoiceProfileService(self.store)._verify_project(project_id, product_id)
+        self.store.put_if_absent(
+            CONTEXT_HISTORY_NAMESPACE,
+            f"{project_id}:{product_id}:{context['fingerprint']}",
+            {"project_id": str(project_id), "product_id": str(product_id), "context": context},
+        )
+
+    def writer_context(
+        self, *, project_id, product_id, review_plan_id=None, identity_id=None, voice_version_id=None
+    ):
         VoiceProfileService(self.store)._verify_project(project_id, product_id)
         result = {"use": "Profile facts only; author_voice defines the speaking style."}
         row = self.store.get(OBSERVATION_NAMESPACE, str(project_id))
@@ -107,6 +123,8 @@ class TelegramProfileContextService:
             plans = TelegramProfileGenerationService(self.store)
             plan = plans.get(project_id=project_id, product_id=product_id, plan_id=review_plan_id)
             plans.require_current(plan)
+            if voice_version_id and plan["source"]["voice_id"] != str(voice_version_id):
+                raise ValueError("PROFILE_REVIEW_VOICE_MISMATCH")
             if plan["status"] != "PREPARED":
                 raise ValueError("PROFILE_REVIEW_TEXT_NOT_PREPARED")
             result["prepared_for_review"] = {

@@ -547,3 +547,23 @@ async def test_ordinary_auto_prepare_persists_profile_provenance(chain, monkeypa
         identity_id=c.identity,
     )
     assert captured["profile_context_fingerprint"] == expected["fingerprint"]
+
+
+async def test_review_voice_must_match_plan_and_context_history_survives_bio_change(chain, monkeypatch):
+    from app.telegram_profile_context import CONTEXT_HISTORY_NAMESPACE
+
+    c = chain
+    await prepare(c)
+    contexts = observe(c)
+    with pytest.raises(ValueError, match="PROFILE_REVIEW_VOICE_MISMATCH"):
+        contexts.writer_context(
+            project_id=c.project, product_id=c.product, review_plan_id=c.row["id"], voice_version_id=uuid4()
+        )
+    monkeypatch.setattr(get_settings(), "telegram_writer_v18_enabled", True)
+    monkeypatch.setattr(get_settings(), "persisted_voice_writer_enabled", True)
+    draft = await compose(c, Writer(), Action.COMMENT, review=True)
+    key = f"{c.project}:{c.product}:{draft.profile_context_fingerprint}"
+    previous = c.store.get(CONTEXT_HISTORY_NAMESPACE, key)
+    observe(c, bio="Updated bio")
+    assert c.store.get(CONTEXT_HISTORY_NAMESPACE, key) == previous
+    assert previous["context"]["observed"]["bio"] == "Прежнее описание"
