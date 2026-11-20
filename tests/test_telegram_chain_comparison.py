@@ -129,3 +129,52 @@ def test_bundle_contains_only_source_files_and_baseline_code_can_be_selected():
         check=True,
     )
     assert "--root" in result.stdout
+
+
+@pytest.mark.asyncio
+async def test_three_semantic_checks_reuse_cache_after_pain_change_without_more_calls():
+    import copy
+
+    from app.product_revisions import product_revision
+    from app.schemas import ProductProfileView
+
+    raw = inputs()
+    prototype = raw["communities"][0]
+    raw["communities"] = [copy.deepcopy(prototype) for _ in range(3)]
+    module = load("telegram_chain_semantic_replay")
+    for row, handle in zip(raw["communities"], module.HANDLES, strict=True):
+        row["metadata"]["handle"] = handle
+    saved = json.loads((ROOT / "docs/context/audits/2026-11-20-chain-comparison.json").read_text())
+    audience = next(arm["audience"] for arm in saved["arms"] if arm["arm"] == "candidate")
+    audience["product_revision_id"] = product_revision(
+        ProductProfileView.model_validate(raw["product"]).model_dump()
+    )
+
+    class Judge:
+        calls = 0
+
+        async def parse(self, messages, response_model):
+            self.calls += 1
+            return response_model(
+                verdict="DIRECT",
+                confidence=0.95,
+                rationale="Explicit FemDom interest.",
+                evidence=["FemDom"],
+                community_audience={
+                    "description": "Adults interested in FemDom",
+                    "interests": ["FemDom"],
+                    "evidence": ["FemDom"],
+                    "confidence": 0.95,
+                },
+            )
+
+    judge = Judge()
+    result = await module.compare(raw, audience, provider=judge)
+    assert judge.calls == result["provider_calls"] == 3
+    assert result["real_provider"] is False
+    assert all(row["after_pain_change"] == "CACHED" for row in result["results"])
+    assert all(row["neutral_catalog_audience"]["description"] for row in result["results"])
+    raw["product"]["description"] += " changed source"
+    with pytest.raises(RuntimeError, match="PRODUCT_CHANGED"):
+        await module.compare(raw, audience, provider=judge)
+    assert judge.calls == 3

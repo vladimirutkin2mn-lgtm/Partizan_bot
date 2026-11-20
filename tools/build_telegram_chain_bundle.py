@@ -12,6 +12,8 @@ def build(root):
         *sorted((root / "app").rglob("*.py")),
         root / "tools/telegram_chain_snapshot.py",
         root / "tools/telegram_chain_replay.py",
+        root / "tools/telegram_chain_semantic_replay.py",
+        root / "docs/context/audits/2026-11-20-chain-comparison.json",
     ]
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for path in allowed:

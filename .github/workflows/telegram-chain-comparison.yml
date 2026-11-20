@@ -64,7 +64,7 @@ jobs:
           assert report['model_calls'] == report['telegram_calls'] == report['production_writes'] == 0
           print('PARTIZAN_CHAIN_PREFLIGHT=' + json.dumps(report, ensure_ascii=False))
           PY
-      - name: Capture baseline requests and generate candidate audience ONCE
+      - name: Check three saved community audiences with bounded semantic calls
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
@@ -73,21 +73,21 @@ jobs:
         run: |
           python tools/build_telegram_chain_bundle.py > chain-reviewed-source.py
           ssh -o BatchMode=yes "${DEPLOY_HOST}" \
-            "cd '${DEPLOY_PATH}' && bash tools/compose_shared_host.sh exec -T api python - '${CANDIDATE_SHA}'" \
-            < chain-reviewed-source.py > chain-comparison.json
+            "cd '${DEPLOY_PATH}' && bash tools/compose_shared_host.sh exec -T api python - '${CANDIDATE_SHA}' --semantic-only" \
+            < chain-reviewed-source.py > chain-semantic.json
           python - <<'PYCODE'
           import json
           from pathlib import Path
-          report = json.loads(Path('chain-comparison.json').read_text())
+          report = json.loads(Path('chain-semantic.json').read_text())
           assert report.get('production_writes', 0) == 0
-          assert sum(arm.get('provider_calls', 0) for arm in report.get('arms', [])) <= 1
-          print('PARTIZAN_CHAIN_COMPARISON=' + json.dumps(report, ensure_ascii=False))
+          assert report.get('provider_calls', 0) <= 3
+          print('PARTIZAN_CHAIN_SEMANTIC=' + json.dumps(report, ensure_ascii=False))
           PYCODE
       - uses: actions/upload-artifact@v4
         with:
           name: telegram-chain-preflight-redacted
           path: |
             chain-preflight.json
-            chain-comparison.json
+            chain-semantic.json
           retention-days: 7
           if-no-files-found: error

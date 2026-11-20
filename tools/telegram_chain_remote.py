@@ -45,6 +45,31 @@ def main():
             VOICE_INITIAL_RESERVATION_ENABLED="false",
             VOICE_GENERATION_WORKER_ENABLED="false",
         )
+        if "--semantic-only" in sys.argv:
+            child_env["PYTHONPATH"] = str(root)
+            command = [sys.executable, str(root / "tools/telegram_chain_semantic_replay.py")]
+            child = subprocess.run(
+                command,
+                input=json.dumps(snapshot),
+                text=True,
+                capture_output=True,
+                cwd=root,
+                env=child_env,
+                timeout=180,
+                check=False,
+            )
+            if child.returncode:
+                print(json.dumps({"status": "SEMANTIC_PROCESS_FAILED", "exit_code": child.returncode}))
+                return
+            result = json.loads(child.stdout)
+            result.update(
+                candidate_commit=sys.argv[1],
+                baseline_commit=snapshot["release"],
+                captured_at=snapshot["captured_at"],
+                snapshot_hash=digest(snapshot),
+            )
+            print(json.dumps(redact(result), ensure_ascii=False))
+            return
         arms = []
         for arm, source in (("baseline", baseline_root), ("candidate", root)):
             child_env["PYTHONPATH"] = str(source)
