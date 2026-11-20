@@ -1,0 +1,32 @@
+{
+  "status": "REVIEW_DRAFT_NOT_APPLIED",
+  "source_sentence": "Это телеграмм канал для тех, кому нравится femdom",
+  "changed_fields": {
+    "name": {
+      "before": "Promoted asset: FemDom",
+      "proposed": "FemDom"
+    },
+    "description": {
+      "before": "Promoted asset: FemDom\nAsset type: Telegram channel or group\n\nЭто телеграмм канал для тех, кому нравится femdom\n\nMarket: any\n\nTest budget: $50\n\nBusiness goal: Get paying customers\n\nProduct link: [URL_REDACTED]",
+      "proposed": "Это телеграмм канал для тех, кому нравится femdom"
+    },
+    "product_type": {
+      "before": null,
+      "proposed": "Telegram channel"
+    },
+    "value_proposition": {
+      "before": "Promoted asset: FemDom\nAsset type: Telegram channel or group\n\nЭто телеграмм канал для тех, кому нравится femdom\n\nMarket: any\n\nTest budget: $50\n\nBusiness goal: Get paying customers\n\nProduct link: [URL_REDACTED]",
+      "proposed": null
+    }
+  },
+  "new_product_features_invented": false,
+  "before_voice_readiness_issues": [
+    "PRODUCT_VALUE_NOT_DISTINGUISHED_FROM_CAMPAIGN_BRIEF"
+  ],
+  "after_structural_voice_readiness_issues": [],
+  "portrait_used_only_for_structural_test": true,
+  "dependent_results_reused_as_current": false,
+  "production_writes": 0,
+  "model_calls": 0,
+  "note": "После подтверждения карточки зависимые портреты и характер проверяются по новой ревизии; этот черновик не является подтверждением клиента."
+}

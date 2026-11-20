@@ -178,3 +178,68 @@ async def test_three_semantic_checks_reuse_cache_after_pain_change_without_more_
     with pytest.raises(RuntimeError, match="PRODUCT_CHANGED"):
         await module.compare(raw, audience, provider=judge)
     assert judge.calls == 3
+
+
+@pytest.mark.parametrize("index", [0, 1, 2])
+def test_real_semantic_quotes_keep_neutral_catalog_description(index):
+    from app.runtime_store import MemoryRuntimeStateStore
+    from app.telegram_audience_catalog import TelegramAudienceCatalog
+
+    report = json.loads((ROOT / "docs/context/audits/2026-11-20-chain-semantic.json").read_text())
+    # The first audit masked URLs inside a serialized JSON string. Its outer
+    # product fragment lost delimiters; this preserved community fragment is
+    # still valid and sufficient for literal grounding, without restoring URLs.
+    prompt = report["requests"][index]["user"]
+    source = json.loads("{" + prompt[prompt.index('"telegram_community"') :])["telegram_community"]
+    observed = report["results"][index]
+    store = MemoryRuntimeStateStore()
+    row = TelegramAudienceCatalog(store).record(
+        "product",
+        observed["handle"],
+        source["title"],
+        {
+            "about": source["description"],
+            "native_research_status": "VERIFIED",
+            "recent_context": [{"text": text} for text in source["example_messages"]],
+        },
+        audience=observed["assessment"]["community_audience"],
+    )
+    assert row["audience"]["description"] == observed["assessment"]["community_audience"]["description"]
+    assert row["audience"]["evidence"]
+    assert all(
+        clue.casefold()
+        in " ".join([source["title"], source["description"], *source["example_messages"]]).casefold()
+        for clue in row["audience"]["evidence"]
+    )
+
+
+def test_quoted_fabricated_evidence_cannot_create_catalog_description():
+    from app.runtime_store import MemoryRuntimeStateStore
+    from app.telegram_audience_catalog import TelegramAudienceCatalog
+
+    row = TelegramAudienceCatalog(MemoryRuntimeStateStore()).record(
+        "product",
+        "community",
+        "Fanfiction",
+        {
+            "native_research_status": "VERIFIED",
+            "about": "A place to discuss books",
+        },
+        {"description": "FemDom audience", "evidence": ["Title: «FemDom»"]},
+    )
+    assert row["audience"]["description"] == ""
+
+
+def test_redacting_nested_json_prompt_keeps_valid_json_and_usage():
+    redact = load("telegram_chain_snapshot").redact
+    raw = json.dumps(
+        {
+            "product": {"description": "See https://t.me/+private"},
+            "input_tokens": 10,
+            "community": "Actual source",
+        }
+    )
+    result = json.loads(redact(raw))
+    assert result["input_tokens"] == 10
+    assert result["product"]["description"] == "See [URL_REDACTED]"
+    assert result["community"] == "Actual source"

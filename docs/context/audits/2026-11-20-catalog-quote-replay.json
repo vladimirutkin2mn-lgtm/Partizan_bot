@@ -1,0 +1,103 @@
+{
+  "source_run": 44743001744,
+  "mode": "OFFLINE_REUSE_OF_REAL_MODEL_RESPONSES",
+  "additional_model_calls": 0,
+  "production_writes": 0,
+  "redacted_input_scope": "Preserved community JSON fragment; original URL masking damaged the preceding product JSON delimiters. No URL reconstruction.",
+  "results": [
+    {
+      "handle": "bizarreclubmsk",
+      "before": {
+        "description": "",
+        "interests": [],
+        "roles": [],
+        "language": null,
+        "geography": null,
+        "evidence": [],
+        "confidence": 0
+      },
+      "after": {
+        "description": "Adults interested in the Bizarre swinger club, its events, and its chats.",
+        "interests": [
+          "Swinger-club events",
+          "Swinger chats",
+          "Adult nightlife"
+        ],
+        "roles": [
+          "Adult clubgoers or prospective event attendees",
+          "Chat participants"
+        ],
+        "language": "Russian",
+        "geography": "Ленинская Слобода 19к2",
+        "evidence": [
+          "Ночной свингер-клуб для взрослых 18+",
+          "Записаться на мероприятие"
+        ],
+        "confidence": 0.88
+      }
+    },
+    {
+      "handle": "poiskfanfikov",
+      "before": {
+        "description": "",
+        "interests": [],
+        "roles": [],
+        "language": null,
+        "geography": null,
+        "evidence": [],
+        "confidence": 0
+      },
+      "after": {
+        "description": "Русскоязычные участники, которые ищут потерянные фанфики, получают рекомендации, а также интересуются фандомными товарами и книжными объявлениями.",
+        "interests": [
+          "поиск фанфиков",
+          "рекомендации книг и фанфиков",
+          "фандомный мерч",
+          "книжные объявления"
+        ],
+        "roles": [
+          "читатели фанфиков",
+          "люди, ищущие или рекомендующие фанфики",
+          "участники фандомных и книжных объявлений"
+        ],
+        "language": "Русский",
+        "geography": null,
+        "evidence": [
+          "Поможем найти фанфик-потеряшку",
+          "Посоветуем, что почитать",
+          "Фандомная барахолка - для продажи любого фандомного мерча"
+        ],
+        "confidence": 0.97
+      }
+    },
+    {
+      "handle": "findom_gospoja0",
+      "before": {
+        "description": "",
+        "interests": [],
+        "roles": [],
+        "language": null,
+        "geography": null,
+        "evidence": [],
+        "confidence": 0
+      },
+      "after": {
+        "description": "A Russian-language chat apparently for people seeking BDSM-style dominant or submissive partners. The title signals interest in mistress/slave dynamics; participant ages and location are not specified.",
+        "interests": [
+          "Seeking a mistress or slave/submissive partner",
+          "Dominant–submissive dynamics"
+        ],
+        "roles": [
+          "People seeking a “госпожа” (mistress)",
+          "People seeking a “раб” or “рабыня” (slave/submissive)"
+        ],
+        "language": "Russian",
+        "geography": null,
+        "evidence": [
+          "ищу раба госпожу раба рабыню чат"
+        ],
+        "confidence": 0.82
+      }
+    }
+  ]
+}

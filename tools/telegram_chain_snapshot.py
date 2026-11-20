@@ -38,6 +38,11 @@ def redact(value):
     if isinstance(value, list):
         return [redact(item) for item in value]
     if isinstance(value, str):
+        if value.lstrip().startswith(("{", "[")):
+            try:
+                return json.dumps(redact(json.loads(value)), ensure_ascii=False)
+            except json.JSONDecodeError:
+                pass
         value = re.sub(r"https?://[^\s<>\]\)]+", "[URL_REDACTED]", value)
         return re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[EMAIL_REDACTED]", value)
     return value

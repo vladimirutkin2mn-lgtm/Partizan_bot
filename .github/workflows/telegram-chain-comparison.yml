@@ -5,6 +5,15 @@ on:
     branches: [research/telegram-chain-comparison]
     paths: [.github/workflows/telegram-chain-comparison.yml]
   workflow_dispatch:
+    inputs:
+      live_semantic:
+        description: "Run at most three paid semantic checks on saved communities"
+        type: boolean
+        default: false
+      confirmation_phrase:
+        description: "Paid mode requires ALLOW_THREE_SEMANTIC_CALLS_NO_SEND"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -64,7 +73,13 @@ jobs:
           assert report['model_calls'] == report['telegram_calls'] == report['production_writes'] == 0
           print('PARTIZAN_CHAIN_PREFLIGHT=' + json.dumps(report, ensure_ascii=False))
           PY
+      - name: Validate explicit paid mode
+        if: github.event_name == 'workflow_dispatch' && inputs.live_semantic
+        env:
+          ACK: ${{ inputs.confirmation_phrase }}
+        run: test "${ACK}" = ALLOW_THREE_SEMANTIC_CALLS_NO_SEND
       - name: Check three saved community audiences with bounded semantic calls
+        if: github.event_name == 'workflow_dispatch' && inputs.live_semantic
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}

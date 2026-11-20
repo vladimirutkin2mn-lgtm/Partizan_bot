@@ -62,8 +62,17 @@ class TelegramAudienceCatalog:
             str(item.get("text") or "") for item in metadata.get("recent_context", [])[:2]
             if isinstance(item, dict)
         ]]).casefold()
-        grounded = [clue for clue in description.evidence
-                    if clue.casefold() in evidence_text and len(clue) >= 4]
+        grounded = []
+        for clue in description.evidence:
+            # Models commonly quote source text or prefix it with Title/Description.
+            # Only literal source fragments establish evidence; labels and quote marks
+            # are presentation, not a reason to erase the neutral audience description.
+            fragments = [clue.strip(), *re.findall(r'[«“"]([^»”"]{4,160})[»”"]', clue)]
+            for fragment in fragments:
+                if len(fragment) >= 4 and fragment.casefold() in evidence_text:
+                    if fragment not in grounded:
+                        grounded.append(fragment)
+                    break
         if not grounded:
             description = CommunityAudienceDescription()
         else:
