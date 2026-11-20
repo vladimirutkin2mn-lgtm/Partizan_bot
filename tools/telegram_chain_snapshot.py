@@ -22,9 +22,18 @@ def redact(value):
         return {
             key: redact(item)
             for key, item in value.items()
-            if not any(
-                term in key.lower() for term in ("password", "secret", "credential", "session", "token")
-            )
+            if key.lower()
+            not in {
+                "password",
+                "secret",
+                "credential",
+                "session",
+                "api_key",
+                "access_token",
+                "refresh_token",
+                "auth_token",
+                "phone_number",
+            }
         }
     if isinstance(value, list):
         return [redact(item) for item in value]

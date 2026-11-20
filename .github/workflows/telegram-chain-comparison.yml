@@ -64,9 +64,30 @@ jobs:
           assert report['model_calls'] == report['telegram_calls'] == report['production_writes'] == 0
           print('PARTIZAN_CHAIN_PREFLIGHT=' + json.dumps(report, ensure_ascii=False))
           PY
+      - name: Capture baseline requests and generate candidate audience ONCE
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          CANDIDATE_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          python tools/build_telegram_chain_bundle.py > chain-reviewed-source.py
+          ssh -o BatchMode=yes "${DEPLOY_HOST}" \
+            "cd '${DEPLOY_PATH}' && bash tools/compose_shared_host.sh exec -T api python - '${CANDIDATE_SHA}'" \
+            < chain-reviewed-source.py > chain-comparison.json
+          python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          report = json.loads(Path('chain-comparison.json').read_text())
+          assert report.get('production_writes', 0) == 0
+          assert sum(arm.get('provider_calls', 0) for arm in report.get('arms', [])) <= 1
+          print('PARTIZAN_CHAIN_COMPARISON=' + json.dumps(report, ensure_ascii=False))
+          PYCODE
       - uses: actions/upload-artifact@v4
         with:
           name: telegram-chain-preflight-redacted
-          path: chain-preflight.json
+          path: |
+            chain-preflight.json
+            chain-comparison.json
           retention-days: 7
           if-no-files-found: error

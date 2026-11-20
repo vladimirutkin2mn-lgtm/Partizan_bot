@@ -1,0 +1,639 @@
+{
+  "status": "PREFLIGHT_ONLY_NO_MODEL_CALLS",
+  "source_hash": "8b4f932709b420f5eb3194398c63466108435ed13b2793953c05950c39248c19",
+  "baseline_release_matches": true,
+  "captured_at": "2026-11-20T13:03:56.193651+00:00",
+  "release": "feb889c7cd07259ecac46c88cdc4a6308fb61a77",
+  "settings": {
+    "llm_model": "gpt-5.6",
+    "openai_task_models": "icp_generation=gpt-6.1-sol,growth_hypothesis=gpt-6.1-sol,action_auto_prepare=gpt-6.1-sol,action_variant_draft=gpt-6.1-sol,outreach_brief=gpt-6.1-sol,starting_move_draft=gpt-6.1-sol,product_intake=gpt-5.6-luna,audience_discovery=gpt-5.6-luna,broad_research=gpt-5.6-luna,opportunity_enrichment=gpt-5.6-luna,discovery_trace=gpt-5.6-luna",
+    "openai_task_reasoning_effort": "icp_generation=high,growth_hypothesis=high,action_auto_prepare=medium,action_variant_draft=medium,outreach_brief=medium,starting_move_draft=medium,product_intake=low,audience_discovery=low,broad_research=low,opportunity_enrichment=low,discovery_trace=low",
+    "telegram_writer_v18_enabled": true,
+    "persisted_voice_writer_enabled": false,
+    "telegram_audience_semantic_enabled": false
+  },
+  "writer_examples_configured": true,
+  "product": {
+    "id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+    "usp": null,
+    "goal": "Get the first 5 activated Telegram users at CAC below $5",
+    "name": "Promoted asset: FemDom",
+    "price": null,
+    "budget": null,
+    "market": "any",
+    "status": "CONFIRMED",
+    "max_cac": null,
+    "language": null,
+    "use_cases": [],
+    "confidence": null,
+    "assumptions": [],
+    "constraints": [],
+    "description": "Promoted asset: FemDom\nAsset type: Telegram channel or group\n\nЭто телеграмм канал для тех, кому нравится femdom\n\nMarket: any\n\nTest budget: $50\n\nBusiness goal: Get paying customers\n\nProduct link: [URL_REDACTED]",
+    "input_brief": "Promoted asset: FemDom\nAsset type: Telegram channel or group\n\nЭто телеграмм канал для тех, кому нравится femdom\n\nMarket: any\n\nTest budget: $50\n\nBusiness goal: Get paying customers\n\nProduct link: [URL_REDACTED]",
+    "product_type": null,
+    "pricing_model": null,
+    "business_model": null,
+    "contradictions": [],
+    "known_audience": [],
+    "reference_links": [
+      "[URL_REDACTED]"
+    ],
+    "allowed_channels": [],
+    "known_competitors": [],
+    "problem_or_desire": null,
+    "value_proposition": "Promoted asset: FemDom\nAsset type: Telegram channel or group\n\nЭто телеграмм канал для тех, кому нравится femdom\n\nMarket: any\n\nTest budget: $50\n\nBusiness goal: Get paying customers\n\nProduct link: [URL_REDACTED]",
+    "customer_hypotheses": [],
+    "missing_information": []
+  },
+  "existing_audience": {
+    "icps": [
+      {
+        "id": "50d72bdf-49c0-409c-8584-3a7f2e47f375",
+        "pain": "Прервался привычный способ получать интересующие тематические материалы.",
+        "rank": 1,
+        "score": 56,
+        "title": "Срочная замена: прежний тематический канал стал недоступен",
+        "trigger": "Удаление канала, прекращение публикаций или неработающая ссылка.",
+        "rationale": [
+          "Конкретная потеря доступа может создавать более срочный спрос, чем общий интерес.",
+          "Сегмент имеет смысл только при наличии свежих публичных запросов на замену; такие сигналы не предоставлены.",
+          "Нельзя обещать совпадение содержания с прежним каналом или большую надежность доступа."
+        ],
+        "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+        "description": "Гипотеза: взрослые 18+, которые недавно потеряли доступ к привычному femdom-каналу и публично ищут замену.",
+        "alternatives": [
+          "Поиск новой ссылки прежнего канала",
+          "Рекомендации других подписчиков",
+          "Переход на тематические сайты"
+        ],
+        "duplicate_of": null,
+        "message_hook": "Прежний канал больше недоступен? Рассмотрите другой Telegram-канал по теме femdom. 18+.",
+        "desired_outcome": "Найти другой подходящий канал без долгого поиска.",
+        "score_breakdown": {
+          "market_size": 3,
+          "pain_intensity": 7,
+          "purchase_intent": 7,
+          "ease_of_targeting": 5,
+          "willingness_to_pay": 5,
+          "speed_of_validation": 6,
+          "competitive_headroom": 4
+        },
+        "score_explanation": "Main drivers: pain_intensity=7/10, purchase_intent=7/10. Main constraint: market_size=3/10.",
+        "willingness_to_pay": "Средняя, потенциально выше у ранее плативших пользователей; сам факт потери доступа платежеспособность не подтверждает."
+      },
+      {
+        "id": "ac5d2cbe-2688-4a63-bd79-1e4deadea24b",
+        "pain": "Сложно быстро определить, какой из найденных каналов соответствует интересам и ожиданиям.",
+        "rank": 2,
+        "score": 56,
+        "title": "Текущий спрос: взрослые, которые прямо сейчас ищут femdom-канал в Telegram",
+        "trigger": "Актуальный поисковый запрос или просьба порекомендовать канал.",
+        "rationale": [
+          "Точный тематический запрос — гипотетический сигнал намерения, но реальные запросы и их объем не исследованы.",
+          "Внешних клиентских данных нет; все оценки — приоритеты для тестирования, а не доказательства спроса. Формат канала или группы, содержание, язык и условия оплаты не подтверждены.",
+          "При бюджете $50 важно разделять активацию и оплату: пять активированных пользователей с CAC ниже $5 еще не подтверждают достижение цели по платящим клиентам."
+        ],
+        "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+        "description": "Гипотеза: пользователи 18+, вводящие запросы «femdom telegram» или «фемдом телеграм» и выбирающие тематический канал для подписки.",
+        "alternatives": [
+          "Бесплатные тематические каналы",
+          "Каталоги Telegram-каналов",
+          "Тематические сайты"
+        ],
+        "duplicate_of": null,
+        "message_hook": "Ищете Telegram-канал по теме femdom? Проверьте, соответствует ли он вашим интересам. Только 18+.",
+        "desired_outcome": "Найти подходящий тематический канал внутри Telegram.",
+        "score_breakdown": {
+          "market_size": 5,
+          "pain_intensity": 5,
+          "purchase_intent": 6,
+          "ease_of_targeting": 8,
+          "willingness_to_pay": 4,
+          "speed_of_validation": 8,
+          "competitive_headroom": 3
+        },
+        "score_explanation": "Main drivers: ease_of_targeting=8/10, speed_of_validation=8/10. Main constraint: competitive_headroom=3/10.",
+        "willingness_to_pay": "Средняя: намерение подписаться не означает готовности платить. Нужны понятные условия и подтвержденное платное предложение."
+      },
+      {
+        "id": "ecd648e8-f107-4451-a8cd-ff146bc5880a",
+        "pain": "Большая часть материалов в текущих источниках не соответствует основному интересу.",
+        "rank": 3,
+        "score": 51.5,
+        "title": "Переключение тематики: подписчики слишком широких BDSM-ресурсов",
+        "trigger": "Усталость от нерелевантной ленты или запрос на более узкий тематический канал.",
+        "rationale": [
+          "Тематическая специализация следует из описания продукта, но фактическое содержание канала не проверено.",
+          "Потенциальные точки поиска — обсуждения рекомендаций и тематические разделы; конкретные доступные площадки не установлены.",
+          "Если претензия пользователя относится к качеству, а не тематической широте, этот сегмент не подходит."
+        ],
+        "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+        "description": "Гипотеза: взрослые 18+, которым интересна именно тема femdom, но текущие ресурсы посвящены более широкому кругу тем.",
+        "alternatives": [
+          "Тематические разделы широких сообществ",
+          "Поиск по тегам",
+          "Другие специализированные каналы"
+        ],
+        "duplicate_of": null,
+        "message_hook": "В широких тематических лентах слишком много нерелевантного? Рассмотрите канал с заявленной темой femdom. 18+.",
+        "desired_outcome": "Найти ресурс с явно обозначенной темой femdom.",
+        "score_breakdown": {
+          "market_size": 4,
+          "pain_intensity": 5,
+          "purchase_intent": 5,
+          "ease_of_targeting": 7,
+          "willingness_to_pay": 4,
+          "speed_of_validation": 7,
+          "competitive_headroom": 4
+        },
+        "score_explanation": "Main drivers: ease_of_targeting=7/10, speed_of_validation=7/10. Main constraint: competitive_headroom=4/10.",
+        "willingness_to_pay": "Средняя при подтверждении релевантности; узкое позиционирование само по себе не доказывает ценность платной подписки."
+      },
+      {
+        "id": "cfed0e36-3abd-4788-af5a-9ca89b1d7778",
+        "pain": "Неясно, даст ли новая подписка достаточную ценность по сравнению с уже оплачиваемыми альтернативами.",
+        "rank": 4,
+        "score": 51,
+        "title": "Платежный интерес: опытные покупатели тематических подписок",
+        "trigger": "Поиск новой платной подписки или пересмотр текущего набора подписок.",
+        "rationale": [
+          "Предыдущие покупки могут быть полезным квалификационным признаком, но таких покупателей в исходных данных нет.",
+          "До подтверждения способа монетизации этот сегмент нельзя вести на обещание платного доступа.",
+          "Для бизнес-цели важнее измерять реальные оплаты, а не только вступления в Telegram."
+        ],
+        "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+        "description": "Гипотеза: пользователи 18+, уже оплачивающие тематические материалы и рассматривающие еще одну подписку по теме femdom.",
+        "alternatives": [
+          "Существующие платные подписки",
+          "Покупки у отдельных авторов",
+          "Бесплатные тематические каналы"
+        ],
+        "duplicate_of": null,
+        "message_hook": "Выбираете новую подписку по теме femdom? Сначала оцените содержание канала и условия доступа. 18+.",
+        "desired_outcome": "Оценить тематическое соответствие и условия до покупки.",
+        "score_breakdown": {
+          "market_size": 3,
+          "pain_intensity": 4,
+          "purchase_intent": 7,
+          "ease_of_targeting": 5,
+          "willingness_to_pay": 7,
+          "speed_of_validation": 5,
+          "competitive_headroom": 3
+        },
+        "score_explanation": "Main drivers: purchase_intent=7/10, willingness_to_pay=7/10. Main constraint: competitive_headroom=3/10.",
+        "willingness_to_pay": "Относительно высокая при подтвержденном опыте покупок, но цена, предложение и причина платить именно этому каналу пока неизвестны."
+      },
+      {
+        "id": "d0d5deeb-3d62-4921-b659-0d21aa17f924",
+        "pain": "Язык текущих ресурсов мешает комфортному знакомству с материалами.",
+        "rank": 5,
+        "score": 48.5,
+        "title": "Языковой барьер: ищущие русскоязычный ресурс вместо англоязычных",
+        "trigger": "Запросы «фемдом канал на русском» или просьба о русскоязычных рекомендациях.",
+        "rationale": [
+          "Русский язык исходного описания не подтверждает язык публикаций; соответствие нужно проверить до запуска.",
+          "Сегмент определяется языковой трудностью и поисковым намерением, а не гражданством или местом проживания.",
+          "Объем запросов и преимущество перед существующими ресурсами не исследованы."
+        ],
+        "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+        "description": "Гипотеза: взрослые 18+, уже интересующиеся femdom, но ищущие русскоязычный Telegram-ресурс из-за неудобства англоязычных источников.",
+        "alternatives": [
+          "Автоматический перевод",
+          "Другие русскоязычные ресурсы",
+          "Продолжение использования англоязычных источников"
+        ],
+        "duplicate_of": null,
+        "message_hook": "Ищете ресурс по теме femdom и проверяете язык материалов? Ознакомьтесь с каналом перед подпиской. 18+.",
+        "desired_outcome": "Найти тематический ресурс на понятном языке.",
+        "score_breakdown": {
+          "market_size": 3,
+          "pain_intensity": 4,
+          "purchase_intent": 5,
+          "ease_of_targeting": 7,
+          "willingness_to_pay": 4,
+          "speed_of_validation": 7,
+          "competitive_headroom": 4
+        },
+        "score_explanation": "Main drivers: ease_of_targeting=7/10, speed_of_validation=7/10. Main constraint: market_size=3/10.",
+        "willingness_to_pay": "Средняя при реальном устранении языкового барьера; язык сам по себе недостаточен для обоснования оплаты."
+      },
+      {
+        "id": "28e15e31-3c03-45aa-bb38-a45d664f3d5f",
+        "pain": "Приходится переключаться между приложениями и сайтами ради интересующей темы.",
+        "rank": 6,
+        "score": 47.5,
+        "title": "Переключение среды: тематический интерес есть, но текущие ресурсы неудобны вне Telegram",
+        "trigger": "Поиск Telegram-альтернативы используемому сайту или другой социальной платформе.",
+        "rationale": [
+          "Наличие Telegram подтверждено профилем; удобство для конкретной аудитории остается гипотезой.",
+          "Искать стоит запросы о Telegram-альтернативах, а не просто всех пользователей мессенджера.",
+          "Нельзя обещать конфиденциальность, анонимность или функции, не описанные в профиле."
+        ],
+        "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+        "description": "Гипотеза: взрослые 18+, которые уже интересуются femdom, ежедневно используют Telegram и не хотят отдельно посещать другие площадки.",
+        "alternatives": [
+          "Продолжение использования текущей площадки",
+          "Закладки на тематические сайты",
+          "Другие тематические Telegram-каналы"
+        ],
+        "duplicate_of": null,
+        "message_hook": "Предпочитаете Telegram другим площадкам? Здесь есть канал по теме femdom. Только 18+.",
+        "desired_outcome": "Получать доступ к тематическому каналу в привычном приложении.",
+        "score_breakdown": {
+          "market_size": 5,
+          "pain_intensity": 4,
+          "purchase_intent": 5,
+          "ease_of_targeting": 6,
+          "willingness_to_pay": 3,
+          "speed_of_validation": 7,
+          "competitive_headroom": 4
+        },
+        "score_explanation": "Main drivers: speed_of_validation=7/10, ease_of_targeting=6/10. Main constraint: willingness_to_pay=3/10.",
+        "willingness_to_pay": "Низкая или средняя: удобство платформы может мотивировать переход, но само по себе редко объясняет оплату."
+      },
+      {
+        "id": "da2c58fa-4a82-4c56-8cec-4567e62bd891",
+        "pain": "Текущие расходы не оправдываются субъективной пользой от подписки.",
+        "rank": 7,
+        "score": 45,
+        "title": "Ценовые переключатели: пересматривающие расходы на тематические подписки",
+        "trigger": "Повышение цены, окончание подписки или решение сократить расходы.",
+        "rationale": [
+          "Недовольство ценой — отдельная причина переключения, отличная от потери доступа или тематического несоответствия.",
+          "Цена продукта неизвестна: нельзя рекламировать его как более дешевый вариант.",
+          "Нет данных о наличии публично доступных сигналов такого недовольства или размере сегмента."
+        ],
+        "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+        "description": "Гипотеза: пользователи 18+, которые уже платят за тематические материалы, но ищут альтернативу из-за стоимости или неудовлетворенности ценностью.",
+        "alternatives": [
+          "Отмена подписки без замены",
+          "Бесплатные каналы",
+          "Сохранение только одной существующей подписки"
+        ],
+        "duplicate_of": null,
+        "message_hook": "Пересматриваете тематические подписки? Сравните содержание и условия нового канала перед решением. 18+.",
+        "desired_outcome": "Найти более подходящее соотношение цены и интереса.",
+        "score_breakdown": {
+          "market_size": 3,
+          "pain_intensity": 5,
+          "purchase_intent": 6,
+          "ease_of_targeting": 4,
+          "willingness_to_pay": 4,
+          "speed_of_validation": 5,
+          "competitive_headroom": 3
+        },
+        "score_explanation": "Main drivers: purchase_intent=6/10, pain_intensity=5/10. Main constraint: competitive_headroom=3/10.",
+        "willingness_to_pay": "Средняя, но с высокой чувствительностью к цене; пригодность сегмента зависит от неизвестной стоимости продукта."
+      },
+      {
+        "id": "fe744d60-2feb-444d-854c-dd3e3df334cf",
+        "pain": "Привычный набор источников перестал удовлетворять желание находить что-то новое по интересующей теме.",
+        "rank": 8,
+        "score": 44,
+        "title": "Повторное потребление: регулярно открывающие новые тематические каналы",
+        "trigger": "Просмотр подборки каналов или очередной поиск рекомендаций.",
+        "rationale": [
+          "Это гипотеза о повторном поиске категории, а не о доказанном удержании пользователей данного продукта.",
+          "Подборки и рекомендательные размещения могут дать быстрый сигнал, если площадки разрешают такую тематику.",
+          "Высока вероятность неактивных вступлений; критерий активации нужно определить до теста."
+        ],
+        "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+        "description": "Гипотеза: взрослые 18+, уже подписанные на несколько femdom-ресурсов и периодически ищущие дополнительные источники, не отказываясь от прежних.",
+        "alternatives": [
+          "Другие тематические каналы",
+          "Подборки ресурсов",
+          "Сохранение текущего набора подписок"
+        ],
+        "duplicate_of": null,
+        "message_hook": "Ищете еще один канал по теме femdom? Проверьте, подходит ли вам этот вариант. 18+.",
+        "desired_outcome": "Добавить еще один подходящий канал в существующий набор подписок.",
+        "score_breakdown": {
+          "market_size": 5,
+          "pain_intensity": 3,
+          "purchase_intent": 4,
+          "ease_of_targeting": 7,
+          "willingness_to_pay": 3,
+          "speed_of_validation": 8,
+          "competitive_headroom": 2
+        },
+        "score_explanation": "Main drivers: speed_of_validation=8/10, ease_of_targeting=7/10. Main constraint: competitive_headroom=2/10.",
+        "willingness_to_pay": "Низкая или средняя: привычка подписываться на многие ресурсы может не сопровождаться привычкой платить."
+      },
+      {
+        "id": "1fda1bf3-b2d9-46d2-9826-f95861b01b88",
+        "pain": "Старые источники забыты, перестали подходить или больше не используются.",
+        "rank": 9,
+        "score": 39.5,
+        "title": "Возвращающийся интерес: взрослые после перерыва в тематических подписках",
+        "trigger": "Возобновившийся интерес и первый поиск после длительного перерыва.",
+        "rationale": [
+          "Возвращение после перерыва отличается от срочной замены недавно потерянного канала.",
+          "Сегмент трудно выделить без самоописания в публичном запросе или добровольного ответа.",
+          "Нет свидетельств частоты такого поведения; низкая доступность снижает приоритет при бюджете $50."
+        ],
+        "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+        "description": "Гипотеза: пользователи 18+, ранее следившие за темой femdom, затем прекратившие и теперь заново выбирающие источники.",
+        "alternatives": [
+          "Возвращение к прежним источникам",
+          "Поиск рекомендаций",
+          "Разовое знакомство с бесплатными каналами"
+        ],
+        "duplicate_of": null,
+        "message_hook": "Снова интересуетесь темой femdom? Рассмотрите тематический канал в Telegram. 18+.",
+        "desired_outcome": "Вновь найти подходящий тематический ресурс.",
+        "score_breakdown": {
+          "market_size": 3,
+          "pain_intensity": 4,
+          "purchase_intent": 5,
+          "ease_of_targeting": 3,
+          "willingness_to_pay": 4,
+          "speed_of_validation": 4,
+          "competitive_headroom": 4
+        },
+        "score_explanation": "Main drivers: purchase_intent=5/10, competitive_headroom=4/10. Main constraint: ease_of_targeting=3/10.",
+        "willingness_to_pay": "Средняя у ранее плативших пользователей, низкая без такого опыта; текущая готовность неизвестна."
+      },
+      {
+        "id": "73e7b2aa-dd6f-4b79-8080-a2f1ff7ec78c",
+        "pain": "Неясно, соответствует ли тема личному интересу и стоит ли подписываться на специализированный ресурс.",
+        "rank": 10,
+        "score": 35,
+        "title": "Любопытство: совершеннолетние новички после первого знакомства с темой",
+        "trigger": "Недавнее знакомство с термином через статью, подкаст или обсуждение для взрослых.",
+        "rationale": [
+          "Любопытство нужно считать отдельно от текущего спроса и платежного намерения.",
+          "У продукта не подтверждены вводные или образовательные материалы, поэтому обещать обучение нельзя.",
+          "Даже дешевые вступления из этого сегмента могут не приближать цель получения платящих клиентов."
+        ],
+        "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+        "description": "Гипотеза: взрослые 18+, недавно встретившие термин femdom в материале или обсуждении и решившие изучить тему дальше.",
+        "alternatives": [
+          "Общие справочные материалы",
+          "Открытые обсуждения для взрослых",
+          "Отказ от дальнейшего изучения"
+        ],
+        "duplicate_of": null,
+        "message_hook": "Только знакомитесь с темой femdom? Оцените, подходит ли вам этот Telegram-канал. Только 18+.",
+        "desired_outcome": "Понять собственный интерес без преждевременного обязательства платить.",
+        "score_breakdown": {
+          "market_size": 5,
+          "pain_intensity": 2,
+          "purchase_intent": 2,
+          "ease_of_targeting": 6,
+          "willingness_to_pay": 2,
+          "speed_of_validation": 7,
+          "competitive_headroom": 3
+        },
+        "score_explanation": "Main drivers: speed_of_validation=7/10, ease_of_targeting=6/10. Main constraint: pain_intensity=2/10.",
+        "willingness_to_pay": "Низкая до знакомства с предложением; возможна активация без последующей покупки."
+      },
+      {
+        "id": "57418124-30c4-4326-8238-09e582d03916",
+        "pain": "Неочевидно, какие смежные ресурсы соответствуют их интересу, а какие относятся к другой теме.",
+        "rank": 11,
+        "score": 31.5,
+        "title": "Смежный интерес: участники обсуждений отношений с женским лидерством",
+        "trigger": "Прямой запрос участника такого обсуждения на femdom-каналы или рекомендации.",
+        "rationale": [
+          "Смежные интересы нельзя считать взаимозаменяемыми; нужен явный дополнительный сигнал интереса к femdom.",
+          "Продукт не подтвержден как сообщество, сервис знакомств или руководство по отношениям.",
+          "Это низкоприоритетная гипотеза расширения аудитории, а не основание расходовать ограниченный бюджет раньше проверки прямого спроса."
+        ],
+        "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+        "description": "Гипотеза: взрослые 18+, интересующиеся отношениями с женским лидерством и самостоятельно проявляющие дополнительный интерес именно к femdom-ресурсам.",
+        "alternatives": [
+          "Сообщества об отношениях с женским лидерством",
+          "Тематические статьи",
+          "Сохранение интереса только к исходной теме"
+        ],
+        "duplicate_of": null,
+        "message_hook": "Интересуетесь именно femdom, а не только смежными темами? Проверьте соответствие этого канала вашим ожиданиям. 18+.",
+        "desired_outcome": "Проверить тематическое совпадение без смешения разных форматов и ожиданий.",
+        "score_breakdown": {
+          "market_size": 3,
+          "pain_intensity": 2,
+          "purchase_intent": 3,
+          "ease_of_targeting": 5,
+          "willingness_to_pay": 2,
+          "speed_of_validation": 5,
+          "competitive_headroom": 3
+        },
+        "score_explanation": "Main drivers: ease_of_targeting=5/10, speed_of_validation=5/10. Main constraint: pain_intensity=2/10.",
+        "willingness_to_pay": "Низкая до подтверждения тематического соответствия; интерес к смежной теме не доказывает готовность платить за этот продукт."
+      },
+      {
+        "id": "e1746fe4-fd71-4400-a816-1022ce12d258",
+        "pain": "Индивидуально найденные ресурсы могут не соответствовать интересам обоих партнеров.",
+        "rank": 12,
+        "score": 31.5,
+        "title": "Совместный интерес: взрослые партнеры, выбирающие тематический ресурс вдвоем",
+        "trigger": "Совместное обсуждение темы и решение посмотреть тематические ресурсы.",
+        "rationale": [
+          "Совместное решение — отдельный контекст выбора, но его распространенность не подтверждена.",
+          "Канал не описан как образовательный продукт, консультация или помощь отношениям; таких обещаний быть не должно.",
+          "Сегмент исключается, если пользователи ищут профессиональные рекомендации, а не тематический канал."
+        ],
+        "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+        "description": "Гипотеза: совершеннолетние партнеры 18+, которые уже согласовали интерес к теме femdom и ищут ресурс для совместного знакомства с ней.",
+        "alternatives": [
+          "Самостоятельный поиск материалов",
+          "Общие тематические сообщества для взрослых",
+          "Отказ от подписки"
+        ],
+        "duplicate_of": null,
+        "message_hook": "Выбираете канал по теме femdom вместе с партнером? Сначала убедитесь, что он подходит вам обоим. Только 18+.",
+        "desired_outcome": "Найти канал, который оба считают подходящим.",
+        "score_breakdown": {
+          "market_size": 2,
+          "pain_intensity": 3,
+          "purchase_intent": 3,
+          "ease_of_targeting": 4,
+          "willingness_to_pay": 3,
+          "speed_of_validation": 4,
+          "competitive_headroom": 3
+        },
+        "score_explanation": "Main drivers: ease_of_targeting=4/10, speed_of_validation=4/10. Main constraint: market_size=2/10.",
+        "willingness_to_pay": "Низкая или средняя; совместный выбор не означает больший бюджет или готовность покупать."
+      }
+    ],
+    "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+    "ranked_count": 12,
+    "generated_count": 12,
+    "duplicate_clusters": []
+  },
+  "voice_readiness_issues_on_saved_card": [
+    "STRUCTURED_AUDIENCE_MISSING",
+    "PRODUCT_VALUE_NOT_DISTINGUISHED_FROM_CAMPAIGN_BRIEF"
+  ],
+  "community_count": 27,
+  "saved_targets": [
+    {
+      "handle": "ZnakomstvaChannel",
+      "kind": "CHANNEL",
+      "has_saved_message": true,
+      "native_checked_at": "2026-10-21T07:52:20.728686+00:00"
+    },
+    {
+      "handle": "a_sfera",
+      "kind": "CHANNEL",
+      "has_saved_message": true,
+      "native_checked_at": "2026-10-25T14:01:17.002445+00:00"
+    },
+    {
+      "handle": "bizarreclubmsk",
+      "kind": "CHANNEL",
+      "has_saved_message": true,
+      "native_checked_at": "2026-10-25T14:01:17.399001+00:00"
+    },
+    {
+      "handle": "poiskfanfikov",
+      "kind": "CHANNEL",
+      "has_saved_message": true,
+      "native_checked_at": "2026-10-21T07:52:20.424992+00:00"
+    },
+    {
+      "handle": "findom_gospoja0",
+      "kind": "GROUP",
+      "has_saved_message": true,
+      "native_checked_at": "2026-10-25T14:01:17.812088+00:00"
+    },
+    {
+      "handle": "moscowellebdsm1",
+      "kind": "CHANNEL",
+      "has_saved_message": true,
+      "native_checked_at": "2026-10-25T14:01:18.520905+00:00"
+    },
+    {
+      "handle": "fem_tut",
+      "kind": "CHANNEL",
+      "has_saved_message": true,
+      "native_checked_at": "2026-10-25T14:01:18.130944+00:00"
+    },
+    {
+      "handle": "poiskrabovirabin",
+      "kind": "GROUP",
+      "has_saved_message": true,
+      "native_checked_at": "2026-10-25T14:01:17.984430+00:00"
+    },
+    {
+      "handle": "Bizarre_afisha",
+      "kind": "CHANNEL",
+      "has_saved_message": true,
+      "native_checked_at": "2026-10-25T14:01:18.656656+00:00"
+    },
+    {
+      "handle": "play_hard_community",
+      "kind": "CHANNEL",
+      "has_saved_message": true,
+      "native_checked_at": "2026-10-25T14:01:17.240157+00:00"
+    },
+    {
+      "handle": "altamino",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "alxethiopiaofficial",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "cryptojobslist_community",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "dtcgroupchannel",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "educationusa_tashkent",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "freepeopleschedule",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "gdscaau",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "innmind",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "openjio",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "popmods",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "priyankamaamtestbook",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "satashkent",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "stonfidex",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "stratzy",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "sutdvie",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "tginfoen",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    },
+    {
+      "handle": "the_cashout",
+      "kind": "CHANNEL",
+      "has_saved_message": false,
+      "native_checked_at": null
+    }
+  ],
+  "model_calls": 0,
+  "telegram_calls": 0,
+  "production_writes": 0,
+  "fresh_source_or_profile_read": false,
+  "evidence_run_id": 44740998765,
+  "evidence_source_commit": "4bfb9a27a7a95c2f08e7e978a2ce55381c8c34f7"
+}
