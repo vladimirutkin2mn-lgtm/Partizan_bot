@@ -1,0 +1,108 @@
+name: Isolated Telegram chain comparison (NO SEND)
+
+on:
+  push:
+    branches: [research/telegram-chain-comparison]
+    paths: [.github/workflows/telegram-chain-comparison.yml]
+  workflow_dispatch:
+    inputs:
+      live_semantic:
+        description: "Run at most three paid semantic checks on saved communities"
+        type: boolean
+        default: false
+      confirmation_phrase:
+        description: "Paid mode requires ALLOW_THREE_SEMANTIC_CALLS_NO_SEND"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: telegram-chain-comparison-20261120
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Refuse automatic reruns
+        shell: bash
+        run: test "${GITHUB_RUN_ATTEMPT}" = 1
+      - name: Check existing diagnostic access
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          for name in DEPLOY_HOST DEPLOY_PATH DEPLOY_SSH_KEY DEPLOY_SSH_KNOWN_HOSTS; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Existing production diagnostic access unavailable"
+              exit 1
+            fi
+          done
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Pin existing SSH host key
+        env:
+          HOST_KEYS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${HOST_KEYS}" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+      - name: Read scoped saved facts without model calls or Telegram
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+        shell: bash
+        run: |
+          ssh -o BatchMode=yes "${DEPLOY_HOST}" \
+            "cd '${DEPLOY_PATH}' && bash tools/compose_shared_host.sh exec -T api python -" \
+            < tools/telegram_chain_snapshot.py > chain-preflight.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          report = json.loads(Path('chain-preflight.json').read_text())
+          assert report['model_calls'] == report['telegram_calls'] == report['production_writes'] == 0
+          print('PARTIZAN_CHAIN_PREFLIGHT=' + json.dumps(report, ensure_ascii=False))
+          PY
+      - name: Validate explicit paid mode
+        if: github.event_name == 'workflow_dispatch' && inputs.live_semantic
+        env:
+          ACK: ${{ inputs.confirmation_phrase }}
+        run: test "${ACK}" = ALLOW_THREE_SEMANTIC_CALLS_NO_SEND
+      - name: Check three saved community audiences with bounded semantic calls
+        if: github.event_name == 'workflow_dispatch' && inputs.live_semantic
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          CANDIDATE_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          python tools/build_telegram_chain_bundle.py > chain-reviewed-source.py
+          ssh -o BatchMode=yes "${DEPLOY_HOST}" \
+            "cd '${DEPLOY_PATH}' && bash tools/compose_shared_host.sh exec -T api python - '${CANDIDATE_SHA}' --semantic-only" \
+            < chain-reviewed-source.py > chain-semantic.json
+          python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          report = json.loads(Path('chain-semantic.json').read_text())
+          assert report.get('production_writes', 0) == 0
+          assert report.get('provider_calls', 0) <= 3
+          print('PARTIZAN_CHAIN_SEMANTIC=' + json.dumps(report, ensure_ascii=False))
+          PYCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telegram-chain-preflight-redacted
+          path: |
+            chain-preflight.json
+            chain-semantic.json
+          retention-days: 7
+          if-no-files-found: error
