@@ -1,9 +1,12 @@
 name: Candidate full chain with frozen control (NO SEND)
 
 on:
-  push:
-    branches: [research/telegram-candidate-full-chain]
-    paths: [.github/workflows/telegram-candidate-full-chain.yml]
+  workflow_dispatch:
+    inputs:
+      confirmation_phrase:
+        description: "Research only: 10 text calls and 2 images; never send"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -19,6 +22,10 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Require explicit research acknowledgement
+        env:
+          ACK: ${{ inputs.confirmation_phrase }}
+        run: test "${ACK}" = ALLOW_FULL_CANDIDATE_NO_CONTROL_REGEN_NO_SEND
       - name: Refuse automatic reruns
         shell: bash
         run: test "${GITHUB_RUN_ATTEMPT}" = 1
