@@ -51,6 +51,37 @@ def main():
             VOICE_INITIAL_RESERVATION_ENABLED="false",
             VOICE_GENERATION_WORKER_ENABLED="false",
         )
+        if "--full-candidate" in sys.argv:
+            frozen = json.loads((root / "docs/context/audits/2026-11-21-frozen-control.json").read_text())
+            if digest(redact(snapshot["control"])) != digest(frozen["control"]):
+                print(json.dumps({"status": "CONTROL_CHANGED_BEFORE_CANDIDATE"}))
+                return
+            child_env["PYTHONPATH"] = str(root)
+            child = subprocess.run(
+                [sys.executable, str(root / "tools/telegram_chain_full_candidate.py")],
+                input=json.dumps(snapshot),
+                text=True,
+                capture_output=True,
+                cwd=root,
+                env=child_env,
+                timeout=600,
+                check=False,
+            )
+            if child.returncode:
+                print(json.dumps({"status": "CANDIDATE_PROCESS_FAILED", "exit_code": child.returncode}))
+                return
+            result = json.loads(child.stdout)
+            result.update(
+                candidate_commit=sys.argv[1],
+                baseline_commit=snapshot["release"],
+                captured_at=snapshot["captured_at"],
+                frozen_control_at=frozen["captured_at"],
+                snapshot_hash=digest(snapshot),
+                product_control=snapshot["product"],
+                audience_control=snapshot["existing_audience"],
+            )
+            print(json.dumps(redact(result), ensure_ascii=False))
+            return
         if "--semantic-only" in sys.argv:
             child_env["PYTHONPATH"] = str(root)
             command = [sys.executable, str(root / "tools/telegram_chain_semantic_replay.py")]
