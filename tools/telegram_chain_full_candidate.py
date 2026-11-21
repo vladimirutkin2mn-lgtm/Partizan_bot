@@ -101,7 +101,7 @@ def comparison_cases(raw):
     return cases
 
 
-async def run(raw, *, provider_factory=None, image_generator=None):
+async def _run(raw, *, provider_factory=None, image_generator=None):
     from app.action_drafting import ActionTargetSelector, DistributionActionComposer
     from app.config import get_settings
     from app.distribution_execution_service import InMemoryDistributionExecutionService
@@ -374,6 +374,18 @@ async def run(raw, *, provider_factory=None, image_generator=None):
     result["provider_calls"] = len(ledger.rows)
     result["image_calls"] = sum(asset.get("provider_calls", 0) for asset in result["images"].values())
     return result
+
+
+async def run(raw, *, provider_factory=None, image_generator=None):
+    from app.config import get_settings
+
+    settings = get_settings()
+    before = {name: copy.deepcopy(getattr(settings, name)) for name in type(settings).model_fields}
+    try:
+        return await _run(raw, provider_factory=provider_factory, image_generator=image_generator)
+    finally:
+        for name, value in before.items():
+            setattr(settings, name, value)
 
 
 if __name__ == "__main__":

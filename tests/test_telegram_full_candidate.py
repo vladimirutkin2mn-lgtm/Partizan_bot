@@ -122,6 +122,9 @@ class Images:
 
 @pytest.mark.asyncio
 async def test_full_candidate_finishes_without_calling_control_or_mutating_snapshot():
+    from app.config import get_settings
+
+    settings_before = get_settings().model_dump()
     raw = snapshot()
     original = json.dumps(raw, sort_keys=True)
     images = Images()
@@ -132,6 +135,7 @@ async def test_full_candidate_finishes_without_calling_control_or_mutating_snaps
     assert result["provider_calls"] == 10 and images.calls == 2
     assert result["control_model_calls"] == result["production_writes"] == result["telegram_calls"] == 0
     assert json.dumps(raw, sort_keys=True) == original
+    assert get_settings().model_dump() == settings_before
     assert len(result["cases"]) == 4
     for pair in result["cases"]:
         assert pair["candidate"]["creative_plan"]
