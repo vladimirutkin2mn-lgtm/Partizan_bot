@@ -11,6 +11,12 @@ def build(root):
     allowed = [
         *sorted((root / "app").rglob("*.py")),
         root / "tools/telegram_chain_snapshot.py",
+        root / "tools/telegram_chain_control.py",
+        root / "tools/telegram_chain_full_candidate.py",
+        root / "ops/femdom/telegram_writer_examples_v1.json",
+        root / "benchmarks/telegram_comments/2026-11-09/blind_review.json",
+        root / "benchmarks/telegram_comments/2026-11-09/rerun_examples_v1.json",
+        root / "docs/context/audits/2026-11-21-frozen-control.json",
         root / "tools/telegram_chain_replay.py",
         root / "tools/telegram_chain_semantic_replay.py",
         root / "docs/context/audits/2026-11-20-chain-comparison.json",
