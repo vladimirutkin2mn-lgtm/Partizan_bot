@@ -28,6 +28,12 @@ def main():
         from telegram_chain_snapshot import BASELINE, capture, digest, redact
 
         snapshot = capture(get_runtime_store(), get_settings())
+        from telegram_chain_control import capture_control
+
+        snapshot["control"] = capture_control(get_runtime_store())
+        if "--control-only" in sys.argv:
+            print(json.dumps(redact(snapshot), ensure_ascii=False))
+            return
         if snapshot["release"] != BASELINE:
             print(json.dumps({"status": "BASELINE_RELEASE_MISMATCH", "release": snapshot["release"]}))
             return

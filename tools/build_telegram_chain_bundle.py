@@ -11,6 +11,7 @@ def build(root):
     allowed = [
         *sorted((root / "app").rglob("*.py")),
         root / "tools/telegram_chain_snapshot.py",
+        root / "tools/telegram_chain_control.py",
         root / "tools/telegram_chain_replay.py",
         root / "tools/telegram_chain_semantic_replay.py",
         root / "docs/context/audits/2026-11-20-chain-comparison.json",

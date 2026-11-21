@@ -1,0 +1,83 @@
+name: Isolated Telegram chain comparison (NO SEND)
+
+on:
+  push:
+    branches: [research/telegram-candidate-full-chain]
+    paths: [.github/workflows/telegram-candidate-full-chain.yml]
+  workflow_dispatch:
+    inputs:
+      live_semantic:
+        description: "Run at most three paid semantic checks on saved communities"
+        type: boolean
+        default: false
+      confirmation_phrase:
+        description: "Paid mode requires ALLOW_THREE_SEMANTIC_CALLS_NO_SEND"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: telegram-candidate-full-chain-20261121
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Refuse automatic reruns
+        shell: bash
+        run: test "${GITHUB_RUN_ATTEMPT}" = 1
+      - name: Check existing diagnostic access
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          for name in DEPLOY_HOST DEPLOY_PATH DEPLOY_SSH_KEY DEPLOY_SSH_KNOWN_HOSTS; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Existing production diagnostic access unavailable"
+              exit 1
+            fi
+          done
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Pin existing SSH host key
+        env:
+          HOST_KEYS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${HOST_KEYS}" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+      - name: Freeze existing control without regeneration
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          CANDIDATE_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          python tools/build_telegram_chain_bundle.py > chain-reviewed-source.py
+          ssh -o BatchMode=yes "${DEPLOY_HOST}" \
+            "cd '${DEPLOY_PATH}' && bash tools/compose_shared_host.sh exec -T api python - '${CANDIDATE_SHA}' --control-only" \
+            < chain-reviewed-source.py > chain-control.json
+          python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          report = json.loads(Path('chain-control.json').read_text())
+          print('PARTIZAN_CHAIN_CONTROL=' + json.dumps(report, ensure_ascii=False))
+          PYCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: telegram-frozen-control-redacted
+          path: |
+            chain-control.json
+          retention-days: 7
+          if-no-files-found: error
