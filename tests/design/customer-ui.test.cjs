@@ -377,3 +377,33 @@ test('review opens the exact prepared action without confirming or publishing it
   assert.equal(ui.calls.some(call => /\/(publish|execute|approve)$/.test(call.url)), false);
   assert.deepEqual(ui.errors, []);
 });
+
+test('audience reserve is visible, escaped and does not start another research request', async t => {
+  const reserve = {
+    title: 'Adjacent <img src=x onerror=alert(1)> audience',
+    description: 'An unverified audience extension',
+    interest_reason: 'A related need may fit the actual product',
+    evidence_basis: ['Inference from a supported capability'],
+    audience_terms: ['related interest'],
+    validation_condition: 'Check that the product meets the distinct need',
+  };
+  const ui = await open('/workspace', {
+    fixture: { ...fixture, project: { ...project, understanding_confirmed: true } },
+    respond(call) {
+      if (call.url.endsWith('/deep-research')) return {
+        state: 'READY', icps: [{ title: 'Core audience', description: 'Supported by product facts', score: 80 }],
+        audience_expansions: [reserve], expansion_summary: 'One expansion to validate later', opportunities: [],
+      };
+    },
+  }); t.after(ui.close);
+  ui.d.getElementById('research-button').click(); await flush(); await flush();
+  const result = ui.d.getElementById('research-results');
+  assert.match(result.textContent, /Audience expansion hypotheses/);
+  assert.match(result.textContent, /not part of the current acquisition plan/);
+  assert.ok(result.textContent.includes(reserve.title));
+  assert.ok(result.textContent.includes(reserve.validation_condition));
+  assert.equal(result.querySelector('img'), null);
+  assert.equal(mutations(ui).filter(call => call.url.endsWith('/deep-research')).length, 1);
+  assert.equal(mutations(ui).length, 1, 'displaying the reserve must not start new searches or actions');
+  assert.deepEqual(ui.errors, []);
+});

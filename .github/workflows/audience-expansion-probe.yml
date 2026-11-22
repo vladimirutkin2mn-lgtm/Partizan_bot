@@ -1,0 +1,83 @@
+name: "Audience exploration: one isolated call (NO SEARCH OR SEND)"
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation_phrase:
+        description: "One paid audience-only call; no search, production writes or sending"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audience-expansion-probe-20261122
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require explicit research acknowledgement
+        env:
+          ACK: ${{ inputs.confirmation_phrase }}
+        run: test "${ACK}" = ALLOW_ONE_AUDIENCE_EXPLORATION_NO_SEARCH_NO_SEND
+      - name: Refuse automatic reruns
+        shell: bash
+        run: test "${GITHUB_RUN_ATTEMPT}" = 1
+      - name: Check existing diagnostic access
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          for name in DEPLOY_HOST DEPLOY_PATH DEPLOY_SSH_KEY DEPLOY_SSH_KNOWN_HOSTS; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Existing production diagnostic access unavailable"
+              exit 1
+            fi
+          done
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - name: Pin existing SSH host key
+        env:
+          HOST_KEYS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        run: |
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${HOST_KEYS}" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+      - name: One authorized audience-only call on previously saved normalized card
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          CANDIDATE_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          python tools/build_audience_expansion_probe.py > audience-reviewed-source.py
+          ssh -o BatchMode=yes "${DEPLOY_HOST}" \
+            "cd '${DEPLOY_PATH}' && bash tools/compose_shared_host.sh exec -T api python - '${CANDIDATE_SHA}'" \
+            < audience-reviewed-source.py > audience-expansion.json
+          python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          report = json.loads(Path('audience-expansion.json').read_text())
+          assert report.get('model_calls', 0) <= 1
+          assert report.get('production_writes', 0) == 0
+          assert report.get('search_calls', 0) == 0
+          print('PARTIZAN_AUDIENCE_EXPANSION=' + json.dumps(report, ensure_ascii=False))
+          PYCODE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audience-expansion-redacted
+          path: |
+            audience-expansion.json
+          retention-days: 7
+          if-no-files-found: error

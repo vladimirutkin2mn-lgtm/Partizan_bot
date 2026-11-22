@@ -3,7 +3,7 @@ import json
 from uuid import UUID, uuid4
 
 from app.config import get_settings
-from app.icp_agent import PORTRAIT_VERSION, ICPEngine
+from app.icp_agent import GENERATOR_PROMPT_VERSION, MAX_OUTPUT_TOKENS, PORTRAIT_VERSION, ICPEngine
 from app.llm import get_llm_provider
 from app.models import ProductProfileStatus
 from app.product_revisions import assert_source_current, require_current_result
@@ -29,7 +29,7 @@ class InMemoryICPService:
             raise ValueError("ProductProfile must be CONFIRMED before ICP generation")
 
         previous = self._store.get(ICP_NAMESPACE, str(product.id))
-        engine = ICPEngine(get_llm_provider())
+        engine = ICPEngine(get_llm_provider(max_output_tokens=MAX_OUTPUT_TOKENS, max_retries=0))
         result = await engine.generate(product.model_dump(mode="json"))
         icps = []
         for index, item in enumerate(result.ranked, start=1):
@@ -73,6 +73,9 @@ class InMemoryICPService:
             ],
             portrait_version=PORTRAIT_VERSION,
             generation_source=result.generation_source,
+            generator_prompt_version=GENERATOR_PROMPT_VERSION,
+            audience_expansions=result.audience_expansions,
+            expansion_summary=result.expansion_summary,
         )
         assert_source_current(self._store, product)
         if previous is not None:
