@@ -4,7 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
-from app.schemas import CommunicationHypothesis
+from app.schemas import AudienceExpansionHypothesis, CommunicationHypothesis
 
 
 class CustomerPreviewRequest(BaseModel):
@@ -84,9 +84,7 @@ class CustomerProductClarificationAnswerRequest(BaseModel):
             self.business_model = (self.business_model or "").strip() or None
             self.market = (self.market or "").strip() or None
             return self
-        raise ValueError(
-            "Provide an answer, or product, what_it_does and likely_customer."
-        )
+        raise ValueError("Provide an answer, or product, what_it_does and likely_customer.")
 
 
 class MaskedOpportunityView(BaseModel):
@@ -227,6 +225,8 @@ class CustomerResearchResponse(BaseModel):
     product_id: UUID
     clarifications: list[CustomerClarificationView] = Field(default_factory=list)
     icps: list[CustomerICPView] = Field(default_factory=list)
+    audience_expansions: list[AudienceExpansionHypothesis] = Field(default_factory=list, max_length=4)
+    expansion_summary: str = Field(default="", max_length=800)
     opportunities: list[CustomerOpportunityView] = Field(default_factory=list)
 
 

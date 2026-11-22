@@ -1,7 +1,7 @@
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 
 from app.models import ProductProfileStatus
 
@@ -89,6 +89,23 @@ class CommunicationHypothesis(BaseModel):
     rationale: list[str] = Field(default_factory=list)
 
 
+class AudienceExpansionHypothesis(BaseModel):
+    """A reserved audience idea, never an active ICP or automatic discovery input."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    title: str = Field(min_length=3, max_length=200)
+    description: str = Field(min_length=10, max_length=650)
+    audience_terms: list[Annotated[str, Field(min_length=2, max_length=160)]] = Field(
+        min_length=1, max_length=8,
+    )
+    interest_reason: str = Field(min_length=10, max_length=500)
+    evidence_basis: list[Annotated[str, Field(min_length=8, max_length=350)]] = Field(
+        min_length=1, max_length=4,
+    )
+    validation_condition: str = Field(min_length=10, max_length=500)
+
+
 class ICPView(BaseModel):
     id: UUID
     product_id: UUID
@@ -126,6 +143,9 @@ class ICPGenerationResponse(BaseModel):
     duplicate_clusters: list[DuplicateClusterView] = Field(default_factory=list)
     portrait_version: str = "legacy"
     generation_source: str = "legacy"
+    generator_prompt_version: str = "legacy"
+    audience_expansions: list[AudienceExpansionHypothesis] = Field(default_factory=list, max_length=4)
+    expansion_summary: str = Field(default="", max_length=800)
 
 
 class ChannelEvidenceView(BaseModel):

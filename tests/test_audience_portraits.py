@@ -64,7 +64,7 @@ async def test_one_model_response_persists_one_portrait_with_two_hypotheses_and_
     confirmed = product_intake_service.confirm(intake.product.id).product
     store = MemoryRuntimeStateStore()
     service = InMemoryICPService(store)
-    monkeypatch.setattr("app.icp_service.get_llm_provider", lambda: None)
+    monkeypatch.setattr("app.icp_service.get_llm_provider", lambda **kwargs: None)
     previous = await service.generate(confirmed)
     reader = InMemoryICPService(store)
     assert reader.get(confirmed.id) == previous
@@ -75,7 +75,7 @@ async def test_one_model_response_persists_one_portrait_with_two_hypotheses_and_
             calls.append(messages)
             return response_model(candidates=[candidate()])
 
-    monkeypatch.setattr("app.icp_service.get_llm_provider", Provider)
+    monkeypatch.setattr("app.icp_service.get_llm_provider", lambda **kwargs: Provider())
     generated = await service.generate(confirmed)
     assert len(calls) == 1
     assert generated.ranked_count == generated.generated_count == 1
@@ -199,7 +199,7 @@ async def test_generation_rejects_a_concurrent_overwrite_and_keeps_current_data(
             store.put(ICP_NAMESPACE, str(confirmed.id), competing)
             return ICPGeneration(candidates=[candidate()])
 
-    monkeypatch.setattr("app.icp_service.get_llm_provider", Provider)
+    monkeypatch.setattr("app.icp_service.get_llm_provider", lambda **kwargs: Provider())
     with pytest.raises(ValueError, match="Audience changed"):
         await InMemoryICPService(store).generate(confirmed)
     assert store.get(ICP_NAMESPACE, str(confirmed.id)) == competing

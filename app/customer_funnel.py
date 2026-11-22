@@ -846,6 +846,8 @@ class CustomerFunnelService:
         project["status"] = "RESEARCH_READY"
         project["research"] = {
             "icps": [item.model_dump(mode="json") for item in icps],
+            "audience_expansions": [item.model_dump(mode="json") for item in icp_result.audience_expansions],
+            "expansion_summary": icp_result.expansion_summary,
             "opportunities": [item.model_dump(mode="json") for item in opportunities],
         }
         project["updated_at"] = datetime.now(UTC).isoformat()
@@ -857,6 +859,8 @@ class CustomerFunnelService:
             message="Acquisition research is ready.",
             product_id=product_id,
             icps=icps,
+            audience_expansions=icp_result.audience_expansions,
+            expansion_summary=icp_result.expansion_summary,
             opportunities=opportunities,
         )
 
@@ -892,6 +896,8 @@ class CustomerFunnelService:
             message="Acquisition research is ready.",
             product_id=UUID(project["product_id"]),
             icps=[CustomerICPView.model_validate(item) for item in research.get("icps", [])],
+            audience_expansions=research.get("audience_expansions", []),
+            expansion_summary=research.get("expansion_summary", ""),
             opportunities=[
                 CustomerOpportunityView.model_validate(item)
                 for item in research.get("opportunities", [])

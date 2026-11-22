@@ -320,6 +320,20 @@
       }
       list.append(card);
     });
+    if (data.expansion_summary) list.append(node("p", "", data.expansion_summary));
+    if ((data.audience_expansions || []).length) {
+      list.append(node("h3", "", "Расширения аудитории — в резерве"));
+      list.append(node("p", "", "Гипотезы для последующей проверки. В текущий план привлечения не включены."));
+      data.audience_expansions.forEach((item) => {
+        const card = node("article", "panel icp-card");
+        card.append(tag("Не проверено"), node("h3", "", item.title), node("p", "", item.description));
+        card.append(node("p", "", `Почему может быть интересно: ${item.interest_reason}`));
+        card.append(node("p", "", `Основания: ${item.evidence_basis.join("; ")}`));
+        card.append(node("p", "", `Признаки поиска: ${item.audience_terms.join(", ")}`));
+        card.append(node("p", "hook", `Что проверить: ${item.validation_condition}`));
+        list.append(card);
+      });
+    }
   }
 
   function renderDistribution() {
