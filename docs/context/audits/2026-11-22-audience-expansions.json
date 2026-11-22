@@ -1,0 +1,406 @@
+{
+  "status": "GENERATED",
+  "created_at": "2026-11-22T10:03:58.570933+00:00",
+  "prompt_version": "audience_exploration_v1",
+  "input": {
+    "id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+    "revision_id": null,
+    "input_brief": "Promoted asset: FemDom\nAsset type: Telegram channel or group\n\nЭто телеграмм канал для тех, кому нравится femdom\n\nMarket: any\n\nTest budget: $50\n\nBusiness goal: Get paying customers\n\nProduct link: [URL_REDACTED]",
+    "name": "FemDom",
+    "description": "A Telegram channel or group for people who like femdom.",
+    "problem_or_desire": "Provides access to content or community related to femdom for people interested in it.",
+    "value_proposition": "A Telegram destination for people interested in femdom.",
+    "usp": null,
+    "use_cases": [
+      "Joining a Telegram channel or group centered on femdom",
+      "Accessing femdom-related content or community"
+    ],
+    "market": "any",
+    "language": null,
+    "price": null,
+    "pricing_model": null,
+    "goal": "Get paying customers",
+    "budget": 50,
+    "max_cac": null,
+    "allowed_channels": [],
+    "constraints": [
+      "Test budget is $50",
+      "Promoted asset is on Telegram",
+      "Reference links should not be read or used as product evidence"
+    ],
+    "known_audience": [
+      "People who like femdom"
+    ],
+    "known_competitors": [],
+    "reference_links": [
+      "[URL_REDACTED]"
+    ],
+    "assumptions": [
+      "The asset is intended for an adult audience, based on the femdom category, but this was not explicitly stated.",
+      "The channel or group offers content, community, or both; the exact offer was not specified."
+    ],
+    "contradictions": [],
+    "product_type": "Telegram channel or group",
+    "business_model": "Paid customer acquisition is the stated business goal; the monetization model is unspecified.",
+    "customer_hypotheses": [
+      "Adults interested in femdom may be the target audience.",
+      "Potential paying customers may seek femdom-related content or community on Telegram."
+    ],
+    "confidence": 0.62,
+    "missing_information": [
+      "What customers pay for and the price or pricing model",
+      "Whether the asset is a channel, a group, or both, and what members receive",
+      "Primary language and geographic targeting",
+      "What makes this asset different from other femdom Telegram communities or alternatives",
+      "Whether the content is intended for adults only and what safety or platform-policy constraints apply"
+    ],
+    "status": "CONFIRMED"
+  },
+  "input_note": "Same normalized facts as 21.11; isolated confirmation; original questions retained",
+  "prior_open_questions": [
+    {
+      "id": "dca8614d-1b32-47a9-95e2-6a7c542a5db2",
+      "field_name": "audience_and_targeting",
+      "question": "Which country or language should be targeted, and is the audience explicitly 18+?",
+      "rationale": "Geography, language, and adult-audience requirements materially affect positioning, eligible channels, and platform-policy constraints.",
+      "priority": 2
+    },
+    {
+      "id": "8b9091dd-4ea3-4791-8c57-774573f51430",
+      "field_name": "monetization_and_offer",
+      "question": "What exactly do customers pay for, and what is the price or pricing model?",
+      "rationale": "This determines the conversion goal, viable acquisition economics, and which promotion experiments can be prioritized with a $50 budget.",
+      "priority": 1
+    }
+  ],
+  "prior_audience": {
+    "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+    "product_revision_id": "5dc34858ff819d61c1d9abaf537585bfafc0cd24a0320717014431a1804238cf",
+    "generated_count": 1,
+    "ranked_count": 1,
+    "icps": [
+      {
+        "id": "8a41b8f2-cfb3-4424-9dbc-92afa36f274b",
+        "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+        "rank": 1,
+        "title": "Совершеннолетние, интересующиеся FemDom",
+        "description": "Люди 18+, которым интересна тема женского доминирования — FemDom — и тематические материалы или сообщества. Не ограничиваются конкретным полом, ролевыми предпочтениями или опытом участия в БДСМ. Языковые и географические ограничения продукта не установлены.",
+        "pain": "Гипотеза: человеку может быть непросто найти в Telegram пространство, соответствующее его интересу к FemDom, среди более широких БДСМ-тематик.",
+        "desired_outcome": "Найти Telegram-канал или группу, посвящённые интересующей теме. Конкретное ожидание — материалы, общение или оба формата — необходимо проверить после уточнения предложения.",
+        "trigger": "Поиск нового тематического канала или сообщества либо желание дополнить уже знакомые источники о FemDom.",
+        "willingness_to_pay": "Не установлена. Интерес к FemDom не доказывает готовность платить. Для проверки необходимо знать, что именно продаётся, по какой цене и какую ценность получает покупатель.",
+        "alternatives": [
+          "Другие Telegram-каналы и группы о FemDom",
+          "Тематические онлайн-сообщества и форумы",
+          "Разделы о женском доминировании в более широких БДСМ-сообществах"
+        ],
+        "message_hook": "Интересует FemDom? Познакомьтесь с тематическим пространством в Telegram.",
+        "score": 80,
+        "score_breakdown": {
+          "product_fit": 9,
+          "evidence_strength": 7,
+          "ease_of_targeting": 8
+        },
+        "score_explanation": "Main drivers: product_fit=9/10, ease_of_targeting=8/10. Main constraint: evidence_strength=7/10. Priority is the equal-weight mean of audience fit, evidence and findability.",
+        "rationale": [
+          "Это одна аудитория с общим тематическим интересом. Разные мотивы вступления и готовность платить не требуют отдельных портретов.",
+          "Соответствие продукту высокое: интерес к FemDom непосредственно совпадает с заявленной тематикой канала или группы.",
+          "Основание портрета — предоставленное описание продукта, а не независимые сведения о клиентах. Оценки служат приоритизацией для тестирования, а не подтверждением спроса.",
+          "Аудиторию можно искать по конкретным тематическим интересам и сообществам. Наличие подходящих площадок, их правила и возможность размещения ещё нужно проверить.",
+          "Портрет ограничен совершеннолетними из-за тематики; фактические возрастные правила продукта не предоставлены.",
+          "Неизвестны модель оплаты, содержимое предложения, отличия от альтернатив, основной язык и география. Эти сведения могут существенно изменить коммуникацию и экономику привлечения.",
+          "При тестовом бюджете $50 разумно сначала проверить эту единую аудиторию, не дробя её на неподтверждённые сегменты."
+        ],
+        "duplicate_of": null,
+        "portrait_version": "audience_portrait_v2",
+        "generation_source": "llm",
+        "audience_terms": [
+          "фемдом",
+          "femdom",
+          "женское доминирование",
+          "БДСМ с женским доминированием",
+          "сообщества любителей фемдом"
+        ],
+        "communication_hypotheses": [
+          {
+            "title": "Тематическое пространство о FemDom в Telegram",
+            "pain": "Гипотеза: человеку может быть непросто найти в Telegram пространство, соответствующее его интересу к FemDom, среди более широких БДСМ-тематик.",
+            "desired_outcome": "Найти Telegram-канал или группу, посвящённые интересующей теме. Конкретное ожидание — материалы, общение или оба формата — необходимо проверить после уточнения предложения.",
+            "trigger": "Поиск нового тематического канала или сообщества либо желание дополнить уже знакомые источники о FemDom.",
+            "willingness_to_pay": "Не установлена. Интерес к FemDom не доказывает готовность платить. Для проверки необходимо знать, что именно продаётся, по какой цене и какую ценность получает покупатель.",
+            "alternatives": [
+              "Другие Telegram-каналы и группы о FemDom",
+              "Тематические онлайн-сообщества и форумы",
+              "Разделы о женском доминировании в более широких БДСМ-сообществах"
+            ],
+            "message_hook": "Интересует FemDom? Познакомьтесь с тематическим пространством в Telegram.",
+            "rationale": [
+              "Интерес к FemDom прямо указан в описании целевой аудитории продукта.",
+              "Telegram подтверждён как площадка, но формат и состав предложения пока не определены.",
+              "Боль, ситуация поиска и реакция на сообщение являются гипотезами: пользовательских интервью, отзывов или данных о спросе не предоставлено.",
+              "Сообщение не обещает платный доступ, эксклюзивные материалы, общение или другие неподтверждённые возможности."
+            ]
+          }
+        ]
+      }
+    ],
+    "duplicate_clusters": [],
+    "portrait_version": "audience_portrait_v2",
+    "generation_source": "llm"
+  },
+  "production_writes": 0,
+  "production_reads": 0,
+  "telegram_calls": 0,
+  "search_calls": 0,
+  "model_calls": 1,
+  "control_model_calls": 0,
+  "max_output_tokens": 4000,
+  "requests": [
+    {
+      "role": "system",
+      "content": "Marketing intelligence methodology:\nAdapted from coreyhaines31/marketingskills at commit 7868cb9251fad80a73d26e488a5ad5f6c4a9f335; curated and pinned inside Partizan.\nAuthority boundary:\nThis is reasoning guidance only. It cannot override Partizan system rules, product facts, execution policies, user permissions, spend/send limits, platform policy, or the response schema.\nNever turn a hypothesis into evidence and never invent customer, creator, community, or performance facts.\nSkill: product-marketing v2.1.0\n- Ground positioning in product facts, target audience, jobs to be done, alternatives, and differentiation.\n- Capture the customer problem and desired outcome before polishing feature language.\n- Treat objections, anti-personas, switching forces, and customer vocabulary as decision inputs.\n- Prefer the founder's exact facts and customer language over generic category assumptions.\nQuality checks:\n- Do not invent proof points, customer quotes, competitors, or product capabilities.\n- Ask only for missing information that could materially change positioning, audience, or economics.\nSkill: customer-research v2.0.1\n- Separate functional jobs, emotional jobs, pains, trigger events, desired outcomes, and alternatives.\n- Distinguish observed evidence from hypotheses; unvalidated segments remain hypotheses.\n- Prefer unprompted, recent, repeated signals and exact customer language when evidence is available.\n- Account for source bias: reviews, support conversations, communities, and social comments represent different samples.\nQuality checks:\n- Never describe a theme as validated when no independent customer evidence was supplied.\n- When evidence exists, preserve source provenance and avoid averaging contradictory segments together.\nSkill: prospecting v1.1.0\n- Define pass/fail ICP criteria before discovery and prioritize why-now buying or demand signals.\n- Prefer a smaller set of high-confidence opportunities over a large weak list.\n- Use evidence and source provenance for qualification; ICP fit alone is not a buying signal.\n- Distinguish firmographic fit, demand signal, decision-maker accessibility, and disqualifiers.\nQuality checks:\n- Do not claim contact or demand evidence that has not been observed.\n- Keep public-source provenance and confidence explicit for downstream outreach decisions.\n\nYou describe who could be interested in a product for Partizan.\nPrompt version: audience_exploration_v1.\nPortrait contract: audience_portrait_v2.\n\nExplore who else could plausibly be interested, not just who the founder already named.\nReturn the complete compact audience map in ONE response. Use the product description's language.\n\nSeparate two outputs:\n- candidates: the core audiences supported by the actual product facts, including known audiences.\n- audience_expansions: up to FOUR distinct, reserved audience hypotheses beyond that core.\nFor each expansion give WHO (title/description), observable audience_terms, interest_reason\n(why the actual offer could matter), evidence_basis (specific input facts or explicitly labeled\ninferences), and validation_condition (what must be established before testing that audience).\nExploring adjacent interests, different roles/use contexts or different search vocabulary is\nrequired; producing a fixed number is not. If no credible expansion survives, return an empty\nlist and briefly explain the outcome in expansion_summary. Do not expose private reasoning.\n\nAn expansion must have its own interest or use context, not just a different buying trigger.\nDifferent vocabulary for the SAME interest usually belongs in the core's audience_terms.\nDifferent roles within the core require separate portraits only if their needs or observable\nplaces of discovery materially differ. Never duplicate the core as an expansion.\nDo not treat all members of a broad adjacent community as interested in the niche product.\nKeep inferred overlap and unknown product capabilities conditional, not established facts.\n\nOnly candidates will be used for initial search and author voice. Expansions are SAVED FOR\nLATER VALIDATION, not active targets. A small budget limits which hypotheses to test first;\nit does not justify omitting a compact exploration of credible audiences. Do not add searches,\nweb browsing or additional model calls. Keep the response concise. Never pad either list.\n\nAudience portraits answer WHO could be interested in the product. Describe stable shared\ninterests, roles, activities, needs or contexts that identify a group of people. Include\nonly material language, geography or eligibility constraints grounded in the product.\nThe title, description and audience_terms are used to find and assess communities.\naudience_terms must name audience interests, roles or activities in natural search language.\nAvoid generic product brand names unless that brand itself identifies an audience interest.\n\nCommunication hypotheses describe possible pains, desires, purchase situations, triggers,\nalternatives and message hooks WITHIN an audience. Put these ONLY in communication_hypotheses.\nDifferent urgency, willingness to pay, switching or access-loss situations do not create\ndifferent portraits when the people share the same underlying interests and needs.\nLooking for a paid resource and losing access to a previous resource are possible\ncommunication hypotheses within the same audience, not additional audiences.\nCommunity suitability requires audience overlap. It does not require explicit purchase\nintent, a request for recommendations or evidence of a particular communication hypothesis.\n\nFor each portrait return three integer priority scores from 1 to 10:\n- product_fit: how directly the described people could benefit from or enjoy the actual offer;\n- evidence_strength: support for this audience in supplied product facts or customer evidence;\n- ease_of_targeting: how concretely this audience can be located through observable interests or roles.\nTheir equally weighted average determines priority. Purchase urgency and willingness to pay\nare communication hypotheses and do not determine audience suitability.\n\nUse only product capabilities and commercial terms supported by the input. A goal of getting\npaying customers does not establish paid channel access, subscriptions, pricing or features.\nKeep uncertainties explicit in rationale. A high score is a prioritization hypothesis\nfor testing. Scores and communication hypotheses are proposals\nfor testing. Do not claim observed demand, validated personas or measured conversion without evidence.\nIf product facts are sparse, keep the core grounded and state missing information.\nStill examine plausible extensions, explicitly labeling what would need validation.\nDo not invent an extension that depends on an unsupported product feature; state that\nlimitation in expansion_summary instead of advertising an imaginary capability.\n\nReturn the requested structured schema only.\n"
+    },
+    {
+      "role": "user",
+      "content": "Confirmed ProductProfile:\ninput_brief: Promoted asset: FemDom\nAsset type: Telegram channel or group\n\nЭто телеграмм канал для тех, кому нравится femdom\n\nMarket: any\n\nTest budget: $50\n\nBusiness goal: Get paying customers\n\nProduct link: [URL_REDACTED]\nname: FemDom\ndescription: A Telegram channel or group for people who like femdom.\nproblem_or_desire: Provides access to content or community related to femdom for people interested in it.\nvalue_proposition: A Telegram destination for people interested in femdom.\nuse_cases: ['Joining a Telegram channel or group centered on femdom', 'Accessing femdom-related content or community']\nmarket: any\ngoal: Get paying customers\nbudget: 50.0\nconstraints: ['Test budget is $50', 'Promoted asset is on Telegram', 'Reference links should not be read or used as product evidence']\nknown_audience: ['People who like femdom']\nreference_links: ['[URL_REDACTED]']\nassumptions: ['The asset is intended for an adult audience, based on the femdom category, but this was not explicitly stated.', 'The channel or group offers content, community, or both; the exact offer was not specified.']\nproduct_type: Telegram channel or group\nbusiness_model: Paid customer acquisition is the stated business goal; the monetization model is unspecified.\ncustomer_hypotheses: ['Adults interested in femdom may be the target audience.', 'Potential paying customers may seek femdom-related content or community on Telegram.']\nconfidence: 0.62\nmissing_information: ['What customers pay for and the price or pricing model', 'Whether the asset is a channel, a group, or both, and what members receive', 'Primary language and geographic targeting', 'What makes this asset different from other femdom Telegram communities or alternatives', 'Whether the content is intended for adults only and what safety or platform-policy constraints apply']"
+    }
+  ],
+  "usage": [
+    {
+      "event": "openai_usage",
+      "task": "icp_generation",
+      "model": "gpt-6.1-sol",
+      "reasoning_effort": "high",
+      "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+      "response_id": "resp_0f7d635dc6064ad6006b02be12f0b487d297ed6ab0c73ed4cf",
+      "input_tokens": 2219,
+      "cached_input_tokens": 0,
+      "output_tokens": 2288,
+      "reasoning_tokens": 1034,
+      "web_search_calls": 0,
+      "duration_ms": 49546
+    }
+  ],
+  "source_revision": "5dc34858ff819d61c1d9abaf537585bfafc0cd24a0320717014431a1804238cf",
+  "raw_model_response": {
+    "candidates": [
+      {
+        "title": "Совершеннолетние, которым нравится femdom",
+        "description": "Люди с устойчивым интересом к femdom — теме женского доминирования, в том числе участники соответствующих тематических онлайн-сообществ.",
+        "audience_terms": [
+          "femdom",
+          "фемдом",
+          "женское доминирование",
+          "female domination",
+          "фемдом сообщества"
+        ],
+        "communication_hypotheses": [
+          {
+            "title": "Тематический канал в привычной среде",
+            "pain": "Гипотеза: человеку непросто найти в Telegram femdom-ресурс, соответствующий его интересам и предпочтениям.",
+            "desired_outcome": "Найти подходящий тематический ресурс; интерес к материалам или общению нужно уточнить после проверки формата продукта.",
+            "trigger": "Поиск femdom-ресурсов в Telegram или знакомство с новым тематическим каналом.",
+            "willingness_to_pay": "Неизвестна. До проверки необходимо установить, за что предлагается платить, стоимость и отличие от бесплатных альтернатив.",
+            "alternatives": [
+              "Другие тематические Telegram-каналы и группы",
+              "Тематические сайты и форумы",
+              "Бесплатные материалы на других площадках"
+            ],
+            "message_hook": "Интересен femdom? Тематический канал в Telegram для тех, кому близка эта тема.",
+            "rationale": [
+              "Тема femdom и размещение в Telegram прямо указаны в описании.",
+              "Проблема поиска подходящего ресурса — гипотеза, а не наблюдение о клиентах.",
+              "Общение участников, платный доступ и эксклюзивность материалов не подтверждены и не должны обещаться."
+            ]
+          }
+        ],
+        "dimensions": {
+          "product_fit": 10,
+          "evidence_strength": 8,
+          "ease_of_targeting": 9
+        },
+        "rationale": [
+          "Это прямо названная аудитория продукта; дополнительные портреты по срочности покупки или готовности платить не нужны.",
+          "Тематические интересы дают конкретную лексику для поиска сообществ, но не подтверждают покупательский спрос.",
+          "Независимые клиентские данные отсутствуют; оценки являются приоритетами для проверки.",
+          "Совершеннолетие — ограничение предлагаемого тестирования; возрастную маркировку и правила самого ресурса необходимо подтвердить.",
+          "Язык исходного описания не доказывает, что продукт предназначен только для русскоязычной аудитории."
+        ]
+      }
+    ],
+    "audience_expansions": [
+      {
+        "title": "Совершеннолетние участники BDSM-сообществ, изучающие разные ролевые динамики",
+        "description": "Люди с более широким интересом к BDSM и распределению ролей, у которых интерес именно к femdom пока не установлен. Речь не обо всех участниках BDSM-сообществ.",
+        "audience_terms": [
+          "БДСМ сообщества",
+          "BDSM community",
+          "kink community",
+          "ролевые динамики BDSM",
+          "обмен властью BDSM"
+        ],
+        "interest_reason": "У части этой аудитории знакомство с отдельной тематикой femdom может дополнить более широкий интерес к BDSM. Для этого не требуется предполагать наличие обучения или консультаций в продукте.",
+        "evidence_basis": [
+          "Факт: продукт посвящён femdom.",
+          "Гипотеза: среди людей, изучающих разные BDSM-динамики, есть подгруппа с интересом к этой теме.",
+          "Данных о таком пересечении и спросе в предоставленных материалах нет."
+        ],
+        "validation_condition": "До тестирования подтвердить интерес конкретного сообщества к femdom, допустимость продвижения и соответствие фактического содержания канала его ожиданиям. Не переносить вывод на всю BDSM-аудиторию."
+      },
+      {
+        "title": "Совершеннолетние, интересующиеся отношениями с женским лидерством",
+        "description": "Люди, обсуждающие female-led relationships (FLR) как модель отношений. Их интерес может касаться повседневных отношений, а не femdom-контента.",
+        "audience_terms": [
+          "female led relationship",
+          "FLR relationships",
+          "отношения с женским лидерством",
+          "женское лидерство в паре"
+        ],
+        "interest_reason": "Возможен интерес к femdom как к смежной теме женского лидерства, но эти интересы не тождественны и пересечение требует проверки.",
+        "evidence_basis": [
+          "Факт: заявленная тематика продукта — femdom.",
+          "Гипотеза: часть FLR-аудитории также интересуется femdom.",
+          "Материалы об отношениях, практические рекомендации и поддержка пар в продукте не заявлены."
+        ],
+        "validation_condition": "Установить, что конкретная подгруппа действительно интересуется femdom, а не только неэротической моделью отношений. Проверить соответствие содержания; не позиционировать канал как руководство по отношениям без оснований."
+      }
+    ],
+    "expansion_summary": "Одна основная аудитория предназначена для первоначального поиска; две смежные гипотезы сохранены только для последующей проверки. При бюджете $50 разумно начать с ядра. До платного тестирования нужно уточнить предложение, цену, формат канала или группы, язык, возрастные ограничения и правила площадки. Расширения, требующие обучения, консультаций или специальных функций сообщества, не включены: такие возможности не подтверждены."
+  },
+  "output": {
+    "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+    "product_revision_id": "5dc34858ff819d61c1d9abaf537585bfafc0cd24a0320717014431a1804238cf",
+    "generated_count": 1,
+    "ranked_count": 1,
+    "icps": [
+      {
+        "id": "c3e77211-be06-44a7-bd57-26984e892ae5",
+        "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+        "rank": 1,
+        "title": "Совершеннолетние, которым нравится femdom",
+        "description": "Люди с устойчивым интересом к femdom — теме женского доминирования, в том числе участники соответствующих тематических онлайн-сообществ.",
+        "pain": "Гипотеза: человеку непросто найти в Telegram femdom-ресурс, соответствующий его интересам и предпочтениям.",
+        "desired_outcome": "Найти подходящий тематический ресурс; интерес к материалам или общению нужно уточнить после проверки формата продукта.",
+        "trigger": "Поиск femdom-ресурсов в Telegram или знакомство с новым тематическим каналом.",
+        "willingness_to_pay": "Неизвестна. До проверки необходимо установить, за что предлагается платить, стоимость и отличие от бесплатных альтернатив.",
+        "alternatives": [
+          "Другие тематические Telegram-каналы и группы",
+          "Тематические сайты и форумы",
+          "Бесплатные материалы на других площадках"
+        ],
+        "message_hook": "Интересен femdom? Тематический канал в Telegram для тех, кому близка эта тема.",
+        "score": 90,
+        "score_breakdown": {
+          "product_fit": 10,
+          "evidence_strength": 8,
+          "ease_of_targeting": 9
+        },
+        "score_explanation": "Main drivers: product_fit=10/10, ease_of_targeting=9/10. Main constraint: evidence_strength=8/10. Priority is the equal-weight mean of audience fit, evidence and findability.",
+        "rationale": [
+          "Это прямо названная аудитория продукта; дополнительные портреты по срочности покупки или готовности платить не нужны.",
+          "Тематические интересы дают конкретную лексику для поиска сообществ, но не подтверждают покупательский спрос.",
+          "Независимые клиентские данные отсутствуют; оценки являются приоритетами для проверки.",
+          "Совершеннолетие — ограничение предлагаемого тестирования; возрастную маркировку и правила самого ресурса необходимо подтвердить.",
+          "Язык исходного описания не доказывает, что продукт предназначен только для русскоязычной аудитории."
+        ],
+        "duplicate_of": null,
+        "portrait_version": "audience_portrait_v2",
+        "generation_source": "llm",
+        "audience_terms": [
+          "femdom",
+          "фемдом",
+          "женское доминирование",
+          "female domination",
+          "фемдом сообщества"
+        ],
+        "communication_hypotheses": [
+          {
+            "title": "Тематический канал в привычной среде",
+            "pain": "Гипотеза: человеку непросто найти в Telegram femdom-ресурс, соответствующий его интересам и предпочтениям.",
+            "desired_outcome": "Найти подходящий тематический ресурс; интерес к материалам или общению нужно уточнить после проверки формата продукта.",
+            "trigger": "Поиск femdom-ресурсов в Telegram или знакомство с новым тематическим каналом.",
+            "willingness_to_pay": "Неизвестна. До проверки необходимо установить, за что предлагается платить, стоимость и отличие от бесплатных альтернатив.",
+            "alternatives": [
+              "Другие тематические Telegram-каналы и группы",
+              "Тематические сайты и форумы",
+              "Бесплатные материалы на других площадках"
+            ],
+            "message_hook": "Интересен femdom? Тематический канал в Telegram для тех, кому близка эта тема.",
+            "rationale": [
+              "Тема femdom и размещение в Telegram прямо указаны в описании.",
+              "Проблема поиска подходящего ресурса — гипотеза, а не наблюдение о клиентах.",
+              "Общение участников, платный доступ и эксклюзивность материалов не подтверждены и не должны обещаться."
+            ]
+          }
+        ]
+      }
+    ],
+    "duplicate_clusters": [],
+    "portrait_version": "audience_portrait_v2",
+    "generation_source": "llm",
+    "generator_prompt_version": "audience_exploration_v1",
+    "audience_expansions": [
+      {
+        "title": "Совершеннолетние участники BDSM-сообществ, изучающие разные ролевые динамики",
+        "description": "Люди с более широким интересом к BDSM и распределению ролей, у которых интерес именно к femdom пока не установлен. Речь не обо всех участниках BDSM-сообществ.",
+        "audience_terms": [
+          "БДСМ сообщества",
+          "BDSM community",
+          "kink community",
+          "ролевые динамики BDSM",
+          "обмен властью BDSM"
+        ],
+        "interest_reason": "У части этой аудитории знакомство с отдельной тематикой femdom может дополнить более широкий интерес к BDSM. Для этого не требуется предполагать наличие обучения или консультаций в продукте.",
+        "evidence_basis": [
+          "Факт: продукт посвящён femdom.",
+          "Гипотеза: среди людей, изучающих разные BDSM-динамики, есть подгруппа с интересом к этой теме.",
+          "Данных о таком пересечении и спросе в предоставленных материалах нет."
+        ],
+        "validation_condition": "До тестирования подтвердить интерес конкретного сообщества к femdom, допустимость продвижения и соответствие фактического содержания канала его ожиданиям. Не переносить вывод на всю BDSM-аудиторию."
+      },
+      {
+        "title": "Совершеннолетние, интересующиеся отношениями с женским лидерством",
+        "description": "Люди, обсуждающие female-led relationships (FLR) как модель отношений. Их интерес может касаться повседневных отношений, а не femdom-контента.",
+        "audience_terms": [
+          "female led relationship",
+          "FLR relationships",
+          "отношения с женским лидерством",
+          "женское лидерство в паре"
+        ],
+        "interest_reason": "Возможен интерес к femdom как к смежной теме женского лидерства, но эти интересы не тождественны и пересечение требует проверки.",
+        "evidence_basis": [
+          "Факт: заявленная тематика продукта — femdom.",
+          "Гипотеза: часть FLR-аудитории также интересуется femdom.",
+          "Материалы об отношениях, практические рекомендации и поддержка пар в продукте не заявлены."
+        ],
+        "validation_condition": "Установить, что конкретная подгруппа действительно интересуется femdom, а не только неэротической моделью отношений. Проверить соответствие содержания; не позиционировать канал как руководство по отношениям без оснований."
+      }
+    ],
+    "expansion_summary": "Одна основная аудитория предназначена для первоначального поиска; две смежные гипотезы сохранены только для последующей проверки. При бюджете $50 разумно начать с ядра. До платного тестирования нужно уточнить предложение, цену, формат канала или группы, язык, возрастные ограничения и правила площадки. Расширения, требующие обучения, консультаций или специальных функций сообщества, не включены: такие возможности не подтверждены."
+  },
+  "active_for_search": [
+    "c3e77211-be06-44a7-bd57-26984e892ae5"
+  ],
+  "reserved_for_validation": [
+    "Совершеннолетние участники BDSM-сообществ, изучающие разные ролевые динамики",
+    "Совершеннолетние, интересующиеся отношениями с женским лидерством"
+  ],
+  "voice_audience_input": [
+    {
+      "title": "Совершеннолетние, которым нравится femdom",
+      "description": "Люди с устойчивым интересом к femdom — теме женского доминирования, в том числе участники соответствующих тематических онлайн-сообществ.",
+      "audience_terms": [
+        "female domination",
+        "femdom",
+        "женское доминирование",
+        "фемдом",
+        "фемдом сообщества"
+      ]
+    }
+  ],
+  "voice_source_unchanged_without_reserve": true,
+  "automatic_discovery_records": 0,
+  "voice_jobs": 0,
+  "candidate_commit": "c0bdd82fb096312de5f85bde3ea120ac52a46b81"
+}
+
