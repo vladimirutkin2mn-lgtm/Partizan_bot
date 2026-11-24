@@ -1,4 +1,4 @@
-name: Telegram production diagnostics
+name: Telegram production diagnostics (Bizarre read-only probe)
 
 on:
   workflow_dispatch:
@@ -14,7 +14,7 @@ permissions:
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 4
     environment: production
 
     steps:
@@ -22,11 +22,11 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Validate report scope and release
+      - name: Validate exact probe scope and deployed release
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          RELEASE_SHA: ${{ github.sha }}
+          RELEASE_SHA: 256aeaea5222f3b9765eb37a88fb1229387b6ab6
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
           PROJECT_ID: ${{ inputs.project_id }}
         shell: bash
@@ -34,7 +34,7 @@ jobs:
           set -euo pipefail
           # Customer text must never become a public Actions artifact.
           [[ "$REPOSITORY_PRIVATE" == "true" ]] || { echo '::error::Private repository required'; exit 2; }
-          [[ "$PROJECT_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || exit 2
+          [[ "$PROJECT_ID" == "124cdd70-49b0-48b3-aee0-a037dda4bcd0" ]] || exit 2
           current_main_sha="$(gh api "repos/${REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
           [[ "$RELEASE_SHA" == "$current_main_sha" ]] || { echo '::error::Run report from current main'; exit 2; }
 
@@ -70,24 +70,42 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Collect saved diagnostics and scoped worker logs
+      - name: Read exact Bizarre target with deployed publisher (no send or join)
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          EXPECTED_SHA: ${{ github.sha }}
-          PROJECT_ID: ${{ inputs.project_id }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
-          python -B -m tools.collect_telegram_production_diagnostics \
-            --project-id "$PROJECT_ID" --expected-release "$EXPECTED_SHA" \
-            --output telegram-production-diagnostics.json
+          python - <<'PYPROBE'
+          import json, os, shlex, subprocess
+          from pathlib import Path
+          command = "cd " + shlex.quote(os.environ["DEPLOY_PATH"]) + " && " + shlex.join([
+              "bash", "tools/compose_shared_host.sh", "exec", "-T", "api",
+              "env", "PGOPTIONS=-c default_transaction_read_only=on", "python", "-",
+          ])
+          result = subprocess.run(
+              ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", os.environ["DEPLOY_HOST"], command],
+              input=Path("tools/probe_bizarre_comment_access.py").read_text(),
+              text=True, capture_output=True, timeout=100,
+          )
+          if result.returncode:
+              raise SystemExit("Remote read-only probe failed; raw stderr withheld")
+          report = json.loads(result.stdout)
+          Path("bizarre-8706-access.json").write_text(json.dumps(report, indent=2))
+          assert report["release_sha"] == "256aeaea5222f3b9765eb37a88fb1229387b6ab6"
+          assert report["target_url"] == "https://t.me/bizarreclubmsk/8706"
+          for key in ("messages_sent", "joins", "database_writes", "llm_calls"):
+              assert report[key] == 0
+          print(json.dumps(report))
+          assert report["status"] == "READ_ONLY_PROBE_COMPLETE"
+          PYPROBE
 
-      - name: Upload restricted read-only report
+      - name: Upload bounded access evidence
         uses: actions/upload-artifact@v4
         with:
-          name: telegram-production-diagnostics
-          path: telegram-production-diagnostics.json
-          if-no-files-found: error
+          name: bizarre-8706-readonly-access
+          path: bizarre-8706-access.json
           retention-days: 3
+          if-no-files-found: error
