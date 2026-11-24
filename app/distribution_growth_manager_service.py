@@ -157,6 +157,8 @@ class InMemoryDistributionGrowthManagerService:
         max_items: int = 4,
         allowed_platforms: Collection[DistributionPlatform] | None = None,
         allowed_actions: Collection[DistributionActionType] | None = None,
+        excluded_play_ids: Collection[UUID] = (),
+        excluded_telegram_opportunity_ids: Collection[UUID] = (),
     ) -> DistributionPortfolioView:
         product = product_intake_service.get_product(product_id)
         play_result = distribution_play_service.get(product_id)
@@ -169,6 +171,11 @@ class InMemoryDistributionGrowthManagerService:
             play
             for play in play_result.plays
             if play.status == DistributionPlayStatus.READY
+            and play.id not in excluded_play_ids
+            and (
+                play.platform != DistributionPlatform.TELEGRAM
+                or play.opportunity_id not in excluded_telegram_opportunity_ids
+            )
         ]
         if allowed_platforms is not None:
             ready = [play for play in ready if play.platform in allowed_platforms]

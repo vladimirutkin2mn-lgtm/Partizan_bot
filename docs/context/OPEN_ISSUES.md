@@ -59,13 +59,24 @@ writer, после этого — сквозной trace и проверка Aut
 
 ## D01 — полнота диагностики Telegram из кабинета (24.11.2026)
 
-[PR #625](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/pull/625) подготовлен
-к проверке: [состав, связи, read-only ограничения и запуск](../TELEGRAM_PRODUCTION_DIAGNOSTICS.md).
+[PR #625](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/pull/625) смёржен и
+выложен 24.11.2026: [состав, связи, read-only ограничения и запуск](../TELEGRAM_PRODUCTION_DIAGNOSTICS.md).
 Начальная выгрузка теряла actions без product_id и observations без project_id,
 не включала stage history и worker. Добавлены правильные связи, retained snapshots,
 worker decisions/heartbeat, runtime settings и scoped structured logs.
 
-Разрыв runtime остаётся открытым: после явного «мержи» и успешного deploy запустить
-отчёт для FemDom, проверить фактические причины блокировки и зафиксировать с датой
-и release SHA. Старые перезаписанные данные восстановить этим отчётом нельзя;
+Первый [runtime-срез FemDom от 24.11.2026 23:50 МСК](../TELEGRAM_PENDING_DRAFT_SCOPE.md)
+получен на релизе `4b0a7eb1d0fa9448d8a29c27fadb9e3068b483d5`. Причины блокировок
+зафиксированы; исправление и повторная runtime-проверка остаются открытыми. Старые перезаписанные данные восстановить этим отчётом нельзя;
 успешный сбор не доказывает отсутствие ошибок и не разрешает отправку.
+
+
+## D02 — старые черновики блокируют весь продукт (25.11.2026)
+
+Подтверждено [read-only срезом 24.11](../TELEGRAM_PENDING_DRAFT_SCOPE.md): 17 черновиков
+к одному старому посту, пять сохранённых SKIPPED решений. Подготовлена
+[правка](../TELEGRAM_PENDING_DRAFT_SCOPE.md), ограничивающая ожидание конкретной
+Telegram opportunity, включая защиту при смене play_id и исключение до top-12.
+Черновики не удаляются и не отправляются. Статус: код ветки; проверка runtime после
+отдельного мержа остаётся открытой. OFF/PAUSED, JOIN_REQUIRED и audience fit
+проверяются и исправляются отдельно.

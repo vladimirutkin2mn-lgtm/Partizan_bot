@@ -174,25 +174,27 @@ class AutonomousGrowthSweepService:
         run_id: UUID,
         mandate: GrowthMandateView,
     ) -> list[AutonomousGrowthDecisionView]:
+        # Pending Telegram previews reserve their opportunity, not the whole
+        # product. Existing actions are never resumed or approved by this sweep.
         pending = self._pending_human_resolution(mandate.product_id)
+        pending_play_ids = self._pending_play_ids(mandate.product_id)
+        pending_opportunity_ids = self._pending_opportunity_ids(mandate.product_id)
+        allowed_platforms = mandate.allowed_platforms
         if pending:
-            return [
-                self._record(
-                    run_id=run_id,
-                    mandate=mandate,
-                    outcome=AutonomousGrowthOutcome.SKIPPED,
-                    reasons=[
-                        "An existing DRAFT/APPROVED experiment requires resolution before "
-                        "another autonomous action is prepared"
-                    ],
-                )
-            ]
+            allowed_platforms = [p for p in allowed_platforms if p == DistributionPlatform.TELEGRAM]
 
         try:
             product = product_intake_service.get_product(mandate.product_id)
             portfolio = distribution_growth_manager_service.portfolio(
                 mandate.product_id,
                 max_items=AUTONOMOUS_PORTFOLIO_LIMIT,
+                allowed_platforms=allowed_platforms,
+                allowed_actions=[
+                    action for action in mandate.allowed_actions
+                    if action != DistributionActionType.PAID_CAMPAIGN
+                ],
+                excluded_play_ids=pending_play_ids,
+                excluded_telegram_opportunity_ids=pending_opportunity_ids,
             )
         except KeyError:
             return [
@@ -216,7 +218,6 @@ class AutonomousGrowthSweepService:
                 )
             ]
 
-        pending_play_ids = self._pending_play_ids(mandate.product_id)
         eligible = [
             item
             for item in portfolio.items
@@ -224,6 +225,13 @@ class AutonomousGrowthSweepService:
             and item.play.action_type != DistributionActionType.PAID_CAMPAIGN
             and item.play.platform in mandate.allowed_platforms
             and item.play.action_type in mandate.allowed_actions
+            # Other channels retain their existing product-wide wait behavior.
+            and (not pending or item.play.platform == DistributionPlatform.TELEGRAM)
+            # A regenerated play ID must not bypass a pending human decision.
+            and (
+                item.play.platform != DistributionPlatform.TELEGRAM
+                or item.play.opportunity_id not in pending_opportunity_ids
+            )
         ]
         if not eligible:
             return [
@@ -232,6 +240,9 @@ class AutonomousGrowthSweepService:
                     mandate=mandate,
                     outcome=AutonomousGrowthOutcome.SKIPPED,
                     reasons=[
+                        "An existing DRAFT/APPROVED experiment requires resolution for the "
+                        "available opportunities; no other eligible Telegram opportunity is available"
+                        if pending else
                         "No eligible non-paid READY portfolio item is available inside the "
                         "current Growth Mandate"
                     ],
@@ -508,6 +519,22 @@ class AutonomousGrowthSweepService:
                 DistributionExperimentStatus.DRAFT,
                 DistributionExperimentStatus.APPROVED,
                 DistributionExperimentStatus.RUNNING,
+            }
+        }
+
+    def _pending_opportunity_ids(self, product_id: UUID) -> set[UUID]:
+        """Keep pending human-review opportunities reserved across play regeneration.
+
+        Use experiment ownership, not the current portfolio: old plays may no
+        longer be present after a discovery refresh. Do not mutate old drafts.
+        """
+        return {
+            experiment.opportunity_id
+            for experiment in distribution_execution_service.list_experiments(product_id)
+            if experiment.status
+            in {
+                DistributionExperimentStatus.DRAFT,
+                DistributionExperimentStatus.APPROVED,
             }
         }
 
