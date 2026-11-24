@@ -90,15 +90,43 @@ def _send_messages_blocked(entity: Any, participant: Any) -> bool:
     participant_name = type(participant).__name__
     if participant_name in {"ChannelParticipantCreator", "ChannelParticipantAdmin"}:
         return False
-    participant_rights = getattr(participant, "banned_rights", None)
-    if bool(getattr(participant_rights, "send_messages", False)):
-        return True
-    default_rights = getattr(entity, "default_banned_rights", None)
-    return bool(getattr(default_rights, "send_messages", False))
+    rights = (
+        getattr(participant, "banned_rights", None),
+        getattr(entity, "banned_rights", None),
+        getattr(entity, "default_banned_rights", None),
+    )
+    return any(
+        bool(getattr(restriction, flag, False))
+        for restriction in rights
+        for flag in ("view_messages", "send_messages", "send_plain")
+    )
+
+
+def _nonmember_comment_access(entity: Any, linked_chat_id: int) -> TelegramCommentAccess:
+    # Discussion groups can allow guests to comment. Non-membership alone does
+    # not require a join: Telegram controls that with channel.join_to_send.
+    # Missing/partial entity data cannot establish guest write access.
+    if _send_messages_blocked(entity, None):
+        status, reason = _NO_WRITE_ACCESS, None
+    elif (
+        not bool(getattr(entity, "megagroup", False))
+        or bool(getattr(entity, "min", False))
+        or not hasattr(entity, "join_to_send")
+    ):
+        status, reason = _PRECHECK_FAILED, "DISCUSSION_ACCESS_FLAGS_UNKNOWN"
+    else:
+        status = _JOIN_REQUIRED if bool(entity.join_to_send) else _READY
+        reason = None
+    return TelegramCommentAccess(
+        status=status,
+        linked_chat_id=linked_chat_id,
+        error_type=reason,
+        _linked_entity=entity,
+    )
 
 
 async def preflight_comment_access(client: Any, channel: Any) -> TelegramCommentAccess:
-    """Read-only check for linked-discussion membership and obvious write restrictions."""
+    """Read-only linked-discussion write check, including guest comments."""
     try:
         full = await client(GetFullChannelRequest(channel))
     except Exception as exc:
@@ -129,11 +157,7 @@ async def preflight_comment_access(client: Any, channel: Any) -> TelegramComment
     try:
         participant_result = await client(GetParticipantRequest(linked_entity, "me"))
     except UserNotParticipantError:
-        return TelegramCommentAccess(
-            status=_JOIN_REQUIRED,
-            linked_chat_id=linked_chat_id,
-            _linked_entity=linked_entity,
-        )
+        return _nonmember_comment_access(linked_entity, linked_chat_id)
     except Exception as exc:
         return _error_access(
             _preflight_error_status(exc),
@@ -148,6 +172,8 @@ async def preflight_comment_access(client: Any, channel: Any) -> TelegramComment
             linked_chat_id=linked_chat_id,
             _linked_entity=linked_entity,
         )
+    if type(participant).__name__ == "ChannelParticipantLeft" or bool(getattr(participant, "left", False)):
+        return _nonmember_comment_access(linked_entity, linked_chat_id)
     return TelegramCommentAccess(
         status=_READY,
         linked_chat_id=linked_chat_id,
