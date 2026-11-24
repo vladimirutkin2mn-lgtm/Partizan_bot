@@ -129,12 +129,14 @@ def adapter(store, verdict="UNRELATED", *, failure=False):
 @pytest.mark.parametrize("decision", ["CONFIRMED", "REJECTED"])
 async def test_settled_decision_survives_new_posts_and_old_cache_age(decision):
     store, product, icps = setup()
-    seed(store, product, decision=decision)
+    initial = seed(store, product, decision=decision)
     instance, native, calls = adapter(store)
     for date in (datetime.now(UTC), datetime.now(UTC) + timedelta(days=90)):
         candidates = await instance.refresh_registered(product, icps, now=date)
         assert bool(candidates) is (decision == "CONFIRMED")
     assert calls == []
+    final = TelegramCommunityRegistry(store).list_for_product(product.id)[0]
+    assert final["audience_fit"]["decided_at"] == initial["audience_fit"]["decided_at"]
     assert native.calls == ([("latest", ("testcommunity",))] * 2 if decision == "CONFIRMED" else [])
 
 
@@ -428,3 +430,28 @@ async def test_excluded_native_search_hits_are_not_resolved_or_read(monkeypatch)
     assert [row.entity_id for row in results] == [43]
     assert reads == [43]
     assert resolutions == []
+
+
+def test_alias_compaction_does_not_resurrect_an_older_confirmation():
+    store, product, _ = setup()
+    registry = TelegramCommunityRegistry(store)
+    negative = seed(store, product, decision="REJECTED", handle="renamed_peer")
+    positive = seed(store, product, decision="CONFIRMED", handle="old_peer")
+    store.delete(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, negative["id"])
+    negative["id"] = f"{product.id}:entity:42"
+    negative["audience_fit"].update(decided_at="2026-11-25T01:00:00+00:00", terms=["Rejection evidence"])
+    positive["audience_fit"]["decided_at"] = "2026-01-01T00:00:00+00:00"
+    for row in (negative, positive):
+        row["metadata"]["telegram_entity_id"] = 42
+        store.put(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, row["id"], row)
+    saved = registry.upsert(
+        product_id=product.id,
+        canonical_key="telegram:42:community",
+        title="Renamed",
+        url="https://t.me/old_peer",
+        kind="CHANNEL",
+        metadata={"handle": "old_peer", "telegram_entity_id": 42},
+    )
+    assert saved["audience_fit"]["status"] == "REJECTED"
+    assert saved["audience_fit"]["terms"] == ["Rejection evidence"]
+    assert len(registry.list_for_product(product.id)) == 1

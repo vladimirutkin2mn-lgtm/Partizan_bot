@@ -386,15 +386,20 @@ class TelegramCommunityRegistry:
                     "status": decision,
                     "confirmed": decision == "CONFIRMED",
                     "reason": metadata.get("community_fit_reason") or "REGISTRY_CONFIRMED",
-                    "terms": list(metadata.get("community_fit_terms") or []),
+                    "terms": list(fit.get("terms") or metadata.get("community_fit_terms") or []),
+                    "decided_at": fit.get("decided_at") or fit.get("confirmed_at") or row.get("updated_at"),
                     "product_revision_id": fit.get(
                         "product_revision_id", metadata.get("product_revision_id")
                     ),
                 }
             )
-        prior = next(
-            (item for item in reversed(historical) if item["status"] == "CONFIRMED"),
-            historical[-1] if historical else {},
+        prior = max(
+            historical,
+            key=lambda item: (
+                self._timestamp_value(item.get("decided_at")),
+                item["status"] == "REJECTED",
+            ),
+            default={},
         )
         metadata = dict(incoming.get("metadata") or {})
         decision = metadata.get("audience_decision")
@@ -414,11 +419,7 @@ class TelegramCommunityRegistry:
             metadata.pop("audience_decision_override", None)
         # Keep both terminal decisions through metadata-only/native refreshes.
         override = metadata.get("audience_decision_override") is True
-        reuse = (
-            prior
-            and not override
-            and (decision != prior["status"] or metadata.get("community_fit_reason") == "REGISTRY_CONFIRMED")
-        )
+        reuse = prior and not override
         if reuse:
             return {**prior, "audience_revision_id": scope}
         return {
