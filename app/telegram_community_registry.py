@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from app.product_revisions import require_current_result
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_audience_decisions import audience_revision, normalized_decision
 
 TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE = "telegram_community_registry"
 TELEGRAM_COMMUNITY_ALIAS_NAMESPACE = "telegram_community_registry_alias"
@@ -45,6 +48,8 @@ _FIT_METADATA_KEYS = {
     "community_fit_reason",
     "community_fit_terms",
     "registry_confirmed",
+    "audience_decision",
+    "audience_revision_id",
 }
 
 
@@ -73,28 +78,118 @@ class TelegramCommunityRegistry:
         if isinstance(fit, dict) or metadata.get("community_fit_pass") is True:
             try:
                 require_current_result(
-                    self._store, row.get("product_id"),
-                    (fit.get("product_revision_id") if isinstance(fit, dict)
-                     else metadata.get("product_revision_id")),
+                    self._store,
+                    row.get("product_id"),
+                    (
+                        fit.get("product_revision_id")
+                        if isinstance(fit, dict)
+                        else metadata.get("product_revision_id")
+                    ),
                 )
             except KeyError:
-                metadata.update({"registry_confirmed": False, "community_fit_pass": False,
-                                 "community_fit_reason": "PRODUCT_REVISION_CHANGED",
-                                 "research_audience_status": "UNVERIFIED"})
+                metadata.update(
+                    {
+                        "registry_confirmed": False,
+                        "community_fit_pass": False,
+                        "community_fit_reason": "PRODUCT_REVISION_CHANGED",
+                        "research_audience_status": "UNVERIFIED",
+                        "audience_decision": "UNKNOWN",
+                    }
+                )
                 metadata.pop("semantic_audience_fit", None)
                 return metadata
-        if isinstance(fit, dict) and fit.get("confirmed") is True:
+        fit = fit if isinstance(fit, dict) else {}
+        decision = normalized_decision(fit, metadata)
+        scope = fit.get("audience_revision_id")
+        if scope is not None and scope != audience_revision(self._store, row.get("product_id")):
+            decision = "UNKNOWN"
+            metadata["community_fit_reason"] = "AUDIENCE_REVISION_CHANGED"
+        metadata["audience_decision"] = decision
+        metadata["registry_confirmed"] = decision == "CONFIRMED"
+        metadata["community_fit_pass"] = decision == "CONFIRMED"
+        if decision == "REJECTED":
+            metadata.update(
+                {
+                    "action_target_url": None,
+                    "action_target_specific": False,
+                    "actionability": "RESEARCH_ONLY",
+                    "research_audience_status": "REJECTED",
+                }
+            )
+            metadata["community_fit_reason"] = str(fit.get("reason") or "AUDIENCE_REJECTED")
+        if decision == "CONFIRMED":
             metadata["registry_confirmed"] = True
             metadata["community_fit_pass"] = True
             metadata["community_fit_reason"] = str(
-                fit.get("reason")
-                or metadata.get("community_fit_reason")
-                or "REGISTRY_CONFIRMED"
+                fit.get("reason") or metadata.get("community_fit_reason") or "REGISTRY_CONFIRMED"
             )
             metadata["community_fit_terms"] = list(
                 fit.get("terms") or metadata.get("community_fit_terms") or []
             )
         return metadata
+
+    def review(
+        self, *, product_id, canonical_key, title, url, kind, metadata, decision: str, reason: str
+    ) -> dict:
+        """Explicit reconsideration; ordinary refreshes cannot flip a settled decision."""
+        if decision not in {"CONFIRMED", "REJECTED", "UNKNOWN"} or not reason.strip():
+            raise ValueError("An explicit audience decision and reason are required")
+        return self.upsert(
+            product_id=product_id,
+            canonical_key=canonical_key,
+            title=title,
+            url=url,
+            kind=kind,
+            metadata={
+                **metadata,
+                "audience_decision": decision,
+                "community_fit_pass": decision == "CONFIRMED",
+                "community_fit_reason": reason,
+                "audience_decision_override": True,
+            },
+        )
+
+    def apply_reviewed_corrections(self, product_id, *, reviews=None) -> int:
+        """Repair only the recorded bad evidence in its original product/audience scope."""
+        if reviews is None:
+            path = Path(__file__).resolve().parents[1] / "ops/telegram_audience_corrections.json"
+            reviews = json.loads(path.read_text())["reviews"] if path.exists() else []
+        applied = 0
+        for review in reviews:
+            if str(review["product_id"]) != str(product_id):
+                continue
+            if review["audience_revision_id"] != audience_revision(self._store, product_id):
+                continue
+            try:
+                require_current_result(self._store, product_id, review["product_revision_id"])
+            except KeyError:
+                continue
+            for row in self.list_for_product(product_id):
+                fit = row.get("audience_fit") or {}
+                metadata = self.hydrate_metadata(row)
+                if (
+                    str(metadata.get("handle") or "").casefold() != review["handle"].casefold()
+                    or fit.get("product_revision_id") != review["product_revision_id"]
+                    or fit.get("reason") != review["prior_reason"]
+                    or sorted(fit.get("terms") or []) != sorted(review["prior_terms"])
+                ):
+                    continue
+                self.review(
+                    product_id=product_id,
+                    canonical_key=row["canonical_key"],
+                    title=row["title"],
+                    url=row.get("url"),
+                    kind=row["kind"],
+                    decision=review["decision"],
+                    reason=review["reason"],
+                    metadata={
+                        **metadata,
+                        "product_revision_id": review["product_revision_id"],
+                        "audience_review_source": review["review_source"],
+                    },
+                )
+                applied += 1
+        return applied
 
     def upsert(
         self,
@@ -192,11 +287,7 @@ class TelegramCommunityRegistry:
 
     @staticmethod
     def _identity_aliases(aliases: set[str]) -> set[str]:
-        return {
-            alias
-            for alias in aliases
-            if str(alias).startswith(("entity:", "handle:", "invite:"))
-        }
+        return {alias for alias in aliases if str(alias).startswith(("entity:", "handle:", "invite:"))}
 
     @staticmethod
     def _storage_keys_for_aliases(product_id: object, aliases: set[str]) -> set[str]:
@@ -255,11 +346,7 @@ class TelegramCommunityRegistry:
         )
 
         first_seen_at = min(
-            [
-                str(row.get("first_seen_at") or row.get("updated_at") or now)
-                for row in rows
-            ]
-            or [now]
+            [str(row.get("first_seen_at") or row.get("updated_at") or now) for row in rows] or [now]
         )
         latest_verified_row = self._latest_verified_row(rows, incoming)
         display_source = latest_verified_row or incoming
@@ -285,77 +372,64 @@ class TelegramCommunityRegistry:
         }
 
     def _merged_audience_fit(self, rows: list[dict], incoming: dict, now: str) -> dict:
-        historical: list[dict] = []
+        historical = []
+        scope = audience_revision(self._store, incoming.get("product_id"))
         for row in rows:
-            fit = row.get("audience_fit")
-            if isinstance(fit, dict):
-                try:
-                    require_current_result(
-                        self._store, incoming.get("product_id"), fit.get("product_revision_id"),
-                    )
-                except KeyError:
-                    continue
-                historical.append(dict(fit))
+            metadata = self.hydrate_metadata(row)
+            decision = metadata.get("audience_decision", "UNKNOWN")
+            if decision not in {"CONFIRMED", "REJECTED"}:
                 continue
-            metadata = dict(row.get("metadata") or {})
-            if metadata.get("community_fit_pass") is True:
-                try:
-                    require_current_result(
-                        self._store, incoming.get("product_id"), metadata.get("product_revision_id"),
-                    )
-                except KeyError:
-                    continue
-                historical.append(
-                    {
-                        "confirmed": True,
-                        "reason": str(
-                            metadata.get("community_fit_reason")
-                            or "REGISTRY_CONFIRMED"
-                        ),
-                        "terms": list(metadata.get("community_fit_terms") or []),
-                        "confirmed_at": str(row.get("updated_at") or now),
-                    }
-                )
-
+            fit = dict(row.get("audience_fit") or {})
+            historical.append(
+                {
+                    **fit,
+                    "status": decision,
+                    "confirmed": decision == "CONFIRMED",
+                    "reason": metadata.get("community_fit_reason") or "REGISTRY_CONFIRMED",
+                    "terms": list(metadata.get("community_fit_terms") or []),
+                    "product_revision_id": fit.get(
+                        "product_revision_id", metadata.get("product_revision_id")
+                    ),
+                }
+            )
         prior = next(
-            (item for item in reversed(historical) if item.get("confirmed") is True),
-            {},
+            (item for item in reversed(historical) if item["status"] == "CONFIRMED"),
+            historical[-1] if historical else {},
         )
-        incoming_metadata = dict(incoming.get("metadata") or {})
-        incoming_pass = incoming_metadata.get("community_fit_pass") is True
+        metadata = dict(incoming.get("metadata") or {})
+        decision = metadata.get("audience_decision")
+        if decision not in {"CONFIRMED", "REJECTED"}:
+            decision = "CONFIRMED" if metadata.get("community_fit_pass") is True else "UNKNOWN"
         try:
             require_current_result(
-                self._store, incoming.get("product_id"), incoming_metadata.get("product_revision_id"),
+                self._store,
+                incoming.get("product_id"),
+                metadata.get("product_revision_id"),
             )
         except KeyError:
-            incoming_pass = False
-        incoming_reason = str(incoming_metadata.get("community_fit_reason") or "")
-        confirmed = incoming_pass or bool(prior)
-
-        if incoming_pass and incoming_reason != "REGISTRY_CONFIRMED":
-            reason = incoming_reason or "COMMUNITY_FIT"
-            terms = list(incoming_metadata.get("community_fit_terms") or [])
-            confirmed_at = now
-        elif prior:
-            reason = str(prior.get("reason") or "")
-            terms = list(prior.get("terms") or [])
-            confirmed_at = str(prior.get("confirmed_at") or "")
-        elif incoming_pass:
-            reason = incoming_reason or "REGISTRY_CONFIRMED"
-            terms = list(incoming_metadata.get("community_fit_terms") or [])
-            confirmed_at = now
-        else:
-            reason = ""
-            terms = []
-            confirmed_at = ""
-
+            decision = "UNKNOWN"
+            metadata.pop("audience_decision_override", None)
+        if "audience_revision_id" in metadata and metadata["audience_revision_id"] != scope:
+            decision = "UNKNOWN"
+            metadata.pop("audience_decision_override", None)
+        # Keep both terminal decisions through metadata-only/native refreshes.
+        override = metadata.get("audience_decision_override") is True
+        reuse = (
+            prior
+            and not override
+            and (decision != prior["status"] or metadata.get("community_fit_reason") == "REGISTRY_CONFIRMED")
+        )
+        if reuse:
+            return {**prior, "audience_revision_id": scope}
         return {
-            "product_revision_id": (incoming_metadata.get("product_revision_id") if incoming_pass
-                                    else prior.get("product_revision_id")),
-            "confirmed": confirmed,
-            "reason": reason,
-            "terms": terms[:20],
-            "confirmed_at": confirmed_at,
+            "product_revision_id": metadata.get("product_revision_id"),
+            "audience_revision_id": scope,
+            "status": decision,
+            "confirmed": decision == "CONFIRMED",
+            "reason": str(metadata.get("community_fit_reason") or ""),
+            "terms": list(metadata.get("community_fit_terms") or [])[:20],
+            "confirmed_at": now if decision == "CONFIRMED" else "",
+            "decided_at": now if decision != "UNKNOWN" else "",
         }
 
     def _latest_native_snapshot(self, rows: list[dict], incoming: dict) -> dict:
@@ -381,18 +455,14 @@ class TelegramCommunityRegistry:
         verified = [
             row
             for row in candidates
-            if str(
-                self.hydrate_metadata(row).get("native_research_status") or ""
-            ).upper()
-            == "VERIFIED"
+            if str(self.hydrate_metadata(row).get("native_research_status") or "").upper() == "VERIFIED"
         ]
         if not verified:
             return None
         return max(
             verified,
             key=lambda row: self._timestamp_value(
-                self.hydrate_metadata(row).get("source_checked_at")
-                or row.get("updated_at")
+                self.hydrate_metadata(row).get("source_checked_at") or row.get("updated_at")
             ),
         )
 
@@ -407,6 +477,7 @@ class TelegramCommunityRegistry:
         for row in rows:
             metadata.update(dict(row.get("metadata") or {}))
         metadata.update(dict(incoming.get("metadata") or {}))
+        metadata.pop("audience_decision_override", None)
         for key in _DYNAMIC_METADATA_KEYS | _FIT_METADATA_KEYS:
             metadata.pop(key, None)
         metadata.update(native_snapshot)
@@ -415,28 +486,24 @@ class TelegramCommunityRegistry:
                 {
                     "registry_confirmed": True,
                     "community_fit_pass": True,
-                    "community_fit_reason": str(
-                        audience_fit.get("reason") or "REGISTRY_CONFIRMED"
-                    ),
+                    "community_fit_reason": str(audience_fit.get("reason") or "REGISTRY_CONFIRMED"),
                     "community_fit_terms": list(audience_fit.get("terms") or []),
                 }
             )
+        metadata["audience_decision"] = audience_fit.get("status", "UNKNOWN")
+        metadata["community_fit_pass"] = audience_fit.get("confirmed") is True
+        metadata["registry_confirmed"] = audience_fit.get("confirmed") is True
+        metadata["community_fit_reason"] = str(audience_fit.get("reason") or "")
         return metadata
 
     @classmethod
     def _aliases(cls, row: dict) -> set[str]:
         metadata = cls._row_metadata(row)
-        aliases = {
-            str(item).casefold()
-            for item in list(row.get("aliases") or [])
-            if item
-        }
+        aliases = {str(item).casefold() for item in list(row.get("aliases") or []) if item}
         canonical_key = str(row.get("canonical_key") or "").strip().casefold()
         if canonical_key:
             aliases.add(f"canonical:{canonical_key}")
-        registry_key = str(
-            metadata.get("community_registry_key") or ""
-        ).strip().casefold()
+        registry_key = str(metadata.get("community_registry_key") or "").strip().casefold()
         if registry_key:
             aliases.add(f"canonical:{registry_key}")
 
@@ -447,9 +514,7 @@ class TelegramCommunityRegistry:
         if handle:
             aliases.add(f"handle:{handle}")
             aliases.add(f"canonical:telegram:{handle}:community")
-        invite_hash = str(
-            metadata.get("invite_token_hash") or ""
-        ).strip().casefold()
+        invite_hash = str(metadata.get("invite_token_hash") or "").strip().casefold()
         if invite_hash:
             aliases.add(f"invite:{invite_hash}")
 
@@ -478,9 +543,7 @@ class TelegramCommunityRegistry:
     @classmethod
     def _first_handle(cls, rows: list[dict]) -> str:
         for row in reversed(rows):
-            value = str(
-                cls._row_metadata(row).get("handle") or ""
-            ).strip().lstrip("@").casefold()
+            value = str(cls._row_metadata(row).get("handle") or "").strip().lstrip("@").casefold()
             if value:
                 return value
         for row in reversed(rows):
@@ -492,9 +555,7 @@ class TelegramCommunityRegistry:
     @classmethod
     def _first_invite_hash(cls, rows: list[dict]) -> str:
         for row in reversed(rows):
-            value = str(
-                cls._row_metadata(row).get("invite_token_hash") or ""
-            ).strip().casefold()
+            value = str(cls._row_metadata(row).get("invite_token_hash") or "").strip().casefold()
             if value:
                 return value
         return ""
@@ -516,20 +577,11 @@ class TelegramCommunityRegistry:
 
     @classmethod
     def _native_fields(cls, metadata: dict) -> dict:
-        return {
-            key: metadata[key]
-            for key in _DYNAMIC_METADATA_KEYS
-            if key in metadata
-        }
+        return {key: metadata[key] for key in _DYNAMIC_METADATA_KEYS if key in metadata}
 
     @classmethod
     def _native_rank(cls, metadata: dict) -> tuple[int, float]:
-        verified = (
-            1
-            if str(metadata.get("native_research_status") or "").upper()
-            == "VERIFIED"
-            else 0
-        )
+        verified = 1 if str(metadata.get("native_research_status") or "").upper() == "VERIFIED" else 0
         timestamp = cls._timestamp_value(
             metadata.get("source_checked_at") or metadata.get("last_activity_at")
         )

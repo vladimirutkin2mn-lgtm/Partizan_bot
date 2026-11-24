@@ -20,6 +20,7 @@ from app.community_first_telegram_adapter import (
 )
 from app.runtime_store import MemoryRuntimeStateStore
 from app.search import OpenAIWebSearchProvider
+from app.telegram_audience_semantic_fit import TelegramAudienceSemanticFit
 from app.telegram_community_registry import TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE
 from app.telegram_research import (
     TelegramCommunitySnapshot,
@@ -92,6 +93,17 @@ def _registered(store, product, handle, entity_id, *, verified=True, invite=Fals
             },
         },
     )
+
+
+@pytest.fixture(autouse=True)
+def supplied_audience_judgment(monkeypatch):
+    # These tests exercise discovery budgets/rotation, not semantic accuracy.
+    async def evaluate(self, *, cache_only=False, **kwargs):
+        if cache_only:
+            return {"status": "CACHE_MISS"}
+        return {"status": "EVALUATED", "direct_fit": True, "verdict": "DIRECT",
+                "confidence": 0.98, "evidence": ["FemDom BDSM"]}
+    monkeypatch.setattr(TelegramAudienceSemanticFit, "evaluate", evaluate)
 
 
 class FakeNative:

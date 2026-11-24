@@ -333,7 +333,7 @@ def test_web_search_without_offsets_does_not_copy_shared_answer_to_every_hit() -
 
 
 @pytest.mark.asyncio
-async def test_relevant_community_is_persisted_in_registry() -> None:
+async def test_search_word_overlap_is_persisted_as_unknown_not_confirmation() -> None:
     from app.community_first_telegram_adapter import TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE
 
     store = MemoryRuntimeStateStore()
@@ -350,11 +350,12 @@ async def test_relevant_community_is_persisted_in_registry() -> None:
 
     enriched = await adapter.enrich_candidates(_request(), candidates)
 
-    assert enriched[0].metadata["community_fit_pass"] is True
+    assert enriched[0].metadata["community_fit_pass"] is False
     rows = store.list_namespace(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE)
     assert len(rows) == 1
     assert rows[0]["product_id"] == str(product.id)
     assert rows[0]["url"] == "https://t.me/play_hard_community"
+    assert rows[0]["audience_fit"]["status"] == "UNKNOWN"
 
 
 @pytest.mark.asyncio

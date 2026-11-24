@@ -142,16 +142,17 @@ async def test_paused_mandate_still_recovers_saved_public_peers_without_new_sear
     assert result["registry_after"] == 3
     assert result["native_checked"] == 3
     assert result["native_verified"] == 3
-    assert result["audience_fit_confirmed"] == 3
-    assert result["specific_targets_retained"] == 3
+    # Native identity and keyword overlap cannot establish a new audience decision.
+    assert result["audience_fit_confirmed"] == 0
+    assert result["specific_targets_retained"] == 0
     assert len(native.reads) == 1
     assert set(native.reads[0]) == set(handles)
     assert all(value == 0 for value in result["effects"].values())
     assert len(TelegramCommunityRegistry(store).list_for_product(product_id)) == 3
     saved = InMemoryAudienceIntelligenceService(store).get(product_id)
     assert {item.id for item in saved.opportunities} == {item.id for item in old}
-    assert all(item.metadata["action_target_url"].endswith("/200") for item in saved.opportunities)
-    assert all(item.metadata["actionability"] == "NEEDS_PREFLIGHT" for item in saved.opportunities)
+    assert all(item.metadata["action_target_url"] is None for item in saved.opportunities)
+    assert all(item.metadata["actionability"] == "RESEARCH_ONLY" for item in saved.opportunities)
     assert all(item.metadata["surface_capabilities"]["publisher_permission_verified"] is False
                for item in saved.opportunities)
     assert store.get("growth_mandate", str(product_id))["status"] == "PAUSED"

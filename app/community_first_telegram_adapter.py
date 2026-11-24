@@ -23,6 +23,7 @@ from app.platform_discovery import (
 from app.product_revisions import assert_source_current
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.search import SearchHit
+from app.telegram_audience_decisions import audience_revision, audience_summary
 from app.telegram_audience_semantic_fit import TelegramAudienceSemanticFit
 from app.telegram_community_registry import (
     TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE as _TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE,
@@ -31,7 +32,7 @@ from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_discovery_strategy import _PROMOTIONAL_PATTERNS, ExpandedTelegramDiscoveryAdapter
 from app.telegram_native_flood_wait import record_research_flood_wait, research_flood_wait_until
 from app.telegram_participation_target import select_telegram_participation_target
-from app.telegram_research import TelegramFloodWaitError, TelegramSurfaceKind
+from app.telegram_research import TelegramFloodWaitError, TelegramResearchConnector, TelegramSurfaceKind
 from app.telegram_saved_target_bridge import sync_verified_telegram_opportunity
 
 COMMUNITY_FIRST_TELEGRAM_QUERY_BUDGET = 3
@@ -86,34 +87,35 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             research_connector=research_connector,
             use_default_research_connector=use_default_research_connector,
             adaptive_hints=adaptive_hints,
-            relevance_learning_service=(
-                relevance_learning_service or discovery_relevance_learning_service
-            ),
+            relevance_learning_service=(relevance_learning_service or discovery_relevance_learning_service),
         )
         self._store = store or get_runtime_store()
         self._registry = TelegramCommunityRegistry(self._store)
         self._semantic_fit = TelegramAudienceSemanticFit(store=self._store)
         self._product_id: UUID | None = None
         self._source_revision: str | None = None
+        self._source_audience_revision: str | None = None
+        self._fit_product = None
+        self._fit_icp = None
 
     def build_requests(self, product, icp) -> list[PlatformDiscoveryRequest]:
         self._product_id = getattr(product, "id", None)
         self._source_revision = assert_source_current(self._store, product) if self._product_id else None
+        self._source_audience_revision = audience_revision(self._store, self._product_id)
+        self._fit_product = product
+        saved_icps = (self._store.get("icp_generation", str(self._product_id)) or {}).get("icps")
+        self._fit_icp = audience_summary(saved_icps or [icp])
         market, language = self._market_language(product)
         discussion_terms, learning_terms, community_terms = self._participation_terms(language)
         stable_anchor = self._stable_search_anchor(product, icp)
         if not stable_anchor:
             return []
         alternatives = self._compact_alternatives(getattr(icp, "alternatives", []))
-        hints = self._relevance_learning.filter_hints(
-            getattr(product, "id", None), self._adaptive_hints
-        )
+        hints = self._relevance_learning.filter_hints(getattr(product, "id", None), self._adaptive_hints)
         third_anchor = stable_anchor
         third_intent = discussion_terms
         if hints:
-            third_anchor = self._bounded_anchor(
-                stable_anchor, self._concise_fragment(hints[0], 72)
-            )
+            third_anchor = self._bounded_anchor(stable_anchor, self._concise_fragment(hints[0], 72))
         elif alternatives:
             third_anchor = self._bounded_anchor(stable_anchor, alternatives)
 
@@ -163,13 +165,15 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         native verification and the grounded direct_fit verdict. It makes no
         model or Telegram calls. Publisher rights remain a separate gate.
         """
+        if self._fit_product is None:
+            self.build_requests(product, icp)
         if not isinstance(self._product_id, UUID):
             return 0
         reconciled = 0
         for row in self._registry.list_for_product(self._product_id):
-            if (row.get("audience_fit") or {}).get("confirmed") is True:
-                continue
             metadata = self._registry.hydrate_metadata(row)
+            if metadata.get("audience_decision") in {"CONFIRMED", "REJECTED"}:
+                continue
             if str(metadata.get("native_research_status") or "") != "VERIFIED":
                 continue
             if str(metadata.get("access_state") or "").upper() == "JOIN_REQUIRED":
@@ -179,42 +183,29 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 continue
             cached = await self._semantic_fit.evaluate(
                 product=product,
-                icp=icp,
+                icp=self._fit_icp or icp,
                 handle=handle,
                 title=str(row.get("title") or ""),
                 metadata=metadata,
                 cache_only=True,
             )
-            if (
-                cached.get("status") != "CACHED"
-                or cached.get("verdict") != "DIRECT"
-                or cached.get("direct_fit") is not True
-                or float(cached.get("confidence") or 0) < 0.85
-            ):
+            if cached.get("status") != "CACHED":
                 continue
-
-            updated = {
-                **metadata,
-                "product_revision_id": assert_source_current(self._store, product),
-                "registry_confirmed": True,
-                "community_fit_pass": True,
-                "community_fit_reason": "SEMANTIC_DIRECT_FIT_CACHED",
-                "community_fit_terms": list(cached.get("evidence") or [])[:4],
-                "semantic_audience_fit": {
-                    key: cached.get(key)
-                    for key in (
-                        "verdict", "confidence", "rationale", "evidence",
-                        "model", "checked_at", "prompt_version",
-                    )
-                },
-                # A cached AUDIENCE judgment must never be misread as
-                # permission to reply to a stale or unverified target.
-                "publisher_permission_verified": False,
-                "actionability": "RESEARCH_ONLY",
-                "action_target_url": None,
-                "action_target_specific": False,
-                "community_only_reason": "CACHED_FIT_AWAITING_FRESH_TARGET",
-            }
+            updated = dict(metadata)
+            self._apply_semantic_decision(updated, cached, cached=True)
+            if updated.get("audience_decision") not in {"CONFIRMED", "REJECTED"}:
+                continue
+            updated.update(
+                {
+                    "product_revision_id": self._source_revision,
+                    "audience_revision_id": self._source_audience_revision,
+                    "publisher_permission_verified": False,
+                    "actionability": "RESEARCH_ONLY",
+                    "action_target_url": None,
+                    "action_target_specific": False,
+                    "community_only_reason": "CACHED_FIT_AWAITING_FRESH_TARGET",
+                }
+            )
             self._registry.upsert(
                 product_id=self._product_id,
                 canonical_key=str(row.get("canonical_key") or ""),
@@ -233,23 +224,29 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         self._product_id = getattr(product, "id", None)
         if self._product_id is None or not icps:
             return []
+        self._registry.apply_reviewed_corrections(self._product_id)
+        requests = self.build_requests(product, icps[0])
+        self._fit_icp = audience_summary(
+            (self._store.get("icp_generation", str(self._product_id)) or {}).get("icps") or icps
+        )
         # Semantic pilot results can be valid without being present in the
         # canonical audience flags. Reconcile validated cache hits first so
         # those peers take the one-latest-message refresh path, not 4 posts.
         await self._reconcile_cached_direct_audiences(product, icps[0])
         checked_at = now or datetime.now(UTC)
         checked_at = (
-            checked_at.replace(tzinfo=UTC)
-            if checked_at.tzinfo is None
-            else checked_at.astimezone(UTC)
+            checked_at.replace(tzinfo=UTC) if checked_at.tzinfo is None else checked_at.astimezone(UTC)
         )
         rows = sorted(
-            self._registry.list_for_product(self._product_id),
+            [
+                row
+                for row in self._registry.list_for_product(self._product_id)
+                if self._registry.hydrate_metadata(row).get("audience_decision") != "REJECTED"
+            ],
             key=lambda item: str(item.get("id") or item.get("canonical_key") or ""),
         )
         if not rows:
             return []
-        requests = self.build_requests(product, icps[0])
         if not requests:
             return []
         request = requests[0]
@@ -289,17 +286,10 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         confirmed_handles = [
             handle
             for handle in batch
-            if (by_handle[handle].get("audience_fit") or {}).get("confirmed") is True
-            or self._registry.hydrate_metadata(by_handle[handle]).get(
-                "community_fit_pass"
-            ) is True
+            if self._registry.hydrate_metadata(by_handle[handle]).get("community_fit_pass") is True
         ]
-        unconfirmed_handles = [
-            handle for handle in batch if handle not in confirmed_handles
-        ]
-        latest_only_handles = (
-            confirmed_handles if callable(latest_inspector) else []
-        )
+        unconfirmed_handles = [handle for handle in batch if handle not in confirmed_handles]
+        latest_only_handles = confirmed_handles if callable(latest_inspector) else []
         # A legacy test/transport with no single-post method can still
         # inspect old peers normally; production Telethon supports both.
         plan = [
@@ -313,10 +303,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         blocked_until = research_flood_wait_until(self._store, now=checked_at)
         deferred_for_flood = blocked_until is not None
         flood_during_attempt = False
-        has_inspector = any(
-            handles_for_method and callable(method)
-            for handles_for_method, method in plan
-        )
+        has_inspector = any(handles_for_method and callable(method) for handles_for_method, method in plan)
         if batch and not deferred_for_flood:
             for handles_for_method, method in plan:
                 if not handles_for_method:
@@ -328,13 +315,9 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     continue
                 try:
                     inspected = await method(handles_for_method)
-                    results.update(
-                        {str(item.handle).casefold(): item for item in inspected}
-                    )
+                    results.update({str(item.handle).casefold(): item for item in inspected})
                 except TelegramFloodWaitError as exc:
-                    blocked_until = record_research_flood_wait(
-                        self._store, exc.seconds, now=checked_at
-                    )
+                    blocked_until = record_research_flood_wait(self._store, exc.seconds, now=checked_at)
                     deferred_for_flood = True
                     flood_during_attempt = True
                     inspection_error = "TELEGRAM_FLOOD_WAIT"
@@ -383,9 +366,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     "last_batch_latest_only": len(latest_only_handles) == len(batch),
                     "last_batch_latest_handles": latest_only_handles,
                     "last_batch_context_handles": unconfirmed_handles,
-                    "last_batch_statuses": {
-                        handle: "DEFERRED_FLOOD_WAIT" for handle in batch
-                    },
+                    "last_batch_statuses": {handle: "DEFERRED_FLOOD_WAIT" for handle in batch},
                     "last_batch_error_type": "TELEGRAM_FLOOD_WAIT",
                     "last_attempt_at": checked_at.isoformat(),
                     "blocked_until": blocked_until.isoformat(),
@@ -396,11 +377,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         for row in rows:
             metadata = self._registry.hydrate_metadata(row)
             handle = str(metadata.get("handle") or "").strip().lstrip("@").casefold()
-            fit = row.get("audience_fit") or {}
-            has_fit = (
-                fit.get("confirmed") is True
-                or metadata.get("community_fit_pass") is True
-            )
+            has_fit = metadata.get("community_fit_pass") is True
             metadata["registry_confirmed"] = bool(has_fit)
             metadata["community_fit_pass"] = bool(has_fit)
             metadata.setdefault(
@@ -421,8 +398,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     else str(getattr(results.get(handle), "status", "RETRYABLE_FAILED"))
                 )
             metadata["registry_refresh_status"] = status
-            metadata["registry_refresh_attempted"] = (
-                handle in batch and (not deferred_for_flood or flood_during_attempt)
+            metadata["registry_refresh_attempted"] = handle in batch and (
+                not deferred_for_flood or flood_during_attempt
             )
             if blocked_until is not None:
                 metadata["native_resume_after"] = blocked_until.isoformat()
@@ -433,9 +410,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
 
             raw_kind = str(row.get("kind") or "CHANNEL").upper()
             kind = (
-                OpportunityKind.GROUP
-                if raw_kind == OpportunityKind.GROUP.value
-                else OpportunityKind.CHANNEL
+                OpportunityKind.GROUP if raw_kind == OpportunityKind.GROUP.value else OpportunityKind.CHANNEL
             )
             hits = []
             canonical_key = str(row.get("canonical_key") or "")
@@ -474,28 +449,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     metadata["community_fit_reason"] = fit_reason
                     metadata["community_fit_terms"] = fit_terms[:12]
                     if not has_fit:
-                        semantic = await self._semantic_fit.evaluate(
-                            product=product, icp=icps[0], handle=handle,
-                            title=title, metadata=metadata,
-                        )
-                        if semantic.get("status") in {"CACHED", "EVALUATED"}:
-                            metadata["semantic_audience_fit"] = {
-                                key: semantic.get(key)
-                                for key in (
-                                    "verdict", "confidence", "rationale", "evidence",
-                                    "model", "checked_at", "prompt_version",
-                                )
-                            }
-                            if semantic.get("direct_fit") is True:
-                                has_fit = True
-                                metadata["community_fit_reason"] = "SEMANTIC_DIRECT_FIT"
-                                metadata["community_fit_terms"] = list(
-                                    semantic.get("evidence") or []
-                                )[:4]
-                            else:
-                                metadata["community_fit_reason"] = (
-                                    "SEMANTIC_" + str(semantic.get("verdict"))
-                                )
+                        await self._assess_audience(metadata, title, handle)
+                        has_fit = metadata.get("community_fit_pass") is True
 
                 metadata["registry_confirmed"] = bool(has_fit)
                 metadata["community_fit_pass"] = bool(has_fit)
@@ -521,10 +476,9 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 # Registry research alone cannot supply a preview target.
                 # Synchronize the fresh native evidence to its unique saved
                 # opportunity; actionability remains a separate safety gate.
-                sync_verified_telegram_opportunity(
-                    self._store, self._product_id, candidate, now=checked_at
-                )
-            candidates.append(candidate)
+                sync_verified_telegram_opportunity(self._store, self._product_id, candidate, now=checked_at)
+            if metadata.get("audience_decision") != "REJECTED":
+                candidates.append(candidate)
         return candidates
 
     async def replenish_native(
@@ -621,14 +575,16 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         self._store.put(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, state_key, state)
         try:
             # No web provider, account writes, contact joins or paid API calls.
-            candidates = await self.enrich_candidates(request, [])
+            candidates = [
+                c
+                for c in await self.enrich_candidates(request, [])
+                if c.metadata.get("community_fit_pass") is True
+            ]
         except Exception as exc:
             state["last_status"] = "RETRYABLE_FAILED"
             state["last_error_type"] = type(exc).__name__
             if isinstance(exc, TelegramFloodWaitError):
-                blocked = record_research_flood_wait(
-                    self._store, exc.seconds, now=checked_at
-                )
+                blocked = record_research_flood_wait(self._store, exc.seconds, now=checked_at)
                 state["next_attempt_at"] = blocked.isoformat()
                 state["last_error_type"] = "TELEGRAM_FLOOD_WAIT"
             # A failed Telegram query is not a completed search hypothesis.
@@ -647,18 +603,12 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
     @staticmethod
     def _replenishment_timestamp(value: object) -> datetime:
         try:
-            parsed = (
-                value
-                if isinstance(value, datetime)
-                else datetime.fromisoformat(str(value))
-            )
+            parsed = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
         except (TypeError, ValueError):
             return datetime.min.replace(tzinfo=UTC)
         return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
 
-    def candidates(
-        self, request: PlatformDiscoveryRequest, hits: list[SearchHit]
-    ) -> list[PlatformCandidate]:
+    def candidates(self, request: PlatformDiscoveryRequest, hits: list[SearchHit]) -> list[PlatformCandidate]:
         by_community: dict[str, PlatformCandidate] = {}
         for hit in hits:
             invite = self._invite_candidate(request, hit)
@@ -697,62 +647,183 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             candidate.hits.append(hit)
         return list(by_community.values())
 
-    async def enrich_candidates(
-        self, request: PlatformDiscoveryRequest, candidates: list[PlatformCandidate]
-    ) -> list[PlatformCandidate]:
-        invites = [
-            item for item in candidates if item.metadata.get("access_state") == "JOIN_REQUIRED"
-        ]
-        public = [
-            item for item in candidates if item.metadata.get("access_state") != "JOIN_REQUIRED"
-        ]
-        registry_by_handle = {
-            str(item.metadata.get("handle") or "").casefold(): dict(item.metadata)
-            for item in public
-            if item.metadata.get("registry_confirmed") is True
-            and item.metadata.get("handle")
-        }
-        enriched = await TelegramDiscoveryAdapter.enrich_candidates(self, request, public)
-        result: list[PlatformCandidate] = []
-        for candidate in [*enriched, *invites]:
-            metadata = dict(candidate.metadata or {})
-            prior_registry = registry_by_handle.get(
-                str(metadata.get("handle") or "").casefold()
+    def _saved_metadata(self, candidate) -> dict:
+        if self._product_id is None:
+            return {}
+        handle = str(candidate.metadata.get("handle") or "").lstrip("@").casefold()
+        entity = candidate.metadata.get("telegram_entity_id")
+        for row in self._registry.list_for_product(self._product_id):
+            metadata = self._registry.hydrate_metadata(row)
+            if (handle and handle == str(metadata.get("handle") or "").lstrip("@").casefold()) or (
+                entity is not None and entity == metadata.get("telegram_entity_id")
+            ):
+                return metadata
+        return {}
+
+    @staticmethod
+    def _apply_semantic_decision(metadata, semantic, *, cached=False):
+        if semantic.get("status") not in {"CACHED", "EVALUATED"}:
+            return
+        metadata["semantic_audience_fit"] = {
+            key: semantic.get(key)
+            for key in (
+                "verdict",
+                "confidence",
+                "rationale",
+                "evidence",
+                "model",
+                "checked_at",
+                "prompt_version",
             )
-            if prior_registry is not None:
-                metadata["registry_confirmed"] = True
-                metadata.setdefault(
-                    "community_fit_terms",
-                    list(prior_registry.get("community_fit_terms") or []),
+        }
+        if semantic.get("direct_fit") is True:
+            decision = "CONFIRMED"
+            reason = "SEMANTIC_DIRECT_FIT_CACHED" if cached else "SEMANTIC_DIRECT_FIT"
+        elif semantic.get("rejected_fit") is True:
+            decision, reason = "REJECTED", "SEMANTIC_" + str(semantic.get("verdict"))
+        else:
+            decision, reason = "UNKNOWN", "SEMANTIC_" + str(semantic.get("verdict"))
+        metadata.update(
+            {
+                "audience_decision": decision,
+                "community_fit_pass": decision == "CONFIRMED",
+                "registry_confirmed": decision == "CONFIRMED",
+                "community_fit_reason": reason,
+                "community_fit_terms": list(semantic.get("evidence") or [])[:4],
+            }
+        )
+
+    async def _assess_audience(self, metadata, title, handle):
+        if self._fit_product is None or metadata.get("audience_decision") in {"CONFIRMED", "REJECTED"}:
+            return
+        product = self._fit_product
+        scope = self._source_audience_revision
+        semantic = await self._semantic_fit.evaluate(
+            product=product,
+            icp=self._fit_icp,
+            handle=handle,
+            title=title,
+            metadata=metadata,
+        )
+        if self._product_id != product.id:
+            raise ValueError("DISCOVERY_CONTEXT_CHANGED")
+        try:
+            assert_source_current(self._store, product)
+            if scope != audience_revision(self._store, product.id):
+                raise ValueError("AUDIENCE_CHANGED_DURING_ASSESSMENT")
+        except ValueError:
+            metadata.update(
+                {
+                    "audience_decision": "UNKNOWN",
+                    "community_fit_pass": False,
+                    "registry_confirmed": False,
+                    "community_fit_reason": "ASSESSMENT_CONTEXT_CHANGED",
+                }
+            )
+            return
+        self._apply_semantic_decision(metadata, semantic)
+
+    async def enrich_candidates(self, request, candidates):
+        if self._product_id is not None:
+            self._registry.apply_reviewed_corrections(self._product_id)
+        pending, confirmed = [], []
+        for candidate in candidates:
+            saved = self._saved_metadata(candidate)
+            if saved.get("audience_decision") == "REJECTED":
+                continue
+            if saved.get("audience_decision") == "CONFIRMED":
+                candidate.metadata.update(
+                    {
+                        key: saved[key]
+                        for key in (
+                            "audience_decision",
+                            "registry_confirmed",
+                            "community_fit_pass",
+                            "community_fit_reason",
+                            "community_fit_terms",
+                        )
+                        if key in saved
+                    }
                 )
+                confirmed.append(candidate)
+            else:
+                # Search snippets and old false-positive flags are not decisions.
+                candidate.metadata.update(
+                    {"registry_confirmed": False, "community_fit_pass": False, "audience_decision": "UNKNOWN"}
+                )
+                pending.append(candidate)
+        # Already inspected native replenishment results do not need a second search.
+        native = [c for c in pending if c.metadata.get("native_research_status") == "VERIFIED"]
+        unknown = [
+            c for c in pending if c not in native and c.metadata.get("access_state") != "JOIN_REQUIRED"
+        ]
+        invites = [c for c in pending if c.metadata.get("access_state") == "JOIN_REQUIRED"]
+        enriched = []
+        if unknown or not candidates:
+            if isinstance(self._research_connector, TelegramResearchConnector):
+                settled = [
+                    self._registry.hydrate_metadata(row)
+                    for row in self._registry.list_for_product(self._product_id)
+                    if self._registry.hydrate_metadata(row).get("audience_decision")
+                    in {"CONFIRMED", "REJECTED"}
+                ]
+                snapshots = await self._research_connector.discover(
+                    query=request.topic or request.discovery_query.query,
+                    known_handles=[str(c.metadata.get("handle") or "") for c in unknown],
+                    excluded_handles={str(m.get("handle") or "").casefold() for m in settled},
+                    excluded_entity_ids={
+                        int(m["telegram_entity_id"])
+                        for m in settled
+                        if m.get("telegram_entity_id") is not None
+                    },
+                )
+                enriched = self._merge_native_snapshots(request, unknown, snapshots)
+            else:
+                enriched = await TelegramDiscoveryAdapter.enrich_candidates(self, request, unknown)
+        inspector = getattr(self._research_connector, "inspect_latest_known", None)
+        if confirmed and callable(inspector):
+            observations = await inspector([str(c.metadata.get("handle")) for c in confirmed])
+            snapshots = [
+                item.snapshot for item in observations if item.status == "VERIFIED" and item.snapshot
+            ]
+            confirmed = self._merge_native_snapshots(request, confirmed, snapshots)
+        result = []
+        for candidate in [*confirmed, *native, *enriched, *invites]:
             if self._looks_like_bot(candidate):
                 continue
+            metadata = candidate.metadata
             if metadata.get("native_research_status") == "VERIFIED":
-                metadata["source_type"] = str(
-                    metadata.get("surface_kind") or "UNKNOWN"
-                ).upper()
-                entity_id = metadata.get("telegram_entity_id")
-                if entity_id is not None:
-                    candidate.canonical_key = f"telegram:{entity_id}:community"
-            elif metadata.get("access_state") == "JOIN_REQUIRED":
-                metadata["source_type"] = "INVITE_COMMUNITY"
-            else:
-                metadata["source_type"] = "UNKNOWN"
-
-            if metadata.get("registry_confirmed") is True:
-                passed = True
-                reason = "REGISTRY_CONFIRMED"
-                terms = list(metadata.get("community_fit_terms") or [])
+                metadata["source_type"] = str(metadata.get("surface_kind") or "UNKNOWN").upper()
+                if metadata.get("telegram_entity_id") is not None:
+                    candidate.canonical_key = f"telegram:{metadata['telegram_entity_id']}:community"
+            saved = self._saved_metadata(candidate)
+            if saved.get("audience_decision") == "REJECTED":
+                continue
+            if saved.get("audience_decision") == "CONFIRMED":
+                metadata.update(
+                    {
+                        "registry_confirmed": True,
+                        "community_fit_pass": True,
+                        "audience_decision": "CONFIRMED",
+                        "community_fit_reason": "REGISTRY_CONFIRMED",
+                        "community_fit_terms": list(saved.get("community_fit_terms") or []),
+                    }
+                )
             else:
                 passed, reason, terms = self._community_fit(request, candidate)
-            metadata["community_fit_pass"] = passed
-            metadata["community_fit_reason"] = reason
-            metadata["community_fit_terms"] = terms[:12]
+                metadata.update(
+                    {
+                        "community_fit_pass": passed,
+                        "community_fit_reason": reason,
+                        "community_fit_terms": terms,
+                        "audience_decision": "UNKNOWN",
+                    }
+                )
+                await self._assess_audience(metadata, candidate.title, str(metadata.get("handle") or ""))
             metadata["opportunity_scope"] = "COMMUNITY"
-            candidate.metadata = metadata
-            if passed:
-                self._remember_community(candidate)
-            result.append(candidate)
+            self._remember_community(candidate)
+            if metadata.get("audience_decision") != "REJECTED":
+                result.append(candidate)
         return result
 
     def _native_metadata(self, request, snapshot) -> dict:
@@ -769,9 +840,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             blocked_urls=self._known_bad_targets(),
         )
         metadata.update(target.metadata())
-        newest = max(
-            snapshot.recent_context, key=lambda row: row.message_id, default=None
-        )
+        newest = max(snapshot.recent_context, key=lambda row: row.message_id, default=None)
         newest_text = str(getattr(newest, "text", "") or "")
         promotional = any(pattern.search(newest_text) for pattern in _PROMOTIONAL_PATTERNS)
         metadata["source_post_category"] = "PROMOTIONAL" if promotional else "OTHER"
@@ -796,7 +865,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         )
         native_overlap = sorted(query_terms & self._semantic_terms(native_text))
         if native_overlap and metadata.get("native_research_status") == "VERIFIED":
-            return True, "NATIVE_COMMUNITY_OVERLAP", native_overlap
+            return False, "SEMANTIC_REVIEW_REQUIRED", native_overlap
         source_text = " ".join(
             f"{hit.title} {hit.snippet}"
             for hit in candidate.hits
@@ -809,7 +878,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 if metadata.get("access_state") == "JOIN_REQUIRED"
                 else "SOURCE_BOUND_COMMUNITY_OVERLAP"
             )
-            return True, reason, source_overlap
+            return False, "SEMANTIC_REVIEW_REQUIRED_" + reason, source_overlap
         if metadata.get("native_research_status") == "VERIFIED":
             return False, "VERIFIED_BUT_NO_COMMUNITY_OVERLAP", []
         return False, "UNVERIFIED_COMMUNITY", []
@@ -877,7 +946,11 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             title=candidate.title,
             url=candidate.url,
             kind=candidate.kind.value,
-            metadata={**dict(candidate.metadata or {}), "product_revision_id": self._source_revision},
+            metadata={
+                **dict(candidate.metadata or {}),
+                "product_revision_id": self._source_revision,
+                "audience_revision_id": self._source_audience_revision,
+            },
         )
 
     def _known_bad_targets(self) -> set[str]:
@@ -886,8 +959,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         project_ids = {
             str(row.get("id"))
             for row in self._store.list_namespace(CUSTOMER_PROJECT_NAMESPACE)
-            if not row.get("deleted_at")
-            and str(row.get("product_id") or "") == str(self._product_id)
+            if not row.get("deleted_at") and str(row.get("product_id") or "") == str(self._product_id)
         }
         return {
             self._normalize_url(str(row.get("url") or ""))

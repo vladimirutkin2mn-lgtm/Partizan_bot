@@ -163,6 +163,12 @@ async def test_native_inspection_promotes_only_audience_fit_catalog_lead():
     )
     native = FakeInspector(related=True)
     adapter = CommunityFirstTelegramDiscoveryAdapter(research_connector=native, store=store)
+    from app.telegram_audience_semantic_fit import AudienceFitJudgment, TelegramAudienceSemanticFit
+
+    async def judge(system, prompt):
+        return AudienceFitJudgment(verdict="DIRECT", confidence=0.99,
+                                   rationale="Relevant audience", evidence=["FemDom BDSM discussion"])
+    adapter._semantic_fit = TelegramAudienceSemanticFit(store, enabled=True, judge=judge)
     found = await adapter.refresh_registered(product, [_icp()])
 
     assert native.calls == [("femdom_group",)]

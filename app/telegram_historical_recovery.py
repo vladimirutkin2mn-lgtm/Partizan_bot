@@ -208,6 +208,9 @@ async def recover(
         adapter = CommunityFirstTelegramDiscoveryAdapter(
             research_connector=connector, store=store
         )
+        # This historical repair is explicitly zero-LLM. A verified identity
+        # without a saved decision remains UNKNOWN under the current policy.
+        adapter._semantic_fit.enabled = False
         # The existing rotating adapter bounds native requests to 3 public peers.
         for _ in range((min(max_groups, len(after)) + 2) // 3):
             if research_flood_wait_until(store) is not None:

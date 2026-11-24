@@ -1,0 +1,27 @@
+{
+  "description": "Scoped repair of two reviewed lexical false positives; not a discovery blacklist.",
+  "reviews": [
+    {
+      "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+      "product_revision_id": "179b9bb0d4a0a9d01eb2ea24189a1b9b100052bedf019fb383dadb508402b1e6",
+      "audience_revision_id": "e9c7d949093d24b05f755dc71da3bd1fd0a21da7f623d0298af1f3e54f9560f0",
+      "handle": "cryptojobslist_community",
+      "prior_reason": "NATIVE_COMMUNITY_OVERLAP",
+      "prior_terms": ["experience"],
+      "decision": "REJECTED",
+      "reason": "PROJECT_REVIEW_UNRELATED_WEB3_HIRING",
+      "review_source": "ASSISTANT_REVIEW_OF_USER_REPORTED_CRYPTO_FALSE_POSITIVES"
+    },
+    {
+      "product_id": "52d7e59e-5ac5-4363-b829-c93e33e48272",
+      "product_revision_id": "179b9bb0d4a0a9d01eb2ea24189a1b9b100052bedf019fb383dadb508402b1e6",
+      "audience_revision_id": "e9c7d949093d24b05f755dc71da3bd1fd0a21da7f623d0298af1f3e54f9560f0",
+      "handle": "dtcgroupchannel",
+      "prior_reason": "NATIVE_COMMUNITY_OVERLAP",
+      "prior_terms": ["introductions"],
+      "decision": "REJECTED",
+      "reason": "PROJECT_REVIEW_UNRELATED_WEB3_ACCELERATOR",
+      "review_source": "ASSISTANT_REVIEW_OF_USER_REPORTED_CRYPTO_FALSE_POSITIVES"
+    }
+  ]
+}
