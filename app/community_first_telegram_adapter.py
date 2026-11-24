@@ -676,10 +676,15 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 "prompt_version",
             )
         }
-        if semantic.get("direct_fit") is True:
+        confident = float(semantic.get("confidence") or 0) >= 0.85
+        if semantic.get("direct_fit") is True and semantic.get("verdict") == "DIRECT" and confident:
             decision = "CONFIRMED"
             reason = "SEMANTIC_DIRECT_FIT_CACHED" if cached else "SEMANTIC_DIRECT_FIT"
-        elif semantic.get("rejected_fit") is True:
+        elif (
+            semantic.get("rejected_fit") is True
+            and confident
+            and semantic.get("verdict") in {"UNRELATED", "ADJACENT"}
+        ):
             decision, reason = "REJECTED", "SEMANTIC_" + str(semantic.get("verdict"))
         else:
             decision, reason = "UNKNOWN", "SEMANTIC_" + str(semantic.get("verdict"))

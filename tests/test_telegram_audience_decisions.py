@@ -455,3 +455,19 @@ def test_alias_compaction_does_not_resurrect_an_older_confirmation():
     assert saved["audience_fit"]["status"] == "REJECTED"
     assert saved["audience_fit"]["terms"] == ["Rejection evidence"]
     assert len(registry.list_for_product(product.id)) == 1
+
+
+@pytest.mark.parametrize("verdict, confidence", [("DIRECT", 0.5), ("UNRELATED", 0.99)])
+def test_inconsistent_cached_direct_flag_cannot_confirm_audience(verdict, confidence):
+    metadata = {}
+    CommunityFirstTelegramDiscoveryAdapter._apply_semantic_decision(
+        metadata,
+        {
+            "status": "CACHED",
+            "verdict": verdict,
+            "confidence": confidence,
+            "direct_fit": True,
+        },
+    )
+    assert metadata["audience_decision"] == "UNKNOWN"
+    assert metadata["community_fit_pass"] is False
