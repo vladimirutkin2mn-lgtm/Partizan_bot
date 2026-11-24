@@ -43,6 +43,7 @@ class FakeClient:
         self.calls = []
         self.group = SimpleNamespace(
             id=linked_id, default_banned_rights=None,
+            megagroup=True, join_to_send=True,
         )
 
     async def connect(self):

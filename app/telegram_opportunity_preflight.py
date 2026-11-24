@@ -64,8 +64,9 @@ RestrictionChecker = Callable[[UUID, str], dict | None]
 class TelegramOpportunityPreflightService:
     """Read-only publisher preflight for explicit Telegram participation actions.
 
-    This service never joins or sends. CHANNEL_COMMENT preserves the linked-discussion
-    membership check. GROUP_REPLY verifies the exact message and current group access.
+    This service never joins or sends. CHANNEL_COMMENT checks linked-discussion
+    write access, including guest comments. GROUP_REPLY verifies the exact message
+    and current group access.
     STANDALONE_POST verifies the public group and current account write access without
     requiring an artificial recent-message target.
     """
