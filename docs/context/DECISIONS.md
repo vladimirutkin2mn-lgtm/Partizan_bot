@@ -52,3 +52,14 @@
 Утраченная история и границы retention/window помечаются явно.
 [Реализация и проверка](../TELEGRAM_PRODUCTION_DIAGNOSTICS.md) подготовлены в PR;
 production-запуск и merge пока не выполнены. Требуется отдельное «мержи».
+
+
+## 25.11.2026 — ожидание ручных Telegram-черновиков локализуется по opportunity
+
+Старые DRAFT/APPROVED сохраняются и резервируют связанную opportunity, включая
+новые play_id после refresh. Другие Telegram opportunity проходят обычные gates.
+Занятые варианты исключаются до top-12; портфель кабинета не скрывает черновики.
+За один sweep не более одного успешного нового плана; existing approval, отправка,
+mandate/budget, channel и customer confirmation не меняются. Для других каналов
+прежнее глобальное ожидание сохраняется. [Реализация/основание](../TELEGRAM_PENDING_DRAFT_SCOPE.md)
+подготовлены в ветке, не merged/deployed. Изменение не включает FemDom.
