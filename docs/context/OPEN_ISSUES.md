@@ -56,3 +56,16 @@ writer, после этого — сквозной trace и проверка Aut
 |---|---|---|
 | [#160](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/160) — Stripe Issuing | **Post-MVP / backlog** | [Прежний план](../GROWTH_BALANCE_ISSUING_POST_MVP.md): отдельные карты проектов, авторизации, финансовая изоляция и сверка. Не блокирует выбор новой MVP-схемы Meta; её собственная реализация и проверка оплаты остаются обязательными |
 | [#604](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/issues/604) — B2B Outbound / Email | **Post-MVP / backlog** | [Спецификация](../B2B_OUTBOUND_POST_MVP.md): тип клиента B2C/B2B/BOTH, компании, ЛПР, рабочие email, кампании и ответы. Вернуться после MVP; модуль не блокирует текущий запуск, реализация не начата |
+
+## D01 — полнота диагностики Telegram из кабинета (24.11.2026)
+
+[PR #625](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/pull/625) подготовлен
+к проверке: [состав, связи, read-only ограничения и запуск](../TELEGRAM_PRODUCTION_DIAGNOSTICS.md).
+Начальная выгрузка теряла actions без product_id и observations без project_id,
+не включала stage history и worker. Добавлены правильные связи, retained snapshots,
+worker decisions/heartbeat, runtime settings и scoped structured logs.
+
+Разрыв runtime остаётся открытым: после явного «мержи» и успешного deploy запустить
+отчёт для FemDom, проверить фактические причины блокировки и зафиксировать с датой
+и release SHA. Старые перезаписанные данные восстановить этим отчётом нельзя;
+успешный сбор не доказывает отсутствие ошибок и не разрешает отправку.

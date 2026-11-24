@@ -4,30 +4,39 @@ on:
   workflow_dispatch:
     inputs:
       project_id:
-        description: Customer project UUID
+        description: Customer project UUID (saved evidence only; no search or publishing)
         required: true
         type: string
+
+permissions:
+  contents: read
 
 jobs:
   report:
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     environment: production
-    permissions:
-      contents: read
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Refuse stale report release
+      - name: Validate report scope and release
         env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
           RELEASE_SHA: ${{ github.sha }}
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+          PROJECT_ID: ${{ inputs.project_id }}
         shell: bash
         run: |
-          current_main_sha="$(git ls-remote origin refs/heads/main | awk 'NR == 1 {print $1}')"
-          if [[ "${RELEASE_SHA}" != "${current_main_sha}" ]]; then
-            echo "::error::Report release ${RELEASE_SHA} is not current main ${current_main_sha}"
-            exit 1
-          fi
+          set -euo pipefail
+          # Customer text must never become a public Actions artifact.
+          [[ "$REPOSITORY_PRIVATE" == "true" ]] || { echo '::error::Private repository required'; exit 2; }
+          [[ "$PROJECT_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || exit 2
+          current_main_sha="$(gh api "repos/${REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
+          [[ "$RELEASE_SHA" == "$current_main_sha" ]] || { echo '::error::Run report from current main'; exit 2; }
 
       - name: Require production report configuration
         env:
@@ -37,15 +46,10 @@ jobs:
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
         shell: bash
         run: |
-          missing=()
-          [[ -z "${DEPLOY_HOST}" ]] && missing+=(DEPLOY_HOST)
-          [[ -z "${DEPLOY_SSH_KEY}" ]] && missing+=(DEPLOY_SSH_KEY)
-          [[ -z "${DEPLOY_SSH_KNOWN_HOSTS}" ]] && missing+=(DEPLOY_SSH_KNOWN_HOSTS)
-          [[ -z "${DEPLOY_PATH}" ]] && missing+=(DEPLOY_PATH)
-          if (( ${#missing[@]} > 0 )); then
-            echo "::error::Missing production report configuration: ${missing[*]}"
-            exit 1
-          fi
+          set -euo pipefail
+          for name in DEPLOY_HOST DEPLOY_SSH_KEY DEPLOY_SSH_KNOWN_HOSTS DEPLOY_PATH; do
+            [[ -n "${!name}" ]] || { echo "::error::Missing production report configuration: $name"; exit 2; }
+          done
 
       - name: Start SSH agent
         uses: webfactory/ssh-agent@v0.9.0
@@ -59,10 +63,14 @@ jobs:
         run: |
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
-          printf '%s\n' "${DEPLOY_SSH_KNOWN_HOSTS}" > ~/.ssh/known_hosts
+          printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
 
-      - name: Read saved project diagnostics
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Collect saved diagnostics and scoped worker logs
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
@@ -70,19 +78,16 @@ jobs:
           PROJECT_ID: ${{ inputs.project_id }}
         shell: bash
         run: |
-          [[ "$PROJECT_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || exit 2
-          ssh -o BatchMode=yes "${DEPLOY_HOST}" \
-            "cd '${DEPLOY_PATH}' && \
-              bash tools/compose_shared_host.sh exec -T api \
-                python -c \"import os,sys; sys.exit(0 if os.environ.get('PARTIZAN_RELEASE_SHA') == '${EXPECTED_SHA}' else 2)\" >/dev/null && \
-              bash tools/compose_shared_host.sh exec -T api \
-                python -m app.telegram_production_diagnostics --project-id '${PROJECT_ID}'" \
-            > telegram-production-diagnostics.json
-          python -c 'import json; print(json.load(open("telegram-production-diagnostics.json"))["counts"])'
+          set -euo pipefail
+          umask 077
+          python -B -m tools.collect_telegram_production_diagnostics \
+            --project-id "$PROJECT_ID" --expected-release "$EXPECTED_SHA" \
+            --output telegram-production-diagnostics.json
 
-      - name: Upload read-only report
+      - name: Upload restricted read-only report
         uses: actions/upload-artifact@v4
         with:
           name: telegram-production-diagnostics
           path: telegram-production-diagnostics.json
+          if-no-files-found: error
           retention-days: 3
