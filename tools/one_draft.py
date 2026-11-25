@@ -1,6 +1,7 @@
 import asyncio, json, os
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
+from app.config import get_settings
 from app.runtime_store import get_runtime_store
 from app.product_intake import product_intake_service
 from app.community_first_telegram_adapter import CommunityFirstTelegramDiscoveryAdapter
@@ -74,6 +75,13 @@ async def run():
         phase="PLAN"
         play=_generate_exact_play(product,dist,identities[0],opp)
         phase="DRAFT"
+        assert not get_settings().persisted_voice_writer_enabled, 'PERSISTED_VOICE_ENABLED'
+        compose=distribution_action_drafting_service._composer.compose
+        async def server_owned_provenance(**kwargs):
+            draft=await compose(**kwargs)
+            diagnostic.append({'model_voice_id_present':draft.voice_profile_version_id is not None,'model_voice_hash_length':len(draft.voice_profile_content_hash or ''),'persisted_voice_enabled':False})
+            return draft.model_copy(update={'voice_profile_version_id':None,'voice_profile_content_hash':None})
+        distribution_action_drafting_service._composer.compose=server_owned_provenance
         plan=await distribution_action_drafting_service.auto_prepare(product=product,play=play,project_id=J)
         assert plan.action.status==DistributionActionStatus.PREPARED
         assert str(plan.action.target_url)==T
