@@ -32,7 +32,7 @@ async def run():
         h=str(o.metadata.get('handle','')).casefold()
         if h not in expected: continue
         m=o.metadata
-        diagnostic.append({'handle':h,'target':m.get('action_target_url'),'reason':m.get('community_only_reason'),'research_url':m.get('research_latest_post_url'),'excerpt_chars':len(m.get('research_latest_post_excerpt') or ''),'recent_messages':[{'id':x.get('message_id'),'chars':len(x.get('text') or ''),'media':x.get('media_present')} for x in m.get('recent_context',[])]})
+        diagnostic.append({'handle':h,'target':m.get('action_target_url'),'reason':m.get('community_only_reason'),'research_url':m.get('research_latest_post_url'),'excerpt_chars':len(m.get('research_latest_post_excerpt') or ''),'checked_at':m.get('source_checked_at'),'published_at':m.get('research_latest_post_published_at'),'caps':m.get('surface_capabilities'),'mode':m.get('action_target_mode'),'specific':m.get('action_target_specific'),'now':datetime.now(UTC).isoformat(),'recent_messages':[{'id':x.get('message_id'),'chars':len(x.get('text') or ''),'media':x.get('media_present')} for x in m.get('recent_context',[])]})
         if m.get('action_target_url')==expected[h]: usable.append(o)
     assert usable, 'NO_USABLE_SAVED_TARGET'
     opp=usable[0]
