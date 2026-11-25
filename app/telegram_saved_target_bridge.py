@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from app.distribution_schemas import AudienceDistributionMapView
 from app.distribution_types import DistributionPlatform, OpportunityKind
 from app.runtime_store import RuntimeStateStore
+from app.telegram_opportunity_identity import community_entity
 
 _MAP_NS = "audience_distribution_map"
 _OPPORTUNITY_NS = "audience_distribution_opportunity"
@@ -154,20 +155,35 @@ def sync_verified_telegram_opportunity(
         # before the full audience map schema is generated. Never mutate or
         # derail discovery when such a historical payload is encountered.
         return {"status": "LEGACY_AUDIENCE_MAP_NOT_MATERIALIZED"}
-    matches = [
+    entity_id = int(observed.get("telegram_entity_id") or 0)
+    from app.audience_intelligence_service import (
+        InMemoryAudienceIntelligenceService,
+        audience_intelligence_service,
+    )
+
+    service = (
+        audience_intelligence_service
+        if audience_intelligence_service._store is store
+        else InMemoryAudienceIntelligenceService(store)
+    )
+    if entity_id > 0:
+        mapping = service.reconcile_telegram_communities(product_id, entity_id=entity_id)
+    identified = [o for o in mapping.opportunities if community_entity(o) == entity_id]
+    matches = identified or [
         opportunity
         for opportunity in mapping.opportunities
         if opportunity.platform == DistributionPlatform.TELEGRAM
         and _handle(opportunity.metadata, opportunity.url) == handle
+        and opportunity.metadata.get("opportunity_scope") != "POST"
+        and ":post:" not in opportunity.canonical_key
     ]
-    entity_id = int(observed.get("telegram_entity_id") or 0)
     if len(matches) != 1 or entity_id <= 0:
         return {"status": "AMBIGUOUS_OR_MISSING_OPPORTUNITY", "matches": len(matches)}
     old = matches[0]
     candidate_kind = getattr(candidate, "kind", None)
     if candidate_kind not in (OpportunityKind.CHANNEL, OpportunityKind.GROUP):
         return {"status": "INVALID_NATIVE_KIND"}
-    previous_entity_id = int(old.metadata.get("telegram_entity_id") or 0)
+    previous_entity_id = int(old.metadata.get("telegram_entity_id") or community_entity(old) or 0)
     if previous_entity_id not in (0, entity_id):
         return {"status": "ENTITY_ID_MISMATCH"}
 
@@ -221,18 +237,6 @@ def sync_verified_telegram_opportunity(
         ],
     })
     AudienceDistributionMapView.model_validate(validated.model_dump(mode="json"))
-    # Use the same service object as the customer preview to invalidate its
-    # in-process map/opportunity caches as well as persist to the database.
-    from app.audience_intelligence_service import (
-        InMemoryAudienceIntelligenceService,
-        audience_intelligence_service,
-    )
-
-    service = (
-        audience_intelligence_service
-        if audience_intelligence_service._store is store
-        else InMemoryAudienceIntelligenceService(store)
-    )
     service.update_opportunity(updated)
     return {
         "status": "SAVED_TARGET_SYNCED",
