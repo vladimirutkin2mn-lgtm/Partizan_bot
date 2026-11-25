@@ -26,3 +26,34 @@
 product_id, public handle и timestamp, без exception text, body и headers.
 Прошлые две причины PROVIDER_ERROR восстановить по этим изменениям нельзя.
 Код ещё не merged/deployed. Дубли a_sfera остаются открытым D07.
+
+## Завершение bounded проверки
+
+[Run 45695509329](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/actions/runs/45695509329)
+прошёл передачу цели и planner после применения свежего publisher preflight через
+обычный refresh helper. Writer вернул текст, но execution.prepare остановился на
+VOICE_PROVENANCE_REQUIRED: Action не создан.
+
+[Run 45695943831](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/actions/runs/45695943831)
+успешен **25.11.2026 23:32–23:33 МСК**: точная цель /8707, Action
+`2462e64c-a887-4147-9f8b-3ff84327ece4`, статус PREPARED, creative_plan присутствует.
+Публикаций и вступлений — 0. Настройки канала и mandate совпали до/после.
+Чтение только известного Bizarre, без новой оценки аудитории и поиска сообществ.
+
+Это контрольный запуск на старом релизе f439aafc с двумя локальными для процесса
+поправками: completion clock при обычном sync и очистка model-provided полей voice
+при фактически выключенном persisted voice. Файлы/настройки развёрнутого приложения
+не менялись. Скрипт и временный workflow находятся только в истории ветки аудита;
+это **не доказательство выкладки #629 или успешного autonomous sweep**.
+
+В последнем запуске зафиксировано: persisted_voice_enabled=false,
+model_voice_id_present=true, model_voice_hash_length=0. Очистка служебных полей
+позволила обычному auto_prepare создать PREPARED. В коде ветки composer очищает
+эти поля при выключенном слое, а при включённом назначает проверенные сервером id/hash.
+Не ослабляется проверка provenance в execution service. Открыт повтор после deploy.
+
+Два последовательных прохода дошли до writer: первый текст не сохранился как Action
+из-за provenance, второй создал один черновик. Варианты не сравнивались и не
+генерировались пачкой. Предыдущие три остановки были до writer; один дополнительный
+проход остановился на planner до writer. Точный HTTP retry count и стоимость
+этим отчётом не измерены. Сырые ответы провайдера и текст черновика в git не сохранены.

@@ -686,6 +686,14 @@ class DistributionActionComposer:
                 "voice_profile_content_hash": active_version.content_hash,
             })
             cache.complete(reservation, draft.model_dump(mode="json"))
+        else:
+            # Provenance belongs to the server, never to generated text.
+            # A model-supplied UUID without its real hash blocked PREPARED
+            # actions even when persisted voice was disabled.
+            draft = draft.model_copy(update={
+                "voice_profile_version_id": None,
+                "voice_profile_content_hash": None,
+            })
         return draft
 
     def _mock_draft(

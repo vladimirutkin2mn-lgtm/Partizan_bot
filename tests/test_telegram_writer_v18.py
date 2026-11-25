@@ -257,3 +257,24 @@ def test_recent_openers_are_scoped_to_the_product_identity_and_group(monkeypatch
     ]
     assert service.recent_telegram_group_posts(uuid4(), identity, group) == []
     assert service.recent_telegram_group_posts(product, None, group) == []
+
+
+@pytest.mark.parametrize('fake_hash', [None, 'a' * 64])
+async def test_model_cannot_stamp_voice_provenance_when_layer_disabled(enabled, monkeypatch, fake_hash):
+    monkeypatch.setattr(get_settings(), 'persisted_voice_writer_enabled', False)
+    class ForgingProvider(Recorder):
+        async def parse(self, messages, response_model):
+            draft = await super().parse(messages, response_model)
+            return draft.model_copy(update={
+                'voice_profile_version_id': uuid4(), 'voice_profile_content_hash': fake_hash,
+            })
+    play, opportunity, target = case(Action.COMMENT, 'Discuss the newest community event.')
+    provider = ForgingProvider()
+    product = SimpleNamespace(id=uuid4(), model_dump=lambda mode: {'name': 'Example product'})
+    draft = await DistributionActionComposer(provider=provider).compose(
+        product=product, play=play, opportunity=opportunity, target=target, policy=None,
+    )
+    assert len(provider.calls) == 1
+    assert draft.voice_profile_version_id is None
+    assert draft.voice_profile_content_hash is None
+    assert draft.content_text == "I'd love to see the next entry."
