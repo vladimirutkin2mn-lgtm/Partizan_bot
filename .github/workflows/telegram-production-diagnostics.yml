@@ -26,7 +26,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          RELEASE_SHA: ${{ github.sha }}
+          RELEASE_SHA: 84ee4b18e05d44729369dea2dd53359c5f387306
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
           PROJECT_ID: ${{ inputs.project_id }}
         shell: bash
@@ -70,24 +70,26 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Collect saved diagnostics and scoped worker logs
+      - name: Trace normal deployed saved-registry refresh without drafting or sending
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          EXPECTED_SHA: ${{ github.sha }}
-          PROJECT_ID: ${{ inputs.project_id }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
-          python -B -m tools.collect_telegram_production_diagnostics \
-            --project-id "$PROJECT_ID" --expected-release "$EXPECTED_SHA" \
-            --output telegram-production-diagnostics.json
-
-      - name: Upload restricted read-only report
-        uses: actions/upload-artifact@v4
+          ssh -o BatchMode=yes "${DEPLOY_HOST}" "cd '${DEPLOY_PATH}' && bash tools/compose_shared_host.sh exec -T api python -" < tools/post629.py > one-draft.json 2> private-stderr.txt
+          python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          r=json.loads(Path('one-draft.json').read_text())
+          print(json.dumps(r,ensure_ascii=False))
+          assert r['status']=='SAVED_REGISTRY_RUN_COMPLETE'
+          assert r['channel_settings_unchanged'] and r['mandate_unchanged']
+          PYCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: telegram-production-diagnostics
-          path: telegram-production-diagnostics.json
-          if-no-files-found: error
+          name: one-bizarre-draft-private
+          path: one-draft.json
           retention-days: 3
