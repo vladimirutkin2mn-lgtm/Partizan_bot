@@ -77,7 +77,7 @@ signal_families direct_product_anchor_count fit_ratio pain_ratio trigger_ratio a
 reasons mandate_id mandate_version adapter_outcome evaluation_decision decisions decision_count growth_action
 allowed_platforms allowed_actions autonomous_prepare autonomous_approve total_budget_cap target_max_cac
 max_autonomous_spend_per_experiment max_autonomous_spend_per_day max_concurrent_running_experiments
-approval_threshold effective_from effective_until
+approval_threshold effective_from effective_until error_category error_phase retryable http_status
 """.split()
 )
 
@@ -105,6 +105,7 @@ PROJECT_KEYS = (
 SCOPED_COLLECTIONS = (
     "telegram_community_registry",
     "telegram_audience_semantic_fit_v1",
+    "telegram_audience_semantic_diagnostic_v1",
     "customer_live_opportunities",
     "telegram_discovery_stage",
     "telegram_paid_discovery_daily_claim",

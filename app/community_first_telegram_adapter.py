@@ -476,7 +476,13 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 # Registry research alone cannot supply a preview target.
                 # Synchronize the fresh native evidence to its unique saved
                 # opportunity; actionability remains a separate safety gate.
-                sync_verified_telegram_opportunity(self._store, self._product_id, candidate, now=checked_at)
+                # Native inspection stamps its result after the batch started.
+                # Comparing it with the earlier batch clock makes fresh data
+                # look future-dated and clears an otherwise usable target.
+                sync_verified_telegram_opportunity(
+                    self._store, self._product_id, candidate,
+                    now=checked_at if now is not None else datetime.now(UTC),
+                )
             if metadata.get("audience_decision") != "REJECTED":
                 candidates.append(candidate)
         return candidates

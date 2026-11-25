@@ -621,3 +621,19 @@ def test_projection_counts_omitted_fields_and_pending_history(saved):
     assert report["projection"]["omitted_field_count"] > 0
     assert report["coverage"]["search_history"]["pending_run_ids"] == ["pending-run"]
     assert "abcd1234abcd1234" not in diagnostics.redact("https://host.test/r/abcd1234abcd1234")
+
+
+def test_semantic_diagnostics_retained_and_foreign_product_filtered(saved):
+    ns = 'telegram_audience_semantic_diagnostic_v1'
+    saved.rows[ns] = {
+        'own': {'product_id': PRODUCT, 'handle': 'example', 'status': 'PROVIDER_ERROR',
+                'error_category': 'TIMEOUT', 'error_phase': 'PROVIDER_CALL',
+                'retryable': True, 'http_status': None, 'raw_response': 'PRIVATE'},
+        'other': {'product_id': OTHER, 'error_category': 'FOREIGN'},
+    }
+    rows = diagnostics.build(saved, PROJECT, now=NOW)['data'][ns]
+    assert len(rows) == 1
+    assert rows[0]['error_category'] == 'TIMEOUT'
+    assert rows[0]['retryable'] is True
+    assert rows[0]['error_phase'] == 'PROVIDER_CALL'
+    assert 'PRIVATE' not in json.dumps(rows) and 'FOREIGN' not in json.dumps(rows)
