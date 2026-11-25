@@ -143,17 +143,11 @@ class TelegramResearchConnector:
         self._query_length_limit = max(16, min(query_length_limit, 160))
         self._lock = asyncio.Lock()
 
-    async def inspect_known(
-        self, handles: list[str]
-    ) -> list[TelegramKnownCommunityInspection]:
+    async def inspect_known(self, handles: list[str]) -> list[TelegramKnownCommunityInspection]:
         """Initial/unknown-audience research keeps its normal short sample."""
-        return await self._inspect_known(
-            handles, recent_message_limit=self._recent_message_limit
-        )
+        return await self._inspect_known(handles, recent_message_limit=self._recent_message_limit)
 
-    async def inspect_latest_known(
-        self, handles: list[str]
-    ) -> list[TelegramKnownCommunityInspection]:
+    async def inspect_latest_known(self, handles: list[str]) -> list[TelegramKnownCommunityInspection]:
         """Audience already qualified: inspect only the newest message per peer."""
         return await self._inspect_known(handles, recent_message_limit=1)
 
@@ -188,29 +182,45 @@ class TelegramResearchConnector:
         *,
         query: str,
         known_handles: list[str] | None = None,
+        excluded_handles: set[str] | None = None,
+        excluded_entity_ids: set[int] | None = None,
     ) -> list[TelegramCommunitySnapshot]:
         normalized_query = " ".join(query.split()).strip()[: self._query_length_limit]
         if not normalized_query:
             return []
+        excluded_handles = {h.lstrip("@").casefold() for h in excluded_handles or set()}
+        excluded_entity_ids = excluded_entity_ids or set()
         normalized_handles: list[str] = []
         seen: set[str] = set()
         for raw in known_handles or []:
             handle = raw.strip().lstrip("@").lower()
-            if not handle or handle in seen:
+            if not handle or handle in seen or handle in excluded_handles:
                 continue
             seen.add(handle)
             normalized_handles.append(handle)
             if len(normalized_handles) >= self._known_handle_limit:
                 break
         async with self._lock:
+            exclusions = {}
+            if getattr(self._transport, "supports_peer_exclusions", False):
+                exclusions = {
+                    "excluded_handles": excluded_handles,
+                    "excluded_entity_ids": excluded_entity_ids,
+                }
             snapshots = await self._transport.discover_public(
                 normalized_query,
                 normalized_handles,
                 result_limit=self._result_limit,
                 recent_message_limit=self._recent_message_limit,
+                **exclusions,
             )
         deduped: dict[int, TelegramCommunitySnapshot] = {}
         for snapshot in snapshots:
+            if (
+                snapshot.entity_id in excluded_entity_ids
+                or str(snapshot.username or "").casefold() in excluded_handles
+            ):
+                continue
             existing = deduped.get(snapshot.entity_id)
             if existing is None or self._freshness_key(snapshot) > self._freshness_key(existing):
                 deduped[snapshot.entity_id] = snapshot
@@ -227,6 +237,8 @@ class TelegramResearchConnector:
 class TelethonTelegramResearchTransport:
     """Authorised user-session transport for public Telegram research only."""
 
+    supports_peer_exclusions = True
+
     def __init__(self, *, api_id: int, api_hash: str, session_string: str) -> None:
         if api_id <= 0 or not api_hash.strip() or not session_string.strip():
             raise ValueError("Telegram research credentials are incomplete")
@@ -241,6 +253,8 @@ class TelethonTelegramResearchTransport:
         *,
         result_limit: int,
         recent_message_limit: int,
+        excluded_handles: set[str] | None = None,
+        excluded_entity_ids: set[int] | None = None,
     ) -> list[TelegramCommunitySnapshot]:
         try:
             from telethon import TelegramClient
@@ -250,9 +264,7 @@ class TelethonTelegramResearchTransport:
             from telethon.tl.functions.contacts import SearchRequest
             from telethon.tl.types import Channel
         except ImportError as exc:  # pragma: no cover - dependency contract
-            raise TelegramResearchUnavailableError(
-                "Telethon is not installed for Telegram research"
-            ) from exc
+            raise TelegramResearchUnavailableError("Telethon is not installed for Telegram research") from exc
 
         try:
             session = StringSession(self._session_string)
@@ -265,10 +277,10 @@ class TelethonTelegramResearchTransport:
         await client.connect()
         try:
             if not await client.is_user_authorized():
-                raise TelegramResearchUnavailableError(
-                    "Telegram research session is not authorized"
-                )
+                raise TelegramResearchUnavailableError("Telegram research session is not authorized")
 
+            excluded_handles = excluded_handles or set()
+            excluded_entity_ids = excluded_entity_ids or set()
             entities: dict[int, object] = {}
             search_result = await client(SearchRequest(q=query, limit=result_limit))
             for entity in getattr(search_result, "chats", []) or []:
@@ -278,6 +290,8 @@ class TelethonTelegramResearchTransport:
             # Known public handles come from external evidence such as web search. Resolve
             # only a very small bounded set because Telegram username resolution is rate-limited.
             for handle in known_handles:
+                if handle.casefold() in excluded_handles:
+                    continue
                 try:
                     entity = await client.get_entity(f"@{handle}")
                 except (ValueError, TypeError):
@@ -287,6 +301,11 @@ class TelethonTelegramResearchTransport:
 
             snapshots: list[TelegramCommunitySnapshot] = []
             for entity in list(entities.values())[: result_limit + len(known_handles)]:
+                if (
+                    int(entity.id) in excluded_entity_ids
+                    or str(self._public_username(entity) or "").casefold() in excluded_handles
+                ):
+                    continue
                 try:
                     input_entity = await client.get_input_entity(entity)
                     full = await client(GetFullChannelRequest(input_entity))
@@ -329,37 +348,29 @@ class TelethonTelegramResearchTransport:
             from telethon.tl.functions.channels import GetFullChannelRequest
             from telethon.tl.types import Channel
         except ImportError as exc:
-            raise TelegramResearchUnavailableError(
-                "Telethon is not installed for Telegram research"
-            ) from exc
+            raise TelegramResearchUnavailableError("Telethon is not installed for Telegram research") from exc
 
-        client = TelegramClient(
-            StringSession(self._session_string), self._api_id, self._api_hash
-        )
+        client = TelegramClient(StringSession(self._session_string), self._api_id, self._api_hash)
         await client.connect()
         try:
             if not await client.is_user_authorized():
-                raise TelegramResearchUnavailableError(
-                    "Telegram research session is not authorized"
-                )
+                raise TelegramResearchUnavailableError("Telegram research session is not authorized")
             inspections: list[TelegramKnownCommunityInspection] = []
             for handle in handles:
                 try:
                     entity = await client.get_entity(f"@{handle}")
                     if not isinstance(entity, Channel) or not self._public_username(entity):
-                        inspections.append(
-                            TelegramKnownCommunityInspection(handle, "NOT_FOUND")
-                        )
+                        inspections.append(TelegramKnownCommunityInspection(handle, "NOT_FOUND"))
                         continue
                     peer = await client.get_input_entity(entity)
                     full = await client(GetFullChannelRequest(peer))
-                    messages = await client.get_messages(
-                        peer, limit=recent_message_limit
-                    )
+                    messages = await client.get_messages(peer, limit=recent_message_limit)
                     # One visible album may have several Telegram message IDs.
                     # Never read other posts for ordinary latest-only targets.
                     companions = await self._latest_album_companions(
-                        client, peer, list(messages or []),
+                        client,
+                        peer,
+                        list(messages or []),
                         latest_only=recent_message_limit == 1,
                     )
                     inspections.append(
@@ -367,7 +378,10 @@ class TelethonTelegramResearchTransport:
                             handle,
                             "VERIFIED",
                             self._snapshot(
-                                entity, full, list(messages or []), query="",
+                                entity,
+                                full,
+                                list(messages or []),
+                                query="",
                                 album_companions=companions,
                             ),
                         )
@@ -378,9 +392,7 @@ class TelethonTelegramResearchTransport:
                     raise TelegramFloodWaitError(exc.seconds) from None
                 except Exception:
                     # Failure to resolve a known peer is not evidence of deletion.
-                    inspections.append(
-                        TelegramKnownCommunityInspection(handle, "RETRYABLE_FAILED")
-                    )
+                    inspections.append(TelegramKnownCommunityInspection(handle, "RETRYABLE_FAILED"))
             return inspections
         except TelegramResearchUnavailableError:
             raise
@@ -393,7 +405,10 @@ class TelethonTelegramResearchTransport:
 
     @staticmethod
     async def _latest_album_companions(
-        client: object, peer: object, messages: list[object], *,
+        client: object,
+        peer: object,
+        messages: list[object],
+        *,
         latest_only: bool,
     ) -> list[object]:
         """Inspect the newest *logical* Telegram post, not only its last photo.
@@ -407,13 +422,12 @@ class TelethonTelegramResearchTransport:
         newest = messages[0]
         group_id = getattr(newest, "grouped_id", None)
         newest_id = int(getattr(newest, "id", 0) or 0)
-        if (
-            not group_id or newest_id <= 0
-            or str(getattr(newest, "message", "") or "").strip()
-        ):
+        if not group_id or newest_id <= 0 or str(getattr(newest, "message", "") or "").strip():
             return []
         older = await client.get_messages(
-            peer, limit=MAX_LATEST_ALBUM_SIBLINGS, offset_id=newest_id,
+            peer,
+            limit=MAX_LATEST_ALBUM_SIBLINGS,
+            offset_id=newest_id,
         )
         related = []
         for msg in list(older or []):
@@ -466,22 +480,23 @@ class TelethonTelegramResearchTransport:
                     sibling_id = int(getattr(sibling, "id", 0) or 0)
                     sibling_date = self._aware(getattr(sibling, "date", None))
                     if (
-                        sibling_id == message_id or sibling_id <= 0
+                        sibling_id == message_id
+                        or sibling_id <= 0
                         or getattr(sibling, "grouped_id", None) != album_id
-                        or published_at is None or sibling_date is None
+                        or published_at is None
+                        or sibling_date is None
                         or abs((published_at - sibling_date).total_seconds()) > 180
                     ):
                         continue
                     album_members.append(sibling)
                 if not text:
                     captioned = [
-                        sibling for sibling in album_members
+                        sibling
+                        for sibling in album_members
                         if str(getattr(sibling, "message", "") or "").strip()
                     ]
                     if captioned:
-                        caption_source = min(
-                            captioned, key=lambda item: int(item.id)
-                        )
+                        caption_source = min(captioned, key=lambda item: int(item.id))
                         text = str(caption_source.message).strip()
             message_url = f"{canonical_url}/{message_id}"
             matched = tuple(sorted(terms & self._tokens(text))[:12])
@@ -495,17 +510,18 @@ class TelethonTelegramResearchTransport:
                     source_text_chars=len(text),
                     text_truncated=len(text) > SAVED_TELEGRAM_POST_MAX_CHARS,
                     linked_post_urls=referenced_public_posts(
-                        caption_source, own_handle=username,
+                        caption_source,
+                        own_handle=username,
                     ),
                     media_present=getattr(message, "media", None) is not None,
                     media_kind=(
                         type(message.media).__name__[:80]
-                        if getattr(message, "media", None) is not None else None
+                        if getattr(message, "media", None) is not None
+                        else None
                     ),
                     album_group_id=int(album_id) if album_id else None,
                     album_caption_source_id=(
-                        int(caption_source.id)
-                        if caption_source is not message else None
+                        int(caption_source.id) if caption_source is not message else None
                     ),
                     album_members_inspected=len(album_members),
                 )
@@ -517,9 +533,7 @@ class TelethonTelegramResearchTransport:
                 for item in recent
                 if item.matched_terms
                 and item.published_at is not None
-                and 0
-                <= (checked_at - item.published_at).total_seconds()
-                <= ACTION_TARGET_FRESHNESS_SECONDS
+                and 0 <= (checked_at - item.published_at).total_seconds() <= ACTION_TARGET_FRESHNESS_SECONDS
             ),
             None,
         )
@@ -553,15 +567,11 @@ class TelethonTelegramResearchTransport:
                 if is_channel
                 else SurfaceAvailability.UNKNOWN
             ),
-            reply_surface=(
-                SurfaceAvailability.AVAILABLE if is_group else SurfaceAvailability.UNKNOWN
-            ),
+            reply_surface=(SurfaceAvailability.AVAILABLE if is_group else SurfaceAvailability.UNKNOWN),
             standalone_post_surface=(
                 SurfaceAvailability.AVAILABLE if is_group else SurfaceAvailability.UNAVAILABLE
             ),
-            linked_discussion_id=(
-                int(linked_discussion_id) if linked_discussion_id is not None else None
-            ),
+            linked_discussion_id=(int(linked_discussion_id) if linked_discussion_id is not None else None),
             action_target_url=action_target_url,
             recent_context=tuple(recent),
         )
@@ -578,11 +588,7 @@ class TelethonTelegramResearchTransport:
         return value.astimezone(UTC)
 
     def _tokens(self, text: str) -> set[str]:
-        return {
-            token
-            for token in re.findall(r"[a-zA-Zа-яА-ЯёЁ0-9]+", text.lower())
-            if len(token) > 2
-        }
+        return {token for token in re.findall(r"[a-zA-Zа-яА-ЯёЁ0-9]+", text.lower()) if len(token) > 2}
 
 
 def get_telegram_research_connector(

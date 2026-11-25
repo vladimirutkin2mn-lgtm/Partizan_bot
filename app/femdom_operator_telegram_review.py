@@ -105,13 +105,15 @@ def reconcile_operator_review(
                 ),
                 "publisher_permission_verified": False,
             }
-            registry.upsert(
+            registry.review(
                 product_id=product_id,
                 canonical_key=str(row.get("canonical_key") or ""),
                 title=str(row.get("title") or handle),
                 url=str(row.get("url") or f"https://t.me/{handle}"),
                 kind=str(row.get("kind") or "CHANNEL"),
                 metadata=refreshed,
+                decision="CONFIRMED",
+                reason="USER_MANUALLY_CONFIRMED",
             )
         results.append({
             "handle": handle,

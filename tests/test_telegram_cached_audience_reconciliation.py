@@ -8,8 +8,10 @@ import pytest
 
 from app.community_first_telegram_adapter import CommunityFirstTelegramDiscoveryAdapter
 from app.runtime_store import MemoryRuntimeStateStore
+from app.telegram_audience_decisions import audience_summary
 from app.telegram_audience_semantic_fit import (
     AUDIENCE_FIT_CACHE_NAMESPACE,
+    PROMPT_VERSION,
     _fingerprint,
 )
 from app.telegram_community_registry import TelegramCommunityRegistry
@@ -77,7 +79,7 @@ def _seed(store, product, icp, handle, *, confirmed=False, verdict=None,
         },
     )
     if verdict:
-        digest = _fingerprint(product, icp, title=handle, about=about)
+        digest = _fingerprint(product, audience_summary([icp]), title=handle, about=about)
         if wrong_fingerprint:
             digest = "0" * 64
         store.put(
@@ -92,7 +94,7 @@ def _seed(store, product, icp, handle, *, confirmed=False, verdict=None,
                 "evidence": ["FemDom meetups"],
                 "rationale": "Product and community audience directly match",
                 "model": "gpt-6-luna",
-                "prompt_version": "multilingual-fit-v2",
+                "prompt_version": PROMPT_VERSION,
                 "fingerprint": digest,
                 "checked_at": (
                     datetime.now(UTC) - timedelta(days=age_days)

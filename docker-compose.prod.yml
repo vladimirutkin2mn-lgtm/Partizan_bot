@@ -13,6 +13,9 @@ x-partizan-service: &partizan-service
     # v18.6 is the primary Telegram writer in API and workers. This does not
     # enable channels or publishing; false is an explicit legacy rollback.
     TELEGRAM_WRITER_V18_ENABLED: ${TELEGRAM_WRITER_V18_ENABLED:-true}
+    # Only new/unknown peers need a model call; settled decisions bypass it.
+    # The existing per-product daily cap applies; false is an explicit opt-out.
+    TELEGRAM_AUDIENCE_SEMANTIC_ENABLED: ${TELEGRAM_AUDIENCE_SEMANTIC_ENABLED:-true}
     # Partizan-on-Partizan has a stable internal Product identity. Operators may
     # override it explicitly, but ordinary production no longer needs a secret/env
     # edit before the idempotent self-dogfood bootstrap can create the Product row.
