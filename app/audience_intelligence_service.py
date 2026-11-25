@@ -20,6 +20,7 @@ from app.telegram_discovery_strategy import (
     MAX_ADAPTIVE_DISCOVERY_ROUNDS,
     TARGET_READY_TELEGRAM_OPPORTUNITIES,
 )
+from app.telegram_opportunity_identity import coalesce_communities
 from app.telegram_participant_research import telegram_participant_research_service
 
 customer_live_opportunity_service = (
@@ -147,6 +148,9 @@ class InMemoryAudienceIntelligenceService:
         for opportunity in opportunities:
             self._opportunities[opportunity.id] = opportunity
             self._persist_opportunity(opportunity)
+
+        response = self.reconcile_telegram_communities(product.id)
+        opportunities = response.opportunities
 
         # Community-first Telegram discovery keeps one community record and resolves the
         # newest currently usable participation surface inside it. Source-post age is useful
@@ -376,6 +380,45 @@ class InMemoryAudienceIntelligenceService:
         if updated_map is None:
             raise KeyError(opportunity.id)
         return opportunity
+
+    def reconcile_telegram_communities(
+        self, product_id: UUID, *, entity_id: int | None = None,
+    ) -> AudienceDistributionMapView:
+        """Collapse active duplicates with a CAS; retain every old ID for history.
+
+        Never redirect historical action IDs or delete an opportunity snapshot.
+        Archive originals before committing the smaller active map. Failed CAS
+        attempts may leave harmless historical snapshots but never a stale map.
+        """
+        for _ in range(3):
+            raw = self._store.get(AUDIENCE_MAP_NAMESPACE, str(product_id))
+            if raw is None:
+                raise KeyError(product_id)
+            mapping = AudienceDistributionMapView.model_validate(raw)
+            require_current_result(self._store, product_id, mapping.product_revision_id)
+            rows, aliases = coalesce_communities(mapping.opportunities, entity_id=entity_id)
+            if rows == mapping.opportunities:
+                self._results[product_id] = mapping
+                for row in mapping.opportunities:
+                    self._opportunities[row.id] = row
+                return mapping
+            for alias in aliases:
+                self._store.put_if_absent(
+                    AUDIENCE_OPPORTUNITY_NAMESPACE, str(alias.id), alias.model_dump(mode="json"),
+                )
+            updated = AudienceDistributionMapView.model_validate(mapping.model_copy(update={
+                "opportunities": rows, "opportunity_count": len(rows),
+            }).model_dump(mode="json"))
+            if not self._store.compare_and_swap(
+                AUDIENCE_MAP_NAMESPACE, str(product_id), raw, updated.model_dump(mode="json"),
+            ):
+                continue
+            self._results[product_id] = updated
+            for row in rows:
+                self._opportunities[row.id] = row
+                self._persist_opportunity(row)
+            return updated
+        raise RuntimeError("TELEGRAM_OPPORTUNITY_RECONCILIATION_CONFLICT")
 
     def _all_maps(self) -> list[AudienceDistributionMapView]:
         maps = dict(self._results)

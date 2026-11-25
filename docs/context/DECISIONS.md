@@ -97,3 +97,13 @@ mandate/budget, channel и customer confirmation не меняются. Для �
 диагностическом процессе. В #629 служебные voice id/hash очищаются при выключенном
 persisted voice; при включённом назначаются сервером. Не доверять метаданным,
 сочинённым LLM. Это не изменение промптов v18.6 или настройка характера пользователем.
+
+## 26.11.2026 — одна карточка native Telegram community, несколько ICP
+
+На #629 обычный registered refresh 02:11 МСК сохраняет подтверждения без оценки,
+Bizarre /8707 READY и существующий PREPARED, без новых платных LLM вызовов.
+Две карточки a_sfera оказались разными ICP одного entity_id. В новой ветке
+объединять их в одну активную карточку, сохраняя matched_icp_ids и прежние ID для
+истории. Нельзя удалять старые Action/Play/Experiment или переписывать тексты.
+Идентичность задаётся verified native entity_id, а не handle или названием.
+Правка ещё не merged/deployed; [доказательства](audits/2026-11-26-community-opportunity-identity.md).
