@@ -1,4 +1,4 @@
-name: Telegram production diagnostics
+name: Saved-community production selection audit (no publish)
 
 on:
   workflow_dispatch:
@@ -14,7 +14,7 @@ permissions:
 jobs:
   report:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 8
     environment: production
 
     steps:
@@ -26,7 +26,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          RELEASE_SHA: ${{ github.sha }}
+          RELEASE_SHA: f439aafccd3d75a5789f706f717b6094f411699a
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
           PROJECT_ID: ${{ inputs.project_id }}
         shell: bash
@@ -34,7 +34,7 @@ jobs:
           set -euo pipefail
           # Customer text must never become a public Actions artifact.
           [[ "$REPOSITORY_PRIVATE" == "true" ]] || { echo '::error::Private repository required'; exit 2; }
-          [[ "$PROJECT_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || exit 2
+          [[ "$PROJECT_ID" == "124cdd70-49b0-48b3-aee0-a037dda4bcd0" ]] || exit 2
           current_main_sha="$(gh api "repos/${REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
           [[ "$RELEASE_SHA" == "$current_main_sha" ]] || { echo '::error::Run report from current main'; exit 2; }
 
@@ -70,24 +70,51 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Collect saved diagnostics and scoped worker logs
+      - name: Inspect deployed settings and run bounded saved registry selection
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          EXPECTED_SHA: ${{ github.sha }}
-          PROJECT_ID: ${{ inputs.project_id }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
-          python -B -m tools.collect_telegram_production_diagnostics \
-            --project-id "$PROJECT_ID" --expected-release "$EXPECTED_SHA" \
-            --output telegram-production-diagnostics.json
+          python - <<'PYLIVE'
+          import json, os, shlex, subprocess
+          from pathlib import Path
+          def remote(service, script, timeout):
+              command = "cd " + shlex.quote(os.environ["DEPLOY_PATH"]) + " && " + shlex.join([
+                  "bash", "tools/compose_shared_host.sh", "exec", "-T", service, "python", "-",
+              ])
+              result = subprocess.run(
+                  ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", os.environ["DEPLOY_HOST"], command],
+                  input=script, capture_output=True, text=True, timeout=timeout,
+              )
+              if result.returncode:
+                  raise SystemExit("Remote audit failed; raw stderr withheld")
+              return json.loads(result.stdout)
+          settings_script = """import os,json
+          from app.config import get_settings
+          s=get_settings()
+          print(json.dumps(dict(release_sha=os.environ.get('PARTIZAN_RELEASE_SHA'),
+            semantic_enabled=s.telegram_audience_semantic_enabled, semantic_model=s.telegram_audience_semantic_model)))
+          """
+          runtime = {service: remote(service, settings_script, 30)
+                     for service in ("api", "autonomous-growth-worker", "paid-control-worker")}
+          assert all(row["release_sha"] == "f439aafccd3d75a5789f706f717b6094f411699a" for row in runtime.values())
+          report = remote("api", Path("tools/audit_live_community_selection.py").read_text(), 280)
+          report["runtime"] = runtime
+          Path("community-selection-production.json").write_text(json.dumps(report, indent=2))
+          print(json.dumps(report))
+          assert report["publishes"] == report["joins"] == report["new_peer_searches"] == 0
+          assert report["status"] == "SAVED_REGISTRY_RUN_COMPLETE"
+          assert report["channel_settings_unchanged"] and report["mandate_unchanged"]
+          PYLIVE
 
-      - name: Upload restricted read-only report
+      - name: Save private scoped trace
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: telegram-production-diagnostics
-          path: telegram-production-diagnostics.json
-          if-no-files-found: error
+          name: community-selection-production
+          path: community-selection-production.json
           retention-days: 3
+          if-no-files-found: error
