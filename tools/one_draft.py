@@ -19,8 +19,10 @@ P=UUID('52d7e59e-5ac5-4363-b829-c93e33e48272')
 J=UUID('124cdd70-49b0-48b3-aee0-a037dda4bcd0')
 T='https://t.me/bizarreclubmsk/8707'
 diagnostic=[]
+phase="START"
+play_blockers=[]
 async def run():
-    global T
+    global T, phase, play_blockers
     assert os.environ.get('PARTIZAN_RELEASE_SHA')=='f439aafccd3d75a5789f706f717b6094f411699a'
     s=get_runtime_store()
     before=s.get('customer_acquisition_projects',str(J))
@@ -65,7 +67,9 @@ async def run():
     assert len(identities)==1, 'IDENTITY_NOT_UNIQUE'
     with postgres_session_advisory_lock(AUTONOMOUS_GROWTH_ADVISORY_LOCK_KEY) as acquired:
         assert acquired
+        phase="PLAN"
         play=_generate_exact_play(product,dist,identities[0],opp)
+        phase="DRAFT"
         plan=await distribution_action_drafting_service.auto_prepare(product=product,play=play,project_id=J)
         assert plan.action.status==DistributionActionStatus.PREPARED
         assert str(plan.action.target_url)==T
@@ -76,4 +80,4 @@ async def run():
 try:
     asyncio.run(run())
 except Exception as e:
-    print(json.dumps({'status':'DRAFT_BLOCKED','error_type':type(e).__name__,'error_code':str(e) if str(e).isupper() else 'DETAIL_WITHHELD','target_diagnostics':diagnostic}))
+    print(json.dumps({'status':'DRAFT_BLOCKED','error_type':type(e).__name__,'error_code':str(e) if str(e).isupper() else 'DETAIL_WITHHELD','target_diagnostics':diagnostic,'phase':phase,'known_error':str(e) if str(e).startswith(('Exact Telegram COMMENT play is not READY:', 'Telegram ActionTarget ', 'Telegram target already has a prepared', 'VOICE_', 'TELEGRAM_')) else None}))
