@@ -513,3 +513,40 @@ def test_advertising_latest_native_post_category_survives_registry_storage() -> 
     hydrated = adapter._registry.hydrate_metadata(row)
     assert hydrated["source_post_category"] == "PROMOTIONAL"
     assert hydrated["action_target_url"].endswith("/148")
+
+
+@pytest.mark.asyncio
+async def test_refresh_sync_uses_completion_time_and_keeps_explicit_clock(monkeypatch):
+    import app.community_first_telegram_adapter as module
+    from app.telegram_community_registry import TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE
+    from app.telegram_research import TelegramKnownCommunityInspection
+
+    store = MemoryRuntimeStateStore()
+    product = _product()
+    base = datetime.now(UTC)
+    clock = [base]
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0]
+    monkeypatch.setattr(module, 'datetime', Clock)
+    snapshot = replace(_snapshot(), source_checked_at=base + timedelta(seconds=2))
+    class Connector:
+        async def inspect_known(self, handles):
+            clock[0] = base + timedelta(seconds=3)
+            return [TelegramKnownCommunityInspection('play_hard_community', 'VERIFIED', snapshot)]
+    store.put(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, f'{product.id}:entity:42', {
+        'product_id': str(product.id), 'canonical_key': 'telegram:42:community',
+        'title': 'Confirmed', 'url': 'https://t.me/play_hard_community', 'kind': 'CHANNEL',
+        'metadata': {'handle': 'play_hard_community', 'telegram_entity_id': 42,
+                     'community_fit_pass': True},
+    })
+    received = []
+    def sync(store, product_id, candidate, *, now):
+        received.append(now)
+    monkeypatch.setattr(module, 'sync_verified_telegram_opportunity', sync)
+    adapter = module.CommunityFirstTelegramDiscoveryAdapter(research_connector=Connector(), store=store)
+    await adapter.refresh_registered(product, [_icp()])
+    assert received == [base + timedelta(seconds=3)]
+    await adapter.refresh_registered(product, [_icp()], now=base)
+    assert received[-1] == base
