@@ -10,6 +10,7 @@ from app.telegram_saved_target_bridge import sync_verified_telegram_opportunity
 from app.audience_intelligence_service import audience_intelligence_service
 from app.distribution_control_plane_service import distribution_control_plane_service
 from app.customer_telegram_rollout import _generate_exact_play
+from app.autonomous_opportunity_refresh import autonomous_opportunity_refresh_service as refresh
 from app.action_drafting import distribution_action_drafting_service
 from app.distribution_types import DistributionPlatform, DistributionActionStatus, OpportunityKind
 from app.telegram_opportunity_preflight import telegram_opportunity_preflight_service
@@ -63,6 +64,9 @@ async def run():
     assert timedelta(0)<=datetime.now(UTC)-at<=timedelta(hours=2)
     pre=await telegram_opportunity_preflight_service.check_target(J,T,'CHANNEL_COMMENT')
     assert pre.status=='READY', 'PUBLISHER_NOT_READY'
+    await refresh._apply_comment_preflight_to_distribution(J, dist.model_copy(update={'opportunities':[opp],'opportunity_count':1}), {refresh._preflight_key(T,'CHANNEL_COMMENT'):pre})
+    dist=audience_intelligence_service.get(P)
+    opp=next(o for o in dist.opportunities if o.id==opp.id)
     identities=[i for i in distribution_control_plane_service.list_identities(DistributionPlatform.TELEGRAM) if str(i.profile_config.get('customer_project_id'))==str(J) and i.status.value=='ACTIVE']
     assert len(identities)==1, 'IDENTITY_NOT_UNIQUE'
     with postgres_session_advisory_lock(AUTONOMOUS_GROWTH_ADVISORY_LOCK_KEY) as acquired:
