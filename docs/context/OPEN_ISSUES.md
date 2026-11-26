@@ -29,6 +29,15 @@ INVALID_STRUCTURED_OUTPUT/PROVIDER_CALL, the_cashout и znakomstvachannel —
 MISSING_STRUCTURED_OUTPUT/VALIDATE_VERDICT. Все UNKNOWN; причина формата/отсутствия
 результата локализована, исправление и следующий успешный вердикт остаются открытыми.
 
+[В новой ветке](audits/2026-11-26-audience-response-handling.md) envelope проверяется
+до JSON validation; low/1200, SDK retries=0, usage не теряется при ошибке.
+Кандидат на сохранённых данных poiskfanfikov 26.11 в 19:18 МСК получил completed
+ADJACENT, 128 output tokens. Результат изолирован, canonical решения не менялись.
+Для znakomstvachannel/the_cashout вызовы не состоялись из-за обычного cap 12/12.
+Один резерв ранее заняла ошибка диагностического runner (без API), она исправлена.
+D05 открыт до мержа/выкладки и обычного прохода оставшихся UNKNOWN с доступным бюджетом.
+Точное происхождение старых ответов из утраченного envelope не восстановлено.
+
 
 ## D06 — свежая цель теряется между реестром и генерацией (25.11.2026)
 
@@ -172,6 +181,7 @@ Customer `/community-actions` DTO содержит текст нового a_sfe
 в deployed UI только APPROVED получает кнопку Review & publish. Подготовлен
 View draft для PREPARED: просмотр текста/target без одобрения и без отправки.
 Publish controls скрыты/disabled, обработчик требует APPROVED + CLIENT_OWNED;
-backend неизменен. Локальные DOM integration tests пройдены; до отдельного
-мержа/выкладки это состояние ветки. Authenticated production visual QA не выполнена.
+backend неизменен. #631 смёржен и deployed как bc535fff 26.11 в 17:19 МСК,
+release/health и writer runtime проверены. Authenticated production visual QA не выполнена;
+наличие DTO и локальные DOM tests не выдаются за неё.
 [Основание](audits/2026-11-26-registry-and-asfera-draft.md).

@@ -46,6 +46,13 @@ Atomic claim на product/handle/fingerprint предотвращает пара
 через две минуты; ошибка провайдера позволяет повторить позже. Сохраняется прежний
 лимит **12 вызовов на продукт в сутки**, max input 2600 символов и max output 400 токенов.
 
+В новой ветке [подготовлена обработка неполных ответов](context/audits/2026-11-26-audience-response-handling.md):
+strict schema через create, контроль completed/refusal/incomplete до валидации,
+reasoning low для reasoning-моделей, max output 1200 и SDK max_retries=0.
+Один резерв соответствует максимум одному HTTP-запросу; ошибки продолжают расходовать
+суточные 12 попыток. Это ещё не deployed поведение; кеш и критерии v3 не меняются.
+
+
 В production Compose семантическая оценка новых/UNKNOWN сообществ включена по
 умолчанию у API и workers. `TELEGRAM_AUDIENCE_SEMANTIC_ENABLED=false` — явное
 отключение новых вызовов; сохранённые решения всё равно используются. Python
