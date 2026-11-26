@@ -1,5 +1,5 @@
 """Candidate evaluator on saved UNKNOWN evidence, ordinary daily cap, no canonical verdict writes."""
-import asyncio,hashlib,json,os,types
+import asyncio,hashlib,json,os,types,sys
 from uuid import UUID
 from datetime import UTC,datetime
 from app.runtime_store import get_runtime_store
@@ -26,7 +26,9 @@ async def run(r):
         def put(self,n,k,v): return s.put(self.scoped(n),k,v)
         def __getattr__(self,n): return getattr(s,n)
     module=types.ModuleType('candidate_audience_fit')
+    sys.modules[module.__name__]=module
     exec(compile(CANDIDATE_SOURCE,'candidate_audience_fit.py','exec'),module.__dict__)
+    module.AudienceFitJudgment.model_json_schema()
     fit=module.TelegramAudienceSemanticFit(store=AuditStore())
     deployed=DeployedFit(store=s)
     def budget():
@@ -34,8 +36,9 @@ async def run(r):
     r['budget_before']=budget();r['results']=[]
     product=product_intake_service.get_product(P);icp=audience_summary(icp_service.get(P).icps)
     for handle in ['poiskfanfikov','znakomstvachannel','the_cashout']:
-        rows=[row for row in registry.list_for_product(P) if registry.hydrate_metadata(row).get('handle')==handle]
-        assert len(rows)==1,'ROW_NOT_UNIQUE'
+        rows=[row for row in registry.list_for_product(P) if str(registry.hydrate_metadata(row).get('handle') or '').casefold()==handle]
+        if len(rows)!=1:
+            r['results'].append({'handle':handle,'status':'ROW_NOT_UNIQUE'});continue
         row=rows[0];m=registry.hydrate_metadata(row)
         if m.get('audience_decision')!='UNKNOWN':
             r['results'].append({'handle':handle,'status':'SKIPPED_TERMINAL'});continue
