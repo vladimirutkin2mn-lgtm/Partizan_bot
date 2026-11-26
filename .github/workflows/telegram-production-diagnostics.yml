@@ -1,4 +1,4 @@
-name: Telegram production diagnostics
+name: FemDom reviewed story v2
 
 on:
   workflow_dispatch:
@@ -36,7 +36,7 @@ jobs:
           [[ "$REPOSITORY_PRIVATE" == "true" ]] || { echo '::error::Private repository required'; exit 2; }
           [[ "$PROJECT_ID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || exit 2
           current_main_sha="$(gh api "repos/${REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
-          [[ "$RELEASE_SHA" == "$current_main_sha" ]] || { echo '::error::Run report from current main'; exit 2; }
+          [[ "$current_main_sha" == "8185e38d4bbe0b5ed60a688b4c52a1f5fd79796a" ]] || { echo '::error::Run report from current main'; exit 2; }
 
       - name: Require production report configuration
         env:
@@ -80,14 +80,12 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          python -B -m tools.collect_telegram_production_diagnostics \
-            --project-id "$PROJECT_ID" --expected-release "$EXPECTED_SHA" \
-            --output telegram-production-diagnostics.json
+          python -B tools/femdom_story_20261126.py --mode snapshot --project-id "$PROJECT_ID"
 
       - name: Upload restricted read-only report
         uses: actions/upload-artifact@v4
         with:
-          name: telegram-production-diagnostics
-          path: telegram-production-diagnostics.json
+          name: femdom-story-readback
+          path: femdom-story-readback.json
           if-no-files-found: error
           retention-days: 3
