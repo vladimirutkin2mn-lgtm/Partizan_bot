@@ -1,0 +1,141 @@
+import json
+import os
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from playwright.sync_api import sync_playwright
+
+from app.main import app
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = Path(os.environ.get("QA_SCREENSHOT_DIR", "/tmp/workspace-review"))
+OUT.mkdir(parents=True, exist_ok=True)
+base = json.loads((ROOT / "tests/design/fixtures/workspace-review.json").read_text())
+project = base["project"]
+project.update(name="Demo project", research_state="READY", launch_unlocked=True)
+data = base["fixture"]
+data["autopilot"].update(
+    product_id="demo-product",
+    paid_customers=0,
+    revenue_usd=0,
+    cac_usd=None,
+    running_experiments=[
+        dict(
+            experiment_id="e1",
+            platform="TELEGRAM",
+            action_type="COMMENT",
+            status="RUNNING",
+            action_status="PREPARED",
+        )
+    ],
+    recent_decisions=[dict(outcome="SKIPPED", reasons=["DRAFT/APPROVED experiment requires resolution"])],
+)
+data["autopilot"]["growth_balance"].update(available_usd=10, acquisition_spend_usd=0)
+action = dict(
+    action_id="demo-action",
+    experiment_id="e1",
+    platform="TELEGRAM",
+    action_type="COMMENT",
+    action_status="PREPARED",
+    experiment_status="DRAFT",
+    publisher_mode="CLIENT_OWNED",
+    review_publish_allowed=True,
+    opportunity_title="ATMOSPHERE · Community conversations | Events, meetups and everyday discussion",
+    target_url="https://t.me/example/2148",
+    content_text=(
+        "I like the idea of getting to know each other over tea. "
+        "I would not be shy about starting the conversation either."
+    ),
+)
+channels = [dict(c, mode="OFF", publisher_mode="CLIENT_OWNED") for c in base["channels"]]
+requests = []
+errors = []
+with TestClient(app) as client:
+    response = client.get("/workspace")
+    assert response.status_code == 200
+    html = response.text
+
+
+def route(req):
+    path = req.request.url.split("partizan.test", 1)[-1].split("?")[0]
+    if path.startswith("/workspace/assets/") or path.startswith("/start/assets/"):
+        file = ROOT / "app/web" / path.rsplit("/", 1)[-1]
+        req.fulfill(
+            body=file.read_bytes(), content_type="text/css" if file.suffix == ".css" else "text/javascript"
+        )
+        return
+    if path == "/workspace":
+        req.fulfill(body=html, content_type="text/html")
+        return
+    if req.request.method not in ("GET", "HEAD"):
+        requests.append(path)
+    payload = {}
+    if path == "/customer/account/me":
+        payload = base["account"]
+    elif path == "/customer/account/projects":
+        payload = [project]
+    elif path == "/customer/workspace/project-1":
+        payload = data
+    elif path.endswith("/channels"):
+        payload = channels
+    elif path.endswith("/community-actions"):
+        payload = [action]
+    elif (
+        path.endswith("/starting-move/draft")
+        or path.endswith("/starting-move/setup")
+        or path.endswith("/starting-move/execution-request")
+    ):
+        payload = None
+    elif path.endswith("/managed-delivery"):
+        payload = []
+    elif path.endswith("/distribution-learning"):
+        payload = {"entries": []}
+    elif path.endswith("/publish"):
+        action.update(
+            action_status="EXECUTED",
+            execution_at="2026-11-27T01:00:00Z",
+            executed_url="https://t.me/example/2148?comment=77",
+        )
+        data["autopilot"]["running_experiments"][0]["action_status"] = "EXECUTED"
+        payload = {"outcome": "EXECUTED", "executed_url": action["executed_url"]}
+    req.fulfill(json=payload)
+
+
+with sync_playwright() as p:
+    browser = p.chromium.launch(headless=True)
+    page = browser.new_page(viewport={"width": 1365, "height": 950}, device_scale_factor=1)
+    page.route("**/*", route)
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto("http://partizan.test/workspace?project=project-1")
+    page.locator("#design-review").filter(has_text="Review comment").wait_for()
+    page.screenshot(path=str(OUT / "01-home-ready.png"), full_page=True)
+    page.locator("#design-review").click()
+    page.locator("#community-action-title").filter(has_text="Review comment").wait_for()
+    page.screenshot(path=str(OUT / "02-comment-review.png"))
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.screenshot(path=str(OUT / "03-comment-mobile.png"))
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Mobile page overflows"
+    dialog = page.locator(".community-action-dialog").bounding_box()
+    assert dialog and dialog["x"] >= 0 and dialog["x"] + dialog["width"] <= 390
+    page.set_viewport_size({"width": 1365, "height": 950})
+    page.locator("#community-action-confirm").check()
+    page.locator("#community-action-publish").click()
+    page.locator("#community-action-title").filter(has_text="Comment published").wait_for()
+    page.screenshot(path=str(OUT / "04-comment-published.png"))
+    page.locator("#community-action-done").click()
+    page.locator("#design-next-title").filter(has_text="Partizan is paused").wait_for()
+    page.screenshot(path=str(OUT / "05-home-published.png"), full_page=True)
+    assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
+    assert not errors, errors
+    print(
+        json.dumps(
+            {
+                "screenshots": 5,
+                "mobile_overflow": False,
+                "mock_publishes": 1,
+                "other_mutations": 0,
+                "page_errors": errors,
+            }
+        )
+    )
+    browser.close()

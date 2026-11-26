@@ -541,6 +541,15 @@ def test_reviewed_draft_publishes_once_without_resuming_automation() -> None:
         after.operational_metadata.get(key) == value for key, value in original.operational_metadata.items()
     )
 
+    from app.autonomy_overview import autonomy_overview_service
+    from app.customer_autopilot import customer_autopilot_service
+
+    ongoing = autonomy_overview_service.get(UUID(product_id)).running_experiments
+    assert ongoing, "The measurement experiment can remain running after delivery"
+    public = customer_autopilot_service._experiment(ongoing[0]).model_dump()
+    assert public["status"] == "RUNNING"
+    assert public["action_status"] == "EXECUTED"
+
 
 @pytest.mark.parametrize(
     "failure",

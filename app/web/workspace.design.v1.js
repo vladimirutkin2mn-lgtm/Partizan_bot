@@ -122,6 +122,9 @@
   });
   $('design-review').addEventListener('click', () => {
     if ($('design-review').dataset.reviewCommunityAction) return;
+    if ($('design-review').dataset.resultTarget) {
+      showResult($('design-review').dataset.resultTarget); return;
+    }
     if (!dialog.open) dialog.showModal();
   });
   $('design-close-review').addEventListener('click', closeReview);
@@ -150,16 +153,22 @@
     const draft = document.querySelector('#community-action-inbox .community-action-card[data-action-status="PREPARED"], #community-action-inbox .community-action-card[data-action-status="APPROVED"]');
     const draftReview = draft?.querySelector('[data-review-community-action]');
     const current = $('current-work')?.querySelector('div');
-    const title = draftReview ? draft.querySelector('strong').textContent : choice?.querySelector('h2')?.textContent || current?.querySelector('strong')?.textContent || 'Your next move will appear here.';
-    const copy = draftReview ? draft.querySelector('.community-action-copy').textContent : choice?.querySelector(':scope > .section-copy')?.textContent || current?.querySelector('span')?.textContent || 'Partizan is checking your project for a useful next step.';
+    const paused = workspace.dataset.autopilotStatus === 'PAUSED';
+    const title = draftReview ? draft.querySelector('strong').textContent : choice?.querySelector('h2')?.textContent || (paused ? 'Partizan is paused' : current?.querySelector('strong')?.textContent || 'Your next move will appear here.');
+    const copy = draftReview ? draft.querySelector('.community-action-copy').textContent : choice?.querySelector(':scope > .section-copy')?.textContent || (paused ? 'Your comments and results are saved. Resume Partizan when you want automatic activity to continue.' : current?.querySelector('span')?.textContent || 'Partizan is checking your project for a useful next step.');
     setText($('design-next-title'), title); setText($('design-next-copy'), copy);
-    $('design-review').disabled = !draftReview && !choice;
+    const historyLink = !draftReview && !choice;
+    $('design-review').disabled = false;
+    if (historyLink) $('design-review').dataset.resultTarget = 'history';
+    else delete $('design-review').dataset.resultTarget;
     if (draftReview) $('design-review').dataset.reviewCommunityAction = draftReview.dataset.reviewCommunityAction;
     else delete $('design-review').dataset.reviewCommunityAction;
-    setText($('design-review'), draftReview ? 'Review comment →' : choice?.id === 'execution-request-card' ? 'Review exact action →' : 'Review next move →');
-    const decision = $('decisions')?.querySelector('div');
-    setText($('design-recent-title'), decision?.querySelector('strong')?.textContent || 'Your workspace is ready.');
-    setText($('design-recent-copy'), decision?.querySelector('span')?.textContent || 'Research, actions and results stay together.');
+    setText($('design-review'), draftReview ? 'Review comment →' : historyLink ? 'View activity →' : choice?.id === 'execution-request-card' ? 'Review exact action →' : 'Review next move →');
+    setText($('design-next-label'), draftReview ? 'Ready for your review' : paused ? 'You are in control' : 'Your next move');
+    const published = [...document.querySelectorAll('#community-action-inbox .community-action-card[data-action-status="EXECUTED"]')]
+      .sort((a, b) => (b.dataset.executedAt || '').localeCompare(a.dataset.executedAt || ''))[0];
+    setText($('design-recent-title'), published ? (published.dataset.actionType === 'COMMENT' ? 'Comment published' : 'Message published') : 'Your activity, in one place');
+    setText($('design-recent-copy'), published ? `${published.querySelector('strong').textContent} · ${published.querySelector('.community-action-copy').textContent}` : 'Published comments, saved drafts and delivery results appear in your activity.');
     const select = $('project-switcher');
     setText($('design-project-name'), select.options[select.selectedIndex]?.textContent || 'Your projects');
   };
@@ -198,5 +207,6 @@
   new MutationObserver(syncChannels).observe($('channel-snapshot'), { childList: true });
   window.addEventListener('partizan:workspace-ready', () => { organize(); syncSummary(); syncTabs(); syncChannels(); });
   window.addEventListener('partizan:community-actions-rendered', syncSummary);
+  summaryObserver.observe(workspace, { attributes: true, attributeFilter: ['data-autopilot-status'] });
   organize(); syncSummary(); syncTabs(); syncChannels();
 })();
