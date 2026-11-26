@@ -1,4 +1,4 @@
-name: One requested Nika Telegram story
+name: Approved second revised Nika story
 
 on:
   workflow_dispatch:
@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: nika-story-2026-11-26
+  group: nika-approved-story-2026-11-27
   cancel-in-progress: false
 
 jobs:
@@ -92,7 +92,7 @@ jobs:
           umask 077
           [[ "$PROJECT_ID" == "124cdd70-49b0-48b3-aee0-a037dda4bcd0" ]] || exit 2
           [[ "$STORY_MODE" == "preflight" || "$STORY_MODE" == "publish" ]] || exit 2
-          ssh -o BatchMode=yes "${DEPLOY_HOST}" "cd '${DEPLOY_PATH}' && bash tools/compose_shared_host.sh exec -T api python - --mode '${STORY_MODE}'" < tools/publish_nika_story_20261126.py > telegram-production-diagnostics.json
+          ssh -o BatchMode=yes "${DEPLOY_HOST}" "cd '${DEPLOY_PATH}' && bash tools/compose_shared_host.sh exec -T api python - --mode '${STORY_MODE}'" < tools/publish_approved_nika_story_20261127.py > telegram-production-diagnostics.json
           cat telegram-production-diagnostics.json
 
       - name: Upload story operation receipt
