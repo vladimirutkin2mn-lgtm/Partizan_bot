@@ -124,6 +124,17 @@ experiments не изменились; вызовов модели, отправ
 Три оставшиеся ошибки: INVALID_STRUCTURED_OUTPUT и MISSING_STRUCTURED_OUTPUT;
 openjio остаётся UNKNOWN по смежной аудитории. Отправок/вступлений нет.
 
+#631 смёржен и deployed (`bc535fff`, [успешный deploy](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/actions/runs/45837422084)):
+проверены release/health и v18.6 в API/обоих workers. View draft выложен;
+authenticated visual QA остаётся отдельной проверкой.
+
+[Обработка ответов audience evaluator](audits/2026-11-26-audience-response-handling.md)
+подготовлена: контроль completed/refusal/incomplete до JSON validation, безопасная
+диагностика и usage, low + 1200 output tokens, SDK без скрытых retry при прежнем cap.
+Кандидат 26.11 в 19:18 МСК получил валидный ADJACENT для poiskfanfikov (128 output),
+canonical cache/registry не менялись; два других запроса остановлены cap 12/12.
+Это тест кандидата, не deployed исправление и не завершённый отбор UNKNOWN.
+
 | Материал | Где сохранён | Для чего |
 |---|---|---|
 | Единая схема всей цепочки | [PIPELINE.md](PIPELINE.md), копия в [README](../../README.md#схема-работы-partizan-telegram) | Полная цепочка и шесть подробных схем, включая вход LLM, версии, учёт действия, метрики, запасные ветки и P07 |

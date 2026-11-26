@@ -628,7 +628,9 @@ def test_semantic_diagnostics_retained_and_foreign_product_filtered(saved):
     saved.rows[ns] = {
         'own': {'product_id': PRODUCT, 'handle': 'example', 'status': 'PROVIDER_ERROR',
                 'error_category': 'TIMEOUT', 'error_phase': 'PROVIDER_CALL',
-                'retryable': True, 'http_status': None, 'raw_response': 'PRIVATE'},
+                'retryable': True, 'http_status': None, 'raw_response': 'PRIVATE',
+                'response_status': 'incomplete', 'incomplete_reason': 'max_output_tokens',
+                'refusal_present': False, 'output_tokens': 400, 'reasoning_tokens': 350},
         'other': {'product_id': OTHER, 'error_category': 'FOREIGN'},
     }
     rows = diagnostics.build(saved, PROJECT, now=NOW)['data'][ns]
@@ -636,4 +638,8 @@ def test_semantic_diagnostics_retained_and_foreign_product_filtered(saved):
     assert rows[0]['error_category'] == 'TIMEOUT'
     assert rows[0]['retryable'] is True
     assert rows[0]['error_phase'] == 'PROVIDER_CALL'
+    assert rows[0]['response_status'] == 'incomplete'
+    assert rows[0]['incomplete_reason'] == 'max_output_tokens'
+    assert rows[0]['refusal_present'] is False
+    assert rows[0]['output_tokens'] == 400 and rows[0]['reasoning_tokens'] == 350
     assert 'PRIVATE' not in json.dumps(rows) and 'FOREIGN' not in json.dumps(rows)

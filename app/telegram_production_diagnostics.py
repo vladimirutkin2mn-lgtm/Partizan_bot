@@ -78,6 +78,7 @@ reasons mandate_id mandate_version adapter_outcome evaluation_decision decisions
 allowed_platforms allowed_actions autonomous_prepare autonomous_approve total_budget_cap target_max_cac
 max_autonomous_spend_per_experiment max_autonomous_spend_per_day max_concurrent_running_experiments
 approval_threshold effective_from effective_until error_category error_phase retryable http_status
+response_status incomplete_reason refusal_present
 """.split()
 )
 
