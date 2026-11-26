@@ -404,6 +404,7 @@ for (const publisherMode of ['MANUAL', 'CLIENT_OWNED']) {
     const publish = ui.d.getElementById('community-action-publish');
     assert.equal(confirm.disabled, true);
     assert.equal(ui.d.getElementById('community-action-confirm-label').hidden, true);
+    assert.equal(ui.w.getComputedStyle(ui.d.getElementById('community-action-confirm-label')).display, 'none');
     assert.equal(publish.hidden, true);
     assert.equal(publish.disabled, true);
     // Even a synthetic checkbox/button event must not turn viewing into a send.
@@ -435,6 +436,7 @@ test('approved community review keeps exact-content confirmation after draft pre
   assert.equal(confirm.disabled, false);
   assert.equal(confirm.checked, false);
   assert.equal(ui.d.getElementById('community-action-confirm-label').hidden, false);
+  assert.notEqual(ui.w.getComputedStyle(ui.d.getElementById('community-action-confirm-label')).display, 'none');
   assert.equal(publish.hidden, false);
   assert.equal(publish.disabled, true);
   confirm.checked = true;
