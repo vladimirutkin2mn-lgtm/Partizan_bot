@@ -313,6 +313,7 @@
   };
 
   const statusText = (overview, project, data) => {
+    if (overview.autopilot_status === 'PAUSED') return 'Partizan is paused.';
     const previewStatus = data.preview_research_status || 'NOT_RUN';
     const needsFirstOpportunity = !data.preview_opportunity
       && previewStatus === 'NOT_RUN'
@@ -322,7 +323,6 @@
     if (needsFirstOpportunity) return 'Ready to research your first opportunity.';
     if (overview.autopilot_status === 'RESEARCHING') return 'Partizan is mapping your market.';
     if (overview.autopilot_status === 'ACTIVE') return 'Partizan is working on getting you customers.';
-    if (overview.autopilot_status === 'PAUSED') return 'Partizan is paused.';
     if (overview.product_id) return 'Partizan is ready for the next acquisition step.';
     return 'Partizan is ready to keep researching before spend.';
   };

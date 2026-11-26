@@ -15,6 +15,7 @@ base = json.loads((ROOT / "tests/design/fixtures/workspace-review.json").read_te
 project = base["project"]
 project.update(name="Demo project", research_state="READY", launch_unlocked=True)
 data = base["fixture"]
+data["project"] = project
 data["autopilot"].update(
     product_id="demo-product",
     paid_customers=0,

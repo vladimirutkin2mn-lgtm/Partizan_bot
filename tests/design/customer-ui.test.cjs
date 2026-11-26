@@ -558,6 +558,7 @@ test('paused Home hides worker diagnostics and offers activity without mutation'
   ['activation-card','execution-request-card','channel-choice-card'].forEach(id => ui.d.getElementById(id)?.classList.add('hidden'));
   ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:community-actions-rendered')); await flush();
   assert.equal(ui.d.getElementById('design-next-title').textContent, 'Partizan is paused');
+  assert.equal(ui.d.getElementById('workspace-status').textContent, 'Partizan is paused.');
   assert.match(ui.d.getElementById('current-work').textContent, /Published · collecting results/);
   assert.doesNotMatch(ui.d.querySelector('.ws-recent').textContent, /SKIPPED|DRAFT\/APPROVED/);
   const view = ui.d.getElementById('design-review');
@@ -609,6 +610,7 @@ test('published history opens the receipt without resending or observing', async
   assert.equal(ui.d.getElementById('community-action-title').textContent, 'Comment published');
   assert.equal(ui.d.getElementById('community-action-publish').hidden, true);
   assert.equal(ui.d.getElementById('community-action-policy-note').hidden, true);
+  assert.equal(ui.d.getElementById('community-action-setup').hidden, true);
   assert.equal(ui.d.querySelector('#community-action-result a').href, action.executed_url);
   assert.equal(mutations(ui).length, 0); assert.deepEqual(ui.errors, []);
 });

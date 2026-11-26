@@ -523,6 +523,7 @@
     $('community-action-policy-note').hidden = true;
     $('community-action-close').hidden = true;
     $('community-action-done').hidden = false;
+    $('community-action-setup').hidden = true;
     result.classList.toggle('community-action-success', published);
     result.textContent = published ? 'Your comment is live. ' : 'Publication was not confirmed. Check the result before trying again. ';
     if (receipt?.outcome === 'EXECUTED' && /^https:\/\/t\.me\//.test(receipt.executed_url || '')) {
