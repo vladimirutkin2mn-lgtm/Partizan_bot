@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 from pathlib import Path
@@ -139,3 +140,10 @@ with sync_playwright() as p:
         )
     )
     browser.close()
+
+# Optional text transport for review clients that cannot download Actions ZIPs.
+# Only the intercepted synthetic fixture above is rendered by this script.
+if os.environ.get("QA_LOG_SCREENSHOTS") == "1":
+    for screenshot in sorted(OUT.glob("*.png")):
+        encoded = base64.b64encode(screenshot.read_bytes()).decode("ascii")
+        print(f"QA_SCREENSHOT {screenshot.name} {encoded}")

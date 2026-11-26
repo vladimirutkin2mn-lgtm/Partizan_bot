@@ -137,6 +137,7 @@ jobs:
       - name: Review workspace with synthetic data only
         env:
           QA_SCREENSHOT_DIR: workspace-review
+          QA_LOG_SCREENSHOTS: "1"
         run: python -m tools.render_workspace_review
       - uses: actions/upload-artifact@v4
         if: always()

@@ -532,6 +532,7 @@
     }
     $('community-action-confirm-label').hidden = true;
     button.hidden = true;
+    $('community-action-done').focus();
   };
 
   async function publishSelectedCommunityAction() {

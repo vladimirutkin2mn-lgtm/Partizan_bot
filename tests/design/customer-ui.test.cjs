@@ -492,6 +492,7 @@ test('Home reviews and explicitly publishes one prepared comment while automatio
   assert.equal(send.hidden, true);
   assert.equal(d.getElementById('community-action-title').textContent, 'Comment published');
   assert.equal(d.getElementById('community-action-done').hidden, false);
+  assert.equal(d.activeElement, d.getElementById('community-action-done'));
   assert.equal(d.getElementById('community-action-close').hidden, true);
   assert.equal(d.getElementById('community-action-policy-note').hidden, true);
   assert.equal(d.querySelectorAll('#community-action-modal [data-close-community-action]:not([hidden])').length, 1);
