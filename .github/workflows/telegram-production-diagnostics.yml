@@ -1,15 +1,25 @@
-name: Telegram production diagnostics
+name: One requested Nika Telegram story
 
 on:
   workflow_dispatch:
     inputs:
       project_id:
-        description: Customer project UUID (saved evidence only; no search or publishing)
+        description: Exact FemDom project UUID
         required: true
         type: string
+      mode:
+        description: Read-only preflight or publish the single requested story
+        required: true
+        default: preflight
+        type: choice
+        options: [preflight, publish]
 
 permissions:
   contents: read
+
+concurrency:
+  group: nika-story-2026-11-26
+  cancel-in-progress: false
 
 jobs:
   report:
@@ -26,7 +36,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          RELEASE_SHA: ${{ github.sha }}
+          RELEASE_SHA: 8185e38d4bbe0b5ed60a688b4c52a1f5fd79796a
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
           PROJECT_ID: ${{ inputs.project_id }}
         shell: bash
@@ -70,21 +80,22 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Collect saved diagnostics and scoped worker logs
+      - name: Run the scoped story operation
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          EXPECTED_SHA: ${{ github.sha }}
+          STORY_MODE: ${{ inputs.mode }}
           PROJECT_ID: ${{ inputs.project_id }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
-          python -B -m tools.collect_telegram_production_diagnostics \
-            --project-id "$PROJECT_ID" --expected-release "$EXPECTED_SHA" \
-            --output telegram-production-diagnostics.json
+          [[ "$PROJECT_ID" == "124cdd70-49b0-48b3-aee0-a037dda4bcd0" ]] || exit 2
+          [[ "$STORY_MODE" == "preflight" || "$STORY_MODE" == "publish" ]] || exit 2
+          ssh -o BatchMode=yes "${DEPLOY_HOST}" "cd '${DEPLOY_PATH}' && bash tools/compose_shared_host.sh exec -T api python - --mode '${STORY_MODE}'" < tools/publish_nika_story_20261126.py > telegram-production-diagnostics.json
+          cat telegram-production-diagnostics.json
 
-      - name: Upload restricted read-only report
+      - name: Upload story operation receipt
         uses: actions/upload-artifact@v4
         with:
           name: telegram-production-diagnostics
