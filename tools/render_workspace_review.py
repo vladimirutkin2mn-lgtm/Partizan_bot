@@ -13,7 +13,9 @@ OUT = Path(os.environ.get("QA_SCREENSHOT_DIR", "/tmp/workspace-review"))
 OUT.mkdir(parents=True, exist_ok=True)
 base = json.loads((ROOT / "tests/design/fixtures/workspace-review.json").read_text())
 project = base["project"]
-project.update(name="Demo project", research_state="READY", launch_unlocked=True)
+# Keep this paused manual-review fixture locked, as in the DOM scenarios.
+# A launch-unlocked project also loads cached deep research through an existing POST.
+project.update(name="Demo project")
 data = base["fixture"]
 data["project"] = project
 data["autopilot"].update(
