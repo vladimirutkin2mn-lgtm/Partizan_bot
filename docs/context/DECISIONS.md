@@ -107,3 +107,9 @@ Bizarre /8707 READY и существующий PREPARED, без новых пл
 истории. Нельзя удалять старые Action/Play/Experiment или переписывать тексты.
 Идентичность задаётся verified native entity_id, а не handle или названием.
 Правка ещё не merged/deployed; [доказательства](audits/2026-11-26-community-opportunity-identity.md).
+
+26.11.2026 15:55–15:56 МСК: после #630 (6e8f830b) штатный scoped refresh a_sfera
+объединил 2 карточки в 1, сохранил оба исходных ICP и исторические ID, обновил цель
+на /2148 READY. Хеши 19 actions/experiments и alias записи не изменились. D07 закрыт
+на проверенном сообществе; вызовов модели, публикаций и вступлений не было.
+[Доказательство](audits/2026-11-26-asfera-production-verification.md).
