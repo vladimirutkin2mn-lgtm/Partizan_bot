@@ -24,6 +24,7 @@
   let communityActionsProjectId = null;
   let selectedCommunityAction = null;
   let communityPublishInFlight = false;
+  let communityReviewOpener = null;
   let focusedPlatform = null;
   let telegramChallenge = null;
   let telegramAutomation = null;
@@ -389,7 +390,7 @@
       return `<button class="button button-primary" type="button" data-review-community-action="${escapeHtml(action.action_id)}">Review & publish</button>`;
     }
     if (action.action_status === 'EXECUTED') {
-      return `<button class="button button-secondary" type="button" data-observe-community-action="${escapeHtml(action.action_id)}">Check observation</button>`;
+      return `<button class="button button-secondary" type="button" data-review-community-action="${escapeHtml(action.action_id)}">View publication</button><button class="button button-secondary" type="button" data-observe-community-action="${escapeHtml(action.action_id)}">Check observation</button>`;
     }
     if (action.action_status === 'APPROVED' && mode !== 'CLIENT_OWNED') {
       return `<button class="button button-secondary" type="button" data-focus-channel="${escapeHtml(action.platform)}">Choose execution mode</button>`;
@@ -416,7 +417,7 @@
       const status = ({ PREPARED: 'Draft ready to review', APPROVED: 'Awaiting publish confirmation', EXECUTED: 'Published' })[action.action_status] || action.action_status;
       const observed = action.action_status === 'EXECUTED'
         ? `<span>${Number(action.replies || 0)} replies</span><span>${Number(action.removals || 0) > 0 ? 'Removal reported' : (action.observation_checked_at ? 'Observation available' : 'Awaiting verification')}</span>` : '';
-      return `<article class="community-action-card" data-action-status="${escapeHtml(action.action_status)}"><div><strong>${escapeHtml(action.opportunity_title || `${action.platform} community action`)}</strong><small>${escapeHtml(action.platform)} · ${escapeHtml(status)}</small><p class="community-action-copy">${escapeHtml(action.content_text || '')}</p><div class="community-action-meta"><span>${escapeHtml(publisherModeLabel(selectedModeFor(action.platform)))}</span>${observed}</div></div><div class="community-action-actions">${communityActionButton(action)}</div></article>`;
+      return `<article class="community-action-card" data-action-status="${escapeHtml(action.action_status)}" data-executed-at="${escapeHtml(action.execution_at || '')}" data-action-type="${escapeHtml(action.action_type)}"><div><strong>${escapeHtml(action.opportunity_title || `${action.platform} community action`)}</strong><small>${escapeHtml(action.platform)} · ${escapeHtml(status)}</small><p class="community-action-copy">${escapeHtml(action.content_text || '')}</p><div class="community-action-meta"><span>${escapeHtml(publisherModeLabel(selectedModeFor(action.platform)))}</span>${observed}</div></div><div class="community-action-actions">${communityActionButton(action)}</div></article>`;
     }).join('')}</div>`;
     window.dispatchEvent(new CustomEvent('partizan:community-actions-rendered'));
   };
@@ -449,10 +450,18 @@
     modal = document.createElement('div');
     modal.id = 'community-action-modal';
     modal.className = 'community-action-modal hidden';
-    modal.innerHTML = '<div class="community-action-dialog" role="dialog" aria-modal="true" aria-labelledby="community-action-title"><header><div><span id="community-action-review-label" class="eyebrow">Community action review</span><h3 id="community-action-title">Review community action</h3></div><button class="button button-secondary" type="button" data-close-community-action>Close</button></header><div id="community-action-review" class="community-action-review"></div><p id="community-action-policy-note"></p><p id="community-action-result" role="status" aria-live="polite"></p><label id="community-action-confirm-label" class="community-action-confirm"><input id="community-action-confirm" type="checkbox"> <span>I approve the exact target and text above and explicitly confirm sending this one message from my connected account.</span></label><div class="community-action-modal-actions"><button class="button button-secondary" type="button" data-close-community-action>Cancel</button><button id="community-action-setup" class="button button-secondary" type="button" data-focus-channel="TELEGRAM" hidden>Telegram settings</button><button id="community-action-publish" class="button button-primary" type="button" disabled>Publish approved action</button></div></div>';
+    modal.innerHTML = '<div class="community-action-dialog" role="dialog" aria-modal="true" aria-labelledby="community-action-title"><header><div><span id="community-action-review-label" class="eyebrow">Telegram comment</span><h3 id="community-action-title">Review comment</h3></div><button id="community-action-close" class="community-action-close" type="button" data-close-community-action aria-label="Close comment review">×</button></header><div id="community-action-review" class="community-action-review"></div><p id="community-action-policy-note"></p><p id="community-action-result" role="status" aria-live="polite"></p><label id="community-action-confirm-label" class="community-action-confirm"><input id="community-action-confirm" type="checkbox"> <span>I confirm sending this exact comment from my connected account.</span></label><div class="community-action-modal-actions"><button id="community-action-done" class="button button-secondary" type="button" data-close-community-action hidden>Done</button><button id="community-action-setup" class="button button-secondary" type="button" data-focus-channel="TELEGRAM" hidden>Telegram settings</button><button id="community-action-publish" class="button button-primary" type="button" disabled>Publish comment</button></div></div>';
     document.body.append(modal);
     modal.addEventListener('click', (event) => {
       if (event.target === modal || event.target.closest('[data-close-community-action]')) closeCommunityActionModal();
+    });
+    modal.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') { event.preventDefault(); closeCommunityActionModal(); }
+      if (event.key !== 'Tab') return;
+      const controls = [...modal.querySelectorAll('button:not([hidden]):not(:disabled), a[href], input:not(:disabled)')].filter((node) => !node.closest('[hidden]'));
+      const first = controls[0], last = controls[controls.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     });
     $('community-action-confirm').addEventListener('change', (event) => {
       $('community-action-publish').disabled = communityPublishInFlight || !canConfirmCommunityPublish(selectedCommunityAction) || !event.target.checked;
@@ -466,34 +475,65 @@
     const modal = $('community-action-modal');
     if (modal) modal.classList.add('hidden');
     selectedCommunityAction = null;
+    if (communityReviewOpener?.isConnected) communityReviewOpener.focus();
   };
 
   const openCommunityActionModal = (action) => {
     if (communityPublishInFlight) return;
+    communityReviewOpener = document.activeElement;
     selectedCommunityAction = action;
     const modal = ensureCommunityActionModal();
     const canPublish = canConfirmCommunityPublish(action);
-    $('community-action-review-label').textContent = action.action_status === 'PREPARED' ? 'Draft preview' : 'Approved action review';
-    $('community-action-title').textContent = action.opportunity_title || `${action.platform} community action`;
+    $('community-action-review-label').textContent = `${action.platform === 'TELEGRAM' ? 'Telegram' : action.platform} · ${publisherModeLabel(selectedModeFor(action.platform))}`;
+    $('community-action-done').hidden = true;
+    $('community-action-close').hidden = false;
+    $('community-action-policy-note').hidden = false;
+    $('community-action-title').textContent = action.action_status === 'PREPARED' ? 'Review comment' : 'Review publication';
     const target = action.target_url
       ? `<a href="${escapeHtml(action.target_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(action.target_url)}</a>`
       : '<em>No target URL stored</em>';
-    $('community-action-review').innerHTML = `<div><span>Platform / action</span><code>${escapeHtml(action.platform)} · ${escapeHtml(action.action_type)}</code></div><div><span>Execution mode</span><code>${escapeHtml(publisherModeLabel(selectedModeFor(action.platform)))}</code></div><div><span>Target</span><code>${target}</code></div><div><span>Content</span><pre>${escapeHtml(action.content_text || 'No content text stored')}</pre></div>`;
+    $('community-action-review').innerHTML = `<div class="community-action-destination"><span>Posting to</span><strong>${escapeHtml(action.opportunity_title || 'Community')}</strong><code>${target}</code></div><div class="community-action-message"><span>Your comment</span><pre>${escapeHtml(action.content_text || 'No content text stored')}</pre></div>`;
     $('community-action-result').textContent = '';
+    $('community-action-result').classList.remove('community-action-success');
     $('community-action-policy-note').textContent = !canPublish
       ? (action.review_publish_blocker || 'Choose Use my account in channel settings to publish. Viewing this draft does not approve or send it.')
       : action.platform === 'REDDIT'
       ? 'Reddit policy stays fail-closed. This confirmation does not resolve ambiguous or stale community policy; the backend will still block the publish if policy clearance is missing.'
-      : 'Review the target and text, then confirm below. This sends only this message; automatic activity stays as configured, including any pause. Account access and publication checks run again when you send.';
+      : 'Only this comment will be sent. Automatic activity stays as configured, including any pause.';
     $('community-action-setup').hidden = canPublish || action.platform !== 'TELEGRAM';
-    $('community-action-publish').textContent = action.action_status === 'PREPARED' ? 'Approve & publish comment' : 'Publish approved action';
+    $('community-action-publish').textContent = action.action_type === 'COMMENT' ? 'Publish comment' : 'Publish action';
     $('community-action-confirm').checked = false;
     $('community-action-confirm').disabled = !canPublish;
     $('community-action-confirm-label').hidden = !canPublish;
     $('community-action-publish').hidden = !canPublish;
     $('community-action-publish').disabled = true;
     modal.classList.remove('hidden');
-    modal.querySelector('[data-close-community-action]').focus();
+    if (action.action_status === 'EXECUTED') {
+      renderCommunityPublication({ outcome: action.execution_outcome || 'EXECUTED', executed_url: action.executed_url });
+      $('community-action-done').focus();
+    } else $('community-action-close').focus();
+  };
+
+  const renderCommunityPublication = (receipt) => {
+    const button = $('community-action-publish');
+    const result = $('community-action-result');
+    const published = receipt?.outcome === 'EXECUTED';
+    $('community-action-title').textContent = published ? (selectedCommunityAction?.action_type === 'COMMENT' ? 'Comment published' : 'Message published') : 'Check publication status';
+    $('community-action-review-label').textContent = published ? 'Successfully sent' : 'Needs attention';
+    $('community-action-policy-note').hidden = true;
+    $('community-action-close').hidden = true;
+    $('community-action-done').hidden = false;
+    $('community-action-setup').hidden = true;
+    result.classList.toggle('community-action-success', published);
+    result.textContent = published ? 'Your comment is live. ' : 'Publication was not confirmed. Check the result before trying again. ';
+    if (receipt?.outcome === 'EXECUTED' && /^https:\/\/t\.me\//.test(receipt.executed_url || '')) {
+      const link = document.createElement('a');
+      link.href = receipt.executed_url; link.textContent = 'Open published comment ↗';
+      link.target = '_blank'; link.rel = 'noopener noreferrer'; result.append(link);
+    }
+    $('community-action-confirm-label').hidden = true;
+    button.hidden = true;
+    $('community-action-done').focus();
   };
 
   async function publishSelectedCommunityAction() {
@@ -520,15 +560,7 @@
         method: 'POST',
         body: JSON.stringify(body),
       });
-      const result = $('community-action-result');
-      result.textContent = receipt?.outcome === 'EXECUTED' ? 'Published. ' : 'Publication was not confirmed. Check the result before trying again. ';
-      if (receipt?.outcome === 'EXECUTED' && /^https:\/\/t\.me\//.test(receipt.executed_url || '')) {
-        const link = document.createElement('a');
-        link.href = receipt.executed_url; link.textContent = 'Open published comment ↗';
-        link.target = '_blank'; link.rel = 'noopener noreferrer'; result.append(link);
-      }
-      $('community-action-confirm-label').hidden = true;
-      button.hidden = true;
+      renderCommunityPublication(receipt);
       await refreshCommunityActions();
       notifyCommunityActionUpdated(projectId, action.action_id, 'publish');
     } catch (error) {

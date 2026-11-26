@@ -118,3 +118,31 @@ jobs:
           fi
       - name: Build production image
         run: docker build --tag partizan-bot:ci .
+
+  workspace-visual:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install isolated visual review dependencies
+        run: |
+          python -m pip install -e ".[dev]" playwright
+          python -m playwright install --with-deps chromium
+      - name: Review workspace with synthetic data only
+        env:
+          QA_SCREENSHOT_DIR: workspace-review
+          QA_LOG_SCREENSHOTS: "1"
+        run: python -m tools.render_workspace_review
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workspace-visual-review
+          path: workspace-review
+          if-no-files-found: error
+          retention-days: 7

@@ -831,6 +831,7 @@ class CustomerAutopilotService:
             platform=item.platform,
             action_type=item.action_type,
             status=item.experiment_status,
+            action_status=item.action_status,
             budget_cap=item.budget_cap,
         )
 

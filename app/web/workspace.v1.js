@@ -313,6 +313,7 @@
   };
 
   const statusText = (overview, project, data) => {
+    if (overview.autopilot_status === 'PAUSED') return 'Partizan is paused.';
     const previewStatus = data.preview_research_status || 'NOT_RUN';
     const needsFirstOpportunity = !data.preview_opportunity
       && previewStatus === 'NOT_RUN'
@@ -322,7 +323,6 @@
     if (needsFirstOpportunity) return 'Ready to research your first opportunity.';
     if (overview.autopilot_status === 'RESEARCHING') return 'Partizan is mapping your market.';
     if (overview.autopilot_status === 'ACTIVE') return 'Partizan is working on getting you customers.';
-    if (overview.autopilot_status === 'PAUSED') return 'Partizan is paused.';
     if (overview.product_id) return 'Partizan is ready for the next acquisition step.';
     return 'Partizan is ready to keep researching before spend.';
   };
@@ -375,13 +375,19 @@
 
   const renderActivity = (overview) => {
     const work = [];
+    const actionLabel = (item) => {
+      if (item.action_status === 'EXECUTED') return ['TELEGRAM', 'REDDIT'].includes(item.platform) ? 'Published · collecting results' : 'Launched · collecting results';
+      if (item.action_status === 'FAILED') return 'Could not publish · check activity';
+      if (item.action_status === 'PREPARED' || item.action_status === 'APPROVED') return 'Ready for review';
+      return ({ RUNNING: 'In progress', DRAFT: 'Being prepared', PAUSED: 'Paused', COMPLETED: 'Completed' })[item.status] || 'Checking progress';
+    };
     overview.running_experiments.slice(0, 4).forEach((item) => work.push({
       title: `${item.platform} · ${item.action_type}`,
-      detail: `${item.status}${item.budget_cap == null ? '' : ` · cap ${money(item.budget_cap)}`}`,
+      detail: actionLabel(item),
     }));
     overview.waiting_experiments.slice(0, 4).forEach((item) => work.push({
       title: `${item.platform} · ${item.action_type}`,
-      detail: `${item.status}${item.budget_cap == null ? '' : ` · cap ${money(item.budget_cap)}`}`,
+      detail: actionLabel(item),
     }));
     if (!work.length) {
       const autoEnabled = (workspace.channels || []).some((item) => item.mode === 'AUTO');
@@ -537,6 +543,7 @@
     account = data.account;
     const project = data.project;
     const overview = data.autopilot;
+    $('workspace').dataset.autopilotStatus = overview.autopilot_status;
     const balance = overview.growth_balance;
 
     renderAccountNav();

@@ -322,6 +322,7 @@ class CustomerAutopilotExperimentView(BaseModel):
     platform: str
     action_type: str
     status: str
+    action_status: str | None = None
     budget_cap: float | None = None
 
 

@@ -399,7 +399,8 @@ for (const publisherMode of ['MANUAL', 'CLIENT_OWNED']) {
     view.click();
     assert.equal(ui.d.querySelector('#community-action-review pre').textContent, action.content_text);
     assert.equal(ui.d.querySelector('#community-action-review a').href, action.target_url);
-    assert.equal(ui.d.getElementById('community-action-review-label').textContent, 'Draft preview');
+    assert.match(ui.d.getElementById('community-action-review-label').textContent, /Telegram/);
+    assert.equal(ui.d.getElementById('community-action-title').textContent, 'Review comment');
     const confirm = ui.d.getElementById('community-action-confirm');
     const publish = ui.d.getElementById('community-action-publish');
     assert.equal(confirm.disabled, true);
@@ -489,6 +490,13 @@ test('Home reviews and explicitly publishes one prepared comment while automatio
     expected_target_url: action.target_url, expected_content_text: action.content_text });
   assert.ok(d.querySelector('#community-action-result a[href="https://t.me/example/2148?comment=77"]'));
   assert.equal(send.hidden, true);
+  assert.equal(d.getElementById('community-action-title').textContent, 'Comment published');
+  assert.equal(d.getElementById('community-action-done').hidden, false);
+  assert.equal(d.activeElement, d.getElementById('community-action-done'));
+  assert.equal(d.getElementById('community-action-close').hidden, true);
+  assert.equal(d.getElementById('community-action-policy-note').hidden, true);
+  assert.equal(d.querySelectorAll('#community-action-modal [data-close-community-action]:not([hidden])').length, 1);
+  assert.equal(d.getElementById('design-recent-title').textContent, 'Comment published');
   assert.equal(home.hasAttribute('data-review-community-action'), false, 'executed draft must leave Home review');
   assert.deepEqual(ui.errors, []);
 });
@@ -538,4 +546,71 @@ test('an inconclusive observation does not claim the published message is still 
   assert.doesNotMatch(card, /not removed|still present/);
   assert.deepEqual(mutations(ui), []);
   assert.deepEqual(ui.errors, []);
+});
+
+
+test('paused Home hides worker diagnostics and offers activity without mutation', async t => {
+  const data = structuredClone(fixture);
+  data.autopilot.recent_decisions = [{ outcome: 'SKIPPED', reasons: ['DRAFT/APPROVED experiment requires resolution'] }];
+  data.autopilot.running_experiments = [{ experiment_id: 'e1', platform: 'TELEGRAM', action_type: 'COMMENT', status: 'RUNNING', action_status: 'EXECUTED' }];
+  const ui = await open('/workspace', { fixture: data }); t.after(ui.close);
+  // Isolate the established-project Home state, rather than the first-project setup card.
+  ['activation-card','execution-request-card','channel-choice-card'].forEach(id => ui.d.getElementById(id)?.classList.add('hidden'));
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:community-actions-rendered')); await flush();
+  assert.equal(ui.d.getElementById('design-next-title').textContent, 'Partizan is paused');
+  assert.equal(ui.d.getElementById('workspace-status').textContent, 'Partizan is paused.');
+  assert.match(ui.d.getElementById('current-work').textContent, /Published · collecting results/);
+  assert.doesNotMatch(ui.d.querySelector('.ws-recent').textContent, /SKIPPED|DRAFT\/APPROVED/);
+  const view = ui.d.getElementById('design-review');
+  assert.equal(view.textContent, 'View activity →');
+  assert.equal(view.disabled, false); view.click(); await flush();
+  assert.equal(ui.d.getElementById('design-next-dialog').open, false);
+  assert.equal(ui.d.querySelector('[data-design-result="history"]').getAttribute('aria-current'), 'page');
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('review closes with Escape and returns focus without approving', async t => {
+  const action = { action_id: 'escape', platform: 'TELEGRAM', action_type: 'COMMENT', action_status: 'PREPARED', review_publish_allowed: true, opportunity_title: 'A long community title '.repeat(8), target_url: 'https://t.me/example/42', content_text: 'Exact message' };
+  const ui = await open('/workspace', { respond: call => call.url.endsWith('/community-actions') ? [action] : call.url.endsWith('/channels') ? [{ ...channels[0], publisher_mode: 'CLIENT_OWNED' }] : undefined }); t.after(ui.close);
+  const opener = ui.d.getElementById('design-review'); opener.focus(); opener.click();
+  const modal = ui.d.getElementById('community-action-modal');
+  assert.equal(ui.d.getElementById('community-action-title').textContent, 'Review comment');
+  assert.equal(modal.querySelectorAll('[data-close-community-action]:not([hidden])').length, 1);
+  assert.equal(modal.textContent.includes('Cancel'), false);
+  modal.dispatchEvent(new ui.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(modal.classList.contains('hidden'), true);
+  assert.equal(ui.d.activeElement, opener);
+  assert.equal(mutations(ui).length, 0); assert.deepEqual(ui.errors, []);
+});
+
+test('uncertain receipt offers checking rather than a successful publication or another send', async t => {
+  const action = { action_id: 'uncertain', platform: 'TELEGRAM', action_type: 'COMMENT', action_status: 'PREPARED', review_publish_allowed: true, opportunity_title: 'Example', target_url: 'https://t.me/example/42', content_text: 'Exact message' };
+  const ui = await open('/workspace', { respond(call) {
+    if (call.url.endsWith('/community-actions')) return [action];
+    if (call.url.endsWith('/channels')) return [{ ...channels[0], publisher_mode: 'CLIENT_OWNED' }];
+    if (call.url.endsWith('/publish')) return { outcome: 'UNKNOWN' };
+  }}); t.after(ui.close);
+  ui.d.getElementById('design-review').click();
+  const confirm = ui.d.getElementById('community-action-confirm'); confirm.checked = true; confirm.dispatchEvent(new ui.w.Event('change', { bubbles: true }));
+  ui.d.getElementById('community-action-publish').click(); await flush(); await flush();
+  assert.equal(ui.d.getElementById('community-action-title').textContent, 'Check publication status');
+  assert.equal(ui.d.getElementById('community-action-result').classList.contains('community-action-success'), false);
+  assert.equal(ui.d.getElementById('community-action-result').querySelector('a'), null);
+  assert.equal(ui.d.getElementById('community-action-publish').hidden, true);
+  assert.equal(mutations(ui).length, 1); assert.deepEqual(ui.errors, []);
+});
+
+
+test('published history opens the receipt without resending or observing', async t => {
+  const action = { action_id: 'sent', platform: 'TELEGRAM', action_type: 'COMMENT', action_status: 'EXECUTED', execution_outcome: 'EXECUTED', executed_url: 'https://t.me/example/42?comment=77', opportunity_title: 'Community', content_text: 'Published text' };
+  const ui = await open('/workspace', { respond: call => call.url.endsWith('/community-actions') ? [action] : undefined }); t.after(ui.close);
+  const button = ui.d.querySelector('[data-review-community-action="sent"]'); assert.ok(button);
+  button.click();
+  assert.equal(ui.d.getElementById('community-action-title').textContent, 'Comment published');
+  assert.equal(ui.d.getElementById('community-action-publish').hidden, true);
+  assert.equal(ui.d.getElementById('community-action-policy-note').hidden, true);
+  assert.equal(ui.d.getElementById('community-action-setup').hidden, true);
+  assert.equal(ui.d.querySelector('#community-action-result a').href, action.executed_url);
+  assert.equal(mutations(ui).length, 0); assert.deepEqual(ui.errors, []);
 });
