@@ -377,3 +377,77 @@ test('review opens the exact prepared action without confirming or publishing it
   assert.equal(ui.calls.some(call => /\/(publish|execute|approve)$/.test(call.url)), false);
   assert.deepEqual(ui.errors, []);
 });
+
+for (const publisherMode of ['MANUAL', 'CLIENT_OWNED']) {
+  test(`prepared community draft is readable without publishing in ${publisherMode} mode`, async t => {
+    const action = {
+      action_id: 'draft-1', experiment_id: 'experiment-1', platform: 'TELEGRAM',
+      action_type: 'COMMENT', action_status: 'PREPARED', experiment_status: 'DRAFT',
+      publisher_mode: publisherMode, opportunity_title: 'Example community',
+      target_url: 'https://t.me/example/2148', content_text: '<Draft> & exact text',
+    };
+    const ui = await open('/workspace', {
+      query: '?project=project-1',
+      respond: call => call.url.endsWith('/community-actions') ? [action]
+        : call.url.endsWith('/channels') ? [{ ...channels[0], publisher_mode: publisherMode }]
+          : undefined,
+    });
+    t.after(ui.close);
+    const view = ui.d.querySelector('[data-review-community-action="draft-1"]');
+    assert.ok(view, 'prepared draft must offer a view action');
+    assert.equal(view.textContent, 'View draft');
+    view.click();
+    assert.equal(ui.d.querySelector('#community-action-review pre').textContent, action.content_text);
+    assert.equal(ui.d.querySelector('#community-action-review a').href, action.target_url);
+    assert.equal(ui.d.getElementById('community-action-review-label').textContent, 'Draft preview');
+    const confirm = ui.d.getElementById('community-action-confirm');
+    const publish = ui.d.getElementById('community-action-publish');
+    assert.equal(confirm.disabled, true);
+    assert.equal(ui.d.getElementById('community-action-confirm-label').hidden, true);
+    assert.equal(publish.hidden, true);
+    assert.equal(publish.disabled, true);
+    // Even a synthetic checkbox/button event must not turn viewing into a send.
+    confirm.checked = true;
+    confirm.dispatchEvent(new ui.w.Event('change', { bubbles: true }));
+    assert.equal(publish.disabled, true);
+    publish.dispatchEvent(new ui.w.MouseEvent('click', { bubbles: true }));
+    await flush();
+    assert.deepEqual(mutations(ui), []);
+    assert.deepEqual(ui.errors, []);
+  });
+}
+
+test('approved community review keeps exact-content confirmation after draft preview', async t => {
+  const base = { platform: 'TELEGRAM', action_type: 'COMMENT', publisher_mode: 'CLIENT_OWNED', opportunity_title: 'Example', target_url: 'https://t.me/example/2148' };
+  const ui = await open('/workspace', {
+    query: '?project=project-1',
+    respond: call => call.url.endsWith('/community-actions') ? [
+      { ...base, action_id: 'draft-1', action_status: 'PREPARED', content_text: 'Unapproved draft' },
+      { ...base, action_id: 'approved-1', action_status: 'APPROVED', content_text: 'Approved exact content' },
+    ] : call.url.endsWith('/channels') ? [{ ...channels[0], publisher_mode: 'CLIENT_OWNED' }] : undefined,
+  });
+  t.after(ui.close);
+  ui.d.querySelector('[data-review-community-action="draft-1"]').click();
+  ui.d.querySelector('[data-close-community-action]').click();
+  ui.d.querySelector('[data-review-community-action="approved-1"]').click();
+  const confirm = ui.d.getElementById('community-action-confirm');
+  const publish = ui.d.getElementById('community-action-publish');
+  assert.equal(confirm.disabled, false);
+  assert.equal(confirm.checked, false);
+  assert.equal(ui.d.getElementById('community-action-confirm-label').hidden, false);
+  assert.equal(publish.hidden, false);
+  assert.equal(publish.disabled, true);
+  confirm.checked = true;
+  confirm.dispatchEvent(new ui.w.Event('change', { bubbles: true }));
+  assert.equal(publish.disabled, false);
+  publish.click();
+  await flush();
+  const sends = mutations(ui).filter(call => call.url.endsWith('/publish'));
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].url, '/customer/workspace/project-1/telegram/actions/approved-1/publish');
+  assert.deepEqual(sends[0].body, {
+    confirm_publish: true, expected_target_url: base.target_url,
+    expected_content_text: 'Approved exact content',
+  });
+  assert.deepEqual(ui.errors, []);
+});

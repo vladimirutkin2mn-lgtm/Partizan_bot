@@ -370,9 +370,14 @@
   };
 
   const selectedModeFor = (platform) => latestChannels.find((item) => item.platform === platform)?.publisher_mode || 'MANUAL';
+  const canConfirmCommunityPublish = (action) => action?.action_status === 'APPROVED'
+    && selectedModeFor(action.platform) === 'CLIENT_OWNED';
 
   const communityActionButton = (action) => {
     const mode = selectedModeFor(action.platform);
+    if (action.action_status === 'PREPARED') {
+      return `<button class="button button-secondary" type="button" data-review-community-action="${escapeHtml(action.action_id)}">View draft</button>`;
+    }
     if (action.action_status === 'APPROVED' && mode === 'CLIENT_OWNED') {
       return `<button class="button button-primary" type="button" data-review-community-action="${escapeHtml(action.action_id)}">Review & publish</button>`;
     }
@@ -425,13 +430,13 @@
     modal = document.createElement('div');
     modal.id = 'community-action-modal';
     modal.className = 'community-action-modal hidden';
-    modal.innerHTML = '<div class="community-action-dialog" role="dialog" aria-modal="true" aria-labelledby="community-action-title"><header><div><span class="eyebrow">Approved action review</span><h3 id="community-action-title">Review community action</h3></div><button class="button button-secondary" type="button" data-close-community-action>Close</button></header><div id="community-action-review" class="community-action-review"></div><p id="community-action-policy-note"></p><label class="community-action-confirm"><input id="community-action-confirm" type="checkbox"> <span>I reviewed the exact target and content above and explicitly confirm this publish from my connected account.</span></label><div class="community-action-modal-actions"><button class="button button-secondary" type="button" data-close-community-action>Cancel</button><button id="community-action-publish" class="button button-primary" type="button" disabled>Publish approved action</button></div></div>';
+    modal.innerHTML = '<div class="community-action-dialog" role="dialog" aria-modal="true" aria-labelledby="community-action-title"><header><div><span id="community-action-review-label" class="eyebrow">Community action review</span><h3 id="community-action-title">Review community action</h3></div><button class="button button-secondary" type="button" data-close-community-action>Close</button></header><div id="community-action-review" class="community-action-review"></div><p id="community-action-policy-note"></p><label id="community-action-confirm-label" class="community-action-confirm"><input id="community-action-confirm" type="checkbox"> <span>I reviewed the exact target and content above and explicitly confirm this publish from my connected account.</span></label><div class="community-action-modal-actions"><button class="button button-secondary" type="button" data-close-community-action>Cancel</button><button id="community-action-publish" class="button button-primary" type="button" disabled>Publish approved action</button></div></div>';
     document.body.append(modal);
     modal.addEventListener('click', (event) => {
       if (event.target === modal || event.target.closest('[data-close-community-action]')) closeCommunityActionModal();
     });
     $('community-action-confirm').addEventListener('change', (event) => {
-      $('community-action-publish').disabled = !event.target.checked;
+      $('community-action-publish').disabled = !canConfirmCommunityPublish(selectedCommunityAction) || !event.target.checked;
     });
     $('community-action-publish').addEventListener('click', publishSelectedCommunityAction);
     return modal;
@@ -446,15 +451,22 @@
   const openCommunityActionModal = (action) => {
     selectedCommunityAction = action;
     const modal = ensureCommunityActionModal();
+    const canPublish = canConfirmCommunityPublish(action);
+    $('community-action-review-label').textContent = canPublish ? 'Approved action review' : 'Draft preview';
     $('community-action-title').textContent = action.opportunity_title || `${action.platform} community action`;
     const target = action.target_url
       ? `<a href="${escapeHtml(action.target_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(action.target_url)}</a>`
       : '<em>No target URL stored</em>';
-    $('community-action-review').innerHTML = `<div><span>Platform / action</span><code>${escapeHtml(action.platform)} · ${escapeHtml(action.action_type)}</code></div><div><span>Execution mode</span><code>${escapeHtml(publisherModeLabel(selectedModeFor(action.platform)))}</code></div><div><span>Approved target</span><code>${target}</code></div><div><span>Approved content</span><pre>${escapeHtml(action.content_text || 'No content text stored')}</pre></div>`;
-    $('community-action-policy-note').textContent = action.platform === 'REDDIT'
+    $('community-action-review').innerHTML = `<div><span>Platform / action</span><code>${escapeHtml(action.platform)} · ${escapeHtml(action.action_type)}</code></div><div><span>Execution mode</span><code>${escapeHtml(publisherModeLabel(selectedModeFor(action.platform)))}</code></div><div><span>Target</span><code>${target}</code></div><div><span>Content</span><pre>${escapeHtml(action.content_text || 'No content text stored')}</pre></div>`;
+    $('community-action-policy-note').textContent = !canPublish
+      ? 'This draft is ready to read. Viewing it does not approve or publish it.'
+      : action.platform === 'REDDIT'
       ? 'Reddit policy stays fail-closed. This confirmation does not resolve ambiguous or stale community policy; the backend will still block the publish if policy clearance is missing.'
       : 'Telegram governance, active account connection, action approval and exact-content checks are re-evaluated by the backend at publish time.';
     $('community-action-confirm').checked = false;
+    $('community-action-confirm').disabled = !canPublish;
+    $('community-action-confirm-label').hidden = !canPublish;
+    $('community-action-publish').hidden = !canPublish;
     $('community-action-publish').disabled = true;
     modal.classList.remove('hidden');
   };
@@ -463,7 +475,7 @@
     const action = selectedCommunityAction;
     const projectId = currentProjectId();
     const button = $('community-action-publish');
-    if (!action || !projectId || !button || !$('community-action-confirm').checked) return;
+    if (!action || !canConfirmCommunityPublish(action) || !projectId || !button || !$('community-action-confirm').checked) return;
     button.disabled = true;
     try {
       const platform = action.platform.toLowerCase();
