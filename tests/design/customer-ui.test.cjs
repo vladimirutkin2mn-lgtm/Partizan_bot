@@ -393,7 +393,7 @@ for (const publisherMode of ['MANUAL', 'CLIENT_OWNED']) {
           : undefined,
     });
     t.after(ui.close);
-    const view = ui.d.querySelector('[data-review-community-action="draft-1"]');
+    const view = ui.d.querySelector('#community-action-inbox [data-review-community-action="draft-1"]');
     assert.ok(view, 'prepared draft must offer a view action');
     assert.equal(view.textContent, 'View draft');
     view.click();
@@ -419,7 +419,7 @@ for (const publisherMode of ['MANUAL', 'CLIENT_OWNED']) {
 }
 
 test('approved community review keeps exact-content confirmation after draft preview', async t => {
-  const base = { platform: 'TELEGRAM', action_type: 'COMMENT', publisher_mode: 'CLIENT_OWNED', opportunity_title: 'Example', target_url: 'https://t.me/example/2148' };
+  const base = { platform: 'TELEGRAM', action_type: 'COMMENT', publisher_mode: 'CLIENT_OWNED', review_publish_allowed: true, opportunity_title: 'Example', target_url: 'https://t.me/example/2148' };
   const ui = await open('/workspace', {
     query: '?project=project-1',
     respond: call => call.url.endsWith('/community-actions') ? [
@@ -451,5 +451,78 @@ test('approved community review keeps exact-content confirmation after draft pre
     confirm_publish: true, expected_target_url: base.target_url,
     expected_content_text: 'Approved exact content',
   });
+  assert.deepEqual(ui.errors, []);
+});
+
+test('Home reviews and explicitly publishes one prepared comment while automation stays paused', async t => {
+  const action = { action_id: 'home-draft', platform: 'TELEGRAM', action_type: 'COMMENT', action_status: 'PREPARED',
+    publisher_mode: 'MANUAL', review_publish_allowed: true, opportunity_title: 'A real community',
+    target_url: 'https://t.me/example/2148', content_text: '<Exact> saved comment & text' };
+  const ui = await open('/workspace', { query: '?project=project-1', respond(call) {
+    if (call.url.endsWith('/community-actions')) return [action];
+    if (call.url.endsWith('/channels')) return [{ ...channels[0], mode: 'OFF', publisher_mode: 'CLIENT_OWNED' }];
+    if (call.url.endsWith('/publish')) {
+      action.action_status = 'EXECUTED';
+      return { outcome: 'EXECUTED', executed_url: 'https://t.me/example/2148?comment=77' };
+    }
+  } }); t.after(ui.close);
+  const { d, w } = ui;
+  const home = d.getElementById('design-review');
+  assert.equal(home.disabled, false);
+  assert.equal(home.textContent, 'Review comment →');
+  assert.equal(d.getElementById('design-next-title').textContent, action.opportunity_title);
+  assert.equal(d.getElementById('design-next-copy').textContent, action.content_text);
+  home.click();
+  assert.equal(d.getElementById('design-next-dialog').open, false);
+  assert.equal(d.querySelector('#community-action-review pre').textContent, action.content_text);
+  assert.match(d.getElementById('community-action-policy-note').textContent, /including any pause/);
+  assert.equal(mutations(ui).length, 0);
+  const send = d.getElementById('community-action-publish');
+  send.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  assert.equal(mutations(ui).length, 0, 'an unchecked confirmation cannot send');
+  const confirm = d.getElementById('community-action-confirm');
+  confirm.checked = true; confirm.dispatchEvent(new w.Event('change', { bubbles: true }));
+  send.click(); send.dispatchEvent(new w.MouseEvent('click', { bubbles: true }));
+  await flush(); await flush();
+  assert.equal(mutations(ui).length, 1, 'double click must not send twice or activate automation');
+  assert.deepEqual(mutations(ui)[0].body, { confirm_publish: true, confirm_approval: true,
+    expected_target_url: action.target_url, expected_content_text: action.content_text });
+  assert.ok(d.querySelector('#community-action-result a[href="https://t.me/example/2148?comment=77"]'));
+  assert.equal(send.hidden, true);
+  assert.equal(home.hasAttribute('data-review-community-action'), false, 'executed draft must leave Home review');
+  assert.deepEqual(ui.errors, []);
+});
+
+test('blocked draft stays readable with an explanation and no publish action', async t => {
+  const action = { action_id: 'blocked', platform: 'TELEGRAM', action_status: 'PREPARED',
+    review_publish_allowed: false, review_publish_blocker: 'Connect your Telegram account in channel settings to publish.',
+    opportunity_title: 'Saved draft', target_url: 'https://t.me/example/2148', content_text: 'Exact saved text' };
+  const ui = await open('/workspace', { query: '?project=project-1', respond: call =>
+    call.url.endsWith('/community-actions') ? [action] : undefined }); t.after(ui.close);
+  ui.d.getElementById('design-review').click();
+  assert.equal(ui.d.getElementById('community-action-policy-note').textContent, action.review_publish_blocker);
+  assert.equal(ui.d.getElementById('community-action-publish').hidden, true);
+  assert.equal(ui.d.getElementById('community-action-setup').hidden, false);
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('publish rejection stays beside the draft and clears exact-content confirmation', async t => {
+  const action = { action_id: 'rejected', platform: 'TELEGRAM', action_status: 'PREPARED',
+    review_publish_allowed: true, opportunity_title: 'Saved draft', target_url: 'https://t.me/example/2148', content_text: 'Exact saved text' };
+  const ui = await open('/workspace', { query: '?project=project-1',
+    fail: { '/customer/workspace/project-1/telegram/actions/rejected/publish': 409 },
+    respond: call => call.url.endsWith('/community-actions') ? [action]
+      : call.url.endsWith('/channels') ? [{ ...channels[0], publisher_mode: 'CLIENT_OWNED' }] : undefined,
+  }); t.after(ui.close);
+  ui.d.getElementById('design-review').click();
+  const confirm = ui.d.getElementById('community-action-confirm');
+  confirm.checked = true; confirm.dispatchEvent(new ui.w.Event('change', { bubbles: true }));
+  ui.d.getElementById('community-action-publish').click(); await flush();
+  assert.match(ui.d.getElementById('community-action-result').textContent, /409/);
+  assert.equal(confirm.checked, false);
+  assert.equal(ui.d.getElementById('community-action-publish').disabled, true);
+  assert.equal(ui.d.getElementById('community-action-modal').classList.contains('hidden'), false);
+  assert.equal(mutations(ui).length, 1);
   assert.deepEqual(ui.errors, []);
 });

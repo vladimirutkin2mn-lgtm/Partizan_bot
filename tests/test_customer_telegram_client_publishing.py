@@ -209,9 +209,7 @@ def _enable_client_publish(transport: FakeTelegramClientTransport) -> None:
     settings.telegram_client_publish_public_ready = True
     settings.telegram_client_publish_api_id = 12345
     settings.telegram_client_publish_api_hash = SecretStr("app-api-hash-secret")
-    settings.provider_secret_encryption_key = SecretStr(
-        Fernet.generate_key().decode("ascii")
-    )
+    settings.provider_secret_encryption_key = SecretStr(Fernet.generate_key().decode("ascii"))
     customer_telegram_client_publish_service._transport = transport
 
 
@@ -403,18 +401,14 @@ def test_login_session_and_phone_are_encrypted_and_never_returned_to_browser() -
     ):
         assert secret not in connected.text
 
-    safe_status = client.get(
-        f"/customer/workspace/{preview.project_id}/telegram/connection"
-    )
+    safe_status = client.get(f"/customer/workspace/{preview.project_id}/telegram/connection")
     assert safe_status.status_code == 200
     assert safe_status.json()["username"] == "founder_account"
     assert "session" not in safe_status.text.lower()
 
     channel = next(
         item
-        for item in client.get(
-            f"/customer/workspace/{preview.project_id}/channels"
-        ).json()
+        for item in client.get(f"/customer/workspace/{preview.project_id}/channels").json()
         if item["platform"] == "TELEGRAM"
     )
     assert channel["connected"] is True
@@ -515,7 +509,101 @@ def test_publish_requires_explicit_action_approval() -> None:
         json=_confirmed_publish_payload(),
     )
     assert response.status_code == 409
-    assert "APPROVED" in response.json()["detail"]
+    assert "Explicit approval" in response.json()["detail"]
+    assert transport.publish_calls == []
+
+
+def test_reviewed_draft_publishes_once_without_resuming_automation() -> None:
+    transport = FakeTelegramClientTransport()
+    _enable_client_publish(transport)
+    client, preview = _registered_client()
+    _connect(client, preview.project_id)
+    product_id, action_id = _product_and_action(approve=False)
+    _bind_project_to_product(preview.project_id, product_id)
+    _select_client_owned(client, preview.project_id)
+    store = get_runtime_store()
+    before = store.get(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id))
+    original = distribution_execution_service.get_action(UUID(action_id))
+    feed = client.get(f"/customer/workspace/{preview.project_id}/community-actions").json()
+    assert feed[0]["review_publish_allowed"] is True
+    assert original.status.value == "PREPARED"  # A GET never approves.
+    payload = {**_confirmed_publish_payload(), "confirm_approval": True}
+    path = f"/customer/workspace/{preview.project_id}/telegram/actions/{action_id}/publish"
+    first = client.post(path, json=payload)
+    assert first.status_code == 200, first.text
+    assert first.json()["outcome"] == "EXECUTED"
+    assert client.post(path, json=payload).json()["outcome"] == "EXECUTED"
+    assert len(transport.publish_calls) == 1
+    assert store.get(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id)) == before
+    after = distribution_execution_service.get_action(UUID(action_id))
+    assert after.content_text == original.content_text
+    assert all(
+        after.operational_metadata.get(key) == value for key, value in original.operational_metadata.items()
+    )
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "no_send_confirmation",
+        "stale_text",
+        "stale_target",
+        "manual_mode",
+        "disconnected",
+        "operator_bound",
+        "policy_denied",
+        "other_project",
+    ],
+)
+def test_reviewed_draft_rejects_before_approval_or_send(failure, monkeypatch) -> None:
+    transport = FakeTelegramClientTransport()
+    _enable_client_publish(transport)
+    client, preview = _registered_client()
+    _connect(client, preview.project_id)
+    product_id, action_id = _product_and_action(approve=False)
+    _bind_project_to_product(preview.project_id, product_id)
+    _select_client_owned(client, preview.project_id)
+    payload = {**_confirmed_publish_payload(), "confirm_approval": True}
+    if failure == "no_send_confirmation":
+        payload["confirm_publish"] = False
+    elif failure == "stale_text":
+        payload["expected_content_text"] += " changed"
+    elif failure == "stale_target":
+        payload["expected_target_url"] += "/999"
+    elif failure == "manual_mode":
+        client.put(
+            f"/customer/workspace/{preview.project_id}/channels",
+            json={"channels": [{"platform": "TELEGRAM", "publisher_mode": "MANUAL"}]},
+        )
+    elif failure == "disconnected":
+        assert (
+            client.delete(f"/customer/workspace/{preview.project_id}/telegram/connection").status_code == 200
+        )
+    elif failure == "operator_bound":
+        action = distribution_execution_service.get_action(UUID(action_id))
+        locked = action.model_copy(
+            update={
+                "operational_metadata": {
+                    **action.operational_metadata,
+                    "customer_execution_request_id": str(UUID(int=123)),
+                }
+            }
+        )
+        distribution_execution_service._actions[locked.id] = locked
+        distribution_execution_service._persist_action(locked)
+    elif failure == "policy_denied":
+
+        def deny(_action_id):
+            raise ValueError("Current community policy blocks approval")
+
+        monkeypatch.setattr(distribution_execution_service, "approve", deny)
+    elif failure == "other_project":
+        _bind_project_to_product(preview.project_id, str(UUID(int=456)))
+    response = client.post(
+        f"/customer/workspace/{preview.project_id}/telegram/actions/{action_id}/publish", json=payload
+    )
+    assert response.status_code == 409, response.text
+    assert distribution_execution_service.get_action(UUID(action_id)).status.value == "PREPARED"
     assert transport.publish_calls == []
 
 
@@ -582,9 +670,7 @@ def test_customer_can_provision_native_channel_attribution_before_profile_review
     assert attribution["native_url"] == "https://t.me/+nativeExperimentInvite"
     assert transport.invite_create_calls[0]["session"] == "authorised-customer-session-secret"
 
-    refreshed = client.get(
-        f"/customer/workspace/{preview.project_id}/telegram/profile-packs/{pack_id}"
-    )
+    refreshed = client.get(f"/customer/workspace/{preview.project_id}/telegram/profile-packs/{pack_id}")
     assert refreshed.status_code == 200
     profile_pack = refreshed.json()
     assert profile_pack["status"] == "DRAFT"
@@ -677,9 +763,7 @@ def test_disconnect_deletes_authorised_session_reference() -> None:
     assert connection_record is not None
     reference = str(connection_record["secret_reference"])
 
-    disconnected = client.delete(
-        f"/customer/workspace/{preview.project_id}/telegram/connection"
-    )
+    disconnected = client.delete(f"/customer/workspace/{preview.project_id}/telegram/connection")
     assert disconnected.status_code == 200
     assert disconnected.json()["status"] == "DISCONNECTED"
     assert get_runtime_store().get(PROVIDER_SECRET_NAMESPACE, reference) is None

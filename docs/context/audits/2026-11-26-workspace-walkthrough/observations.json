@@ -1,0 +1,69 @@
+[
+  {
+    "screen": "Home",
+    "url": "https://partizanlabs.com/workspace?project=124cdd70-49b0-48b3-aee0-a037dda4bcd0",
+    "observations": [
+      "Your next move shows TELEGRAM · COMMENT / DRAFT, without comment text or target community.",
+      "Review next move is disabled; no visible reason or recovery action beside the button.",
+      "Activity shows SKIPPED and raw internal text: An existing DRAFT/APPROVED experiment requires resolution before another autonomous action is prepared.",
+      "Partizan is paused; Resume Partizan shown. Pause itself is observed state, not established as a defect."
+    ],
+    "screenshot": "01-home.jpg"
+  },
+  {
+    "screen": "Channels",
+    "observations": [
+      "All four channels show Off · history stays visible. Telegram shows Off.",
+      "Manage Telegram control is available. No comment text, pending-draft count or direct draft link is shown on this screen.",
+      "Channel details & connections is collapsed."
+    ],
+    "screenshot": "02-channels.jpg"
+  },
+  {
+    "screen": "Channels / Manage Telegram",
+    "observations": [
+      "Manage Telegram expands a shared Channel details & connections block with all four channels, rather than a dedicated Telegram panel. Focus lands on Telegram execution mode.",
+      "Telegram is Off while its automation is labelled Enabled, with Pause/Revoke controls; the dependency between channel state, global pause and automation permission is not explained together.",
+      "Telegram capability line shows Research ✓ / Draft · / Publish ✓ / Measure · although a saved PREPARED draft was independently verified in production. Treat Draft marker meaning as unconfirmed.",
+      "Connected identity shown as Nikolay, Use my account selected. No View draft, review or pending-action entry is present in this expanded block.",
+      "Interface exposes implementation language: live backend capability and policy gates, backend says that mode is available."
+    ],
+    "screenshot": "03-telegram-manage.jpg"
+  },
+  {
+    "screen": "Results / Progress",
+    "observations": [
+      "Current work displays four identical TELEGRAM · COMMENT / DRAFT entries without target, text, timestamp or review controls.",
+      "Live discovery lists two active opportunities: CryptoJobsList and bizarreclubmsk/8706, both checked Nov 24. Crypto community was explicitly rejected by the user; this active listing disagrees with the intended exclusion.",
+      "Latest production prepublication check independently returned a_sfera/2148 READY on Nov 26; the visible live-discovery panel does not show it and lists old Bizarre/8706 JOIN_REQUIRED. This establishes a discrepancy between the scoped refresh evidence and the workspace display, not its root cause.",
+      "Telegram discovery panel says Latest run complete; Last run Nov 24 7:03 PM / Next planned check Nov 25 1:03 AM. The scheduled date is in the past as of Nov 26. No explanation of stale schedule is shown.",
+      "Exposed internal diagnostic strings include confidence=LOW, fit=0.00, demand_intent_hits, ICP term overlap, JOIN_REQUIRED and USER_NOT_PARTICIPANT.",
+      "Stray text any and Get paying customers appears between communities and distribution-results blocks.",
+      "Execution log says No Telegram execution recorded yet. No publish was performed during this walkthrough."
+    ],
+    "screenshot": "04-results.jpg"
+  },
+  {
+    "screen": "Results / History",
+    "observations": [
+      "A Community actions card for ATMOSPHERE appears with View draft. This is the first observed working entry point to draft preview.",
+      "Draft review is nested under Results → History → Learning history → Tests → Community actions, while Home review is disabled.",
+      "Card displays action PREPARED / experiment DRAFT, Selected: Use my account / Provenance: I’ll do it myself. These implementation states and mode mismatch are not explained to the customer.",
+      "Card shows 0 replies / not removed before publication; the delivery-state label is misleading for a PREPARED action.",
+      "Eight generic TELEGRAM · COMMENT / DRAFT experiment entries and five identical raw SKIPPED decision messages appear below.",
+      "View draft exists; no direct publish or approval control is visible before opening it."
+    ],
+    "screenshot": "05-history.jpg"
+  },
+  {
+    "screen": "History / View draft",
+    "observations": [
+      "Draft preview opens successfully for exact target https://t.me/a_sfera/2148.",
+      "Preview text matches the saved prepared draft: Мне нравится идея познакомиться за чаем. И первой заговорить я бы тоже не постеснялась",
+      "Execution mode is Use my account. Footer says: This draft is ready to read. Viewing it does not approve or publish it.",
+      "Only Close and Cancel controls are present. No approve, edit, publish or next-step action is shown. The customer publication path stops at a read-only preview.",
+      "No approval, publication, automation activation, join or settings change was performed during the walkthrough."
+    ],
+    "screenshot": "06-draft-preview.jpg"
+  }
+]

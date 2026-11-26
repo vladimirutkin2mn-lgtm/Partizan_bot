@@ -24,6 +24,7 @@ from app.customer_funnel import (
     customer_funnel_service,
 )
 from app.distribution_analytics_service import distribution_analytics_service
+from app.distribution_execution_service import distribution_execution_service
 from app.telegram_client_governance import (
     TelegramAutomationAuthorizationRequest,
     TelegramAutomationView,
@@ -116,13 +117,37 @@ class CustomerCommunityActionView(BaseModel):
     profile_pack_id: UUID | None = None
     profile_pack_status: str | None = None
     execution_fee_usd: float = 0.0
+    review_publish_allowed: bool = False
+    review_publish_blocker: str | None = None
 
 
 class TelegramCustomerPublishRequest(BaseModel):
     confirm_publish: bool = False
+    confirm_approval: bool = False
     retry: bool = False
     expected_target_url: str | None = None
     expected_content_text: str | None = None
+
+
+def _telegram_review_blocker(project_id: UUID, project: dict, action) -> str | None:
+    """Local review readiness only; approval/publisher still enforce their own checks."""
+    if action.status.value not in {"PREPARED", "APPROVED"}:
+        return "This action is no longer waiting for publication."
+    metadata = action.operational_metadata
+    if metadata.get("customer_execution_request_id") or metadata.get(
+        "customer_publish_confirmation_required"
+    ):
+        return "This action needs the separate execution-request review."
+    if action.action_type.value not in {"COMMENT", "REPLY", "STANDALONE_POST"}:
+        return "This action cannot be published from community review."
+    modes = project.get("channel_publisher_modes") or {}
+    if modes.get("TELEGRAM") != "CLIENT_OWNED":
+        return "Choose Use my account in Telegram settings to publish this comment."
+    if customer_telegram_client_publish_service.readiness_blocker():
+        return "Telegram publishing is currently unavailable. Your draft is saved."
+    if not customer_telegram_client_publish_service.is_connected(project_id):
+        return "Connect your Telegram account in channel settings to publish."
+    return None
 
 
 def _session_cookie(
@@ -173,7 +198,9 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
         observation_checked_at = None
         profile_pack_id = None
         profile_pack_status = None
+        review_blocker = None
         if platform == "TELEGRAM":
+            review_blocker = _telegram_review_blocker(project_id, project, item.action)
             receipt = customer_telegram_client_publish_service.get_receipt(item.action.id)
             if receipt is not None:
                 execution_outcome = receipt.outcome.value
@@ -201,6 +228,8 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
             if profile_pack is not None:
                 profile_pack_id = profile_pack.id
                 profile_pack_status = profile_pack.status.value
+                if profile_pack.status != TelegramProfilePackStatus.APPLIED:
+                    review_blocker = "Apply the reviewed Telegram profile before publishing."
 
         result.append(
             CustomerCommunityActionView(
@@ -225,6 +254,8 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 profile_pack_id=profile_pack_id,
                 profile_pack_status=profile_pack_status,
                 execution_fee_usd=float(item.costs.execution_fee),
+                review_publish_allowed=platform == "TELEGRAM" and review_blocker is None,
+                review_publish_blocker=review_blocker,
             )
         )
     return result
@@ -998,13 +1029,25 @@ async def publish_customer_telegram_action(
             detail="Reviewed Telegram action changed; refresh and review it again",
         )
     try:
+        if reviewed.action_status == "PREPARED":
+            if not payload.confirm_approval:
+                raise CustomerTelegramClientPublishError(
+                    "Explicit approval of this exact draft is required before publishing"
+                )
+            if not reviewed.review_publish_allowed:
+                raise CustomerTelegramClientPublishError(
+                    reviewed.review_publish_blocker or "Refresh and review this draft again"
+                )
+            # A single explicit customer send authorizes normal policy-checked approval.
+            # Never rewrite publisher provenance or enter the operator-request scope.
+            distribution_execution_service.approve(action_id)
         return await customer_telegram_client_publish_service.publish(
             project_id,
             customer_token,
             action_id,
             TelegramPublishRequest(retry=payload.retry),
         )
-    except CustomerTelegramClientPublishError as exc:
+    except (CustomerTelegramClientPublishError, ValueError, KeyError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
