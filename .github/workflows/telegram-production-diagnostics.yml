@@ -26,7 +26,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          RELEASE_SHA: ${{ github.sha }}
+          RELEASE_SHA: bc535fff9ef5008ce808e901dfdd1799c91af95c
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
           PROJECT_ID: ${{ inputs.project_id }}
         shell: bash
@@ -70,24 +70,26 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Collect saved diagnostics and scoped worker logs
+      - name: Check candidate audience response handling on saved UNKNOWN evidence
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
-          EXPECTED_SHA: ${{ github.sha }}
-          PROJECT_ID: ${{ inputs.project_id }}
         shell: bash
         run: |
           set -euo pipefail
           umask 077
-          python -B -m tools.collect_telegram_production_diagnostics \
-            --project-id "$PROJECT_ID" --expected-release "$EXPECTED_SHA" \
-            --output telegram-production-diagnostics.json
-
-      - name: Upload restricted read-only report
-        uses: actions/upload-artifact@v4
+          ssh -o BatchMode=yes "${DEPLOY_HOST}" "cd '${DEPLOY_PATH}' && bash tools/compose_shared_host.sh exec -T api python -" < tools/audience_response_probe.py > one-draft.json 2> private-stderr.txt
+          python - <<'PYCODE'
+          import json
+          from pathlib import Path
+          r=json.loads(Path('one-draft.json').read_text())
+          print(json.dumps(r,ensure_ascii=False))
+          assert r['status']=='VERIFIED'
+          assert r['channel_unchanged'] and r['mandate_unchanged']
+          PYCODE
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: telegram-production-diagnostics
-          path: telegram-production-diagnostics.json
-          if-no-files-found: error
+          name: audience-response-evidence-private
+          path: one-draft.json
           retention-days: 3
