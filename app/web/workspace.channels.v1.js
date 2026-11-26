@@ -413,9 +413,9 @@
       return;
     }
     inbox.innerHTML = `<header><div><h4>Community actions</h4><p>Review your saved comments before sending. Opening a draft never publishes it.</p></div></header><div class="community-action-list">${actions.map((action) => {
-      const status = ({ PREPARED: 'Draft ready to review', APPROVED: 'Ready to publish', EXECUTED: 'Published' })[action.action_status] || action.action_status;
+      const status = ({ PREPARED: 'Draft ready to review', APPROVED: 'Awaiting publish confirmation', EXECUTED: 'Published' })[action.action_status] || action.action_status;
       const observed = action.action_status === 'EXECUTED'
-        ? `<span>${Number(action.replies || 0)} replies</span><span>${Number(action.removals || 0) > 0 ? 'Removal reported' : (action.observation_checked_at ? 'Last checked: still present' : 'Awaiting verification')}</span>` : '';
+        ? `<span>${Number(action.replies || 0)} replies</span><span>${Number(action.removals || 0) > 0 ? 'Removal reported' : (action.observation_checked_at ? 'Observation available' : 'Awaiting verification')}</span>` : '';
       return `<article class="community-action-card" data-action-status="${escapeHtml(action.action_status)}"><div><strong>${escapeHtml(action.opportunity_title || `${action.platform} community action`)}</strong><small>${escapeHtml(action.platform)} · ${escapeHtml(status)}</small><p class="community-action-copy">${escapeHtml(action.content_text || '')}</p><div class="community-action-meta"><span>${escapeHtml(publisherModeLabel(selectedModeFor(action.platform)))}</span>${observed}</div></div><div class="community-action-actions">${communityActionButton(action)}</div></article>`;
     }).join('')}</div>`;
     window.dispatchEvent(new CustomEvent('partizan:community-actions-rendered'));

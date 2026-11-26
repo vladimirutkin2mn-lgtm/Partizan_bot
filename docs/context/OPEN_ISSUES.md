@@ -200,5 +200,5 @@ release/health и writer runtime проверены. Authenticated production vi
 
 D10: [кандидат исправления](../WORKSPACE_TELEGRAM_REVIEW_PUBLISH.md) добавляет Home review
 и подтверждение точного PREPARED сообщения перед обычными approval/publish. Локально
-64 Python + 20 DOM тестов прошли. До мержа/выкладки и повторного живого прохода D10
+64 Python + 21 DOM тестов прошли. До мержа/выкладки и повторного живого прохода D10
 остаётся открытым. Источники Live discovery (U05/U06) этим изменением не исправлены.

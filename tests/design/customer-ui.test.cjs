@@ -526,3 +526,16 @@ test('publish rejection stays beside the draft and clears exact-content confirma
   assert.equal(mutations(ui).length, 1);
   assert.deepEqual(ui.errors, []);
 });
+
+test('an inconclusive observation does not claim the published message is still present', async t => {
+  const action = { action_id: 'observed', platform: 'TELEGRAM', action_status: 'EXECUTED',
+    opportunity_title: 'Published comment', content_text: 'Exact text', removals: 0,
+    observation_checked_at: '2026-11-26T18:00:00Z', observation_state: 'UNKNOWN' };
+  const ui = await open('/workspace', { query: '?project=project-1', respond: call =>
+    call.url.endsWith('/community-actions') ? [action] : undefined }); t.after(ui.close);
+  const card = ui.d.getElementById('community-action-inbox').textContent;
+  assert.match(card, /Observation available/);
+  assert.doesNotMatch(card, /not removed|still present/);
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
