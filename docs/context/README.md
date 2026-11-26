@@ -183,3 +183,24 @@ python tools/validate_telegram_benchmark.py
 python tools/reproduce_pipeline_handoffs.py
 pytest tests/test_telegram_benchmark.py tests/test_telegram_writer_v18.py
 ```
+
+## Совместный проход кабинета — 26.11.2026
+
+[Проверка живого интерфейса и шесть скриншотов](audits/2026-11-26-workspace-walkthrough.md):
+Home → Channels → Manage Telegram → Results → History → View draft.
+PREPARED a_sfera /2148 открывается с правильным текстом, но модальное окно содержит
+только Close/Cancel — перехода к одобрению и отправке нет. D09 визуально подтверждён
+для просмотра; пользовательская публикация остаётся открытой (D10). Зафиксированы
+неактивный Home review, спрятанный вход, старые discovery-карточки и технические статусы.
+Настройки и отправки не менялись. Последний независимо проверенный release — 570568af;
+версия frontend assets в самом проходе отдельно не сверялась.
+
+## Путь публикации из кабинета — кандидат 26.11.2026
+
+[Реализация перехода PREPARED → ручное подтверждение → publish](../WORKSPACE_TELEGRAM_REVIEW_PUBLISH.md)
+готова к ревью. Home открывает точный черновик; явное подтверждение вызывает обычное
+одобрение и прежний Telegram publisher. Просмотр/отказы ничего не отправляют;
+режимы, общая пауза, automation и provenance не изменяются. 64 Python + 21 DOM тестов
+прошли локально. Новая версия ещё не merged/deployed и не проверена на живом UI.
+U01–U03/D10 подготовлены; устаревший Live discovery и остальные замечания отмечены
+отдельно, не объявлены исправленными.

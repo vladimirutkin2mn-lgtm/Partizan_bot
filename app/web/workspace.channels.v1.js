@@ -21,7 +21,9 @@
   let syncing = false;
   let latestChannels = [];
   let communityActions = [];
+  let communityActionsProjectId = null;
   let selectedCommunityAction = null;
+  let communityPublishInFlight = false;
   let focusedPlatform = null;
   let telegramChallenge = null;
   let telegramAutomation = null;
@@ -92,6 +94,7 @@
       @media(max-width:760px){.channel-execution-panel{grid-template-columns:1fr}.channel-inline-form,.channel-inline-form.telegram-confirm{grid-template-columns:1fr}.channel-inline-form .button{width:100%}.community-action-card{grid-template-columns:1fr}.community-action-actions{justify-content:flex-start}}
     `;
     style.textContent += '\n.community-action-dialog [hidden]{display:none!important}';
+    style.textContent += '\n.community-action-copy{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.5}.community-action-dialog h3{font-size:18px}.community-action-review code,.community-action-review pre{font-size:14px;line-height:1.5}.community-action-review span{font-size:12px}.community-action-dialog p,.community-action-confirm{font-size:14px;line-height:1.5}.community-action-modal-actions{flex-wrap:wrap}.community-action-modal-actions .button{font-size:13px}';
     document.head.append(style);
   };
 
@@ -217,9 +220,10 @@
     const cap = Number(automation.max_publishes_per_day || 1);
     const blockers = Array.isArray(automation.blockers) ? automation.blockers.filter(Boolean) : [];
     const statusClass = status === 'ENABLED' ? 'connected' : (status === 'DISABLED' ? 'off' : 'needs');
+    const automaticChannelOn = latestChannels.find((item) => item.platform === 'TELEGRAM')?.mode === 'AUTO';
     const statusLabel = {
       DISABLED: 'Disabled',
-      ENABLED: 'Enabled',
+      ENABLED: automaticChannelOn ? 'Permission enabled' : 'Channel off · permission saved',
       PAUSED: 'Paused',
       REVOKED: 'Revoked',
     }[status] || status;
@@ -227,7 +231,7 @@
       ? `<div class="telegram-automation-blockers">${escapeHtml(blockers.join(' · '))}</div>`
       : '';
     if (status === 'ENABLED') {
-      return `<div class="telegram-automation-panel"><header><div><strong>Telegram automation</strong><small>Up to ${cap} confirmed publish${cap === 1 ? '' : 'es'} per rolling 24 hours</small></div><span class="channel-detail-status ${statusClass}">${escapeHtml(statusLabel)}</span></header><div class="channel-connection-actions"><button class="button button-secondary" type="button" data-telegram-automation-pause>Pause automation</button><button class="button button-secondary" type="button" data-telegram-automation-revoke>Revoke automation</button></div><p class="channel-safe-note">Enabled automation lets Partizan research and publish eligible actions within these limits. Automatic community joins: ${automation.allow_community_joins ? 'enabled (up to 3/day)' : 'disabled'}. Community rules and account restrictions still apply.</p>${blockersHtml}</div>`;
+      return `<div class="telegram-automation-panel"><header><div><strong>Telegram automation</strong><small>Up to ${cap} confirmed publish${cap === 1 ? '' : 'es'} per rolling 24 hours</small></div><span class="channel-detail-status ${statusClass}">${escapeHtml(statusLabel)}</span></header><div class="channel-connection-actions"><button class="button button-secondary" type="button" data-telegram-automation-pause>Pause automation</button><button class="button button-secondary" type="button" data-telegram-automation-revoke>Revoke automation</button></div><p class="channel-safe-note">Your automation permission is saved. Automatic publishing also needs Telegram turned on and Partizan running. Reviewing or manually sending one comment does not turn automation on. Automatic community joins: ${automation.allow_community_joins ? 'enabled (up to 3/day)' : 'disabled'}. Community rules and account restrictions still apply.</p>${blockersHtml}</div>`;
     }
     const buttonLabel = status === 'PAUSED' ? 'Resume automation' : (status === 'REVOKED' ? 'Re-enable automation' : 'Enable automation');
     const disabled = automation.readiness_ok === false ? ' disabled' : '';
@@ -371,8 +375,10 @@
   };
 
   const selectedModeFor = (platform) => latestChannels.find((item) => item.platform === platform)?.publisher_mode || 'MANUAL';
-  const canConfirmCommunityPublish = (action) => action?.action_status === 'APPROVED'
-    && selectedModeFor(action.platform) === 'CLIENT_OWNED';
+  const canConfirmCommunityPublish = (action) => selectedModeFor(action?.platform) === 'CLIENT_OWNED'
+    && (action?.platform === 'TELEGRAM'
+      ? ['PREPARED', 'APPROVED'].includes(action.action_status) && action.review_publish_allowed === true
+      : action?.action_status === 'APPROVED');
 
   const communityActionButton = (action) => {
     const mode = selectedModeFor(action.platform);
@@ -403,22 +409,34 @@
     }
     if (!actions.length) {
       inbox.innerHTML = '<header><div><h4>Community actions</h4><p>Manual client-owned actions appear here for review. Telegram AUTO actions can execute within the automation limits you explicitly enabled and will appear in Activity after an execution attempt.</p></div></header><div class="community-action-empty">No manual community action needs your review right now.</div>';
+      window.dispatchEvent(new CustomEvent('partizan:community-actions-rendered'));
       return;
     }
-    inbox.innerHTML = `<header><div><h4>Community actions</h4><p>Review manual client-owned actions here. Telegram AUTO executions use the automation permission and daily cap you enabled; their delivered result and verification appear in Activity.</p></div></header><div class="community-action-list">${actions.map((action) => {
-      const selectedMode = selectedModeFor(action.platform);
-      const removed = Number(action.removals || 0) > 0 ? `${action.removals} removal signal${Number(action.removals) === 1 ? '' : 's'}` : 'not removed';
-      return `<article class="community-action-card"><div><strong>${escapeHtml(action.opportunity_title || `${action.platform} community action`)}</strong><small>${escapeHtml(action.platform)} · ${escapeHtml(action.action_type)} · action ${escapeHtml(action.action_status)} · experiment ${escapeHtml(action.experiment_status)}</small><div class="community-action-meta"><span>Selected: ${escapeHtml(publisherModeLabel(selectedMode))}</span><span>Provenance: ${escapeHtml(publisherModeLabel(action.publisher_mode))}</span><span>${Number(action.replies || 0)} replies</span><span>${escapeHtml(removed)}</span></div></div><div class="community-action-actions">${communityActionButton(action)}</div></article>`;
+    inbox.innerHTML = `<header><div><h4>Community actions</h4><p>Review your saved comments before sending. Opening a draft never publishes it.</p></div></header><div class="community-action-list">${actions.map((action) => {
+      const status = ({ PREPARED: 'Draft ready to review', APPROVED: 'Awaiting publish confirmation', EXECUTED: 'Published' })[action.action_status] || action.action_status;
+      const observed = action.action_status === 'EXECUTED'
+        ? `<span>${Number(action.replies || 0)} replies</span><span>${Number(action.removals || 0) > 0 ? 'Removal reported' : (action.observation_checked_at ? 'Observation available' : 'Awaiting verification')}</span>` : '';
+      return `<article class="community-action-card" data-action-status="${escapeHtml(action.action_status)}"><div><strong>${escapeHtml(action.opportunity_title || `${action.platform} community action`)}</strong><small>${escapeHtml(action.platform)} · ${escapeHtml(status)}</small><p class="community-action-copy">${escapeHtml(action.content_text || '')}</p><div class="community-action-meta"><span>${escapeHtml(publisherModeLabel(selectedModeFor(action.platform)))}</span>${observed}</div></div><div class="community-action-actions">${communityActionButton(action)}</div></article>`;
     }).join('')}</div>`;
+    window.dispatchEvent(new CustomEvent('partizan:community-actions-rendered'));
   };
 
   const refreshCommunityActions = async () => {
     const projectId = currentProjectId();
     if (!projectId) return;
+    if (communityActionsProjectId !== projectId) {
+      communityActionsProjectId = projectId;
+      communityActions = [];
+      closeCommunityActionModal();
+      renderCommunityActions([]);
+    }
     try {
-      communityActions = await api(`/customer/workspace/${encodeURIComponent(projectId)}/community-actions`);
+      const actions = await api(`/customer/workspace/${encodeURIComponent(projectId)}/community-actions`);
+      if (currentProjectId() !== projectId) return;
+      communityActions = actions;
       renderCommunityActions(communityActions || []);
     } catch (error) {
+      if (currentProjectId() !== projectId) return;
       communityActions = [];
       renderCommunityActions([]);
       showNotice(error.message, true);
@@ -431,52 +449,59 @@
     modal = document.createElement('div');
     modal.id = 'community-action-modal';
     modal.className = 'community-action-modal hidden';
-    modal.innerHTML = '<div class="community-action-dialog" role="dialog" aria-modal="true" aria-labelledby="community-action-title"><header><div><span id="community-action-review-label" class="eyebrow">Community action review</span><h3 id="community-action-title">Review community action</h3></div><button class="button button-secondary" type="button" data-close-community-action>Close</button></header><div id="community-action-review" class="community-action-review"></div><p id="community-action-policy-note"></p><label id="community-action-confirm-label" class="community-action-confirm"><input id="community-action-confirm" type="checkbox"> <span>I reviewed the exact target and content above and explicitly confirm this publish from my connected account.</span></label><div class="community-action-modal-actions"><button class="button button-secondary" type="button" data-close-community-action>Cancel</button><button id="community-action-publish" class="button button-primary" type="button" disabled>Publish approved action</button></div></div>';
+    modal.innerHTML = '<div class="community-action-dialog" role="dialog" aria-modal="true" aria-labelledby="community-action-title"><header><div><span id="community-action-review-label" class="eyebrow">Community action review</span><h3 id="community-action-title">Review community action</h3></div><button class="button button-secondary" type="button" data-close-community-action>Close</button></header><div id="community-action-review" class="community-action-review"></div><p id="community-action-policy-note"></p><p id="community-action-result" role="status" aria-live="polite"></p><label id="community-action-confirm-label" class="community-action-confirm"><input id="community-action-confirm" type="checkbox"> <span>I approve the exact target and text above and explicitly confirm sending this one message from my connected account.</span></label><div class="community-action-modal-actions"><button class="button button-secondary" type="button" data-close-community-action>Cancel</button><button id="community-action-setup" class="button button-secondary" type="button" data-focus-channel="TELEGRAM" hidden>Telegram settings</button><button id="community-action-publish" class="button button-primary" type="button" disabled>Publish approved action</button></div></div>';
     document.body.append(modal);
     modal.addEventListener('click', (event) => {
       if (event.target === modal || event.target.closest('[data-close-community-action]')) closeCommunityActionModal();
     });
     $('community-action-confirm').addEventListener('change', (event) => {
-      $('community-action-publish').disabled = !canConfirmCommunityPublish(selectedCommunityAction) || !event.target.checked;
+      $('community-action-publish').disabled = communityPublishInFlight || !canConfirmCommunityPublish(selectedCommunityAction) || !event.target.checked;
     });
     $('community-action-publish').addEventListener('click', publishSelectedCommunityAction);
     return modal;
   };
 
   const closeCommunityActionModal = () => {
+    if (communityPublishInFlight) return;
     const modal = $('community-action-modal');
     if (modal) modal.classList.add('hidden');
     selectedCommunityAction = null;
   };
 
   const openCommunityActionModal = (action) => {
+    if (communityPublishInFlight) return;
     selectedCommunityAction = action;
     const modal = ensureCommunityActionModal();
     const canPublish = canConfirmCommunityPublish(action);
-    $('community-action-review-label').textContent = canPublish ? 'Approved action review' : 'Draft preview';
+    $('community-action-review-label').textContent = action.action_status === 'PREPARED' ? 'Draft preview' : 'Approved action review';
     $('community-action-title').textContent = action.opportunity_title || `${action.platform} community action`;
     const target = action.target_url
       ? `<a href="${escapeHtml(action.target_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(action.target_url)}</a>`
       : '<em>No target URL stored</em>';
     $('community-action-review').innerHTML = `<div><span>Platform / action</span><code>${escapeHtml(action.platform)} · ${escapeHtml(action.action_type)}</code></div><div><span>Execution mode</span><code>${escapeHtml(publisherModeLabel(selectedModeFor(action.platform)))}</code></div><div><span>Target</span><code>${target}</code></div><div><span>Content</span><pre>${escapeHtml(action.content_text || 'No content text stored')}</pre></div>`;
+    $('community-action-result').textContent = '';
     $('community-action-policy-note').textContent = !canPublish
-      ? 'This draft is ready to read. Viewing it does not approve or publish it.'
+      ? (action.review_publish_blocker || 'Choose Use my account in channel settings to publish. Viewing this draft does not approve or send it.')
       : action.platform === 'REDDIT'
       ? 'Reddit policy stays fail-closed. This confirmation does not resolve ambiguous or stale community policy; the backend will still block the publish if policy clearance is missing.'
-      : 'Telegram governance, active account connection, action approval and exact-content checks are re-evaluated by the backend at publish time.';
+      : 'Review the target and text, then confirm below. This sends only this message; automatic activity stays as configured, including any pause. Account access and publication checks run again when you send.';
+    $('community-action-setup').hidden = canPublish || action.platform !== 'TELEGRAM';
+    $('community-action-publish').textContent = action.action_status === 'PREPARED' ? 'Approve & publish comment' : 'Publish approved action';
     $('community-action-confirm').checked = false;
     $('community-action-confirm').disabled = !canPublish;
     $('community-action-confirm-label').hidden = !canPublish;
     $('community-action-publish').hidden = !canPublish;
     $('community-action-publish').disabled = true;
     modal.classList.remove('hidden');
+    modal.querySelector('[data-close-community-action]').focus();
   };
 
   async function publishSelectedCommunityAction() {
     const action = selectedCommunityAction;
     const projectId = currentProjectId();
     const button = $('community-action-publish');
-    if (!action || !canConfirmCommunityPublish(action) || !projectId || !button || !$('community-action-confirm').checked) return;
+    if (communityPublishInFlight || !action || !canConfirmCommunityPublish(action) || !projectId || !button || !$('community-action-confirm').checked) return;
+    communityPublishInFlight = true;
     button.disabled = true;
     try {
       const platform = action.platform.toLowerCase();
@@ -485,6 +510,7 @@
             confirm_publish: true,
             expected_target_url: action.target_url,
             expected_content_text: action.content_text,
+            ...(action.action_status === 'PREPARED' ? { confirm_approval: true } : {}),
           }
         : {
             confirm_publish: true,
@@ -494,13 +520,23 @@
         method: 'POST',
         body: JSON.stringify(body),
       });
-      closeCommunityActionModal();
-      showNotice(receipt?.outcome === 'EXECUTED' ? 'Approved community action published. Observation is now available.' : `Publish returned ${receipt?.outcome || 'a provider result'}.`);
+      const result = $('community-action-result');
+      result.textContent = receipt?.outcome === 'EXECUTED' ? 'Published. ' : 'Publication was not confirmed. Check the result before trying again. ';
+      if (receipt?.outcome === 'EXECUTED' && /^https:\/\/t\.me\//.test(receipt.executed_url || '')) {
+        const link = document.createElement('a');
+        link.href = receipt.executed_url; link.textContent = 'Open published comment ↗';
+        link.target = '_blank'; link.rel = 'noopener noreferrer'; result.append(link);
+      }
+      $('community-action-confirm-label').hidden = true;
+      button.hidden = true;
       await refreshCommunityActions();
       notifyCommunityActionUpdated(projectId, action.action_id, 'publish');
     } catch (error) {
-      showNotice(error.message, true);
-      button.disabled = false;
+      $('community-action-result').textContent = error.message;
+      $('community-action-confirm').checked = false;
+      button.disabled = true;
+    } finally {
+      communityPublishInFlight = false;
     }
   }
 
@@ -835,8 +871,11 @@
       await observeCommunityAction(observe.dataset.observeCommunityAction, observe);
       return;
     }
-    const focus = event.target.closest('#community-action-inbox [data-focus-channel]');
-    if (focus) await focusChannel(focus.dataset.focusChannel);
+    const focus = event.target.closest('#community-action-inbox [data-focus-channel], #community-action-modal [data-focus-channel]');
+    if (focus) {
+      closeCommunityActionModal();
+      await focusChannel(focus.dataset.focusChannel);
+    }
   });
 
   const handleRedditCallback = () => {

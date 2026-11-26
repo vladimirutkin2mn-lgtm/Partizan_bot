@@ -121,6 +121,7 @@
     syncTabs();
   });
   $('design-review').addEventListener('click', () => {
+    if ($('design-review').dataset.reviewCommunityAction) return;
     if (!dialog.open) dialog.showModal();
   });
   $('design-close-review').addEventListener('click', closeReview);
@@ -146,12 +147,16 @@
     });
     const choice = [$('execution-request-card'), $('channel-choice-card'), $('activation-card')]
       .find((node) => node && !node.classList.contains('hidden'));
+    const draft = document.querySelector('#community-action-inbox .community-action-card[data-action-status="PREPARED"], #community-action-inbox .community-action-card[data-action-status="APPROVED"]');
+    const draftReview = draft?.querySelector('[data-review-community-action]');
     const current = $('current-work')?.querySelector('div');
-    const title = choice?.querySelector('h2')?.textContent || current?.querySelector('strong')?.textContent || 'Your next move will appear here.';
-    const copy = choice?.querySelector(':scope > .section-copy')?.textContent || current?.querySelector('span')?.textContent || 'Partizan is checking your project for a useful next step.';
+    const title = draftReview ? draft.querySelector('strong').textContent : choice?.querySelector('h2')?.textContent || current?.querySelector('strong')?.textContent || 'Your next move will appear here.';
+    const copy = draftReview ? draft.querySelector('.community-action-copy').textContent : choice?.querySelector(':scope > .section-copy')?.textContent || current?.querySelector('span')?.textContent || 'Partizan is checking your project for a useful next step.';
     setText($('design-next-title'), title); setText($('design-next-copy'), copy);
-    $('design-review').disabled = !choice;
-    setText($('design-review'), choice?.id === 'execution-request-card' ? 'Review exact action →' : 'Review next move →');
+    $('design-review').disabled = !draftReview && !choice;
+    if (draftReview) $('design-review').dataset.reviewCommunityAction = draftReview.dataset.reviewCommunityAction;
+    else delete $('design-review').dataset.reviewCommunityAction;
+    setText($('design-review'), draftReview ? 'Review comment →' : choice?.id === 'execution-request-card' ? 'Review exact action →' : 'Review next move →');
     const decision = $('decisions')?.querySelector('div');
     setText($('design-recent-title'), decision?.querySelector('strong')?.textContent || 'Your workspace is ready.');
     setText($('design-recent-copy'), decision?.querySelector('span')?.textContent || 'Research, actions and results stay together.');
@@ -192,5 +197,6 @@
   });
   new MutationObserver(syncChannels).observe($('channel-snapshot'), { childList: true });
   window.addEventListener('partizan:workspace-ready', () => { organize(); syncSummary(); syncTabs(); syncChannels(); });
+  window.addEventListener('partizan:community-actions-rendered', syncSummary);
   organize(); syncSummary(); syncTabs(); syncChannels();
 })();
