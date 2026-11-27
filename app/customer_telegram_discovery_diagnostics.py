@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.autonomous_opportunity_refresh import AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
+from app.customer_telegram_activity import CustomerTelegramActivityService, CustomerTelegramActivityView
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
 
@@ -85,13 +86,15 @@ class CustomerTelegramDiscoveryView(BaseModel):
     next_refresh_at: datetime | None = None
     next_refresh_reason: str | None = None
     stages: list[CustomerTelegramDiscoveryStageView] = Field(default_factory=list)
+    activity: CustomerTelegramActivityView | None = None
 
 
 class CustomerTelegramDiscoveryService:
     def __init__(self, store: RuntimeStateStore | None = None):
         self._store = store or get_runtime_store()
 
-    def for_project(self, project_id: UUID) -> CustomerTelegramDiscoveryView:
+    def for_project(self, project_id: UUID, *, now: datetime | None = None) -> CustomerTelegramDiscoveryView:
+        current = now or datetime.now(UTC)
         project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
         if project.get("deleted_at"):
             return CustomerTelegramDiscoveryView(status="NOT_RUN")
@@ -99,17 +102,28 @@ class CustomerTelegramDiscoveryService:
         try:
             product_id = UUID(str(raw_product_id))
         except (TypeError, ValueError):
-            return CustomerTelegramDiscoveryView(status="NOT_RUN")
+            return CustomerTelegramDiscoveryView(
+                status="NOT_RUN", activity=CustomerTelegramActivityService(self._store).for_project(
+                    project_id, project, None, {}, None, now=current,
+                ),
+            )
 
-        snapshot = TelegramDiscoveryStageQueue.latest(self._store, product_id)
+        try:
+            snapshot = TelegramDiscoveryStageQueue.latest(self._store, product_id)
+        except (KeyError, TypeError, ValueError):
+            snapshot = None
         refresh = self._store.get(
             AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product_id)
         ) or {}
+        activity = CustomerTelegramActivityService(self._store).for_project(
+            project_id, project, product_id, refresh, snapshot, now=current,
+        )
         if not snapshot:
             return CustomerTelegramDiscoveryView(
                 status="NOT_RUN",
                 next_refresh_at=self._timestamp(refresh.get("next_attempt_at")),
                 next_refresh_reason=self._refresh_reason(refresh),
+                activity=activity,
             )
 
         stages = []
@@ -146,6 +160,7 @@ class CustomerTelegramDiscoveryService:
             next_refresh_at=self._timestamp(refresh.get("next_attempt_at")),
             next_refresh_reason=self._refresh_reason(refresh),
             stages=stages,
+            activity=activity,
         )
 
     @staticmethod

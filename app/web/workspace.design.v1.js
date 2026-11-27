@@ -77,6 +77,8 @@
     Array.from(activity.children).forEach((node) => {
       if (!node.dataset.designGroup) node.dataset.designGroup = node.id === 'community-action-inbox' ? 'history' : 'progress';
     });
+    const searchStatus = $('telegram-discovery-panel');
+    if (searchStatus && activity.firstElementChild !== searchStatus) activity.prepend(searchStatus);
     filterResults();
   };
   const filterResults = () => {
@@ -206,17 +208,6 @@
     setText($('growth-balance-note'), balance.reserved_usd > 0
       ? `${money(balance.reserved_usd)} reserved. Available balance excludes these funds.` : 'Unused funds remain in your balance.');
     const paused = overview.autopilot_status === 'PAUSED';
-    const blockers = overview.blockers || [];
-    const enabled = (growthData.channels || []).filter(channel => channel.mode !== 'OFF');
-    const executing = enabled.filter(channel => channel.mode === 'AUTO' && channel.execution_ready === true);
-    const ready = overview.autopilot_status === 'ACTIVE' && !blockers.length && executing.length > 0;
-    setText($('growth-run-title'), paused ? 'Partizan is paused' : ready ? 'Partizan is running'
-      : overview.autopilot_status === 'ACTIVE' ? 'Partizan is active' : 'Partizan is getting ready');
-    setText($('growth-run-copy'), paused ? 'New automatic activity is paused. Your results are saved.'
-      : draftCount ? `${draftCount} saved ${draftCount === 1 ? 'draft is' : 'drafts are'} available in Review & setup. Publishing permissions stay as configured.`
-      : ready ? 'Enabled channels are ready. See Activity for completed publications.'
-      : 'See Channels and Progress for current availability and setup.');
-    $('growth-dashboard').dataset.runState = paused ? 'paused' : ready ? 'running' : 'preparing';
     const days = observed && Array.isArray(results.daily_customers) ? results.daily_customers : [];
     const chartSignature = JSON.stringify(days);
     if ($('growth-daily').dataset.signature !== chartSignature) {

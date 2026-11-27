@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -71,6 +72,15 @@ communities = [
 ]
 requests = []
 errors = []
+clock = datetime.now(UTC)
+activity = dict(
+    state="PAUSED", as_of=clock.isoformat(), channel_mode="OFF",
+    connection_state="CONNECTED", publication_permission="ENABLED",
+    last_success_at=(clock - timedelta(hours=6)).isoformat(),
+    last_attempt_at=(clock - timedelta(hours=6, minutes=2)).isoformat(),
+    last_publication_at=(clock - timedelta(hours=8)).isoformat(),
+    next_at=None, started_at=None, attempt_state="COMPLETED",
+)
 with TestClient(app) as client:
     response = client.get("/workspace")
     assert response.status_code == 200
@@ -101,6 +111,8 @@ def route(req):
         payload = channels
     elif path.endswith("/telegram-communities"):
         payload = communities
+    elif path.endswith("/telegram-discovery"):
+        payload = dict(activity=activity, stages=[], status="NOT_RUN")
     elif path.endswith("/community-actions"):
         payload = history_actions
     elif (
@@ -213,6 +225,7 @@ with sync_playwright() as p:
         acquisition_spend_usd=34.9, management_fee_usd=3.5,
     )
     channels[0].update(mode="AUTO", execution_ready=True)
+    activity.update(state="SCHEDULED", channel_mode="AUTO", next_at=(clock + timedelta(hours=1)).isoformat())
     page.set_viewport_size({"width": 1365, "height": 1000})
     page.reload()
     page.locator("#growth-customers").filter(has_text="12").wait_for()
@@ -229,6 +242,7 @@ with sync_playwright() as p:
     data["growth_results"] = {"measurement_state": "NO_DATA", "paid_customers": None,
                               "daily_customers": [], "customers_by_platform": {}}
     data["autopilot"]["autopilot_status"] = "PAUSED"
+    activity.update(state="PAUSED", next_at=None)
     page.set_viewport_size({"width": 1365, "height": 1000})
     page.reload()
     page.locator("#growth-run-title").filter(has_text="paused").wait_for()
@@ -239,12 +253,41 @@ with sync_playwright() as p:
     page.locator('#design-results-nav [data-design-result="progress"]').click()
     assert page.locator("#growth-learning-details").get_attribute("open") is None
     page.screenshot(path=str(OUT / "17-growth-progress.png"), full_page=True)
+    # The same status projection renders on Home and Progress; no real searches.
+    for number, state in enumerate([
+        "SCHEDULED", "SEARCHING", "PAUSED", "ACTION_REQUIRED", "DELAYED", "RETRY_SCHEDULED",
+    ], start=18):
+        data["autopilot"]["autopilot_status"] = "PAUSED" if state == "PAUSED" else "ACTIVE"
+        activity.update(
+            state=state, as_of=datetime.now(UTC).isoformat(),
+            next_at=(clock + timedelta(hours=1)).isoformat()
+            if state in {"SCHEDULED", "RETRY_SCHEDULED", "ACTION_REQUIRED"} else None,
+            started_at=(clock - timedelta(minutes=2)).isoformat() if state == "SEARCHING" else None,
+            attempt_state="FAILED" if state == "RETRY_SCHEDULED" else
+            "SEARCHING" if state == "SEARCHING" else "COMPLETED",
+            connection_state="NOT_CONNECTED" if state == "ACTION_REQUIRED" else "CONNECTED",
+            overdue_at=(clock - timedelta(minutes=15)).isoformat() if state == "DELAYED" else None,
+        )
+        page.reload()
+        status_card = page.locator(f'#growth-dashboard [data-activity-state="{state}"]')
+        status_card.wait_for()
+        assert status_card.locator(".telegram-activity-details").get_attribute("open") is None
+        status_card.screenshot(path=str(OUT / f"{number:02d}-activity-{state.lower()}.png"))
+    activity.update(state="ACTION_REQUIRED", connection_state="NOT_CONNECTED")
+    page.reload()
+    page.locator('#growth-dashboard [data-activity-state="ACTION_REQUIRED"]').wait_for()
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.screenshot(path=str(OUT / "24-activity-mobile.png"), full_page=True)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Activity overflows mobile"
+    page.set_viewport_size({"width": 320, "height": 760})
+    page.screenshot(path=str(OUT / "25-activity-narrow.png"), full_page=True)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Activity overflows 320px"
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors
     print(
         json.dumps(
             {
-                "screenshots": 17,
+                "screenshots": 25,
                 "mobile_overflow": False,
                 "mock_publishes": 1,
                 "other_mutations": 0,

@@ -206,3 +206,40 @@ def test_saved_community_endpoint_uses_registry_and_checks_owner_before_reading(
     assert owner.post(url).status_code == 405
     assert store.list_namespace(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE) == before
     assert store.get(TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE, str(product)) is None
+
+
+def test_activity_projection_is_owner_scoped_read_only_and_pause_overrides_an_old_schedule():
+    owner, intruder = TestClient(app), TestClient(app)
+    preview = _register(owner, "activity-owner@example.com")
+    _register(intruder, "activity-intruder@example.com")
+    product = _product_for(preview.project_id)
+    store = get_runtime_store()
+    project = store.get(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id))
+    project.update(channel_preferences={"TELEGRAM": "AUTO"},
+                   channel_publisher_modes={"TELEGRAM": "CLIENT_OWNED"})
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id), project)
+    store.put("growth_mandate", str(product), {"status": "PAUSED", "allowed_platforms": ["TELEGRAM"]})
+    store.put("customer_telegram_connection", str(preview.project_id), {
+        "status": "ACTIVE", "secret_reference": "PRIVATE_SESSION",
+    })
+    store.put("customer_telegram_automation_authorization", str(preview.project_id), {"status": "ENABLED"})
+    store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product), {
+        "status": "REFRESHED", "last_success_at": (datetime.now(UTC) - timedelta(hours=6)).isoformat(),
+        "next_attempt_at": (datetime.now(UTC) + timedelta(hours=6)).isoformat(),
+    })
+    namespaces = ["growth_mandate", "customer_telegram_connection",
+                  "customer_telegram_automation_authorization", AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE]
+    before = {key: store.list_namespace(key) for key in namespaces}
+    url = f"/customer/workspace/{preview.project_id}/telegram-discovery"
+    assert TestClient(app).get(url).status_code == 401
+    assert intruder.get(url).status_code == 403
+    response = owner.get(url)
+    assert response.status_code == 200
+    activity = response.json()["activity"]
+    assert activity["state"] == "PAUSED"
+    assert activity["next_at"] is None
+    assert activity["last_success_at"]
+    assert activity["publication_permission"] == "ENABLED"
+    assert "PRIVATE" not in response.text
+    assert {key: store.list_namespace(key) for key in namespaces} == before
+    assert store.get(TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE, str(product)) is None

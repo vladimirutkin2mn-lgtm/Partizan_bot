@@ -404,3 +404,43 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
   .ws-simple .growth-summary strong { margin:0; text-align:right; font-size:28px; overflow-wrap:anywhere; }
   .ws-simple .growth-summary small { grid-column:1/-1; margin:0; }
 }
+
+/* One factual activity card on Home and Progress. Search details are secondary. */
+.ws-simple .telegram-activity-card { border:1px solid var(--rd-line); border-radius:11px; background:#fff; padding:24px 26px; margin-bottom:24px; color:var(--rd-ink); }
+.ws-simple #telegram-discovery-panel { padding:0; border:0; background:none; }
+.ws-simple .telegram-activity-top { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:17px; }
+.ws-simple .telegram-activity-top > span:first-child { font-size:12px; letter-spacing:.055em; color:#52665b; }
+.ws-simple .telegram-activity-badge { font-size:12px; color:#52665b; padding:4px 9px; border-radius:5px; background:#f2f6f2; white-space:nowrap; }
+.ws-simple [data-activity-state="SCHEDULED"] .telegram-activity-badge, .ws-simple [data-activity-state="SEARCHING"] .telegram-activity-badge { color:#246b48; background:#edf7ef; }
+.ws-simple [data-activity-state="DELAYED"] .telegram-activity-badge, .ws-simple [data-activity-state="ACTION_REQUIRED"] .telegram-activity-badge { color:#79551f; background:#fbf4e8; }
+.ws-simple .telegram-activity-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:22px; }
+.ws-simple .telegram-activity-heading > div:first-child { flex:1; min-width:0; }
+.ws-simple .telegram-activity-heading h2 { font-size:22px; font-weight:500; line-height:1.35; letter-spacing:-.025em; margin:0 0 9px; }
+.ws-simple .telegram-activity-heading p { font-size:14px; line-height:1.65; color:#52665b; margin:0; }
+.ws-simple .telegram-activity-controls { display:flex; flex-direction:column; align-items:flex-end; gap:8px; }
+.ws-simple .telegram-activity-action { border:0; background:none; padding:8px 0; color:var(--rd-green); font-size:13px; min-height:40px; }
+.ws-simple .telegram-activity-action.is-primary { padding:10px 15px; background:var(--rd-green); color:white; border-radius:7px; font-size:14px; }
+.ws-simple .telegram-activity-times { margin:23px 0 0; }
+.ws-simple .telegram-activity-times > div, .ws-simple .telegram-activity-details dl > div { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.1fr); gap:12px; padding:13px 0; border-top:1px solid var(--rd-line); }
+.ws-simple .telegram-activity-card dt { font-size:13px; color:#52665b; }
+.ws-simple .telegram-activity-card dd { font-size:14px; margin:0; text-align:right; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+.ws-simple .telegram-activity-details { border-top:1px solid var(--rd-line); }
+.ws-simple .telegram-activity-details summary { padding:14px 0 0; color:var(--rd-green); font-size:13px; }
+.ws-simple .telegram-activity-details dl { margin:12px 0 0; }
+.ws-simple .telegram-activity-details dl > div { padding:9px 0; border:0; }
+.ws-simple .telegram-activity-details dd { font-size:13px; }
+.ws-simple .telegram-activity-zone { font-size:12px; color:#52665b; margin:16px 0 0; }
+.ws-simple .discovery-source-details { margin:0 0 24px; border-bottom:1px solid var(--rd-line); }
+.ws-simple .discovery-source-details > summary { padding:0 0 15px; color:var(--rd-green); font-size:14px; }
+.ws-simple .discovery-source-details .live-opportunities-head { margin-top:15px; }
+.ws-simple .discovery-source-details .live-opportunities-head h2 { font-size:18px; }
+.ws-simple .discovery-source-details .tg-discovery-row { background:#f7faf8; }
+.ws-simple .discovery-source-details :is(p,small) { font-size:13px; line-height:1.55; }
+.ws-simple .discovery-source-details .tg-discovery-row-head :is(b,span) { font-size:13px; }
+@media(max-width:600px) {
+  .ws-simple .telegram-activity-card { padding:20px; }
+  .ws-simple .telegram-activity-heading { flex-direction:column; gap:12px; }
+  .ws-simple .telegram-activity-controls { align-items:flex-start; }
+  .ws-simple .telegram-activity-times > div, .ws-simple .telegram-activity-details dl > div { grid-template-columns:minmax(0,1fr); gap:4px; }
+  .ws-simple .telegram-activity-card dd { text-align:left; }
+}
