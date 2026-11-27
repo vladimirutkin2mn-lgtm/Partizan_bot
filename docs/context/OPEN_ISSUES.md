@@ -230,7 +230,9 @@ PR #636 смёржен в `d4b721b`; его production release подтверж�
 до auto_prepare — BLOCKED из-за cached mandate v5 при shared v7. Процессный кеш
 разрешений удалён. History дополнен принадлежащими продукту сохранёнными action,
 которые analytics терял при замене play; такие старые записи доступны read-only.
-122 Python + 28 DOM прошли, последние route-проверки повторены (38 passed).
+Планы и execution statuses читаются из shared snapshot: новый worker draft доступен
+для review после предшествующего чтения старого плана тем же API; удаления не скрываются кешем.
+155 Python + 28 DOM прошли, включая fresh-plan review/publish на fake transport.
 До мержа/деплоя/production QA оба runtime-пункта остаются открытыми.
 Daily publish cap не менялся. Ошибка измерения исторического experiment без play
 остаётся отдельным пунктом; U05 / PR #637 и U06–U10 не закрываются этим fix.

@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from cryptography.fernet import Fernet
@@ -11,8 +11,12 @@ from app.customer_account import customer_account_service
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_service
 from app.customer_schemas import CustomerPreviewRequest
 from app.distribution_control_plane_service import distribution_control_plane_service
-from app.distribution_execution_service import distribution_execution_service
-from app.distribution_play_service import distribution_play_service
+from app.distribution_execution_service import (
+    DISTRIBUTION_ACTION_NAMESPACE,
+    DISTRIBUTION_EXPERIMENT_NAMESPACE,
+    distribution_execution_service,
+)
+from app.distribution_play_service import DISTRIBUTION_PLAY_NAMESPACE, distribution_play_service
 from app.growth_balance import growth_balance_service
 from app.icp_service import icp_service
 from app.main import app
@@ -484,8 +488,9 @@ def test_saved_text_survives_replaced_plan_without_becoming_publishable(monkeypa
     _select_client_owned(client, preview.project_id)
     original = distribution_execution_service.get_action(UUID(action_id)).model_dump(mode="json")
     # A discovery rebuild can replace the play collection while preserving actions.
-    distribution_play_service.reset()
     store = get_runtime_store()
+    distribution_play_service.get(UUID(product_id))
+    store.delete(DISTRIBUTION_PLAY_NAMESPACE, product_id)
 
     def no_writes(*_args, **_kwargs):
         raise AssertionError("history reads must not rewrite saved actions or create new drafts")
@@ -538,6 +543,78 @@ def test_replaced_plan_history_does_not_include_another_products_actions():
     assert response.status_code == 200, response.text
     assert {item["action_id"] for item in response.json()} == {action_id}
     assert other_action not in response.text
+
+
+def test_new_worker_plan_can_be_reviewed_and_published_after_api_read_an_older_plan():
+    transport = FakeTelegramClientTransport()
+    _enable_client_publish(transport)
+    client, preview = _registered_client()
+    _connect(client, preview.project_id)
+    product_id, old_action = _product_and_action(approve=False)
+    _bind_project_to_product(preview.project_id, product_id)
+    _select_client_owned(client, preview.project_id)
+    history_url = f"/customer/workspace/{preview.project_id}/community-actions"
+    assert client.get(history_url).json()[0]["action_id"] == old_action
+    old_play_id = distribution_execution_service.get_experiment(
+        distribution_execution_service.get_action(UUID(old_action)).experiment_id
+    ).distribution_play_id
+    previous = distribution_play_service.get(UUID(product_id))
+    new_play = distribution_play_service.find(UUID(product_id), old_play_id).model_copy(
+        update={"id": uuid4()}
+    )
+    replacement = previous.model_copy(update={
+        "plays": [new_play], "play_count": 1, "ready_count": 1, "blocked_count": 0,
+    })
+    # Simulate another process replacing plans without clearing this API's memory.
+    get_runtime_store().put(
+        DISTRIBUTION_PLAY_NAMESPACE, product_id, replacement.model_dump(mode="json")
+    )
+    created = client.post(
+        f"/v1/products/{product_id}/distribution-plays/{new_play.id}/actions/prepare",
+        json={"destination_url": "https://example.com/oracle",
+              "target_url": APPROVED_TARGET, "content_text": APPROVED_CONTENT,
+              "context_text": "A current community discussion about relationships.",
+              "disclosure_included": True, "ai_disclosure_included": True,
+              "community_policy_constraints_confirmed": True},
+    )
+    assert created.status_code == 200, created.text
+    new_action = created.json()["action"]["id"]
+    feed = {row["action_id"]: row for row in client.get(history_url).json()}
+    assert feed[old_action]["review_publish_allowed"] is False
+    assert feed[new_action]["review_publish_allowed"] is True
+    result = client.post(
+        f"/customer/workspace/{preview.project_id}/telegram/actions/{new_action}/publish",
+        json={**_confirmed_publish_payload(), "confirm_approval": True},
+    )
+    assert result.status_code == 200, result.text
+    assert result.json()["outcome"] == "EXECUTED"
+    assert len(transport.publish_calls) == 1
+
+
+def test_history_observes_worker_state_changes_and_removals_after_prior_api_read():
+    client, preview = _registered_client()
+    product_id, action_id = _product_and_action(approve=False)
+    _bind_project_to_product(preview.project_id, product_id)
+    path = f"/customer/workspace/{preview.project_id}/community-actions"
+    assert client.get(path).json()[0]["action_status"] == "PREPARED"
+    store = get_runtime_store()
+    action = distribution_execution_service.get_action(UUID(action_id))
+    experiment = distribution_execution_service.get_experiment(action.experiment_id)
+    store.put(DISTRIBUTION_ACTION_NAMESPACE, action_id,
+              {**action.model_dump(mode="json"), "status": "SKIPPED"})
+    store.put(DISTRIBUTION_EXPERIMENT_NAMESPACE, str(experiment.id),
+              {**experiment.model_dump(mode="json"), "status": "CANCELLED"})
+    [item] = client.get(path).json()
+    assert item["action_status"] == "SKIPPED"
+    assert item["experiment_status"] == "CANCELLED"
+    assert item["content_text"] == APPROVED_CONTENT
+    store.delete(DISTRIBUTION_EXPERIMENT_NAMESPACE, str(experiment.id))
+    assert client.get(path).json() == []
+    with pytest.raises(KeyError):
+        distribution_execution_service.get_experiment(experiment.id)
+    store.delete(DISTRIBUTION_ACTION_NAMESPACE, action_id)
+    with pytest.raises(KeyError):
+        distribution_execution_service.get_action(action.id)
 
 
 def test_customer_publish_rejects_stale_review_snapshot() -> None:

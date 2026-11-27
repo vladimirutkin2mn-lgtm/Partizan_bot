@@ -36,6 +36,14 @@
 версии между стадиями sweep сохранены; лимиты, daily cap, approval и publisher
 не обходятся. Это не решение конкурентных upsert и не изменение version contract.
 
+Та же граница API/worker требует актуального списка планов и статусов действий:
+`DistributionPlayService.get/find` теперь читает shared snapshot, execution getters
+и список experiments также читают сохранённые записи. Иначе новый play от worker
+мог бы ошибочно выглядеть как отсутствующий в API, а выполненное/отменённое действие —
+как старый PREPARED. Удалённые записи не восстанавливаются из локальной памяти.
+Этот дополнительный случай воспроизведён синтетически; он не приписывается
+production-срезу как отдельная наблюдённая ошибка. Revision guards сохраняются.
+
 Customer community history дополняет analytics принадлежащими продукту сохранёнными
 experiment/action парами, проверяя связи action_id / experiment_id / opportunity_id.
 Отсутствие текущего play не скрывает точный текст, URL, статус и известную дату.
@@ -51,10 +59,13 @@ confirm POST. Старые approvals/provenance, receipts, observations и ис�
 
 ## Проверка и границы
 
-- 122 целевых Python-теста прошли: cross-instance policy reads, реальный sweep с
+- 155 целевых Python-тестов прошли на итоговом коде: cross-instance policy reads, реальный sweep с
   mock adapter после отдельного resume, pause/revoke, недоступное хранилище,
   чужой product, read-only восстановление текста и отказ crafted POST.
-- После nullable-полей повторно прошли 38 route/publish/contract тестов.
+- Дополнительные cross-process случаи: shared snapshot заменён без очистки памяти
+  API; новая action видна и проходит обычный explicit review/publish с fake transport,
+  прежняя action остаётся read-only; обновлённые статусы и удалённые записи видны
+  после предварительного чтения тем же API.
 - 28 DOM-сценариев прошли, включая History → точный старый текст → причина блокировки,
   отсутствие approve/publish mutations и скрытие дублирующей generic-карточки.
 - Ruff, JS syntax и diff-check прошли. Полный CI и стандартный visual smoke — в checks PR.
