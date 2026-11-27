@@ -398,29 +398,78 @@
     return '';
   };
 
+  const actionStatusLabel = (action) => ({
+    PREPARED: 'Draft ready', APPROVED: 'Ready to publish', EXECUTED: 'Published',
+    FAILED: 'Needs attention', CANCELLED: 'Cancelled', REJECTED: 'Not approved',
+  })[action.action_status] || 'Check status';
+  const actionTypeLabel = (action) => ({ COMMENT: 'Comment', REPLY: 'Reply', STANDALONE_POST: 'Group message' })[action.action_type] || 'Community action';
+  const actionDate = (action) => {
+    const raw = action.action_status === 'EXECUTED' ? action.execution_at : action.prepared_at;
+    const date = raw ? new Date(raw) : null;
+    return date && Number.isFinite(date.getTime()) ? date : null;
+  };
+  const dateGroup = (action) => actionDate(action)?.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) || 'Date not recorded';
+  const actionStamp = (action) => {
+    const date = actionDate(action);
+    if (!date) return 'Date not recorded';
+    const label = action.action_status === 'EXECUTED' ? 'Published' : 'Prepared';
+    return `${label} ${date.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' })}`;
+  };
+  const actionTarget = (action) => {
+    try {
+      const url = new URL(action.target_url);
+      if (!['https:', 'http:'].includes(url.protocol)) return '';
+      return `<a href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url.host + url.pathname + url.search)}</a>`;
+    } catch (_) { return ''; }
+  };
+
+  const syncCommunityExperimentRows = () => {
+    if (communityActionsProjectId !== currentProjectId()) return;
+    const byExperiment = new Map(communityActions.map(action => [String(action.experiment_id), action]));
+    document.querySelectorAll('#current-work [data-experiment-id], #experiments [data-experiment-id]').forEach(row => {
+      const action = byExperiment.get(row.dataset.experimentId);
+      row.hidden = Boolean(action && row.parentElement.id === 'experiments');
+      if (!action || row.hidden) return;
+      row.innerHTML = `<strong>${escapeHtml(action.opportunity_title || action.platform)}</strong><span>${escapeHtml(actionTypeLabel(action))} · ${escapeHtml(actionStatusLabel(action))}</span><div class="community-progress-target">${actionTarget(action) || 'Target not recorded'}</div><p class="community-action-copy">${escapeHtml(action.content_text || 'No saved text')}</p><small>${escapeHtml(actionStamp(action))}</small><div class="community-progress-review"><button type="button" class="text-button" data-review-community-action="${escapeHtml(action.action_id)}">${action.action_status === 'EXECUTED' ? 'View publication' : 'View action'} →</button></div>`;
+    });
+    const extras = $('other-experiments');
+    if (extras) extras.hidden = ![...$('experiments').children].some(row => !row.hidden);
+  };
+
   const renderCommunityActions = (actions) => {
-    const experiments = $('experiments');
-    if (!experiments || !experiments.parentElement) return;
+    const history = document.querySelector('.experiments-card');
+    if (!history) return;
     let inbox = $('community-action-inbox');
     if (!inbox) {
       inbox = document.createElement('section');
       inbox.id = 'community-action-inbox';
       inbox.className = 'community-action-inbox';
-      experiments.parentElement.insertBefore(inbox, experiments);
+      history.insertBefore(inbox, history.querySelector('.history-diagnostics'));
     }
+    // Preserve expanded details across a refresh, keyed by action rather than position.
+    const expanded = new Set([...inbox.querySelectorAll('details[open]')].map(node => node.dataset.actionDetails));
     if (!actions.length) {
-      inbox.innerHTML = '<header><div><h4>Community actions</h4><p>Manual client-owned actions appear here for review. Telegram AUTO actions can execute within the automation limits you explicitly enabled and will appear in Activity after an execution attempt.</p></div></header><div class="community-action-empty">No manual community action needs your review right now.</div>';
-      window.dispatchEvent(new CustomEvent('partizan:community-actions-rendered'));
-      return;
+      inbox.innerHTML = '<header><div><p>Drafts and published messages will appear here. Opening a draft never publishes it.</p></div></header><div class="community-action-empty">No saved community actions yet.</div>';
+    } else {
+      const ordered = [...actions].sort((a, b) => (actionDate(b)?.getTime() || 0) - (actionDate(a)?.getTime() || 0) || String(a.action_id).localeCompare(String(b.action_id)));
+      const groups = new Map();
+      ordered.forEach(action => { const key = dateGroup(action); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(action); });
+      inbox.innerHTML = '<header><div><p>Opening a draft never publishes it.</p></div></header><div class="community-action-list">' + [...groups].map(([day, items]) => `<section class="community-action-day"><h4>${escapeHtml(day)}</h4>${items.map(action => {
+        const published = action.action_status === 'EXECUTED';
+        const observations = published ? (action.observation_checked_at
+          ? `<p>${Number(action.replies || 0)} replies · ${Number(action.removals || 0) > 0 ? 'Removal reported' : 'Observation available'}</p>`
+          : '<p>Results are being collected.</p>') : '<p>This message has not been sent.</p>';
+        return `<article class="community-action-card" data-action-status="${escapeHtml(action.action_status)}" data-executed-at="${escapeHtml(action.execution_at || '')}" data-action-type="${escapeHtml(action.action_type)}"><div class="community-action-heading"><strong>${escapeHtml(action.opportunity_title || action.platform)}</strong><span class="community-action-status${published ? ' is-published' : ''}">${escapeHtml(actionStatusLabel(action))}</span></div><div class="community-action-context">${escapeHtml(action.platform === 'TELEGRAM' ? 'Telegram' : action.platform === 'REDDIT' ? 'Reddit' : action.platform)} · ${escapeHtml(actionTypeLabel(action))} · ${actionTarget(action) || 'Target not recorded'}</div><p class="community-action-copy">${escapeHtml(action.content_text || 'No saved text')}</p><details class="community-action-details" data-action-details="${escapeHtml(action.action_id)}"${expanded.has(String(action.action_id)) ? ' open' : ''}><summary><span>${escapeHtml(actionStamp(action))}</span><span>${published ? 'View publication' : 'View draft'} ↓</span></summary><div class="community-action-expanded"><pre>${escapeHtml(action.content_text || 'No saved text')}</pre><p>Account mode · ${escapeHtml(publisherModeLabel(action.publisher_mode))}</p>${observations}<div class="community-action-actions">${communityActionButton(action) || '<span>Review this action in activity details.</span>'}</div></div></details></article>`;
+      }).join('')}</section>`).join('') + '</div>';
     }
-    inbox.innerHTML = `<header><div><h4>Community actions</h4><p>Review your saved comments before sending. Opening a draft never publishes it.</p></div></header><div class="community-action-list">${actions.map((action) => {
-      const status = ({ PREPARED: 'Draft ready to review', APPROVED: 'Awaiting publish confirmation', EXECUTED: 'Published' })[action.action_status] || action.action_status;
-      const observed = action.action_status === 'EXECUTED'
-        ? `<span>${Number(action.replies || 0)} replies</span><span>${Number(action.removals || 0) > 0 ? 'Removal reported' : (action.observation_checked_at ? 'Observation available' : 'Awaiting verification')}</span>` : '';
-      return `<article class="community-action-card" data-action-status="${escapeHtml(action.action_status)}" data-executed-at="${escapeHtml(action.execution_at || '')}" data-action-type="${escapeHtml(action.action_type)}"><div><strong>${escapeHtml(action.opportunity_title || `${action.platform} community action`)}</strong><small>${escapeHtml(action.platform)} · ${escapeHtml(status)}</small><p class="community-action-copy">${escapeHtml(action.content_text || '')}</p><div class="community-action-meta"><span>${escapeHtml(publisherModeLabel(selectedModeFor(action.platform)))}</span>${observed}</div></div><div class="community-action-actions">${communityActionButton(action)}</div></article>`;
-    }).join('')}</div>`;
+    syncCommunityExperimentRows();
     window.dispatchEvent(new CustomEvent('partizan:community-actions-rendered'));
   };
+
+  window.addEventListener('partizan:workspace-ready', () => {
+    if (communityActionsProjectId !== currentProjectId()) return;
+    syncCommunityExperimentRows();
+  });
 
   const refreshCommunityActions = async () => {
     const projectId = currentProjectId();

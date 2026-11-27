@@ -227,6 +227,40 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 }
 
 /* Comment review: message first, compact context, one closing action per state. */
+.ws-simple .community-action-inbox { padding:0; border:0; background:none; margin:0 0 28px; }
+.ws-simple .community-action-inbox > header { margin-bottom:24px; }
+.ws-simple .community-action-inbox h3 { margin:0 0 6px; font-size:21px; font-weight:500; }
+.ws-simple .community-action-inbox header p { font-size:14px; }
+.ws-simple .community-action-day > h4 { margin:4px 0 12px; color:var(--rd-muted); font-size:13px; font-weight:500; }
+.ws-simple .community-action-list { gap:24px; }
+.ws-simple .community-action-card { display:block; margin-bottom:12px; padding:20px 22px; border:1px solid var(--rd-line); background:white; border-radius:12px; }
+.ws-simple .community-action-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.ws-simple .community-action-heading strong { font-size:16px; font-weight:500; overflow-wrap:anywhere; min-width:0; flex:1 1 210px; }
+.ws-simple .community-action-status { background:#f3f6f3; color:var(--rd-ink); border-radius:5px; font-size:12px; padding:3px 9px; }
+.ws-simple .community-action-status.is-published { background:#edf6ef; color:var(--rd-green); }
+.ws-simple .community-action-context { margin-top:6px; font-size:13px; color:var(--rd-muted); overflow-wrap:anywhere; }
+.ws-simple .community-action-context a, .ws-simple .community-progress-target a { color:inherit; text-decoration:underline; text-underline-offset:3px; }
+.ws-simple .community-action-copy { white-space:pre-wrap; overflow-wrap:anywhere; margin:14px 0 16px; font-size:15px; line-height:1.65; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+.ws-simple .community-action-details { border-top:1px solid var(--rd-line); }
+.ws-simple .community-action-details > summary { display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; padding-top:13px; font-size:13px; color:var(--rd-green); list-style:none; }
+.ws-simple .community-action-details > summary::-webkit-details-marker { display:none; }
+.ws-simple .community-action-details > summary > span:first-child { color:var(--rd-muted); }
+.ws-simple .community-action-expanded { margin-top:16px; padding:16px; border-radius:9px; background:#f7faf8; color:var(--rd-ink); font-size:14px; }
+.ws-simple .community-action-expanded pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; margin:0 0 16px; }
+.ws-simple .community-action-expanded p { margin:8px 0; }
+.ws-simple .community-action-actions { margin-top:15px; gap:12px; }
+.ws-simple .community-action-actions .button { font-size:14px; padding:10px 15px; }
+.ws-simple .history-diagnostics > summary { color:var(--rd-muted); padding:18px 0; border-top:1px solid var(--rd-line); font-size:14px; }
+.ws-simple .history-diagnostics .history-grid { margin-top:20px; }
+.ws-simple #experiments > [hidden], .ws-simple #other-experiments[hidden] { display:none!important; }
+.ws-simple #current-work small { color:var(--rd-muted); font-size:13px; }
+.ws-simple .community-progress-target { margin-top:8px; overflow-wrap:anywhere; font-size:13px; color:var(--rd-muted); }
+.ws-simple .community-progress-review { margin-top:10px; }
+@media(max-width:600px) {
+  .ws-simple .community-action-card { padding:17px; }
+  .ws-simple .community-action-details > summary { min-height:44px; align-items:center; }
+  .ws-simple .community-action-actions .button { min-height:44px; }
+}
 .rd-surface .community-action-modal { padding:24px; background:#173b2a55; backdrop-filter:blur(4px); }
 .rd-surface .community-action-dialog { width:min(600px,100%); max-height:calc(100dvh - 48px); padding:28px; border:1px solid var(--rd-line); border-radius:18px; box-shadow:0 24px 80px #173b2a26; }
 .rd-surface .community-action-dialog header { align-items:flex-start; gap:20px; margin-bottom:25px; }

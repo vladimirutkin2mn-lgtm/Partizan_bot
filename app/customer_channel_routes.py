@@ -112,6 +112,7 @@ class CustomerCommunityActionView(BaseModel):
     execution_message: str | None = None
     executed_url: str | None = None
     execution_at: datetime | None = None
+    prepared_at: datetime | None = None
     observation_state: str | None = None
     observation_checked_at: datetime | None = None
     profile_pack_id: UUID | None = None
@@ -249,6 +250,7 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 execution_message=execution_message,
                 executed_url=executed_url,
                 execution_at=execution_at,
+                prepared_at=getattr(item.action, "prepared_at", None),
                 observation_state=observation_state,
                 observation_checked_at=observation_checked_at,
                 profile_pack_id=profile_pack_id,

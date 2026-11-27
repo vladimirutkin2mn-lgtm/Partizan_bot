@@ -51,6 +51,7 @@ action = dict(
         "I would not be shy about starting the conversation either."
     ),
 )
+history_actions = [action]
 channels = [dict(c, mode="OFF", publisher_mode="CLIENT_OWNED") for c in base["channels"]]
 requests = []
 errors = []
@@ -83,7 +84,7 @@ def route(req):
     elif path.endswith("/channels"):
         payload = channels
     elif path.endswith("/community-actions"):
-        payload = [action]
+        payload = history_actions
     elif (
         path.endswith("/starting-move/draft")
         or path.endswith("/starting-move/setup")
@@ -129,12 +130,48 @@ with sync_playwright() as p:
     page.locator("#community-action-done").click()
     page.locator("#design-next-title").filter(has_text="Partizan is paused").wait_for()
     page.screenshot(path=str(OUT / "05-home-published.png"), full_page=True)
+    # History uses several distinct saved actions, including legacy missing dates.
+    action["execution_at"] = "2026-11-26T18:40:00Z"
+    history_actions.extend([
+        dict(action, action_id="draft-2", experiment_id="e2", action_status="PREPARED",
+             execution_at=None, prepared_at="2026-11-27T07:20:00Z",
+             target_url="https://t.me/example/2149", executed_url=None,
+             content_text="I would start with a good conversation. The rest can wait."),
+        dict(action, action_id="draft-3", experiment_id="e3", action_status="PREPARED",
+             opportunity_title="Another community · A very long destination title to verify mobile wrapping",
+             execution_at=None, prepared_at="2026-11-27T07:05:00Z",
+             target_url="https://t.me/another_example/8706", executed_url=None,
+             content_text="A thoughtful conversation is a good place to begin. " * 14),
+        dict(action, action_id="legacy", experiment_id="e4", action_status="PREPARED",
+             execution_at=None, prepared_at=None, target_url=None,
+             opportunity_title="Saved group message", action_type="STANDALONE_POST",
+             content_text="A saved message with no recorded preparation date."),
+    ])
+    data["autopilot"]["waiting_experiments"] = [
+        dict(experiment_id="e2", platform="TELEGRAM", action_type="COMMENT",
+             status="DRAFT", action_status="PREPARED"),
+        dict(experiment_id="e3", platform="TELEGRAM", action_type="COMMENT",
+             status="DRAFT", action_status="PREPARED"),
+    ]
+    page.reload()
+    page.locator('[data-design-result="history"]').click()
+    page.locator(".community-action-card").nth(3).wait_for()
+    assert page.locator(".community-action-card").count() == 4
+    page.screenshot(path=str(OUT / "06-history-desktop.png"), full_page=True)
+    page.locator('.community-action-details[data-action-details="draft-2"] > summary').click()
+    page.screenshot(path=str(OUT / "07-history-expanded.png"), full_page=True)
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.screenshot(path=str(OUT / "08-history-mobile.png"), full_page=True)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "History overflows mobile"
+    page.set_viewport_size({"width": 1365, "height": 950})
+    page.locator('[data-design-result="progress"]').click()
+    page.locator("#current-work").screenshot(path=str(OUT / "09-progress-actions.png"))
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors
     print(
         json.dumps(
             {
-                "screenshots": 5,
+                "screenshots": 9,
                 "mobile_overflow": False,
                 "mock_publishes": 1,
                 "other_mutations": 0,

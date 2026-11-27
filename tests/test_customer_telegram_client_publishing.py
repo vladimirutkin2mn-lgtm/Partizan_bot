@@ -526,6 +526,11 @@ def test_reviewed_draft_publishes_once_without_resuming_automation() -> None:
     original = distribution_execution_service.get_action(UUID(action_id))
     feed = client.get(f"/customer/workspace/{preview.project_id}/community-actions").json()
     assert feed[0]["review_publish_allowed"] is True
+    assert original.prepared_at is not None
+    assert feed[0]["prepared_at"] == original.model_dump(mode="json")["prepared_at"]
+    legacy = original.model_dump()
+    legacy.pop("prepared_at")
+    assert type(original).model_validate(legacy).prepared_at is None
     assert original.status.value == "PREPARED"  # A GET never approves.
     payload = {**_confirmed_publish_payload(), "confirm_approval": True}
     path = f"/customer/workspace/{preview.project_id}/telegram/actions/{action_id}/publish"
@@ -537,6 +542,7 @@ def test_reviewed_draft_publishes_once_without_resuming_automation() -> None:
     assert store.get(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id)) == before
     after = distribution_execution_service.get_action(UUID(action_id))
     assert after.content_text == original.content_text
+    assert after.prepared_at == original.prepared_at
     assert all(
         after.operational_metadata.get(key) == value for key, value in original.operational_metadata.items()
     )
