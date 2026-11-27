@@ -53,6 +53,18 @@ action = dict(
 )
 history_actions = [action]
 channels = [dict(c, mode="OFF", publisher_mode="CLIENT_OWNED") for c in base["channels"]]
+communities = [
+    dict(community_id="atmosphere", title="ATMOSPHERE", handle="a_sfera",
+         community_url="https://t.me/a_sfera", audience_decision="CONFIRMED",
+         last_post_url="https://t.me/a_sfera/2148", last_checked_at="2026-11-27T09:40:00Z",
+         snapshot_state="CHECKED"),
+    dict(community_id="bizarre", title="Bizarre Club", handle="bizarreclubmsk",
+         community_url="https://t.me/bizarreclubmsk", audience_decision="CONFIRMED",
+         last_post_url="https://t.me/bizarreclubmsk/8706", last_checked_at="2026-11-24T16:10:00Z",
+         snapshot_state="OLDER"),
+    dict(community_id="excluded", title="CryptoJobsList", audience_decision="REJECTED",
+         community_url="https://t.me/cryptojobslist", decision_detail="Rejected by you"),
+]
 requests = []
 errors = []
 with TestClient(app) as client:
@@ -83,6 +95,8 @@ def route(req):
         payload = data
     elif path.endswith("/channels"):
         payload = channels
+    elif path.endswith("/telegram-communities"):
+        payload = communities
     elif path.endswith("/community-actions"):
         payload = history_actions
     elif (
@@ -167,12 +181,25 @@ with sync_playwright() as p:
     page.set_viewport_size({"width": 1365, "height": 950})
     page.locator('#design-results-nav [data-design-result="progress"]').click()
     page.locator("#current-work").screenshot(path=str(OUT / "09-progress-actions.png"))
+    page.locator('#design-results-nav [data-design-result="research"]').click()
+    sources = page.locator("#telegram-communities-panel")
+    sources.wait_for()
+    assert sources.locator("#tg-saved-list .tg-community-card").count() == 2
+    assert "CryptoJobsList" not in sources.locator("#tg-saved-list").inner_text()
+    sources.screenshot(path=str(OUT / "10-telegram-saved.png"))
+    sources.locator("#tg-excluded-tab").click()
+    assert "CryptoJobsList" in sources.locator("#tg-excluded-list").inner_text()
+    sources.screenshot(path=str(OUT / "11-telegram-excluded.png"))
+    sources.locator("#tg-saved-tab").click()
+    page.set_viewport_size({"width": 390, "height": 844})
+    sources.screenshot(path=str(OUT / "12-telegram-mobile.png"))
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Sources overflow mobile"
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors
     print(
         json.dumps(
             {
-                "screenshots": 9,
+                "screenshots": 12,
                 "mobile_overflow": False,
                 "mock_publishes": 1,
                 "other_mutations": 0,

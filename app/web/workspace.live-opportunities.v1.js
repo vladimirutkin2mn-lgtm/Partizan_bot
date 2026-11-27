@@ -3,6 +3,9 @@
   const PANEL_ID = 'live-opportunities-panel';
   const RESEARCH_PANEL_ID = 'research-communities-panel';
   const DISCOVERY_PANEL_ID = 'telegram-discovery-panel';
+  const COMMUNITIES_PANEL_ID = 'telegram-communities-panel';
+  let communitiesTab = 'saved';
+  let loadGeneration = 0;
   let lastProjectId = null;
   let refreshTimer = null;
 
@@ -55,7 +58,7 @@
     panel = document.createElement('section');
     panel.id = PANEL_ID;
     panel.className = 'live-opportunities-panel';
-    panel.innerHTML = '<div class="live-opportunities-head"><div><span class="eyebrow">Live discovery</span><h2>Opportunities Partizan is watching now</h2><p>Fresh places, posts and communities found after the original market map. Nothing here is published without the normal review and execution checks.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="live-opportunities-list"><div class="live-opportunities-empty">Checking the latest opportunities…</div></div>';
+    panel.innerHTML = '<div class="live-opportunities-head"><div><span class="eyebrow">Saved discoveries</span><h2>Other opportunities &amp; historical snapshots</h2><p>Saved operational cards. Telegram community decisions and the latest saved native checks are shown above.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="live-opportunities-list"><div class="live-opportunities-empty">Checking the latest opportunities…</div></div>';
     activity.insertBefore(panel, activity.firstChild);
     return panel;
   };
@@ -239,15 +242,15 @@
     if (!panel) return;
     const list = panel.querySelector('.live-opportunities-list');
     const count = panel.querySelector('.live-opportunities-count');
-    const active = items.filter((item) => item.freshness !== 'STALE' && !['DISMISSED', 'STALE'].includes(item.status));
-    const history = items.filter((item) => item.freshness === 'STALE' || ['DISMISSED', 'STALE'].includes(item.status));
+    const active = items.filter((item) => item.platform !== 'TELEGRAM' && item.freshness !== 'STALE' && !['DISMISSED', 'STALE'].includes(item.status));
+    const history = items.filter((item) => item.platform === 'TELEGRAM' || item.freshness === 'STALE' || ['DISMISSED', 'STALE'].includes(item.status));
     count.textContent = active.length ? `${active.length} active` : 'No active';
     if (!active.length && !history.length) {
       list.innerHTML = '<div class="live-opportunities-empty">No live opportunities yet. New operational discoveries will appear here automatically.</div>';
       return;
     }
     list.innerHTML = active.slice(0, 8).map((item) => card(item)).join('')
-      + (history.length ? `<details class="live-opportunities-history"><summary>History · ${history.length}</summary><div class="live-opportunities-list">${history.slice(0, 12).map((item) => card(item, true)).join('')}</div></details>` : '');
+      + (history.length ? `<details class="live-opportunities-history"><summary>Historical snapshots · ${history.length}</summary><div class="live-opportunities-list">${history.slice(0, 12).map((item) => card(item, true)).join('')}</div></details>` : '');
   };
 
   const renderResearch = (items) => {
@@ -261,6 +264,96 @@
       return;
     }
     list.innerHTML = items.slice(0, 10).map((item) => researchCard(item)).join('');
+  };
+
+  const safeTelegramLink = (value, label) => {
+    try {
+      const url = new URL(value);
+      if (url.protocol !== 'https:' || url.hostname !== 't.me' || !/^\/[A-Za-z0-9_]{5,32}(?:\/\d+)?$/.test(url.pathname)) return '';
+      return `<a href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label || url.host + url.pathname)}</a>`;
+    } catch (_) { return ''; }
+  };
+
+  const ensureCommunitiesPanel = () => {
+    let panel = document.getElementById(COMMUNITIES_PANEL_ID);
+    if (panel) return panel;
+    const activity = activityPanel();
+    if (!activity) return null;
+    panel = document.createElement('section');
+    panel.id = COMMUNITIES_PANEL_ID;
+    panel.className = 'live-opportunities-panel tg-communities-panel';
+    panel.dataset.designGroup = 'research';
+    panel.innerHTML = '<header class="tg-community-header"><div><span class="eyebrow">Telegram</span><h2>Communities</h2><p>Where Partizan can find your audience.</p></div><span class="tg-community-run-state">Saved registry</span></header><div class="tg-community-tabs" role="tablist" aria-label="Telegram community sources"><button type="button" role="tab" id="tg-saved-tab" aria-controls="tg-saved-list" aria-selected="true" data-community-tab="saved">Saved communities</button><button type="button" role="tab" id="tg-excluded-tab" aria-controls="tg-excluded-list" aria-selected="false" data-community-tab="excluded">Excluded</button></div><div id="tg-saved-list" role="tabpanel" aria-labelledby="tg-saved-tab"></div><div id="tg-excluded-list" role="tabpanel" aria-labelledby="tg-excluded-tab" hidden></div>';
+    panel.addEventListener('click', event => {
+      const tab = event.target.closest('[data-community-tab]');
+      if (!tab) return;
+      communitiesTab = tab.dataset.communityTab;
+      syncCommunitiesTabs();
+    });
+    activity.insertBefore(panel, activity.firstChild);
+    return panel;
+  };
+
+  const syncCommunitiesTabs = () => {
+    const panel = document.getElementById(COMMUNITIES_PANEL_ID);
+    if (!panel) return;
+    panel.querySelectorAll('[data-community-tab]').forEach(tab => {
+      const active = tab.dataset.communityTab === communitiesTab;
+      tab.setAttribute('aria-selected', String(active));
+      document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
+    });
+  };
+
+  const syncCommunitiesRunState = () => {
+    const panel = document.getElementById(COMMUNITIES_PANEL_ID);
+    if (!panel) return;
+    const paused = document.getElementById('workspace')?.dataset.autopilotStatus === 'PAUSED';
+    panel.querySelector('.tg-community-run-state').textContent = paused ? 'Search paused' : 'Saved registry';
+    const note = panel.querySelector('.tg-community-footer');
+    if (note) note.textContent = paused ? 'Saved posts stay visible while search is paused. Nothing is sent from this list.' : 'Nothing is sent from this list.';
+  };
+  window.addEventListener('partizan:workspace-ready', syncCommunitiesRunState);
+
+  const renderCommunities = (items) => {
+    const panel = ensureCommunitiesPanel();
+    if (!panel) return;
+    panel.classList.remove('hidden');
+    const paused = document.getElementById('workspace')?.dataset.autopilotStatus === 'PAUSED';
+    panel.querySelector('.tg-community-run-state').textContent = paused ? 'Search paused' : 'Saved registry';
+    const saved = items.filter(item => item.audience_decision !== 'REJECTED');
+    const excluded = items.filter(item => item.audience_decision === 'REJECTED');
+    const renderCommunity = item => {
+      const confirmed = item.audience_decision === 'CONFIRMED';
+      const checked = item.snapshot_state === 'CHECKED' && confirmed;
+      const stamp = item.last_checked_at ? new Date(item.last_checked_at) : null;
+      const time = stamp && Number.isFinite(stamp.getTime()) ? stamp.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }) : 'Date not recorded';
+      const rejected = item.audience_decision === 'REJECTED';
+      const post = safeTelegramLink(item.last_post_url);
+      return `<article class="tg-community-card" data-community-id="${escapeHtml(item.community_id)}"><div class="tg-community-top"><div><strong>${escapeHtml(item.title)}</strong><small>${safeTelegramLink(item.community_url, item.handle ? '@' + item.handle : 'Open community') || 'Saved private community'}</small></div><span class="tg-community-status${confirmed ? ' is-confirmed' : ''}">${rejected ? 'Excluded' : confirmed ? 'Audience confirmed' : 'Needs audience verification'}</span></div>${rejected ? `<p class="tg-community-detail">${escapeHtml(item.decision_detail || 'Excluded from the working pool')}</p><p class="tg-community-note">Not used for new targets or recurring audience checks.</p>` : `<div class="tg-community-post"><span>${checked ? 'Latest checked post' : 'Last saved post'}</span><div>${post || 'No saved public post'}</div><small>${checked ? 'Checked' : 'Last checked'} ${escapeHtml(time)}</small>${!checked ? '<p class="tg-community-warning">Freshness not confirmed. This saved snapshot is not a current publishing target.</p>' : '<p class="tg-community-note">Saved native check. The latest post is rechecked before drafting.</p>'}</div>`}</article>`;
+    };
+    document.getElementById('tg-saved-list').innerHTML = '<p class="tg-community-intro">Confirmed audiences are reused. Partizan checks the latest post before preparing a comment.</p>' + (saved.map(renderCommunity).join('') || '<p class="live-opportunities-empty">No saved Telegram communities yet.</p>') + '<p class="tg-community-note tg-community-footer">Nothing is sent from this list.</p>';
+    document.getElementById('tg-excluded-list').innerHTML = '<p class="tg-community-intro">Excluded communities are kept out of the working pool.</p>' + (excluded.map(renderCommunity).join('') || '<p class="live-opportunities-empty">No excluded communities.</p>');
+    syncCommunitiesTabs();
+    syncCommunitiesRunState();
+  };
+
+  const loadCommunities = async (projectId, generation) => {
+    const panel = ensureCommunitiesPanel();
+    if (!panel) return;
+    try {
+      const response = await fetch(`/customer/workspace/${encodeURIComponent(projectId)}/telegram-communities`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      if (generation !== loadGeneration || currentProjectId() !== projectId) return;
+      if ([401, 403, 404].includes(response.status)) { panel.classList.add('hidden'); return; }
+      if (!response.ok) throw new Error('unavailable');
+      const payload = await response.json();
+      if (generation !== loadGeneration || currentProjectId() !== projectId) return;
+      renderCommunities(Array.isArray(payload) ? payload : []);
+    } catch (_) {
+      if (generation !== loadGeneration || currentProjectId() !== projectId) return;
+      renderCommunities([]);
+      document.getElementById('tg-saved-list').textContent = 'Saved Telegram communities are temporarily unavailable.';
+      document.getElementById('tg-excluded-list').textContent = 'Excluded communities are temporarily unavailable.';
+    }
   };
 
   const renderError = (panel, message) => {
@@ -279,15 +372,18 @@
         credentials: 'same-origin',
         headers: { Accept: 'application/json' },
       });
+      if (currentProjectId() !== projectId) return;
       if (response.status === 401 || response.status === 403) {
         panel.classList.add('hidden');
         return;
       }
       if (!response.ok) throw new Error(`Live opportunities unavailable (${response.status})`);
       const payload = await response.json();
+      if (currentProjectId() !== projectId) return;
       panel.classList.remove('hidden');
       render(Array.isArray(payload) ? payload : []);
     } catch (error) {
+      if (currentProjectId() !== projectId) return;
       renderError(panel, error && error.message ? error.message : 'Live opportunities are temporarily unavailable.');
     }
   };
@@ -300,15 +396,18 @@
         credentials: 'same-origin',
         headers: { Accept: 'application/json' },
       });
+      if (currentProjectId() !== projectId) return;
       if (response.status === 401 || response.status === 403) {
         panel.classList.add('hidden');
         return;
       }
       if (!response.ok) throw new Error(`Research communities unavailable (${response.status})`);
       const payload = await response.json();
+      if (currentProjectId() !== projectId) return;
       panel.classList.remove('hidden');
       renderResearch(Array.isArray(payload) ? payload : []);
     } catch (error) {
+      if (currentProjectId() !== projectId) return;
       renderError(panel, error && error.message ? error.message : 'Research communities are temporarily unavailable.');
     }
   };
@@ -339,8 +438,13 @@
   const load = async () => {
     const projectId = currentProjectId();
     if (!projectId) return;
+    if (projectId !== lastProjectId) {
+      communitiesTab = 'saved';
+      [PANEL_ID, RESEARCH_PANEL_ID, DISCOVERY_PANEL_ID, COMMUNITIES_PANEL_ID].forEach(id => document.getElementById(id)?.classList.add('hidden'));
+    }
     lastProjectId = projectId;
-    await Promise.allSettled([loadLive(projectId), loadResearch(projectId), loadDiscovery(projectId)]);
+    const generation = ++loadGeneration;
+    await Promise.allSettled([loadLive(projectId), loadResearch(projectId), loadDiscovery(projectId), loadCommunities(projectId, generation)]);
   };
 
   const refreshIfProjectChanged = () => {
@@ -353,6 +457,7 @@
     ensurePanel();
     ensureResearchPanel();
     ensureDiscoveryPanel();
+    ensureCommunitiesPanel();
     load().catch(() => {});
     const switcher = document.getElementById('project-switcher');
     if (switcher) switcher.addEventListener('change', () => window.setTimeout(() => load().catch(() => {}), 120));

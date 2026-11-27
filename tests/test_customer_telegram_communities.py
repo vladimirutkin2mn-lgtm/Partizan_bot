@@ -1,0 +1,154 @@
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from uuid import uuid4
+
+from app.customer_live_opportunities import CustomerLiveOpportunityService, CustomerLiveOpportunityUpsert
+from app.customer_telegram_communities import CustomerTelegramCommunityService
+from app.runtime_store import MemoryRuntimeStateStore
+from app.telegram_community_registry import TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, TelegramCommunityRegistry
+
+
+class ReadOnlyStore(MemoryRuntimeStateStore):
+    locked = False
+
+    def put(self, *args, **kwargs):
+        assert not self.locked, 'customer reads must not write or seed state'
+        return super().put(*args, **kwargs)
+
+
+def fixture():
+    store = ReadOnlyStore()
+    project, product = uuid4(), uuid4()
+    store.put('customer_acquisition_projects', str(project), {'product_id': str(product)})
+    return store, project, product
+
+
+def seed(store, product, handle='example', decision='CONFIRMED', checked=None, target=None):
+    return TelegramCommunityRegistry(store).upsert(
+        product_id=product, canonical_key=f'telegram:{handle}:community',
+        title=f'Community {handle}', url=f'https://t.me/{handle}', kind='CHANNEL',
+        metadata={
+            'handle': handle, 'audience_decision': decision,
+            'community_fit_pass': decision == 'CONFIRMED',
+            'community_fit_reason': 'USER_REJECTED' if decision == 'REJECTED' else 'VERIFIED_MATCH',
+            'native_research_status': 'VERIFIED', 'source_checked_at': checked,
+            'action_target_url': target or f'https://t.me/{handle}/99',
+            'telegram_session': 'PRIVATE_SESSION', 'provider_error': 'PRIVATE_PROVIDER',
+        },
+    )
+
+
+def test_registry_is_authoritative_read_only_and_audience_is_separate_from_snapshot_age():
+    store, project, product = fixture()
+    now = datetime(2026, 11, 27, 10, tzinfo=UTC)
+    seed(store, product, checked=now.isoformat())
+    seed(store, product, handle='olderpeer', checked=(now - timedelta(days=3)).isoformat())
+    seed(store, product, handle='rejectpeer', decision='REJECTED', checked=now.isoformat())
+    seed(store, product, handle='unknownpeer', decision='UNKNOWN', checked=now.isoformat())
+    seed(store, uuid4(), handle='foreignpeer', checked=now.isoformat())
+    store.locked = True
+    rows = CustomerTelegramCommunityService(store).for_project(project, now=now)
+    by_handle = {r.handle: r for r in rows}
+    assert set(by_handle) == {'example', 'olderpeer', 'rejectpeer', 'unknownpeer'}
+    assert by_handle['example'].snapshot_state == 'CHECKED'
+    assert by_handle['olderpeer'].snapshot_state == 'OLDER'
+    assert by_handle['olderpeer'].audience_decision == 'CONFIRMED'
+    assert by_handle['rejectpeer'].last_post_url is None
+    assert by_handle['rejectpeer'].decision_detail == 'Rejected by you'
+    assert by_handle['unknownpeer'].last_post_url is None
+    output = str([r.model_dump() for r in rows])
+    assert 'PRIVATE_' not in output and str(product) not in output
+
+
+def test_latest_native_snapshot_wins_over_old_operational_cards_without_mutating_them():
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    seed(store, product, checked=now.isoformat(), target='https://t.me/example/100')
+    seed(store, product, handle='rejectpeer', decision='REJECTED', checked=now.isoformat())
+    cache = CustomerLiveOpportunityService(store)
+    for url in ['https://t.me/example/99', 'https://t.me/rejectpeer/50',
+                'https://t.me/example/100', 'https://jobs.example/role']:
+        cache.upsert(project, CustomerLiveOpportunityUpsert(
+            platform='TELEGRAM' if 't.me' in url else 'WEBSITE', title='Old card', url=url,
+            rationale='Saved operational discovery', recommended_action='Review',
+            discovered_at=now, publishability='READY',
+        ))
+    original = cache.list_for_project(project)
+    store.locked = True
+    result = CustomerTelegramCommunityService(store).live_for_project(project, original)
+    by_url = {str(r.url): r for r in result}
+    assert 'https://t.me/rejectpeer/50' not in by_url
+    assert by_url['https://t.me/example/99'].status == 'STALE'
+    assert by_url['https://t.me/example/100'].status == 'ACTIVE'
+    assert by_url['https://jobs.example/role'].status == 'ACTIVE'
+    assert all(item.status == 'ACTIVE' for item in original)
+    assert all(item.status == 'ACTIVE' for item in cache.list_for_project(project))
+    research = [SimpleNamespace(community_url='https://t.me/rejectpeer'),
+                SimpleNamespace(community_url='https://t.me/example')]
+    assert CustomerTelegramCommunityService(store).research_for_project(project, research) == research[1:]
+
+
+def test_unknown_dates_private_invites_and_changed_product_never_become_confirmed_targets():
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    row = seed(store, product, checked=(now + timedelta(days=1)).isoformat())
+    svc = CustomerTelegramCommunityService(store)
+    assert svc.for_project(project, now=now)[0].snapshot_state == 'UNVERIFIED'
+    assert svc.for_project(project, now=now)[0].last_checked_at is None
+    store.put('product_intake', str(product), {'product': {'status': 'CONFIRMED', 'revision_id': 'new'}})
+    assert svc.for_project(project, now=now)[0].audience_decision == 'UNKNOWN'
+    store.put('product_intake', str(product), {'product': {'status': 'CONFIRMED'}})
+    row['url'] = 'https://t.me/+PRIVATE_INVITE'
+    row['native_snapshot']['action_target_url'] = 'https://evil.example/secret'
+    store.put(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, row['id'], row)
+    view = svc.for_project(project)[0]
+    assert view.community_url is None and view.last_post_url is None
+    assert 'PRIVATE_INVITE' not in view.model_dump_json()
+
+
+def test_preflight_selection_reuses_decisions_without_presentation_ttl_or_state_writes():
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    seed(store, product, checked=(now - timedelta(days=3)).isoformat(),
+         target='https://t.me/example/100')
+    seed(store, product, handle='rejectpeer', decision='REJECTED', checked=now.isoformat())
+    targets = [SimpleNamespace(platform='TELEGRAM', url=url) for url in (
+        'https://t.me/example/99', 'https://t.me/example/100',
+        'https://t.me/rejectpeer/10', 'https://t.me/unknownpeer/4',
+    )]
+    store.locked = True
+    selected = CustomerTelegramCommunityService(store).preflight_targets(project, targets)
+    assert [str(item.url) for item in selected] == [
+        'https://t.me/example/100', 'https://t.me/unknownpeer/4',
+    ]
+
+
+async def _preflight_check(project_id, target_url, mode):
+    return SimpleNamespace(status='READY')
+
+
+def test_worker_preflight_reads_the_same_registry_before_contacting_old_targets(monkeypatch):
+    import asyncio
+
+    import app.autonomous_opportunity_refresh as module
+
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    seed(store, product, checked=now.isoformat(), target='https://t.me/example/100')
+    seed(store, product, handle='rejectpeer', decision='REJECTED', checked=now.isoformat())
+    targets = [SimpleNamespace(platform='TELEGRAM', url=url, status='ACTIVE',
+                               freshness='FRESH', kind='COMMENT') for url in (
+        'https://t.me/example/99', 'https://t.me/rejectpeer/10', 'https://t.me/example/100',
+    )]
+    monkeypatch.setattr(module.customer_live_opportunity_service, 'list_for_project', lambda _: targets)
+    engine = module.AutonomousOpportunityRefreshService(store=store)
+    called = []
+
+    async def inspect(project_id, target_url, mode):
+        called.append(target_url)
+        return await _preflight_check(project_id, target_url, mode)
+
+    monkeypatch.setattr(engine, '_preflight_target', inspect)
+    monkeypatch.setattr(engine, '_persist_live_preflight', lambda *args, **kwargs: None)
+    asyncio.run(engine._preflight_live_comment_targets(project))
+    assert called == ['https://t.me/example/100']
