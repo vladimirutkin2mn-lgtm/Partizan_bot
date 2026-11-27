@@ -84,7 +84,25 @@
         </section><nav id="design-results-nav" class="design-results-nav hidden" aria-label="Results sections"><button type="button" data-design-result="progress">Progress</button><button type="button" data-design-result="research">Research</button><button type="button" data-design-result="tests">Tests</button><button type="button" data-design-result="history">History</button></nav>
 
 
-      <section class="tab-panel" data-tab-panel="overview"><div class="ws-summary" aria-label="Project summary"><div><span>Paying customers</span><strong data-mirror="metric-customers">—</strong><button type="button" data-open-tab="activity">See results →</button></div><div><span>Spent on growth</span><strong data-mirror="metric-spend" data-currency="">—</strong><span class="ws-metric-note">Across your channels</span></div><div><span>Budget left</span><strong data-mirror="metric-balance" data-currency="">—</strong><button id="design-add-funds" type="button">Add funds ＋</button></div></div><section class="ws-next"><div class="ws-next-label"><span class="rd-mark" aria-hidden="true">p</span><span id="design-next-label">Your next move</span></div><h2 id="design-next-title">Finding your next move.</h2><p id="design-next-copy">Your latest research and progress will appear here.</p><div class="ws-next-bottom"><button id="design-review" class="rd-btn" type="button">Review next move →</button><button type="button" class="ws-text-link" data-design-result="research">View research</button></div></section><div class="ws-recent"><span class="ws-recent-check" aria-hidden="true">✓</span><div><strong id="design-recent-title">Your workspace is ready.</strong><p id="design-recent-copy">Research, actions and results stay together.</p></div><button type="button" class="ws-text-link" data-design-result="history">Details →</button></div>
+      <section class="tab-panel" data-tab-panel="overview">
+        <div class="growth-dashboard" id="growth-dashboard">
+          <section class="growth-run-state" aria-label="Partizan activity status"><span class="growth-status-dot" aria-hidden="true"></span><div><strong id="growth-run-title">Loading project status…</strong><p id="growth-run-copy">Your results remain available here.</p></div><div id="growth-run-controls"></div></section>
+          <div class="growth-period">All-time results · Recorded payments</div>
+          <div class="ws-summary growth-summary" aria-label="Project results">
+            <div><span>Paying customers</span><strong id="growth-customers">—</strong><small id="growth-customers-note">No data yet</small></div>
+            <div><span>Total spent</span><strong id="growth-spend">—</strong><small>Including Partizan fees</small></div>
+            <div><span>Cost per customer</span><strong id="growth-cac">—</strong><small id="growth-cac-note">No data yet</small></div>
+          </div>
+          <div class="growth-middle">
+            <section class="growth-trend" aria-labelledby="growth-trend-title"><div class="growth-section-head"><h2 id="growth-trend-title">Paying customers</h2><span>Last 7 days · UTC</span></div><div id="growth-daily"><p class="growth-no-data">No payment data yet. Publication activity is shown separately.</p></div><p id="growth-tracking-note" class="growth-tracking-note">Customer results need attributed payment events from your product.</p></section>
+            <section class="growth-budget" aria-labelledby="growth-budget-title"><h2 id="growth-budget-title">Available balance</h2><strong data-mirror="metric-balance" data-currency="">—</strong><p id="growth-balance-note">Unused funds remain in your balance.</p><button id="design-add-funds" class="button button-primary" type="button">Add funds +</button><button type="button" class="ws-text-link" id="growth-balance-details">Balance details →</button></section>
+          </div>
+          <section id="growth-channels" class="growth-channels" aria-label="Channel activity"></section>
+          <section class="growth-latest" aria-label="Latest publication activity"><div class="growth-section-head"><h2>Latest activity</h2><button type="button" class="ws-text-link" data-design-result="history">View activity →</button></div><div class="ws-recent"><span class="ws-recent-check" aria-hidden="true">✓</span><div><strong id="design-recent-title">No confirmed publications yet</strong><p id="design-recent-copy">Published messages will appear in Activity.</p></div></div><details id="growth-publication-details"><summary>Publication details</summary><div id="growth-publication-list"></div></details></section>
+        </div>
+        <details id="home-review-tools" class="home-review-tools"><summary>Review &amp; setup <span id="home-review-count"></span></summary>
+<section class="ws-next"><div class="ws-next-label"><span class="rd-mark" aria-hidden="true">p</span><span id="design-next-label">Your next move</span></div><h2 id="design-next-title">Finding your next move.</h2><p id="design-next-copy">Your latest research and progress will appear here.</p><div class="ws-next-bottom"><button id="design-review" class="rd-btn" type="button">Review next move →</button><button type="button" class="ws-text-link" data-design-result="research">View research</button></div></section>
+        </details>
 
 
         <section id="activation-card" class="panel activation-card hidden">

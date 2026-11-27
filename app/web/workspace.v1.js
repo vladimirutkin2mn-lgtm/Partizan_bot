@@ -659,7 +659,7 @@
     data.channels = channels;
     renderWorkspace(data);
     window.dispatchEvent(new CustomEvent('partizan:workspace-ready', {
-      detail: { projectId },
+      detail: { projectId, data },
     }));
     return data;
   };

@@ -74,6 +74,8 @@ def test_registration_claims_project_rotates_browser_token_and_sets_http_only_se
     assert workspace.status_code == 200
     assert workspace.json()["project"]["project_id"] == str(preview.project_id)
     assert workspace.json()["account"]["email"] == "founder@example.com"
+    assert workspace.json()["growth_results"]["measurement_state"] == "NO_DATA"
+    assert workspace.json()["growth_results"]["paid_customers"] is None
     assert workspace.json()["preview_directions"]
     assert workspace.json()["preview_directions"][0]["name"] == preview.directions[0].name
     assert workspace.json()["preview_directions"][0]["rationale"] == preview.directions[0].rationale
