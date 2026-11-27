@@ -73,3 +73,14 @@ Total spent берётся из growth_balance.used_usd, включая коми
 
 U06–U10 (discovery schedule, Manage, исследовательские блоки и остальные пункты)
 не объявляются закрытыми этой правкой.
+
+## CI и визуальная проверка b7540a6
+
+[CI 46059767489](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/actions/runs/46059767489)
+прошёл: 2206 Python, 33 DOM, lint, JS syntax, миграции, конфигурации и production
+image. Visual job `140710918785`: 17 кадров, mobile_overflow=false,
+mock_publishes=1, other_mutations=0, page_errors=[]. Просмотрены desktop/mobile
+кадры новой Home: результаты и бюджет читаются, review закрыт, длинные названия
+не занимают главный заголовок. Эта проверка относится к синтетическому source
+b7540a6, а не production. После осмотра уточняются разделители метрик и узкая
+мобильная раскладка; финальная проверка должна относиться к новому head.
