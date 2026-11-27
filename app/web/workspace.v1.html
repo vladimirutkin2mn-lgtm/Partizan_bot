@@ -81,7 +81,7 @@
             <button id="pause-button" class="button button-secondary hidden ws-run-state" type="button">Pause Partizan</button>
             <button id="resume-button" class="button button-primary hidden ws-run-state" type="button">Resume Partizan</button>
           </div>
-        </section><nav id="design-results-nav" class="design-results-nav hidden" aria-label="Results sections"><button type="button" data-design-result="progress">Progress</button><button type="button" data-design-result="research">Research</button><button type="button" data-design-result="tests">Tests</button><button type="button" data-design-result="history">History</button></nav>
+        </section><nav id="design-results-nav" class="design-results-nav hidden" aria-label="Results sections"><button type="button" data-design-result="performance">Performance</button><button type="button" data-design-result="progress">Activity</button><button type="button" data-design-result="research">Research</button><button type="button" data-design-result="tests">Tests</button><button type="button" data-design-result="history">History</button></nav>
 
 
       <section class="tab-panel" data-tab-panel="overview">
@@ -189,6 +189,16 @@
       </section>
 
       <section class="tab-panel hidden" data-tab-panel="activity"><div class="project-line" data-design-group="progress"><span id="project-market">—</span><i></i><span id="project-goal">—</span></div>
+        <section id="results-performance" data-design-group="performance" aria-label="Acquisition performance">
+          <div class="results-performance-head"><div><h2>Acquisition over time</h2><p id="results-period-dates">Results are not available yet</p></div><label>Period<select id="results-period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></label></div>
+          <div class="results-chart-controls" role="group" aria-label="Chart measure"><button type="button" id="results-chart-customers" aria-pressed="true">Customers</button><button type="button" id="results-chart-spend" aria-pressed="false">Spend</button></div>
+          <div class="results-chart-summary" aria-live="polite"><strong id="results-chart-total">—</strong><span id="results-chart-companion">No payment data yet</span></div>
+          <div id="results-chart-bars" class="results-chart-bars" role="img" hidden></div><p id="results-chart-empty" class="results-performance-empty">The latest results could not be read.</p>
+          <div class="results-chart-footer"><span id="results-chart-note">First recorded payment per identified customer.</span><span>Day · UTC</span></div>
+          <section class="results-performance-section"><h2>Performance by channel</h2><p>Recorded results for the selected period.</p><table class="results-performance-table"><thead><tr><th>Channel</th><th>Spent, incl. fees</th><th>Customers</th><th>Cost / customer</th></tr></thead><tbody id="results-channel-rows"></tbody></table><p id="results-spend-note" class="results-performance-note"></p></section>
+          <section class="results-performance-section"><h2>Results by publication</h2><p>First payments attributed to publications made in this period.</p><table class="results-performance-table"><thead><tr><th>Publication</th><th>Published</th><th>Customers</th><th><span class="results-chart-a11y">Details</span></th></tr></thead><tbody id="results-publication-rows"></tbody></table><p id="results-publications-empty" class="results-performance-empty">No confirmed publications in this period.</p><p id="results-publication-coverage" class="results-performance-note"></p><button type="button" id="results-more-publications" class="text-button" hidden>Show more publications ↓</button></section>
+          <details class="results-performance-definitions"><summary>How attribution and costs are calculated</summary><div><p><strong>Customers</strong>Identified customers counted once at their first recorded attributed payment, using the same definition as Home. Repeat payments do not add customers. Dates use UTC.</p><p><strong>Spend and cost per customer</strong>Used funds including Partizan fees, in the selected period. Cost per customer is period spend divided by period customers. Management fees are allocated proportionally to dated provider costs.</p><p><strong>Attribution</strong>Recorded links to a publication or channel. These links do not establish that the publication alone caused a purchase. A published message alone is not evidence of clicks or sales.</p></div><p>Missing measurements are shown as “—”. Payments in this period may relate to older publications, so publication rows need not sum to the period total. Up to 200 latest confirmed publications are available here; older actions remain in History.</p></details>
+        </section>
         <section class="panel research-card" data-design-group="research">
           <div class="section-head"><div><span class="eyebrow">Market research</span><h2 id="research-title">One researched opportunity is already available</h2></div><span id="research-state" class="status-pill">Free proof ready</span></div>
           <p id="research-copy" class="section-copy">Research starts before spend. The full market map is optional; acquisition budget is only for recommended paid tests.</p>
@@ -484,4 +494,4 @@
     })();
   </script>
 
-<script src="/workspace/assets/workspace.design.v1.js" defer=""></script><dialog id="design-next-dialog" class="design-dialog" aria-labelledby="design-dialog-title"><div class="design-dialog-head"><h2 id="design-dialog-title">Your next move</h2><button id="design-close-review" type="button" aria-label="Close next move">×</button></div><div id="design-next-content"></div></dialog></body></html>
+<script src="/workspace/assets/workspace.design.v1.js" defer=""></script><script src="/workspace/assets/workspace.performance.v1.js" defer></script><dialog id="design-next-dialog" class="design-dialog" aria-labelledby="design-dialog-title"><div class="design-dialog-head"><h2 id="design-dialog-title">Your next move</h2><button id="design-close-review" type="button" aria-label="Close next move">×</button></div><div id="design-next-content"></div></dialog></body></html>

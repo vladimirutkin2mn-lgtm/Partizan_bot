@@ -640,6 +640,7 @@
   };
 
   const loadWorkspace = async () => {
+    window.dispatchEvent(new CustomEvent('partizan:workspace-loading', { detail: { projectId } }));
     const data = await api(
       `/customer/workspace/${projectId}`,
       { timeoutMs: WORKSPACE_BOOT_TIMEOUT_MS },

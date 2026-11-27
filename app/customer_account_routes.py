@@ -38,6 +38,7 @@ from app.customer_funnel import (
 )
 from app.customer_growth_results import customer_growth_results_service
 from app.customer_meta_oauth import CustomerMetaOAuthError, customer_meta_oauth_service
+from app.customer_performance import customer_performance_service
 from app.customer_schemas import (
     CheckoutResponse,
     CustomerAutopilotConfigureRequest,
@@ -256,6 +257,9 @@ def get_customer_workspace(
         project=project,
         autopilot=autopilot,
         growth_results=customer_growth_results_service.for_product(autopilot.product_id),
+        performance=customer_performance_service.for_project(
+            project_id, autopilot.product_id, autopilot.growth_balance.model_dump(),
+        ),
         preview_directions=preview_directions,
         preview_research_status=str(preview_payload.get("free_research_status") or "NOT_RUN"),
         preview_research_message=str(preview_payload.get("free_research_message") or ""),

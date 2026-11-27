@@ -8,7 +8,7 @@
   const dialog = $('design-next-dialog');
   const content = $('design-next-content');
   const resultsNav = $('design-results-nav');
-  let resultSection = 'progress';
+  let resultSection = 'performance';
   let navigatingResult = false;
   let growthData = null;
   const money = (value) => typeof value === 'number' && Number.isFinite(value)
@@ -56,6 +56,9 @@
   $('growth-run-controls').append(...document.querySelectorAll('.hero-actions .ws-run-state'));
 
   const organize = () => {
+    // Keep native funding handlers and metric sources available for Home mirrors,
+    // without repeating the old financial dashboard inside Results / Activity.
+    ['performance-metrics', 'performance-finance'].forEach(id => { if ($(id)) $(id).hidden = true; });
     ['activation-card', 'channel-choice-card', 'execution-request-card'].forEach((id) => {
       const node = $(id); if (node && node.parentElement !== content) content.append(node);
     });
@@ -108,9 +111,9 @@
     $('workspace-status').hidden = true;
     document.querySelector('.hero-actions').hidden = tab !== 'overview';
     $('design-page-subtitle').hidden = false;
-    setText($('design-page-subtitle'), ({ overview: 'Your results, while Partizan does the work.', activity: 'What’s working, and what we’re learning.', experiments: 'What’s working, and what we’re learning.', channels: 'Choose where to find your customers.', settings: 'Your budget, accounts and project.' })[tab] || '');
+    setText($('design-page-subtitle'), ({ overview: 'Your results, while Partizan does the work.', activity: 'Where customers come from. What acquisition costs.', experiments: 'What’s working, and what we’re learning.', channels: 'Choose where to find your customers.', settings: 'Your budget, accounts and project.' })[tab] || '');
     if (tab === 'experiments') resultSection = 'tests';
-    else if (tab === 'activity' && resultSection === 'tests') resultSection = 'progress';
+    else if (tab === 'activity' && resultSection === 'tests') resultSection = 'performance';
     filterResults();
     if (tab !== 'overview' || !signedIn) closeReview();
   };
@@ -127,8 +130,8 @@
     button.addEventListener('click', () => showResult(button.dataset.designResult));
   });
   document.querySelector('.ws-nav [data-tab="activity"]').addEventListener('click', () => {
-    // Explicitly choosing Results from the header returns to its Progress screen.
-    if (!navigatingResult) resultSection = 'progress';
+    // Explicitly choosing Results from the header returns to its Performance screen.
+    if (!navigatingResult) resultSection = 'performance';
     syncTabs();
   });
   $('design-review').addEventListener('click', () => {
