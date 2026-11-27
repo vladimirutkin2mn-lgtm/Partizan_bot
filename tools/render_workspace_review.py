@@ -18,6 +18,10 @@ project = base["project"]
 project.update(name="Demo project")
 data = base["fixture"]
 data["project"] = project
+data["growth_results"] = {
+    "measurement_state": "NO_DATA", "paid_customers": None, "daily_customers": [],
+    "customers_by_platform": {},
+}
 data["autopilot"].update(
     product_id="demo-product",
     paid_customers=0,
@@ -121,13 +125,15 @@ def route(req):
 
 
 with sync_playwright() as p:
-    browser = p.chromium.launch(headless=True)
+    browser = p.chromium.launch(headless=True, executable_path=os.environ.get("QA_BROWSER_EXECUTABLE"))
     page = browser.new_page(viewport={"width": 1365, "height": 950}, device_scale_factor=1)
     page.route("**/*", route)
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto("http://partizan.test/workspace?project=project-1")
-    page.locator("#design-review").filter(has_text="Review comment").wait_for()
+    page.locator("#growth-customers").wait_for()
+    page.wait_for_function("document.getElementById('design-review').textContent.includes('Review comment')")
     page.screenshot(path=str(OUT / "01-home-ready.png"), full_page=True)
+    page.locator("#home-review-tools > summary").click()
     page.locator("#design-review").click()
     page.locator("#community-action-title").filter(has_text="Review comment").wait_for()
     page.screenshot(path=str(OUT / "02-comment-review.png"))
@@ -142,7 +148,7 @@ with sync_playwright() as p:
     page.locator("#community-action-title").filter(has_text="Comment published").wait_for()
     page.screenshot(path=str(OUT / "04-comment-published.png"))
     page.locator("#community-action-done").click()
-    page.locator("#design-next-title").filter(has_text="Partizan is paused").wait_for()
+    page.locator("#growth-run-title").filter(has_text="Partizan is paused").wait_for()
     page.screenshot(path=str(OUT / "05-home-published.png"), full_page=True)
     # History uses several distinct saved actions, including legacy missing dates.
     action["execution_at"] = "2026-11-26T18:40:00Z"
@@ -194,12 +200,51 @@ with sync_playwright() as p:
     page.set_viewport_size({"width": 390, "height": 844})
     sources.screenshot(path=str(OUT / "12-telegram-mobile.png"))
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Sources overflow mobile"
+    # Approved outcome-first Home: measured data, no-data and narrow layouts.
+    data["growth_results"] = {
+        "measurement_state": "OBSERVED", "paid_customers": 12,
+        "daily_customers": [dict(day=f"2026-11-{21+i}", customers=count)
+                            for i, count in enumerate([0, 1, 2, 1, 2, 3, 3])],
+        "customers_by_platform": {"TELEGRAM": 12},
+    }
+    data["autopilot"].update(autopilot_status="ACTIVE", blockers=[])
+    data["autopilot"]["growth_balance"].update(
+        funded_usd=100, used_usd=38.4, available_usd=61.6,
+        acquisition_spend_usd=34.9, management_fee_usd=3.5,
+    )
+    channels[0].update(mode="AUTO", execution_ready=True)
+    page.set_viewport_size({"width": 1365, "height": 1000})
+    page.reload()
+    page.locator("#growth-customers").filter(has_text="12").wait_for()
+    page.locator("#community-action-inbox .community-action-card").nth(3).wait_for(state="attached")
+    assert page.locator("#growth-cac").inner_text() == "$3.20"
+    assert page.locator("#home-review-tools").get_attribute("open") is None
+    page.screenshot(path=str(OUT / "13-growth-home-desktop.png"), full_page=True)
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.screenshot(path=str(OUT / "14-growth-home-mobile.png"), full_page=True)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Growth Home overflows mobile"
+    page.set_viewport_size({"width": 320, "height": 760})
+    page.screenshot(path=str(OUT / "15-growth-home-narrow.png"), full_page=True)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Growth Home overflows 320px"
+    data["growth_results"] = {"measurement_state": "NO_DATA", "paid_customers": None,
+                              "daily_customers": [], "customers_by_platform": {}}
+    data["autopilot"]["autopilot_status"] = "PAUSED"
+    page.set_viewport_size({"width": 1365, "height": 1000})
+    page.reload()
+    page.locator("#growth-run-title").filter(has_text="paused").wait_for()
+    assert page.locator("#growth-customers").inner_text() == "—"
+    assert page.locator(".growth-bar").count() == 0
+    page.screenshot(path=str(OUT / "16-growth-home-no-data.png"), full_page=True)
+    page.locator('.ws-nav [data-tab="activity"]').click()
+    page.locator('#design-results-nav [data-design-result="progress"]').click()
+    assert page.locator("#growth-learning-details").get_attribute("open") is None
+    page.screenshot(path=str(OUT / "17-growth-progress.png"), full_page=True)
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors
     print(
         json.dumps(
             {
-                "screenshots": 12,
+                "screenshots": 17,
                 "mobile_overflow": False,
                 "mock_publishes": 1,
                 "other_mutations": 0,

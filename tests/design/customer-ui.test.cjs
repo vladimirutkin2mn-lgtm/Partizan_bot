@@ -330,7 +330,8 @@ test('simple workspace keeps live metrics, result sections and all server channe
   const { d } = ui;
   assert.equal(d.getElementById('workspace').classList.contains('hidden'), false, `${d.getElementById('notice').textContent} ${ui.errors.map(e => e.stack)}`);
   assert.deepEqual([...d.querySelectorAll('.ws-nav button')].map(n => n.textContent), ['Home', 'Results', 'Channels']);
-  assert.deepEqual([...d.querySelectorAll('.ws-summary strong')].map(n => n.textContent), ['8', '$42', '$53.8']);
+  assert.deepEqual([...d.querySelectorAll('.ws-summary strong')].map(n => n.textContent), ['—', '$46.20', '—']);
+  assert.equal(d.querySelector('.growth-budget strong').textContent, '$53.8');
   assert.equal(d.getElementById('design-project-name').textContent, project.name);
   assert.ok(d.getElementById('new-project-button'));
   d.querySelector('.ws-nav [data-tab=activity]').click(); await flush();
@@ -719,5 +720,73 @@ test('restored previous-plan text opens from history without approval or publish
   assert.equal(ui.d.getElementById('community-action-publish').hidden, true);
   assert.equal(ui.d.getElementById('community-action-confirm-label').hidden, true);
   assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('outcome-first Home shows unknown measurement instead of legacy zeroes and preserves review as a secondary tool', async t => {
+  const data = structuredClone(fixture);
+  data.autopilot.paid_customers = 0;
+  data.autopilot.autopilot_status = 'ACTIVE';
+  data.growth_results = { measurement_state: 'NO_DATA', paid_customers: null, daily_customers: [] };
+  const action = { action_id: 'manual-draft', platform: 'TELEGRAM', action_type: 'COMMENT', action_status: 'PREPARED',
+    review_publish_allowed: true, opportunity_title: 'A very long community title '.repeat(15),
+    target_url: 'https://t.me/example/2148', content_text: 'PRIVATE SAVED DRAFT' };
+  const ui = await open('/workspace', { fixture: data, respond: call =>
+    call.url.endsWith('/community-actions') ? [action] : undefined }); t.after(ui.close);
+  const { d } = ui;
+  assert.equal(d.getElementById('growth-customers').textContent, '—');
+  assert.equal(d.getElementById('growth-cac').textContent, '—');
+  assert.match(d.getElementById('growth-daily').textContent, /No payment data/);
+  assert.equal(d.querySelectorAll('.growth-bar').length, 0);
+  assert.doesNotMatch(d.getElementById('growth-dashboard').textContent, /PRIVATE SAVED DRAFT/);
+  assert.equal(d.getElementById('home-review-tools').open, false);
+  assert.equal(d.getElementById('home-review-tools').hidden, false);
+  assert.match(d.getElementById('home-review-count').textContent, /1 saved draft/);
+  assert.match(d.getElementById('growth-run-copy').textContent, /saved draft/);
+  assert.doesNotMatch(d.getElementById('growth-channels').textContent, /automatically|execution ready/);
+  d.getElementById('home-review-tools').open = true;
+  d.getElementById('design-review').click();
+  assert.match(d.getElementById('community-action-review').textContent, /PRIVATE SAVED DRAFT/);
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('Home renders recorded daily customers and uses the same total-cost numerator for spending and customer cost', async t => {
+  const data = structuredClone(fixture);
+  data.growth_results = { measurement_state: 'OBSERVED', paid_customers: 2,
+    daily_customers: Array.from({ length: 7 }, (_, index) => ({ day: `2026-11-${21 + index}`, customers: index === 6 ? 2 : 0 })),
+    customers_by_platform: { TELEGRAM: 2 } };
+  const ui = await open('/workspace', { fixture: data }); t.after(ui.close);
+  const { d } = ui;
+  assert.equal(d.getElementById('growth-customers').textContent, '2', 'do not use legacy experiment-level count');
+  assert.equal(d.getElementById('growth-spend').textContent, '$46.20');
+  assert.equal(d.getElementById('growth-cac').textContent, '$23.10');
+  assert.equal(d.querySelectorAll('.growth-bar').length, 7);
+  assert.match(d.querySelector('.growth-bars').getAttribute('aria-label'), /2026-11-27: 2/);
+  assert.match(d.getElementById('growth-run-title').textContent, /paused/);
+  assert.match(d.getElementById('growth-channels').textContent, /Paused.*2 recorded customers/s);
+  d.querySelector('.ws-nav [data-tab="channels"]').click();
+  d.getElementById('growth-balance-details').click(); await flush();
+  assert.equal(d.querySelector('[data-tab-panel="settings"]').classList.contains('hidden'), false);
+  assert.equal(d.getElementById('design-budget').open, true);
+  d.querySelector('.ws-nav [data-tab="activity"]').click(); await flush();
+  assert.equal(d.getElementById('growth-learning-details').open, false);
+  assert.equal(d.getElementById('growth-learning-details').dataset.designGroup, 'progress');
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('workspace refresh replaces old result measurements rather than leaving the last project totals', async t => {
+  const ui = await open('/workspace'); t.after(ui.close);
+  const data = structuredClone(fixture);
+  data.growth_results = { measurement_state: 'OBSERVED', paid_customers: 3, daily_customers: [], customers_by_platform: {} };
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-ready', { detail: { data } }));
+  assert.equal(ui.d.getElementById('growth-customers').textContent, '3');
+  data.growth_results = { measurement_state: 'NO_DATA', paid_customers: null, daily_customers: [] };
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-ready', { detail: { data } }));
+  assert.equal(ui.d.getElementById('growth-customers').textContent, '—');
+  assert.equal(ui.d.getElementById('growth-cac').textContent, '—');
+  assert.match(ui.d.getElementById('growth-daily').textContent, /No payment data/);
+  assert.equal(mutations(ui).length, 0);
   assert.deepEqual(ui.errors, []);
 });
