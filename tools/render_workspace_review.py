@@ -348,6 +348,9 @@ with sync_playwright() as p:
         page.set_viewport_size({"width": width, "height": 844})
         page.screenshot(path=str(OUT / f"{number}-results-performance-{width}.png"), full_page=True)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Results overflow mobile"
+        assert page.locator('#design-results-nav').evaluate(
+            "node => node.scrollWidth <= node.clientWidth"
+        ), "Results tabs must fit without clipping"
     for period in data["performance"]["periods"].values():
         period.update(
             payment_state="NO_DATA",
@@ -377,7 +380,7 @@ with sync_playwright() as p:
     print(
         json.dumps(
             {
-                "screenshots": 25,
+                "screenshots": len(list(OUT.glob("*.png"))),
                 "mobile_overflow": False,
                 "mock_publishes": 1,
                 "other_mutations": 0,
