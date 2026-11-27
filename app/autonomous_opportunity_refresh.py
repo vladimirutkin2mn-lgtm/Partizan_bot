@@ -14,6 +14,7 @@ from app.customer_live_opportunities import (
     CUSTOMER_PROJECT_NAMESPACE,
     customer_live_opportunity_service,
 )
+from app.customer_telegram_communities import CustomerTelegramCommunityService
 from app.distribution_control_plane_service import distribution_control_plane_service
 from app.distribution_play_service import distribution_play_service
 from app.distribution_types import DistributionPlatform
@@ -428,7 +429,9 @@ class AutonomousOpportunityRefreshService:
     ) -> dict[str, TelegramOpportunityPreflightResult]:
         """Compatibility name; now preflights all explicit Telegram participation modes."""
         results: dict[str, TelegramOpportunityPreflightResult] = {}
-        for opportunity in customer_live_opportunity_service.list_for_project(project_id):
+        candidates = customer_live_opportunity_service.list_for_project(project_id)
+        sources = CustomerTelegramCommunityService(self._store)
+        for opportunity in sources.preflight_targets(project_id, candidates):
             if opportunity.status != "ACTIVE" or opportunity.freshness == "STALE":
                 continue
             if opportunity.platform != "TELEGRAM":

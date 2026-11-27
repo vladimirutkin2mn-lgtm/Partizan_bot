@@ -19,6 +19,10 @@ from app.customer_research_communities import (
     CustomerResearchCommunityView,
     customer_research_community_service,
 )
+from app.customer_telegram_communities import (
+    CustomerTelegramCommunityView,
+    customer_telegram_community_service,
+)
 from app.customer_telegram_discovery_diagnostics import (
     CustomerTelegramDiscoveryView,
     customer_telegram_discovery_service,
@@ -56,7 +60,9 @@ def list_customer_live_opportunities(
     session_token: Annotated[str | None, Cookie(alias=CUSTOMER_ACCOUNT_SESSION_COOKIE)] = None,
 ) -> list[CustomerLiveOpportunityView]:
     _require_project_access(project_id, session_token)
-    return customer_live_opportunity_service.list_for_project(project_id)
+    return customer_telegram_community_service.live_for_project(
+        project_id, customer_live_opportunity_service.list_for_project(project_id)
+    )
 
 
 @router.get(
@@ -68,7 +74,21 @@ def list_customer_research_communities(
     session_token: Annotated[str | None, Cookie(alias=CUSTOMER_ACCOUNT_SESSION_COOKIE)] = None,
 ) -> list[CustomerResearchCommunityView]:
     _require_project_access(project_id, session_token)
-    return customer_research_community_service.list_for_project(project_id)
+    return customer_telegram_community_service.research_for_project(
+        project_id, customer_research_community_service.list_for_project(project_id)
+    )
+
+
+@router.get(
+    "/customer/workspace/{project_id}/telegram-communities",
+    response_model=list[CustomerTelegramCommunityView],
+)
+def get_customer_telegram_communities(
+    project_id: UUID,
+    session_token: Annotated[str | None, Cookie(alias=CUSTOMER_ACCOUNT_SESSION_COOKIE)] = None,
+) -> list[CustomerTelegramCommunityView]:
+    _require_project_access(project_id, session_token)
+    return customer_telegram_community_service.for_project(project_id)
 
 
 @router.get(

@@ -171,3 +171,38 @@ def test_partial_run_has_pending_stages_and_unknown_reason_is_redacted():
     assert "SecretProviderError" not in str(data)
     assert native["search_query"] == "<script>alert(1)</script>"
     assert any(item["status"] == "PENDING" for item in data["stages"])
+
+
+def test_saved_community_endpoint_uses_registry_and_checks_owner_before_reading():
+    from app.telegram_community_registry import (
+        TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE,
+        TelegramCommunityRegistry,
+    )
+
+    owner, intruder = TestClient(app), TestClient(app)
+    project = _register(owner, 'community-owner@example.com')
+    _register(intruder, 'community-intruder@example.com')
+    product = _product_for(project.project_id)
+    store = get_runtime_store()
+    registry = TelegramCommunityRegistry(store)
+    registry.upsert(
+        product_id=product, canonical_key='telegram:example:community',
+        title='Saved community', url='https://t.me/example', kind='CHANNEL',
+        metadata={'handle': 'example', 'community_fit_pass': True,
+                  'audience_decision': 'CONFIRMED', 'native_research_status': 'VERIFIED',
+                  'source_checked_at': datetime.now(UTC).isoformat(),
+                  'action_target_url': 'https://t.me/example/2148'},
+    )
+    before = store.list_namespace(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE)
+    url = f'/customer/workspace/{project.project_id}/telegram-communities'
+    assert TestClient(app).get(url).status_code == 401
+    assert intruder.get(url).status_code == 403
+    response = owner.get(url)
+    assert response.status_code == 200
+    [item] = response.json()
+    assert item['last_post_url'] == 'https://t.me/example/2148'
+    assert item['audience_decision'] == 'CONFIRMED'
+    assert item['snapshot_state'] == 'CHECKED'
+    assert owner.post(url).status_code == 405
+    assert store.list_namespace(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE) == before
+    assert store.get(TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE, str(product)) is None

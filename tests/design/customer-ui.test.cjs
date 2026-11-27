@@ -658,6 +658,44 @@ test('Progress keeps distinguishable fallback tests when community history canno
   assert.deepEqual(ui.errors, []);
 });
 
+test('Telegram sources use registry decisions, preserve old snapshots and switch tabs without writes', async t => {
+  const rows = [
+    { community_id: 'confirmed', title: 'ATMOSPHERE <script>bad()</script>', handle: 'a_sfera', community_url: 'https://t.me/a_sfera', audience_decision: 'CONFIRMED', last_post_url: 'https://t.me/a_sfera/2148', last_checked_at: '2026-11-27T09:00:00Z', snapshot_state: 'CHECKED' },
+    { community_id: 'older', title: 'Bizarre Club', handle: 'bizarreclubmsk', community_url: 'https://t.me/bizarreclubmsk', audience_decision: 'CONFIRMED', last_post_url: 'https://t.me/bizarreclubmsk/8706', last_checked_at: '2026-11-24T09:00:00Z', snapshot_state: 'OLDER' },
+    { community_id: 'excluded', title: 'CryptoJobsList', audience_decision: 'REJECTED', decision_detail: 'Rejected by you', community_url: 'javascript:bad()' },
+  ];
+  const ui = await open('/workspace', { query: '?project=project-1', respond: call => call.url.endsWith('/telegram-communities') ? rows : undefined }); t.after(ui.close);
+  ui.d.querySelector('#design-results-nav [data-design-result="research"]').click(); await flush();
+  const panel = ui.d.getElementById('telegram-communities-panel');
+  assert.equal(panel.dataset.designGroup, 'research');
+  assert.equal(panel.querySelector('.tg-community-run-state').textContent, 'Search paused');
+  const saved = ui.d.getElementById('tg-saved-list');
+  assert.equal(saved.querySelectorAll('.tg-community-card').length, 2);
+  assert.ok(saved.querySelector('a[href="https://t.me/a_sfera/2148"]'));
+  assert.equal(saved.querySelector('script'), null);
+  assert.doesNotMatch(saved.textContent, /CryptoJobsList/);
+  assert.match(saved.querySelector('[data-community-id="older"]').textContent, /Freshness not confirmed/);
+  ui.d.getElementById('tg-excluded-tab').click();
+  assert.equal(saved.hidden, true);
+  const excluded = ui.d.getElementById('tg-excluded-list');
+  assert.equal(excluded.hidden, false);
+  assert.match(excluded.textContent, /CryptoJobsList.*Rejected by you/s);
+  assert.equal(excluded.querySelector('a'), null);
+  ui.d.getElementById('tg-saved-tab').click();
+  assert.equal(saved.hidden, false);
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('a failing Telegram registry read never revives the previous contents as active sources', async t => {
+  const ui = await open('/workspace', { query: '?project=project-1', fail: { '/customer/workspace/project-1/telegram-communities': 503 } }); t.after(ui.close);
+  assert.match(ui.d.getElementById('tg-saved-list').textContent, /temporarily unavailable/);
+  assert.match(ui.d.getElementById('tg-excluded-list').textContent, /temporarily unavailable/);
+  assert.equal(ui.d.querySelectorAll('#telegram-communities-panel .tg-community-card').length, 0);
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
 test('restored previous-plan text opens from history without approval or publishing', async t => {
   const action = { action_id: 'archived-action', experiment_id: 'old-test', platform: 'TELEGRAM',
     action_type: 'COMMENT', action_status: 'PREPARED', publisher_mode: 'MANUAL',
