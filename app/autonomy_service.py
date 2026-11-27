@@ -30,7 +30,6 @@ GROWTH_MANDATE_NAMESPACE = "growth_mandate"
 class GrowthMandateService:
     def __init__(self, store: RuntimeStateStore | None = None) -> None:
         self._store = store or get_runtime_store()
-        self._mandates: dict[UUID, GrowthMandateView] = {}
 
     def upsert(
         self,
@@ -81,7 +80,6 @@ class GrowthMandateService:
             created_at=created_at,
             updated_at=now,
         )
-        self._mandates[product_id] = mandate
         self._persist(mandate)
         return mandate
 
@@ -108,7 +106,6 @@ class GrowthMandateService:
                 "updated_at": datetime.now(UTC),
             }
         )
-        self._mandates[product_id] = updated
         self._persist(updated)
         return updated
 
@@ -223,15 +220,12 @@ class GrowthMandateService:
         )
 
     def _get_optional(self, product_id: UUID) -> GrowthMandateView | None:
-        cached = self._mandates.get(product_id)
-        if cached is not None:
-            return cached
+        # API and workers are separate processes. A cached authorization can outlive
+        # a channel toggle, pause or revocation, so the shared store is authoritative.
         stored = self._store.get(GROWTH_MANDATE_NAMESPACE, str(product_id))
         if stored is None:
             return None
-        mandate = GrowthMandateView.model_validate(stored)
-        self._mandates[product_id] = mandate
-        return mandate
+        return GrowthMandateView.model_validate(stored)
 
     def _persist(self, mandate: GrowthMandateView) -> None:
         self._store.put(
@@ -318,7 +312,6 @@ class GrowthMandateService:
         return value.astimezone(UTC)
 
     def reset(self) -> None:
-        self._mandates.clear()
         if self._store.ephemeral:
             self._store.clear_namespace(GROWTH_MANDATE_NAMESPACE)
 

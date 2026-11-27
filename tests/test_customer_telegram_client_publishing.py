@@ -473,6 +473,73 @@ def test_customer_publish_requires_explicit_confirmation() -> None:
     assert transport.publish_calls == []
 
 
+@pytest.mark.parametrize("approved", [False, True])
+def test_saved_text_survives_replaced_plan_without_becoming_publishable(monkeypatch, approved):
+    transport = FakeTelegramClientTransport()
+    _enable_client_publish(transport)
+    client, preview = _registered_client()
+    _connect(client, preview.project_id)
+    product_id, action_id = _product_and_action(approve=approved)
+    _bind_project_to_product(preview.project_id, product_id)
+    _select_client_owned(client, preview.project_id)
+    original = distribution_execution_service.get_action(UUID(action_id)).model_dump(mode="json")
+    # A discovery rebuild can replace the play collection while preserving actions.
+    distribution_play_service.reset()
+    store = get_runtime_store()
+
+    def no_writes(*_args, **_kwargs):
+        raise AssertionError("history reads must not rewrite saved actions or create new drafts")
+
+    with monkeypatch.context() as read_only:
+        read_only.setattr(store, "put", no_writes)
+        response = client.get(f"/customer/workspace/{preview.project_id}/community-actions")
+    assert response.status_code == 200, response.text
+    [item] = response.json()
+    assert item["action_id"] == action_id
+    assert item["content_text"] == APPROVED_CONTENT
+    assert item["target_url"] == APPROVED_TARGET
+    assert item["prepared_at"] == original["prepared_at"]
+    assert item["action_status"] == original["status"]
+    assert item["review_publish_allowed"] is False
+    assert "previous plan" in item["review_publish_blocker"]
+    assert item["execution_fee_usd"] is None
+    assert item["replies"] is None
+    assert item["removals"] is None
+    assert "operational_metadata" not in response.text
+    assert TestClient(app).get(
+        f"/customer/workspace/{preview.project_id}/community-actions"
+    ).status_code == 401
+
+    # A caller cannot bypass the read-only history state with a crafted POST.
+    sent = client.post(
+        f"/customer/workspace/{preview.project_id}/telegram/actions/{action_id}/publish",
+        json={**_confirmed_publish_payload(), "confirm_approval": True},
+    )
+    assert sent.status_code == 409, sent.text
+    assert "previous plan" in sent.json()["detail"]
+    assert transport.publish_calls == []
+    assert distribution_execution_service.get_action(UUID(action_id)).model_dump(
+        mode="json"
+    ) == original
+
+
+def test_replaced_plan_history_does_not_include_another_products_actions():
+    transport = FakeTelegramClientTransport()
+    _enable_client_publish(transport)
+    client, preview = _registered_client()
+    product_id, action_id = _product_and_action(approve=False)
+    _bind_project_to_product(preview.project_id, product_id)
+    other_product, other_action = _product_and_action(approve=False)
+    assert other_product != product_id
+    distribution_play_service.reset()
+
+    response = client.get(f"/customer/workspace/{preview.project_id}/community-actions")
+
+    assert response.status_code == 200, response.text
+    assert {item["action_id"] for item in response.json()} == {action_id}
+    assert other_action not in response.text
+
+
 def test_customer_publish_rejects_stale_review_snapshot() -> None:
     transport = FakeTelegramClientTransport()
     _enable_client_publish(transport)
