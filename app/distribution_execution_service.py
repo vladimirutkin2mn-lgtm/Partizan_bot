@@ -194,6 +194,7 @@ class InMemoryDistributionExecutionService:
             content_payload=content_payload,
             tracking_url=tracking_url,
             operational_metadata=operational_metadata,
+            prepared_at=datetime.now(UTC),
         )
         experiment = DistributionExperimentView(
             id=experiment_id,

@@ -382,11 +382,13 @@
       return ({ RUNNING: 'In progress', DRAFT: 'Being prepared', PAUSED: 'Paused', COMPLETED: 'Completed' })[item.status] || 'Checking progress';
     };
     overview.running_experiments.slice(0, 4).forEach((item) => work.push({
-      title: `${item.platform} · ${item.action_type}`,
+      experimentId: item.experiment_id,
+      title: `${item.platform} · ${item.action_type} · ${String(item.experiment_id).slice(0, 8)}`,
       detail: actionLabel(item),
     }));
     overview.waiting_experiments.slice(0, 4).forEach((item) => work.push({
-      title: `${item.platform} · ${item.action_type}`,
+      experimentId: item.experiment_id,
+      title: `${item.platform} · ${item.action_type} · ${String(item.experiment_id).slice(0, 8)}`,
       detail: actionLabel(item),
     }));
     if (!work.length) {
@@ -398,11 +400,11 @@
           : (overview.growth_balance.funded_usd > 0 ? 'Partizan will surface the first eligible test here.' : 'Partizan keeps researching before spend. Add budget only when a concrete paid move needs it.'),
       });
     }
-    $('current-work').innerHTML = work.map((item) => `<div><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.detail)}</span></div>`).join('');
+    $('current-work').innerHTML = work.map((item) => `<div data-experiment-id="${escapeHtml(item.experimentId || '')}"><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.detail)}</span></div>`).join('');
 
     const experiments = [...overview.running_experiments, ...overview.waiting_experiments];
     $('experiments').innerHTML = experiments.length
-      ? experiments.slice(0, 8).map((item) => `<div><strong>${escapeHtml(item.platform)} · ${escapeHtml(item.action_type)}</strong><span>${escapeHtml(item.status)}${item.budget_cap == null ? '' : ` · ${money(item.budget_cap)}`}</span></div>`).join('')
+      ? experiments.slice(0, 8).map((item) => `<div data-experiment-id="${escapeHtml(item.experiment_id)}"><strong>${escapeHtml(item.platform)} · ${escapeHtml(item.action_type)} · ${escapeHtml(String(item.experiment_id).slice(0, 8))}</strong><span>${escapeHtml(actionLabel(item))}${item.budget_cap == null ? '' : ` · ${money(item.budget_cap)}`}</span></div>`).join('')
       : '<div><strong>No test yet</strong><span>Partizan will create the first eligible test after research and launch prerequisites are complete.</span></div>';
     $('decisions').innerHTML = overview.recent_decisions.length
       ? overview.recent_decisions.slice(0, 8).map((item) => `<div><strong>${escapeHtml(item.decision || item.outcome)}</strong><span>${escapeHtml(item.reasons[0] || item.kind)}</span></div>`).join('')

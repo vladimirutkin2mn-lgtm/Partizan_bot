@@ -134,6 +134,7 @@ class DistributionActionView(BaseModel):
     tracking_url: HttpUrl | None = None
     operational_metadata: dict = Field(default_factory=dict)
     scheduled_at: datetime | None = None
+    prepared_at: datetime | None = None
     executed_at: datetime | None = None
 
     @model_validator(mode="after")

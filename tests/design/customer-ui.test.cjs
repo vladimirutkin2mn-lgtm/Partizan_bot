@@ -395,7 +395,7 @@ for (const publisherMode of ['MANUAL', 'CLIENT_OWNED']) {
     t.after(ui.close);
     const view = ui.d.querySelector('#community-action-inbox [data-review-community-action="draft-1"]');
     assert.ok(view, 'prepared draft must offer a view action');
-    assert.equal(view.textContent, 'View draft');
+    assert.equal(view.textContent, 'Review comment');
     view.click();
     assert.equal(ui.d.querySelector('#community-action-review pre').textContent, action.content_text);
     assert.equal(ui.d.querySelector('#community-action-review a').href, action.target_url);
@@ -613,4 +613,47 @@ test('published history opens the receipt without resending or observing', async
   assert.equal(ui.d.getElementById('community-action-setup').hidden, true);
   assert.equal(ui.d.querySelector('#community-action-result a').href, action.executed_url);
   assert.equal(mutations(ui).length, 0); assert.deepEqual(ui.errors, []);
+});
+
+test('History distinguishes actions and joins Progress by experiment without dropping records', async t => {
+  const actions = [
+    { action_id: 'old', experiment_id: 'e1', platform: 'TELEGRAM', action_type: 'COMMENT', action_status: 'EXECUTED', opportunity_title: 'Same community', target_url: 'https://t.me/example/41', content_text: 'Published comment', execution_at: '2026-11-26T09:00:00Z', executed_url: 'https://t.me/example/41?comment=1' },
+    { action_id: 'draft', experiment_id: 'e2', platform: 'TELEGRAM', action_type: 'COMMENT', action_status: 'PREPARED', opportunity_title: 'Same community', target_url: 'https://t.me/example/42', content_text: 'New exact draft <script>alert(1)</script>', prepared_at: '2026-11-27T10:20:00Z' },
+    { action_id: 'legacy', experiment_id: 'e3', platform: 'TELEGRAM', action_type: 'STANDALONE_POST', action_status: 'PREPARED', opportunity_title: 'Group', target_url: 'javascript:alert(1)', content_text: 'Legacy text', prepared_at: 'invalid date' },
+  ];
+  const data = structuredClone(fixture);
+  data.autopilot.running_experiments = [{ experiment_id: 'e1', platform: 'TELEGRAM', action_type: 'COMMENT', action_status: 'EXECUTED', status: 'RUNNING' }];
+  data.autopilot.waiting_experiments = [{ experiment_id: 'e2', platform: 'TELEGRAM', action_type: 'COMMENT', action_status: 'PREPARED', status: 'DRAFT' }, { experiment_id: 'paid', platform: 'INSTAGRAM', action_type: 'PAID_AD', status: 'DRAFT' }];
+  const ui = await open('/workspace', { fixture: data, respond: call => call.url.endsWith('/community-actions') ? actions : undefined }); t.after(ui.close);
+  ui.d.querySelector('[data-design-result="history"]').click(); await flush();
+  const cards = [...ui.d.querySelectorAll('.community-action-card')];
+  assert.equal(cards.length, 3, 'UI must preserve distinct saved records');
+  assert.match(cards[0].textContent, /New exact draft/);
+  assert.match(cards[0].textContent, /Draft ready/);
+  assert.ok(cards[0].querySelector('a[href="https://t.me/example/42"]'));
+  assert.equal(cards[0].querySelector('script'), null);
+  assert.match(cards[1].textContent, /Published/);
+  assert.doesNotMatch(cards[1].textContent, /0 replies|not removed/);
+  assert.match(cards[2].textContent, /Date not recorded/);
+  assert.equal(cards[2].querySelector('a'), null, 'untrusted target protocol must not become clickable');
+  assert.match(ui.d.querySelector('#current-work [data-experiment-id="e2"]').textContent, /Same community.*Draft ready.*New exact draft/s);
+  assert.equal(ui.d.querySelector('#experiments [data-experiment-id="e2"]').hidden, true);
+  assert.equal(ui.d.querySelector('#experiments [data-experiment-id="paid"]').hidden, false);
+  const detail = cards[0].querySelector('details');
+  detail.querySelector('summary').click();
+  assert.equal(detail.open, true);
+  assert.equal(ui.d.querySelector('.history-diagnostics').open, false);
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('Progress keeps distinguishable fallback tests when community history cannot load', async t => {
+  const data = structuredClone(fixture);
+  data.autopilot.waiting_experiments = ['test-one', 'test-two'].map(experiment_id => ({ experiment_id, platform: 'TELEGRAM', action_type: 'COMMENT', status: 'DRAFT' }));
+  const ui = await open('/workspace', { fixture: data, fail: { '/customer/workspace/project-1/community-actions': 503 } }); t.after(ui.close);
+  const rows = [...ui.d.querySelectorAll('#current-work > div')];
+  assert.notEqual(rows[0].textContent, rows[1].textContent);
+  assert.equal(ui.d.querySelectorAll('#experiments > div:not([hidden])').length, 2);
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
 });
