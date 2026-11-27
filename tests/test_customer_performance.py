@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.audience_intelligence_service import AUDIENCE_OPPORTUNITY_NAMESPACE
 from app.customer_growth_results import CustomerGrowthResultsService
 from app.customer_performance import CustomerPerformanceService
 from app.runtime_store import MemoryRuntimeStateStore
@@ -183,7 +184,7 @@ def test_publications_require_confirmation_and_use_separate_publication_and_firs
             target_url="https://t.me/example/1",
         ),
     )
-    store.put("distribution_opportunity", "community", {"title": "Community"})
+    store.put(AUDIENCE_OPPORTUNITY_NAMESPACE, "community", {"title": "Community"})
     store.put(
         "customer_telegram_publish_receipt",
         action,
@@ -194,6 +195,7 @@ def test_publications_require_confirmation_and_use_separate_publication_and_firs
     assert result.periods["7"].customers == 1
     assert result.periods["7"].publication_count == 0  # payment from an older publication
     pub = result.periods["30"].publications[0]
+    assert pub.title == "Community"
     assert pub.customers == 1 and pub.content_text == "Saved exact text"
     store.locked = False
     store.put(

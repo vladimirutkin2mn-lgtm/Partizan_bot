@@ -8,6 +8,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.audience_intelligence_service import AUDIENCE_OPPORTUNITY_NAMESPACE
 from app.customer_growth_results import CustomerGrowthResultsService
 from app.customer_telegram_activity import timestamp
 from app.runtime_store import RuntimeStateStore, get_runtime_store
@@ -141,7 +142,7 @@ class CustomerPerformanceService:
                 if not published or published > now or published.date() < start:
                     continue
                 opportunity = (
-                    self._store.get("distribution_opportunity", str(action.get("opportunity_id"))) or {}
+                    self._store.get(AUDIENCE_OPPORTUNITY_NAMESPACE, str(action.get("opportunity_id"))) or {}
                 )
                 publications.append(
                     PerformancePublication(
