@@ -52,7 +52,7 @@ async function open(route, options = {}) {
         }, { once: true });
       });
     }
-    const override = options.respond?.(call);
+    const override = await options.respond?.(call);
     let payload = override;
     if (payload === undefined) {
       if (call.url === '/customer/account/me' || call.url === '/customer/account/login') payload = account;
@@ -742,7 +742,7 @@ test('outcome-first Home shows unknown measurement instead of legacy zeroes and 
   assert.equal(d.getElementById('home-review-tools').open, false);
   assert.equal(d.getElementById('home-review-tools').hidden, false);
   assert.match(d.getElementById('home-review-count').textContent, /1 saved draft/);
-  assert.match(d.getElementById('growth-run-copy').textContent, /saved draft/);
+  assert.match(d.getElementById('growth-run-copy').textContent, /not confirmed/);
   assert.doesNotMatch(d.getElementById('growth-channels').textContent, /automatically|execution ready/);
   d.getElementById('home-review-tools').open = true;
   d.getElementById('design-review').click();
@@ -788,5 +788,112 @@ test('workspace refresh replaces old result measurements rather than leaving the
   assert.equal(ui.d.getElementById('growth-cac').textContent, '—');
   assert.match(ui.d.getElementById('growth-daily').textContent, /No payment data/);
   assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
+const activityExample = (state = 'SCHEDULED') => ({
+  state, as_of: new Date().toISOString(),
+  last_success_at: new Date(Date.now() - 6 * 3600000).toISOString(),
+  last_attempt_at: new Date(Date.now() - 6 * 3600000 - 60000).toISOString(),
+  last_publication_at: new Date(Date.now() - 8 * 3600000).toISOString(),
+  next_at: new Date(Date.now() + 3600000).toISOString(),
+  started_at: state === 'SEARCHING' ? new Date(Date.now() - 60000).toISOString() : null,
+  attempt_state: state === 'SEARCHING' ? 'SEARCHING' : 'COMPLETED',
+  channel_mode: 'AUTO', connection_state: 'CONNECTED', publication_permission: 'ENABLED',
+});
+const activityWorkspace = () => {
+  const data = structuredClone(fixture); data.autopilot.autopilot_status = 'ACTIVE'; return data;
+};
+const activityChannels = () => [{ ...channels[0], mode: 'AUTO', publisher_mode: 'CLIENT_OWNED',
+  publisher_modes: [{ mode: 'CLIENT_OWNED', available: true }], connected: true }];
+
+for (const [state, expected] of [
+  ['SCHEDULED', /Next search at/], ['SEARCHING', /Searching for new opportunities/],
+  ['PAUSED', /Partizan is paused/], ['ACTION_REQUIRED', /Reconnect Telegram/],
+  ['DELAYED', /scheduled search is delayed/], ['RETRY_SCHEDULED', /Search will retry/],
+]) {
+  test(`Home and Progress share factual ${state} status without initiating work`, async t => {
+    const value = activityExample(state);
+    if (['PAUSED', 'DELAYED'].includes(state)) value.next_at = null;
+    const data = activityWorkspace(); if (state === 'PAUSED') data.autopilot.autopilot_status = 'PAUSED';
+    const ui = await open('/workspace', { query: '?project=project-1', fixture: data, respond: call =>
+      call.url.endsWith('/telegram-discovery') ? { activity: value, stages: [] }
+        : call.url.endsWith('/channels') ? activityChannels() : undefined }); t.after(ui.close);
+    const home = ui.d.getElementById('growth-run-title');
+    assert.match(home.textContent, expected);
+    ui.d.querySelector('.ws-nav [data-tab="activity"]').click(); await flush();
+    const panel = ui.d.getElementById('telegram-discovery-panel');
+    assert.equal(ui.d.getElementById('discovery-run-title').textContent, home.textContent);
+    assert.equal(panel.querySelector('.discovery-source-details').open, false);
+    assert.match(panel.textContent, /Moscow/);
+    assert.equal(mutations(ui).length, 0);
+    assert.deepEqual(ui.errors, []);
+    const ids = [...ui.d.querySelectorAll('[id]')].map(n => n.id);
+    assert.equal(ids.length, new Set(ids).size);
+  });
+}
+
+test('a passed next search time becomes delayed instead of a future plan, and unknown time stays unknown', async t => {
+  let value = activityExample(); value.next_at = new Date(Date.now() - 300000).toISOString();
+  const ui = await open('/workspace', { query: '?project=project-1', fixture: activityWorkspace(), respond: call =>
+    call.url.endsWith('/telegram-discovery') ? { activity: value, stages: [] }
+      : call.url.endsWith('/channels') ? activityChannels() : undefined }); t.after(ui.close);
+  const root = ui.d.getElementById('growth-run-title').closest('.telegram-activity-card');
+  assert.match(root.textContent, /scheduled search is delayed/);
+  assert.equal(root.querySelector('[data-activity-field="next"]').textContent, 'Not confirmed');
+  assert.equal(root.querySelector('[data-overdue-row]').hidden, false);
+  value = activityExample(); value.next_at = null;
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-ready')); await flush(); await flush();
+  assert.match(root.querySelector('h2').textContent, /time is not available/);
+  assert.equal(root.querySelector('[data-activity-field="next"]').textContent, 'Not confirmed');
+  assert.equal(mutations(ui).length, 0); assert.deepEqual(ui.errors, []);
+});
+
+test('reconnect opens existing Telegram settings without enabling channels or sending anything', async t => {
+  const value = activityExample('ACTION_REQUIRED'); value.connection_state = 'NOT_CONNECTED';
+  const ui = await open('/workspace', { query: '?project=project-1', fixture: activityWorkspace(), respond: call =>
+    call.url.endsWith('/telegram-discovery') ? { activity: value, stages: [] }
+      : call.url.endsWith('/channels') ? activityChannels() : undefined }); t.after(ui.close);
+  ui.d.querySelector('#growth-dashboard [data-activity-action="CONNECT"]').click(); await flush();
+  assert.equal(ui.d.querySelector('[data-tab-panel="channels"]').classList.contains('hidden'), false);
+  assert.equal(ui.d.getElementById('design-channel-details').open, true);
+  assert.equal(mutations(ui).length, 0); assert.deepEqual(ui.errors, []);
+});
+
+test('read failure clears old activity dates, and out-of-order refresh cannot restore an older snapshot', async t => {
+  const failures = {};
+  let olderResolve = null, holdNext = false;
+  const ui = await open('/workspace', { query: '?project=project-1', fixture: activityWorkspace(), fail: failures,
+    respond: call => {
+      if (call.url.endsWith('/channels')) return activityChannels();
+      if (!call.url.endsWith('/telegram-discovery')) return;
+      if (holdNext) { holdNext = false; return new Promise(resolve => { olderResolve = resolve; }); }
+      return { activity: activityExample(), stages: [] };
+    } }); t.after(ui.close);
+  holdNext = true; ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-ready')); await flush();
+  assert.ok(olderResolve);
+  failures['/customer/workspace/project-1/telegram-discovery'] = 503;
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-ready')); await flush(); await flush();
+  const root = ui.d.getElementById('growth-run-title').closest('.telegram-activity-card');
+  assert.match(root.querySelector('h2').textContent, /unavailable/);
+  assert.equal(root.querySelector('[data-activity-field="last"]').textContent, 'Not available');
+  olderResolve({ activity: activityExample('SEARCHING'), stages: [] }); await flush(); await flush();
+  assert.match(root.querySelector('h2').textContent, /unavailable/);
+  assert.equal(mutations(ui).length, 0); assert.deepEqual(ui.errors, []);
+});
+
+test('Progress resume uses only the existing explicit status action', async t => {
+  const data = activityWorkspace(); data.autopilot.autopilot_status = 'PAUSED';
+  const ui = await open('/workspace', { query: '?project=project-1', fixture: data, respond: call => {
+    if (call.url.endsWith('/channels')) return activityChannels();
+    if (call.url.endsWith('/telegram-discovery')) return { activity: activityExample(data.autopilot.autopilot_status === 'PAUSED' ? 'PAUSED' : 'SCHEDULED'), stages: [] };
+    if (call.url.endsWith('/autopilot/status')) { data.autopilot.autopilot_status = call.body.status; return {}; }
+  } }); t.after(ui.close);
+  ui.d.querySelector('.ws-nav [data-tab="activity"]').click(); await flush();
+  ui.d.querySelector('#discovery-activity-status [data-activity-action="RESUME"]').click(); await flush(); await flush();
+  assert.deepEqual(mutations(ui).map(call => [call.url, call.body]), [
+    ['/customer/workspace/project-1/autopilot/status', { status: 'ACTIVE' }],
+  ]);
+  assert.match(ui.d.getElementById('growth-run-title').textContent, /Next search at/);
   assert.deepEqual(ui.errors, []);
 });

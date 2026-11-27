@@ -8,6 +8,10 @@
   let loadGeneration = 0;
   let lastProjectId = null;
   let refreshTimer = null;
+  let discoveryGeneration = 0;
+  let activitySnapshot = null;
+  let workspaceSnapshot = null;
+  let discoveryReadState = null;
 
   const escapeHtml = (value) => String(value == null ? '' : value).replace(/[&<>'"]/g, (char) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;',
@@ -86,7 +90,7 @@
     panel = document.createElement('section');
     panel.id = DISCOVERY_PANEL_ID;
     panel.className = 'live-opportunities-panel';
-    panel.innerHTML = '<div class="live-opportunities-head"><div><span class="eyebrow">Telegram discovery</span><h2>How Partizan is finding opportunities</h2><p>Read-only progress through saved communities, Telegram, public catalogs and optional web research. A candidate is not approval to publish.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="tg-discovery-list live-opportunities-list"><div class="live-opportunities-empty">Reading the latest search checks…</div></div><p class="tg-discovery-meta"></p>';
+    panel.innerHTML = '<section class="telegram-activity-card" id="discovery-activity-status"></section><details class="discovery-source-details"><summary>Search source details</summary><div class="live-opportunities-head"><div><span class="eyebrow">Telegram discovery</span><h2>How Partizan is finding opportunities</h2><p>Saved source checks. These details describe the recorded run, not current permission to publish.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="tg-discovery-list live-opportunities-list"><div class="live-opportunities-empty">Reading the latest search checks…</div></div><p class="tg-discovery-meta"></p></details>';
     const livePanel = ensurePanel();
     if (livePanel) activity.insertBefore(panel, livePanel);
     else activity.insertBefore(panel, activity.firstChild);
@@ -97,8 +101,110 @@
     if (!value) return '';
     const when = new Date(value);
     if (Number.isNaN(when.getTime())) return '';
-    return when.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    return when.toLocaleString('en-GB', { timeZone: 'Europe/Moscow', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
   };
+
+  const statusTime = (value) => {
+    const date = new Date(value);
+    return value && !Number.isNaN(date.getTime())
+      ? date.toLocaleTimeString('en-GB', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+  };
+
+  const ensureStatusCard = (root, prefix) => {
+    if (!root || root.dataset.activityInitialized) return;
+    // Preserve the already-bound Pause/Resume elements moved here by the design adapter.
+    const controls = root.querySelector('#growth-run-controls');
+    if (controls) controls.remove();
+    root.className = 'telegram-activity-card';
+    root.dataset.activityInitialized = 'true';
+    root.setAttribute('aria-labelledby', `${prefix}-title`);
+    root.innerHTML = `<div class="telegram-activity-top"><span>PARTIZAN ACTIVITY · TELEGRAM</span><span class="telegram-activity-badge" data-activity-field="badge"></span></div><div class="telegram-activity-heading"><div aria-live="polite"><h2 id="${prefix}-title" data-activity-field="title">Reading activity status…</h2><p id="${prefix}-copy" data-activity-field="copy">The next search time has not been confirmed yet.</p></div><div class="telegram-activity-controls"><div data-native-controls></div><div data-activity-actions></div></div></div><dl class="telegram-activity-times"><div><dt>Last successful search</dt><dd data-activity-field="last">Not available</dd></div><div><dt data-activity-field="nextLabel">Next search</dt><dd data-activity-field="next">Not confirmed</dd></div><div><dt>Last publication</dt><dd data-activity-field="publication">Not available</dd></div></dl><details class="telegram-activity-details"><summary>Activity details</summary><dl><div><dt>Telegram</dt><dd data-activity-field="channel">Not available</dd></div><div><dt>Account connection</dt><dd data-activity-field="connection">Not available</dd></div><div><dt>Latest search attempt</dt><dd data-activity-field="attempt">Not available</dd></div><div><dt>Saved publication permission</dt><dd data-activity-field="permission">Not available</dd></div><div data-overdue-row hidden><dt>Previous planned time</dt><dd data-activity-field="overdue">Not available</dd></div></dl></details><p class="telegram-activity-zone">All times in Moscow · UTC+3</p>`;
+    if (controls) root.querySelector('[data-native-controls]').replaceWith(controls);
+  };
+
+  const renderActivityStatus = () => {
+    const projectId = currentProjectId();
+    const cached = activitySnapshot?.projectId === projectId ? activitySnapshot : null;
+    const known = workspaceSnapshot?.projectId === projectId ? workspaceSnapshot.data : null;
+    let value = cached?.data || null;
+    if (value) {
+      value = { ...value };
+      const server = new Date(value.as_of).getTime();
+      const now = Number.isFinite(server) ? server + Date.now() - cached.receivedAt : Date.now();
+      const next = new Date(value.next_at).getTime();
+      if (['SCHEDULED', 'RETRY_SCHEDULED'].includes(value.state) && (!value.next_at || !Number.isFinite(next))) {
+        value.state = 'NOT_SCHEDULED'; value.next_at = null;
+      }
+      if (value.next_at && Number.isFinite(next) && next <= now) {
+        if (['SCHEDULED', 'RETRY_SCHEDULED'].includes(value.state)) value.state = 'DELAYED';
+        value.overdue_at = value.next_at; value.next_at = null;
+      }
+      const started = new Date(value.started_at).getTime();
+      if (value.state === 'SEARCHING' && value.started_at && now - started > 30 * 60000) {
+        value.state = 'DELAYED'; value.overdue_at = value.started_at; value.started_at = null;
+      }
+      if (['PAUSED', 'OFF', 'RESEARCH_ONLY', 'NOT_SCHEDULED'].includes(value.state)) value.next_at = null;
+    }
+    const channel = known?.channels?.find(item => item.platform === 'TELEGRAM');
+    // Canonical workspace refresh immediately reflects a pause/channel switch,
+    // while the fresh read-only discovery response is still in flight.
+    if (known?.autopilot?.autopilot_status === 'PAUSED') value = { ...(value || {}), state: 'PAUSED', next_at: null };
+    else if (channel?.mode === 'OFF') value = { ...(value || {}), state: 'OFF', channel_mode: 'OFF', next_at: null };
+    const state = value?.state || (discoveryReadState?.projectId === projectId && discoveryReadState.status === 'LOADING' ? 'LOADING' : 'UNAVAILABLE');
+    const states = {
+      SCHEDULED: ['Scheduled', `Next search${statusTime(value?.next_at) ? ` at ${statusTime(value.next_at)}` : ' is scheduled'}`, 'Telegram is enabled. Partizan will check for new opportunities automatically.'],
+      SEARCHING: ['In progress', 'Searching for new opportunities', 'A recent search has started. Partizan is checking the available research sources.'],
+      PAUSED: ['Paused', 'Partizan is paused', 'New automatic acquisition is paused. A search already in progress may still finish. Your results are saved.'],
+      ACTION_REQUIRED: ['Action needed', 'Reconnect Telegram to continue', 'Reconnect your account for account-based Telegram activity. Public-source research may still continue.'],
+      DELAYED: ['Delayed', 'The scheduled search is delayed', 'The planned start or completion has not been confirmed. A new start time is not available yet.'],
+      RETRY_SCHEDULED: ['Retry scheduled', `Search will retry${statusTime(value?.next_at) ? ` at ${statusTime(value.next_at)}` : ''}`, 'The last search could not finish. Another attempt is scheduled; no action is needed from you.'],
+      OFF: ['Off', 'Telegram is off', 'Saved results and publication history remain available.'],
+      RESEARCH_ONLY: ['Research only', 'Telegram is in research-only mode', 'Automatic acquisition through this channel is not enabled.'],
+      NOT_SCHEDULED: ['Not scheduled', 'Next search time is not available', 'No future automatic search is confirmed. You can check the channel setup in Channels.'],
+      UNAVAILABLE: ['Unavailable', 'Activity status is unavailable', 'The latest status could not be read. The next search time is not confirmed.'],
+      LOADING: ['Loading', 'Reading activity status…', 'The latest search and schedule are being checked.'],
+    };
+    const labels = states[state] || states.UNAVAILABLE;
+    for (const [root, prefix] of [[document.querySelector('#growth-dashboard .growth-run-state, #growth-dashboard .telegram-activity-card'), 'growth-run'], [document.getElementById('discovery-activity-status'), 'discovery-run']]) {
+      if (!root) continue;
+      ensureStatusCard(root, prefix); root.dataset.projectId = projectId || ''; root.dataset.activityState = state;
+      const put = (field, text) => { const node = root.querySelector(`[data-activity-field="${field}"]`); if (node.textContent !== text) node.textContent = text; };
+      let next = value?.next_at ? scheduleLabel(value.next_at) : 'Not confirmed';
+      if (state === 'PAUSED') next = 'Paused · Waiting for resume';
+      if (state === 'OFF' || state === 'RESEARCH_ONLY') next = 'Automatic search is not enabled';
+      if (state === 'SEARCHING') next = value.started_at ? `Started ${scheduleLabel(value.started_at)}` : 'Start time not available';
+      put('badge', labels[0]); put('title', labels[1]); put('copy', labels[2]);
+      put('last', scheduleLabel(value?.last_success_at) || 'Not available');
+      put('publication', scheduleLabel(value?.last_publication_at) || 'Not available');
+      put('nextLabel', state === 'SEARCHING' ? 'Current search' : state === 'RETRY_SCHEDULED' ? 'Next attempt' : 'Next search');
+      put('next', next);
+      put('channel', ({ AUTO: 'Enabled', OFF: 'Off', RESEARCH_ONLY: 'Research only' })[value?.channel_mode] || 'Not available');
+      put('connection', ({ CONNECTED: 'Connected', NOT_CONNECTED: 'Not connected' })[value?.connection_state] || 'Not available');
+      const attempt = ({ COMPLETED: 'Completed', FAILED: 'Failed', SEARCHING: 'In progress', UNCONFIRMED: 'Completion not confirmed' })[value?.attempt_state];
+      put('attempt', value?.last_attempt_at ? `${attempt || 'Recorded'} · ${scheduleLabel(value.last_attempt_at)}` : 'Not available');
+      put('permission', ({ ENABLED: 'Permission saved · Normal execution checks still apply', PAUSED: 'Automatic publications paused', REVOKED: 'Permission revoked', NOT_CONFIGURED: 'Automatic publication permission not configured' })[value?.publication_permission] || 'Not available');
+      root.querySelector('[data-overdue-row]').hidden = !value?.overdue_at;
+      put('overdue', scheduleLabel(value?.overdue_at) || 'Not available');
+      let action = state === 'ACTION_REQUIRED' ? 'CONNECT' : ['OFF', 'RESEARCH_ONLY', 'NOT_SCHEDULED'].includes(state) ? 'CHANNELS' : '';
+      if (!root.querySelector('#growth-run-controls') && ['PAUSED', 'SCHEDULED', 'SEARCHING'].includes(state)) action = state === 'PAUSED' ? 'RESUME' : 'PAUSE';
+      const actionLabel = ({ CONNECT: 'Reconnect Telegram', CHANNELS: 'Manage Telegram →', RESUME: 'Resume Partizan', PAUSE: 'Pause Partizan' })[action];
+      const markup = action ? `<button type="button" class="telegram-activity-action${['CONNECT', 'RESUME'].includes(action) ? ' is-primary' : ''}" data-activity-action="${action}">${actionLabel}</button>` : '';
+      const actions = root.querySelector('[data-activity-actions]'); if (actions.innerHTML !== markup) actions.innerHTML = markup;
+    }
+  };
+
+  document.addEventListener('click', event => {
+    const button = event.target.closest('[data-activity-action]');
+    if (!button || button.closest('.telegram-activity-card')?.dataset.projectId !== currentProjectId()) return;
+    const action = button.dataset.activityAction;
+    if (action === 'PAUSE' || action === 'RESUME') {
+      const native = document.getElementById(action === 'PAUSE' ? 'pause-button' : 'resume-button');
+      if (native && !native.classList.contains('hidden') && !native.disabled) native.click();
+    } else {
+      document.querySelector('.ws-nav [data-tab="channels"]')?.click();
+      document.querySelector('[data-design-manage="TELEGRAM"]')?.click();
+    }
+  });
 
   const discoveryStatus = (status) => ({
     PENDING: 'Not checked',
@@ -124,12 +230,14 @@
     const list = panel.querySelector('.tg-discovery-list');
     const meta = panel.querySelector('.tg-discovery-meta');
     const stages = data && Array.isArray(data.stages) ? data.stages : [];
+    activitySnapshot = { projectId: currentProjectId(), data: data?.activity || null, receivedAt: Date.now() };
+    renderActivityStatus();
     panel.classList.remove('hidden');
     if (!stages.length) {
       count.textContent = 'Not started';
       list.innerHTML = '<div class="live-opportunities-empty">No Telegram discovery run recorded for this project yet. Partizan will show each source as research proceeds.</div>';
     } else {
-      count.textContent = data.last_run_complete ? 'Latest run complete' : 'Checking';
+      count.textContent = data.last_run_complete ? 'Saved run completed' : 'Saved run incomplete';
       list.innerHTML = stages.map((stage) => {
         const isWarning = ['FAILED_RETRYABLE', 'DEFERRED_RATE_LIMIT', 'BLOCKED', 'BUDGET_EXHAUSTED'].includes(stage.status);
         const query = stage.search_query ? `<small>Search: ${escapeHtml(stage.search_query)}</small>` : '';
@@ -137,15 +245,13 @@
         const checked = Number.isFinite(Number(stage.candidate_count)) && Number(stage.candidate_count) > 0
           ? `<small>${Math.max(0, Number(stage.candidate_count))} community records observed · not necessarily publishable</small>` : '';
         const next = scheduleLabel(stage.next_attempt_at);
-        return `<div class="tg-discovery-row"><div class="tg-discovery-row-head"><b>${escapeHtml(stage.label)}</b><span class="${isWarning ? 'tg-discovery-warn' : ''}">${escapeHtml(discoveryStatus(stage.status))}</span></div><p>${escapeHtml(stage.detail || 'No additional details')}</p>${source}${query}${checked}${next ? `<small>Source may be checked after ${escapeHtml(next)}</small>` : ''}</div>`;
+        const timing = stage.next_attempt_at && new Date(stage.next_attempt_at).getTime() <= Date.now() ? 'Saved source cooldown ended' : 'Source may be checked after';
+        return `<div class="tg-discovery-row"><div class="tg-discovery-row-head"><b>${escapeHtml(stage.label)}</b><span class="${isWarning ? 'tg-discovery-warn' : ''}">${escapeHtml(discoveryStatus(stage.status))}</span></div><p>${escapeHtml(stage.detail || 'No additional details')}</p>${source}${query}${checked}${next ? `<small>${timing} ${escapeHtml(next)}</small>` : ''}</div>`;
       }).join('');
     }
     const lastRun = scheduleLabel(data && data.last_run_at);
-    const nextRun = scheduleLabel(data && data.next_refresh_at);
     meta.innerHTML = [
-      lastRun ? `Last run: <b>${escapeHtml(lastRun)}</b>` : '',
-      nextRun ? `Next planned check: <b>${escapeHtml(nextRun)}</b>` : '',
-      data && data.next_refresh_reason ? escapeHtml(data.next_refresh_reason) : '',
+      lastRun ? `Saved run started: <b>${escapeHtml(lastRun)}</b>` : '',
     ].filter(Boolean).join(' · ');
   };
 
@@ -415,22 +521,32 @@
   const loadDiscovery = async (projectId) => {
     const panel = ensureDiscoveryPanel();
     if (!panel) return;
+    const generation = ++discoveryGeneration;
+    discoveryReadState = { projectId, status: 'LOADING' }; renderActivityStatus();
     try {
       const response = await fetch(`/customer/workspace/${encodeURIComponent(projectId)}/telegram-discovery`, {
         credentials: 'same-origin',
         headers: { Accept: 'application/json' },
       });
       if (currentProjectId() !== projectId) return;
+      if (generation !== discoveryGeneration) return;
       if (response.status === 401 || response.status === 403 || response.status === 404) {
         panel.classList.add('hidden');
+        discoveryReadState = { projectId, status: 'FAILED' };
+        activitySnapshot = null; workspaceSnapshot = null; renderActivityStatus();
         return;
       }
       if (!response.ok) throw new Error(`Telegram discovery unavailable (${response.status})`);
       const payload = await response.json();
       if (currentProjectId() !== projectId) return;
+      if (generation !== discoveryGeneration) return;
+      discoveryReadState = { projectId, status: 'READY' };
       renderDiscovery(payload);
     } catch (error) {
       if (currentProjectId() !== projectId) return;
+      if (generation !== discoveryGeneration) return;
+      discoveryReadState = { projectId, status: 'FAILED' };
+      activitySnapshot = null; renderActivityStatus();
       renderError(panel, 'Telegram discovery progress is temporarily unavailable.');
     }
   };
@@ -440,6 +556,7 @@
     if (!projectId) return;
     if (projectId !== lastProjectId) {
       communitiesTab = 'saved';
+      activitySnapshot = null; workspaceSnapshot = null; renderActivityStatus();
       [PANEL_ID, RESEARCH_PANEL_ID, DISCOVERY_PANEL_ID, COMMUNITIES_PANEL_ID].forEach(id => document.getElementById(id)?.classList.add('hidden'));
     }
     lastProjectId = projectId;
@@ -458,15 +575,26 @@
     ensureResearchPanel();
     ensureDiscoveryPanel();
     ensureCommunitiesPanel();
+    renderActivityStatus();
     load().catch(() => {});
     const switcher = document.getElementById('project-switcher');
     if (switcher) switcher.addEventListener('change', () => window.setTimeout(() => load().catch(() => {}), 120));
     window.addEventListener('popstate', () => load().catch(() => {}));
     window.setInterval(refreshIfProjectChanged, 1500);
     refreshTimer = window.setInterval(() => {
-      if (!document.hidden && currentProjectId()) load().catch(() => {});
+      if (!document.hidden && currentProjectId()) { renderActivityStatus(); load().catch(() => {}); }
     }, 60000);
   };
+
+  window.addEventListener('partizan:workspace-ready', event => {
+    const projectId = currentProjectId();
+    if (!projectId) return;
+    if (event.detail?.projectId && event.detail.projectId !== projectId) return;
+    if (event.detail?.data?.project?.project_id && event.detail.data.project.project_id !== projectId) return;
+    if (event.detail?.data) workspaceSnapshot = { projectId, data: event.detail.data };
+    renderActivityStatus();
+    loadDiscovery(projectId).catch(() => {});
+  });
 
   window.addEventListener('beforeunload', () => {
     if (refreshTimer) window.clearInterval(refreshTimer);
