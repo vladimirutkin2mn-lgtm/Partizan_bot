@@ -446,22 +446,19 @@ class InMemoryDistributionExecutionService:
         return finished
 
     def get_action(self, action_id: UUID) -> DistributionActionView:
-        cached = self._actions.get(action_id)
-        if cached is not None:
-            return cached
+        # Worker execution and customer review must observe the same saved state.
         payload = self._store.get(DISTRIBUTION_ACTION_NAMESPACE, str(action_id))
         if payload is None:
+            self._actions.pop(action_id, None)
             raise KeyError(action_id)
         action = DistributionActionView.model_validate(payload)
         self._actions[action_id] = action
         return action
 
     def get_experiment(self, experiment_id: UUID) -> DistributionExperimentView:
-        cached = self._experiments.get(experiment_id)
-        if cached is not None:
-            return cached
         payload = self._store.get(DISTRIBUTION_EXPERIMENT_NAMESPACE, str(experiment_id))
         if payload is None:
+            self._experiments.pop(experiment_id, None)
             raise KeyError(experiment_id)
         experiment = DistributionExperimentView.model_validate(payload)
         self._experiments[experiment.id] = experiment
@@ -471,10 +468,11 @@ class InMemoryDistributionExecutionService:
         self,
         product_id: UUID | None = None,
     ) -> list[DistributionExperimentView]:
-        for payload in self._store.list_namespace(DISTRIBUTION_EXPERIMENT_NAMESPACE):
-            experiment = DistributionExperimentView.model_validate(payload)
-            self._experiments[experiment.id] = experiment
-        experiments = list(self._experiments.values())
+        experiments = [
+            DistributionExperimentView.model_validate(payload)
+            for payload in self._store.list_namespace(DISTRIBUTION_EXPERIMENT_NAMESPACE)
+        ]
+        self._experiments = {experiment.id: experiment for experiment in experiments}
         if product_id is not None:
             experiments = [
                 experiment for experiment in experiments if experiment.product_id == product_id
