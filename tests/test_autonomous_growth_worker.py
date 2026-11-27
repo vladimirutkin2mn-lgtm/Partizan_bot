@@ -11,7 +11,7 @@ from app.autonomous_growth import (
 )
 from app.autonomous_growth_worker import AutonomousGrowthWorker
 from app.autonomy_schemas import GrowthMandateStatus
-from app.autonomy_service import growth_mandate_service
+from app.autonomy_service import GrowthMandateService, growth_mandate_service
 from app.distribution_analytics_service import distribution_analytics_service
 from app.distribution_control_plane_service import distribution_control_plane_service
 from app.distribution_execution_service import distribution_execution_service
@@ -175,6 +175,28 @@ def _mock_worker_service(
         mandate_service=mandate_service,
         adapter_service=adapter_service,
     )
+
+
+@pytest.mark.asyncio
+async def test_worker_resumed_by_another_process_reaches_drafting_and_mock_execution():
+    product_id = _create_product()
+    _add_tiktok_organic_identity(product_id)
+    _generate_plays(product_id)
+    _set_mandate(product_id, platforms=["TIKTOK"], actions=["ORGANIC_VIDEO"])
+    product_uuid = UUID(product_id)
+    growth_mandate_service.set_status(product_uuid, GrowthMandateStatus.PAUSED)
+    worker_reader = GrowthMandateService(get_runtime_store())
+    assert worker_reader.get(product_uuid).status == GrowthMandateStatus.PAUSED
+    resumed = growth_mandate_service.set_status(product_uuid, GrowthMandateStatus.ACTIVE)
+    adapter = CountingMockExecutionAdapter()
+    service = _mock_worker_service(adapter=adapter, mandate_service=worker_reader)
+
+    result = await service.run_once(product_id=product_uuid)
+
+    assert result.executed_count == 1
+    assert adapter.calls == 1
+    assert result.decisions[0].mandate_version == resumed.version
+    assert distribution_execution_service.list_experiments(product_uuid)
 
 
 @pytest.mark.asyncio

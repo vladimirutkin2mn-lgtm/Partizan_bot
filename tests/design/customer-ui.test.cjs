@@ -695,3 +695,29 @@ test('a failing Telegram registry read never revives the previous contents as ac
   assert.equal(mutations(ui).length, 0);
   assert.deepEqual(ui.errors, []);
 });
+
+test('restored previous-plan text opens from history without approval or publishing', async t => {
+  const action = { action_id: 'archived-action', experiment_id: 'old-test', platform: 'TELEGRAM',
+    action_type: 'COMMENT', action_status: 'PREPARED', publisher_mode: 'MANUAL',
+    opportunity_title: 'Telegram saved action', target_url: 'https://t.me/example/2089',
+    content_text: 'The exact older saved text', prepared_at: null, review_publish_allowed: false,
+    review_publish_blocker: 'This saved action belongs to a previous plan. Its text is available for review; prepare a new comment for the current opportunity before sending.' };
+  const data = structuredClone(fixture);
+  data.autopilot.waiting_experiments = [{ experiment_id: 'old-test', platform: 'TELEGRAM',
+    action_type: 'COMMENT', action_status: 'PREPARED', status: 'DRAFT' }];
+  const ui = await open('/workspace', { fixture: data, respond: call =>
+    call.url.endsWith('/community-actions') ? [action] : undefined }); t.after(ui.close);
+  ui.d.querySelector('[data-design-result="history"]').click(); await flush();
+  const card = ui.d.querySelector('#community-action-inbox .community-action-card');
+  assert.ok(card);
+  assert.match(card.textContent, /The exact older saved text/);
+  assert.match(card.textContent, /Date not recorded/);
+  assert.equal(ui.d.querySelector('#experiments [data-experiment-id="old-test"]').hidden, true);
+  card.querySelector('[data-review-community-action]').click();
+  assert.equal(ui.d.querySelector('#community-action-review pre').textContent, action.content_text);
+  assert.equal(ui.d.getElementById('community-action-policy-note').textContent, action.review_publish_blocker);
+  assert.equal(ui.d.getElementById('community-action-publish').hidden, true);
+  assert.equal(ui.d.getElementById('community-action-confirm-label').hidden, true);
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});

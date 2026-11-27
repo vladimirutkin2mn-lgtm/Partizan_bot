@@ -106,8 +106,8 @@ class CustomerCommunityActionView(BaseModel):
     opportunity_title: str
     target_url: str | None = None
     content_text: str | None = None
-    replies: int = 0
-    removals: int = 0
+    replies: int | None = 0
+    removals: int | None = 0
     execution_outcome: str | None = None
     execution_message: str | None = None
     executed_url: str | None = None
@@ -117,7 +117,7 @@ class CustomerCommunityActionView(BaseModel):
     observation_checked_at: datetime | None = None
     profile_pack_id: UUID | None = None
     profile_pack_status: str | None = None
-    execution_fee_usd: float = 0.0
+    execution_fee_usd: float | None = 0.0
     review_publish_allowed: bool = False
     review_publish_blocker: str | None = None
 
@@ -181,13 +181,32 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
     if not product_id_raw:
         return []
     try:
-        analytics = distribution_analytics_service.product_analytics(UUID(str(product_id_raw)))
-    except (KeyError, ValueError):
+        product_id = UUID(str(product_id_raw))
+    except ValueError:
         return []
+    try:
+        analytics_items = distribution_analytics_service.product_analytics(product_id).experiments
+    except (KeyError, ValueError):
+        analytics_items = []
+
+    # Analytics requires a current play. Discovery may replace that play without
+    # deleting the saved action: history must not silently lose its exact text.
+    entries = [(item.action, item.experiment, item) for item in analytics_items]
+    covered = {experiment.id for _, experiment, _ in entries}
+    for experiment in distribution_execution_service.list_experiments(product_id):
+        if experiment.id in covered:
+            continue
+        try:
+            action = distribution_execution_service.get_action(experiment.action_id)
+        except KeyError:
+            continue
+        if action.experiment_id != experiment.id or action.opportunity_id != experiment.opportunity_id:
+            continue
+        entries.append((action, experiment, None))
 
     result: list[CustomerCommunityActionView] = []
-    for item in analytics.experiments:
-        platform = item.action.platform.value
+    for action, experiment, item in entries:
+        platform = action.platform.value
         if platform not in {"TELEGRAM", "REDDIT"}:
             continue
 
@@ -201,8 +220,13 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
         profile_pack_status = None
         review_blocker = None
         if platform == "TELEGRAM":
-            review_blocker = _telegram_review_blocker(project_id, project, item.action)
-            receipt = customer_telegram_client_publish_service.get_receipt(item.action.id)
+            review_blocker = _telegram_review_blocker(project_id, project, action)
+            if item is None:
+                review_blocker = (
+                    "This saved action belongs to a previous plan. Its text is available for "
+                    "review; prepare a new comment for the current opportunity before sending."
+                )
+            receipt = customer_telegram_client_publish_service.get_receipt(action.id)
             if receipt is not None:
                 execution_outcome = receipt.outcome.value
                 execution_message = receipt.message
@@ -211,7 +235,7 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
             try:
                 observation = customer_telegram_governance_service.get_observation_internal(
                     project_id,
-                    item.action.id,
+                    action.id,
                 )
             except CustomerTelegramClientPublishError:
                 observation = None
@@ -222,7 +246,7 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 profile_pack = telegram_profile_conversion_pack_service.for_action(
                     project_id,
                     customer_token,
-                    item.action.id,
+                    action.id,
                 )
             except TelegramProfilePackError:
                 profile_pack = None
@@ -234,28 +258,33 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
 
         result.append(
             CustomerCommunityActionView(
-                action_id=item.action.id,
-                experiment_id=item.experiment.id,
+                action_id=action.id,
+                experiment_id=experiment.id,
                 platform=platform,
-                action_type=item.action.action_type.value,
-                action_status=item.action.status.value,
-                experiment_status=item.experiment.status.value,
-                publisher_mode=item.publisher_mode.value,
-                opportunity_title=item.play.opportunity_title,
-                target_url=(str(item.action.target_url) if item.action.target_url else None),
-                content_text=item.action.content_text,
-                replies=item.replies,
-                removals=item.removals,
+                action_type=action.action_type.value,
+                action_status=action.status.value,
+                experiment_status=experiment.status.value,
+                publisher_mode=(
+                    item.publisher_mode if item else
+                    distribution_analytics_service._publisher_mode(action)
+                ).value,
+                opportunity_title=(
+                    item.play.opportunity_title if item else f"{platform.title()} saved action"
+                ),
+                target_url=(str(action.target_url) if action.target_url else None),
+                content_text=action.content_text,
+                replies=item.replies if item else None,
+                removals=item.removals if item else None,
                 execution_outcome=execution_outcome,
                 execution_message=execution_message,
                 executed_url=executed_url,
                 execution_at=execution_at,
-                prepared_at=getattr(item.action, "prepared_at", None),
+                prepared_at=getattr(action, "prepared_at", None),
                 observation_state=observation_state,
                 observation_checked_at=observation_checked_at,
                 profile_pack_id=profile_pack_id,
                 profile_pack_status=profile_pack_status,
-                execution_fee_usd=float(item.costs.execution_fee),
+                execution_fee_usd=float(item.costs.execution_fee) if item else None,
                 review_publish_allowed=platform == "TELEGRAM" and review_blocker is None,
                 review_publish_blocker=review_blocker,
             )
@@ -1031,6 +1060,10 @@ async def publish_customer_telegram_action(
             detail="Reviewed Telegram action changed; refresh and review it again",
         )
     try:
+        if reviewed.action_status == "APPROVED" and not reviewed.review_publish_allowed:
+            raise CustomerTelegramClientPublishError(
+                reviewed.review_publish_blocker or "Refresh and review this draft again"
+            )
         if reviewed.action_status == "PREPARED":
             if not payload.confirm_approval:
                 raise CustomerTelegramClientPublishError(
