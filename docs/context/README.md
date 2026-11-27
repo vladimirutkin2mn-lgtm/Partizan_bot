@@ -6,7 +6,10 @@
 
 [U05 — Communities](../WORKSPACE_COMMUNITY_SOURCES.md): макет Saved / Excluded
 согласован; read-only projection canonical registry и отделение исторических карточек
-подготовлены к ревью. Сохранённые данные и разрешения не меняются. Не merged/deployed.
+подготовлены к ревью в PR #637. Полный CI source `67e9869` — 2191 Python-тест,
+29 DOM и сборка прошли; визуальный CI —
+12 кадров без overflow/page errors. [Кадры](audits/2026-11-27-community-sources/README.md)
+сохранены в репозитории. Сохранённые данные и разрешения не меняются. Не merged/deployed.
 
 [U04 — история действий](../WORKSPACE_ACTION_HISTORY.md): макет согласован пользователем,
 реализация смёржена через PR #636 в `d4b721b`. Цель/текст/дата/статус различают записи, раскрытие

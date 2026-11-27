@@ -228,5 +228,8 @@ Deployment и повторный production UI-проход в этой запи
 [Согласованный макет и реализация](../WORKSPACE_COMMUNITY_SOURCES.md) подготовлены
 к ревью: текущий registry вместо независимого operational snapshot, Saved / Excluded,
 время native-check и отдельные исторические посты. Старые записи не удаляются.
-29 DOM + 91 Python прошли локально. До мержа/деплоя/production QA это не закрытый
+PR #637: 29 DOM + 91 Python прошли локально; полный CI source `67e9869` — 2191 Python,
+сборка и конфигурации прошли; визуальный CI — 12 кадров без mobile overflow/page errors.
+[Кадры](audits/2026-11-27-community-sources/README.md)
+сохранены. До мержа/деплоя/production QA это не закрытый
 production-пункт. U06–U10 остаются открытыми; автоматизация не включалась.

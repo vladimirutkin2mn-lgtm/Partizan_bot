@@ -2,7 +2,8 @@
 
 27.11.2026 пользователь согласовал макет Communities → Saved communities / Excluded
 и разрешил реализацию. Основа — main `d4b721b` (смёрженный PR #636).
-Этот PR подготовлен к ревью; не merged/deployed. Новый merge требует «мержи».
+PR [#637](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/pull/637)
+подготовлен к ревью; не merged/deployed. Новый merge требует «мержи».
 
 ## Причина расхождения и источник данных
 
@@ -60,7 +61,14 @@ REJECTED, UNKNOWN при изменении версии, неизвестная
 Расширен синтетический `tools.render_workspace_review.py`: 12 кадров, в том числе
 Saved / Excluded desktop и Saved mobile 390×844. Все сетевые запросы перехвачены;
 единственный publish — подменённый smoke-сценарий ранее реализованного окна.
-Визуальные результаты и CI добавляются после проверки, это не production QA.
+Визуальная проверка source commit `67e9869` прошла в
+[CI](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/actions/runs/45993857503):
+12 кадров, mobile overflow=false, page_errors=[], other_mutations=0. Полный job `test`
+тоже прошёл: 2191 Python-тест, DOM, lint, конфигурации и сборка production image.
+Все три новых кадра просмотрены: читаемые карточки, отдельные решения ЦА и давность
+поста, исключения не смешиваются с рабочими источниками. Это синтетический UI-прогон,
+не production QA. [Скриншоты и точный источник](context/audits/2026-11-27-community-sources/README.md)
+сохранены в этом PR. Итог полного CI доступен в checks PR.
 
 U06 (просроченное расписание), U07 (общий фактический статус каналов), U08–U10
 не закрываются этим PR. Их новые макеты согласуются отдельно.
