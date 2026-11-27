@@ -227,6 +227,7 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 }
 
 /* Comment review: message first, compact context, one closing action per state. */
+.ws-simple .experiments-card { border:0; padding:0; background:none; }
 .ws-simple .community-action-inbox { padding:0; border:0; background:none; margin:0 0 28px; }
 .ws-simple .community-action-inbox > header { margin-bottom:24px; }
 .ws-simple .community-action-inbox h3 { margin:0 0 6px; font-size:21px; font-weight:500; }
@@ -298,3 +299,6 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
   .rd-surface .community-action-modal-actions .button { width:100%; }
   .ws-simple .ws-next h2 { font-size:25px; }
 }
+
+.ws-simple .community-action-details > summary > span:last-child::after { content:" ↓"; }
+.ws-simple .community-action-details[open] > summary > span:last-child::after { content:" ↑"; }

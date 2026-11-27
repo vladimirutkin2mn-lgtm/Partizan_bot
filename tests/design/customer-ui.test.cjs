@@ -395,7 +395,7 @@ for (const publisherMode of ['MANUAL', 'CLIENT_OWNED']) {
     t.after(ui.close);
     const view = ui.d.querySelector('#community-action-inbox [data-review-community-action="draft-1"]');
     assert.ok(view, 'prepared draft must offer a view action');
-    assert.equal(view.textContent, 'View draft');
+    assert.equal(view.textContent, 'Review comment');
     view.click();
     assert.equal(ui.d.querySelector('#community-action-review pre').textContent, action.content_text);
     assert.equal(ui.d.querySelector('#community-action-review a').href, action.target_url);
