@@ -554,7 +554,7 @@ test('simple workspace keeps live metrics, result sections and all server channe
   const ui = await open('/workspace'); t.after(ui.close);
   const { d } = ui;
   assert.equal(d.getElementById('workspace').classList.contains('hidden'), false, `${d.getElementById('notice').textContent} ${ui.errors.map(e => e.stack)}`);
-  assert.deepEqual([...d.querySelectorAll('.ws-nav button')].map(n => n.textContent), ['Home', 'Results', 'Channels']);
+  assert.deepEqual([...d.querySelectorAll('.ws-nav button')].map(n => n.textContent), ['Overview', 'Results', 'Activity', 'Strategy', 'Channels']);
   assert.deepEqual([...d.querySelectorAll('.ws-summary strong')].map(n => n.textContent), ['—', '$46.20', '—']);
   assert.equal(d.querySelector('.growth-budget strong').textContent, '$53.8');
   assert.equal(d.getElementById('design-project-name').textContent, project.name);
@@ -564,7 +564,7 @@ test('simple workspace keeps live metrics, result sections and all server channe
   assert.equal(d.querySelector('.research-card').hasAttribute('data-design-hidden'), false);
   d.getElementById('autoresearch-tab').click(); await flush();
   assert.equal(d.getElementById('autoresearch-panel').classList.contains('hidden'), false);
-  assert.equal(d.querySelector('.ws-nav [data-tab=activity]').getAttribute('aria-current'), 'page');
+  assert.equal(d.querySelector('.ws-nav [data-workspace-section=strategy]').getAttribute('aria-current'), 'page');
   d.querySelector('#design-results-nav [data-design-result=history]').click(); await flush();
   assert.equal(d.querySelector('.experiments-card').hasAttribute('data-design-hidden'), false);
   assert.equal(d.getElementById('autoresearch-panel').classList.contains('hidden'), true);
@@ -1121,4 +1121,171 @@ test('Progress resume uses only the existing explicit status action', async t =>
   ]);
   assert.match(ui.d.getElementById('growth-run-title').textContent, /Next search at/);
   assert.deepEqual(ui.errors, []);
+});
+
+test('workspace topology exposes real product sources and history without writes', async t => {
+  const ui = await open('/workspace', { query: '?project=project-1', respond: call => {
+    if (call.url.endsWith('/product')) return { product: { name: 'Product', description: 'Real saved description' }, history: {
+      earliest_saved_input: '<script>literal old input</script>', versions: [
+        { revision_id: 'revision-a', confirmed_at: '2026-10-01', facts: { description: 'First saved facts' } },
+        { revision_id: 'revision-b', confirmed_at: '2026-11-01', facts: { description: 'Updated saved facts' } },
+      ],
+    }};
+  }}); t.after(ui.close);
+  const {d}=ui;
+  d.querySelector('[data-workspace-section=activity]').click(); await flush();
+  assert.equal(d.getElementById('design-page-title').textContent, 'Activity');
+  assert.equal(d.querySelector('.ws-nav [data-tab=activity]').classList.contains('active'), false);
+  d.querySelector('[data-workspace-section=strategy]').click(); await flush();
+  assert.equal(d.getElementById('design-page-title').textContent, 'Strategy');
+  d.getElementById('workspace-project-entry').click(); await flush();
+  assert.equal(d.querySelector('[data-tab-panel=settings]').classList.contains('workspace-project-mode'), true);
+  const tabs=d.querySelectorAll('.project-evidence-nav button');
+  tabs[1].click();
+  assert.match(d.querySelector('.project-evidence-sources').textContent, /literal old input/);
+  assert.equal(d.querySelector('.project-evidence-sources script'), null);
+  tabs[2].click();
+  assert.equal(d.querySelectorAll('.project-evidence-history details').length, 2);
+  assert.match(d.querySelector('.project-evidence-history').textContent, /Before: First saved facts/);
+  assert.equal(mutations(ui).length, 0); assert.deepEqual(ui.errors, []);
+});
+
+test('global pause notice resumes through the native status action from Channels', async t => {
+  const data = activityWorkspace(); data.autopilot.autopilot_status = 'PAUSED';
+  const ui = await open('/workspace', { query: '?project=project-1', fixture: data, respond: call => {
+    if (call.url.endsWith('/channels')) return activityChannels();
+    if (call.url.endsWith('/autopilot/status')) { data.autopilot.autopilot_status = call.body.status; return {}; }
+  }}); t.after(ui.close);
+  ui.d.querySelector('.ws-nav [data-tab=channels]').click(); await flush();
+  assert.equal(ui.d.querySelector('.workspace-global-pause').hidden, false);
+  ui.d.querySelector('.workspace-global-pause button').click(); await flush(); await flush();
+  assert.deepEqual(mutations(ui).map(call => [call.url, call.body]), [
+    ['/customer/workspace/project-1/autopilot/status', { status: 'ACTIVE' }],
+  ]);
+  assert.deepEqual(ui.errors, []);
+});
+
+function acquisitionFixture(kind = 'WORK') {
+  const data = performanceFixture();
+  data.autopilot.growth_balance = {...balance, used_usd:38.4, available_usd:61.6, reserved_usd:0};
+  for (const p of Object.values(data.performance.periods)) {
+    const count = kind === 'WORK' ? 12 : kind === 'VISIT' ? 24 : 3;
+    p.unassigned_spend_usd=0; p.channels[0].spent_usd=p.spent_usd;
+    p.acquisition={kind, label:kind==='WORK'?'Confirmed publications':kind==='VISIT'?'Recorded visit events':'Attributed first bot starts',
+      count, publication_count:12, community_count:1, cost_per_result_usd:kind==='WORK'?null:p.spent_usd/count,
+      measured_platforms:kind==='WORK'?[]:['TELEGRAM'], channel_counts:{TELEGRAM:count},
+      daily:p.daily.map((row,i)=>({day:row.day,count:i===p.daily.length-1?count:0})),
+      definition:kind==='WORK'?'Confirmed work is not a measure of acquired customers.':'Recorded attributed events.',
+      coverage_note:'Unknown measurement is not zero. Attribution does not establish incremental impact.'};
+    p.publications[0].preparation_basis={prepared_at:'2026-11-25T12:00:00Z',product_revision_id:'old-revision',
+      product_facts:{name:'Frozen product',description:'Exact old source <script>bad()</script>'},
+      placement_reason:'Specific saved audience match',approach:{hypothesis:'Original approach',execution_steps:['Respond to context'],tactic:'CONVERSATION',success_metric:'Recorded interest'}};
+  }
+  data.performance.spending_history_reconciled=true;
+  data.performance.spending_records=[{kind:'SPEND',occurred_at:'2026-11-26T12:00:00Z',platform:'TELEGRAM',amount_usd:38.4,description:'Saved dated cost'}];
+  return data;
+}
+
+test('v3 falls back to confirmed work and shares the selected period with Results without writes', async t => {
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture()});t.after(ui.close);
+  assert.equal(ui.d.getElementById('growth-customers').textContent,'12');
+  assert.equal(ui.d.getElementById('growth-customers').previousElementSibling.textContent,'Confirmed publications');
+  assert.equal(ui.d.getElementById('growth-cac').textContent,'1');
+  assert.equal(ui.d.getElementById('growth-spend').textContent,'$25.60');
+  const period=ui.d.getElementById('growth-period-select');period.value='30';period.dispatchEvent(new ui.w.Event('change',{bubbles:true}));await flush();
+  assert.equal(ui.d.getElementById('results-period').value,'30');
+  assert.equal(ui.d.getElementById('growth-spend').textContent,'$38.40');
+  assert.match(ui.d.getElementById('growth-tracking-note').textContent,/not a measure of acquired customers/);
+  const brief=ui.d.getElementById('workspace-project-entry');
+  assert.equal(brief.parentElement.id,'account-nav');
+  const status=ui.d.getElementById('growth-run-title').closest('.telegram-activity-card');
+  assert.equal(status.querySelector('.telegram-activity-times').parentElement.tagName,'DETAILS');
+  assert.equal(status.querySelector('.telegram-activity-details').open,false);
+  const previousRouteCount=ui.w.history.length;
+  ui.d.getElementById('project-menu').open=true;brief.click();await flush();
+  assert.equal(ui.d.getElementById('project-menu').open,false);
+  assert.equal(ui.w.history.length,previousRouteCount+1);
+  assert.equal(ui.d.querySelector('[data-tab-panel="settings"]').classList.contains('workspace-project-mode'),true);
+  ui.d.querySelector('.ws-nav [data-tab=overview]').click();await flush();
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+for(const [kind,label,count] of [['VISIT','Recorded visit events','24'],['BOT_START','Attributed first bot starts','3']]) {
+  test(`v3 reports ${kind} as its own measure rather than customers`,async t=>{
+    const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture(kind)});t.after(ui.close);
+    assert.equal(ui.d.getElementById('growth-customers').previousElementSibling.textContent,label);
+    assert.equal(ui.d.getElementById('growth-customers').textContent,count);
+    ui.d.querySelector('.ws-nav [data-tab=activity]').click();await flush();
+    assert.match(ui.d.getElementById('results-chart-total').textContent,new RegExp(count));
+    assert.equal(ui.d.querySelectorAll('#results-chart-bars .results-chart-day').length,7);
+    const slider=ui.d.getElementById('results-inspect-day');slider.value='0';slider.dispatchEvent(new ui.w.Event('input'));
+    assert.match(ui.d.getElementById('results-day-readout').textContent,/0/);
+    assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+  });
+}
+
+test('v3 publication uses its preserved basis, escapes sources and clears on project change',async t=>{
+  const data=acquisitionFixture();const ui=await open('/workspace',{query:'?project=project-1',fixture:data});t.after(ui.close);
+  ui.d.querySelector('.ws-nav [data-tab=activity]').click();await flush();
+  ui.d.querySelector('[data-v3-publication="published-0"]').click();await flush();
+  const modal=ui.d.getElementById('workspace-evidence-dialog');assert.equal(modal.open,true);
+  assert.match(modal.textContent,/Frozen product/);assert.match(modal.textContent,/Original approach/);
+  assert.equal(modal.querySelector('script'),null);assert.equal(modal.querySelector('a[href^="javascript:"]'),null);
+  data.project.name='Todays new product';ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-ready',{detail:{projectId:'project-1',data}}));await flush();
+  assert.match(modal.textContent,/Frozen product/);
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-loading',{detail:{projectId:'other'}}));
+  assert.equal(modal.open,false);assert.equal(modal.textContent,'');
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('v3 never substitutes todays product for a missing preparation snapshot',async t=>{
+  const data=acquisitionFixture();delete data.performance.periods['7'].publications[0].preparation_basis;
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:data});t.after(ui.close);
+  ui.d.querySelector('.ws-nav [data-tab=activity]').click();await flush();ui.d.querySelector('[data-v3-publication="published-0"]').click();await flush();
+  assert.match(ui.d.getElementById('workspace-evidence-dialog').textContent,/Today’s product or strategy is not substituted/);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('v3 balance is read only, shows reservations separately and exposes native funding only on request',async t=>{
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture()});t.after(ui.close);
+  ui.d.getElementById('growth-balance-details').click();await flush();
+  const modal=ui.d.getElementById('workspace-evidence-dialog');assert.equal(modal.open,true);
+  assert.equal(ui.d.querySelector('[data-tab-panel="overview"]').classList.contains('hidden'),false);
+  assert.match(modal.textContent,/Saved dated cost/);assert.match(modal.textContent,/Reserved · not spent/);
+  assert.equal(mutations(ui).length,0);
+  modal.querySelector('[data-v3-fund]').click();await flush();
+  assert.equal(modal.open,false);assert.equal(ui.d.getElementById('design-budget').open,true);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('v3 primary Telegram toggle means AUTO and advanced research remains separate',async t=>{
+  const rows=manageChannels();rows[0].capabilities=[{capability:'PUBLISH',ready:true}];rows[0].mode='OFF';
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture(),respond:manageRespond(rows,call=>{
+    if(call.method==='PUT'&&call.url.endsWith('/channels')){rows[0].mode=call.body.channels[0].mode;return rows;}
+  })});t.after(ui.close);await enterTelegram(ui);
+  assert.equal(ui.d.querySelector('.channel-manage-advanced').open,false);
+  const toggle=ui.d.querySelector('.channel-manage-promotion .channel-toggle');assert.ok(toggle);toggle.checked=true;
+  toggle.dispatchEvent(new ui.w.Event('change',{bubbles:true}));await flush();await flush();
+  assert.deepEqual(mutations(ui).map(c=>[c.url,c.body]),[['/customer/workspace/project-1/channels',{channels:[{platform:'TELEGRAM',mode:'AUTO'}]}]]);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('v3 profile and story assets are read from saved scoped records without applying or publishing',async t=>{
+  const rows=manageChannels();
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture(),respond:manageRespond(rows,call=>{
+    if(call.url.endsWith('/telegram/profile-packs'))return [{id:'pack-1',project_id:'project-1',name:'Saved persona',display_name:'A saved <script>name</script>',bio:'Saved bio',cta_value:'https://example.test',status:'APPLIED'}];
+    if(call.url.endsWith('/story-publications'))return [{id:'story-1',pack_id:'pack-1',project_id:'project-1',caption:'Saved draft story',status:'DRAFT',created_at:'2026-11-26T12:00:00Z'}];
+  })});t.after(ui.close);await enterTelegram(ui);
+  ui.d.querySelector('[data-v3-profile]').click();await flush();await flush();
+  const modal=ui.d.getElementById('workspace-evidence-dialog');assert.equal(modal.open,true);
+  assert.match(modal.textContent,/Saved bio/);assert.match(modal.textContent,/Saved draft story/);
+  assert.match(modal.textContent,/DRAFT/);assert.equal(modal.querySelector('script'),null);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('v3 failed asset reads are not described as an empty profile',async t=>{
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture(),respond:manageRespond(manageChannels()),fail:{'/customer/workspace/project-1/telegram/profile-packs':503}});t.after(ui.close);await enterTelegram(ui);
+  ui.d.querySelector('[data-v3-profile]').click();await flush();await flush();
+  const modal=ui.d.getElementById('workspace-evidence-dialog');assert.match(modal.textContent,/could not be read/);
+  assert.doesNotMatch(modal.textContent,/No saved profile pack/);assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
 });

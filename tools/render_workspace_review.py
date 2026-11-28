@@ -112,6 +112,15 @@ def route(req):
         payload = data
     elif path.endswith("/channels"):
         payload = channels
+    elif path.endswith("/product"):
+        payload = {"product": {"name": "Demo product", "description": "Saved product facts"},
+                   "history": {"earliest_saved_input": "Earliest saved source text",
+                               "versions": [
+                                   {"revision_id": "demo-a", "confirmed_at": "2026-10-01",
+                                    "facts": {"description": "First saved facts"}},
+                                   {"revision_id": "demo-b", "confirmed_at": "2026-11-01",
+                                    "facts": {"description": "Updated saved facts"}},
+                               ]}}
     elif path.endswith("/telegram/connection"):
         if telegram_connection_error:
             req.fulfill(status=503, json={"detail": "Synthetic connection read failure"})
@@ -197,7 +206,7 @@ with sync_playwright() as p:
     ]
     page.reload()
     page.locator('.ws-nav [data-tab="activity"]').click()
-    page.locator('#design-results-nav [data-design-result="history"]').click()
+    page.locator('.ws-nav [data-workspace-section="activity"]').click()
     page.locator(".community-action-card").nth(3).wait_for()
     assert page.locator(".community-action-card").count() == 4
     page.screenshot(path=str(OUT / "06-history-desktop.png"), full_page=True)
@@ -207,9 +216,10 @@ with sync_playwright() as p:
     page.screenshot(path=str(OUT / "08-history-mobile.png"), full_page=True)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "History overflows mobile"
     page.set_viewport_size({"width": 1365, "height": 950})
+    page.locator('.ws-nav [data-workspace-section="activity"]').click()
     page.locator('#design-results-nav [data-design-result="progress"]').click()
     page.locator("#current-work").screenshot(path=str(OUT / "09-progress-actions.png"))
-    page.locator('#design-results-nav [data-design-result="research"]').click()
+    page.locator('.ws-nav [data-workspace-section="strategy"]').click()
     sources = page.locator("#telegram-communities-panel")
     sources.wait_for()
     assert sources.locator("#tg-saved-list .tg-community-card").count() == 2
@@ -260,6 +270,7 @@ with sync_playwright() as p:
     assert page.locator(".growth-bar").count() == 0
     page.screenshot(path=str(OUT / "16-growth-home-no-data.png"), full_page=True)
     page.locator('.ws-nav [data-tab="activity"]').click()
+    page.locator('.ws-nav [data-workspace-section="activity"]').click()
     page.locator('#design-results-nav [data-design-result="progress"]').click()
     assert page.locator("#growth-learning-details").get_attribute("open") is None
     page.screenshot(path=str(OUT / "17-growth-progress.png"), full_page=True)
@@ -428,6 +439,19 @@ with sync_playwright() as p:
     page.locator('.channel-manage-account .channel-manage-error').wait_for()
     assert page.locator('[data-telegram-start]').count() == 0
     page.screenshot(path=str(OUT / "39-telegram-connection-unavailable.png"), full_page=True)
+    page.set_viewport_size({"width": 1365, "height": 950})
+    page.locator('[data-workspace-section="activity"]').click()
+    page.screenshot(path=str(OUT / "40-workspace-activity.png"), full_page=True)
+    page.locator('[data-workspace-section="strategy"]').click()
+    page.screenshot(path=str(OUT / "41-workspace-strategy.png"), full_page=True)
+    page.locator('#workspace-project-entry').click()
+    page.locator('.project-evidence-nav button').filter(has_text="History").click()
+    page.locator('.project-evidence-history details').first.locator('summary').click()
+    page.screenshot(path=str(OUT / "42-project-history.png"), full_page=True)
+    page.set_viewport_size({"width": 320, "height": 844})
+    page.locator('.project-evidence-nav button').filter(has_text="Sources").click()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=str(OUT / "43-project-sources-320.png"), full_page=True)
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors
     print(

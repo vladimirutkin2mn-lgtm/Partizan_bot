@@ -94,6 +94,7 @@ _CUSTOMER_WORKSPACE_ASSETS = {
     "design.native.v1.css": "text/css; charset=utf-8",
     "workspace.design.v1.js": "text/javascript; charset=utf-8",
     "workspace.performance.v1.js": "text/javascript; charset=utf-8",
+    "workspace.acquisition.v3.js": "text/javascript; charset=utf-8",
     "workspace.v1.css": "text/css; charset=utf-8",
     "workspace.v1.js": "text/javascript; charset=utf-8",
     "workspace.live-opportunities.v1.js": "text/javascript; charset=utf-8",

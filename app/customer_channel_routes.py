@@ -738,6 +738,22 @@ def get_customer_telegram_profile_learning(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@router.get(
+    "/customer/workspace/{project_id}/telegram/profile-packs/{pack_id}/story-publications",
+    response_model=list[TelegramStoryPublicationView],
+)
+def list_customer_telegram_stories(
+    project_id: UUID,
+    pack_id: UUID,
+    session_token: Annotated[str | None, Depends(_session_cookie)] = None,
+):
+    customer_token = _project_token(session_token, project_id)
+    try:
+        return telegram_story_publication_service.list_for_pack(project_id, customer_token, pack_id)
+    except (TelegramProfilePackError, TelegramStoryPublicationError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.post(
     "/customer/workspace/{project_id}/telegram/profile-packs/{pack_id}/story-publications",
     response_model=TelegramStoryPublicationView,

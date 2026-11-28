@@ -144,6 +144,12 @@ class CustomerFunnelService:
             },
         }
         self._store.put(CUSTOMER_PROJECT_NAMESPACE, str(project_id), project)
+        from app.customer_product_sources import record_original_source
+
+        record_original_source(
+            self._store, project_id, description=payload.brief,
+            product_link=payload.product_link, website_url=payload.website_url,
+        )
         return CustomerPreviewResponse(
             project_id=project_id,
             customer_token=customer_token,
@@ -496,7 +502,9 @@ class CustomerFunnelService:
             managed_spend_fee_pct=settings.partizan_managed_spend_fee_pct,
         )
 
-    def create_preview(self, payload: CustomerPreviewRequest) -> CustomerPreviewResponse:
+    def create_preview(
+        self, payload: CustomerPreviewRequest, *, submitted_brief: str | None = None
+    ) -> CustomerPreviewResponse:
         project_id = uuid4()
         customer_token = secrets.token_urlsafe(32)
         preview_brief = self._preview_brief(payload)
@@ -542,6 +550,13 @@ class CustomerFunnelService:
             },
         }
         self._store.put(CUSTOMER_PROJECT_NAMESPACE, str(project_id), project)
+        from app.customer_product_sources import record_original_source
+
+        record_original_source(
+            self._store, project_id,
+            description=payload.brief if submitted_brief is None else submitted_brief,
+            product_link=payload.product_link, website_url=payload.website_url,
+        )
         return CustomerPreviewResponse(
             project_id=project_id,
             customer_token=customer_token,
@@ -757,6 +772,7 @@ class CustomerFunnelService:
     def reset(self) -> None:
         if self._store.ephemeral:
             self._store.clear_namespace(CUSTOMER_PROJECT_NAMESPACE)
+            self._store.clear_namespace("customer_product_original_sources")
             self._broad_research.reset()
 
     async def _finish_research(self, project: dict, product_id: UUID) -> CustomerResearchResponse:

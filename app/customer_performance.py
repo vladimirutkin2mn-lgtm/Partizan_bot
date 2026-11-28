@@ -8,10 +8,12 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.action_preparation_basis import content_fingerprint
 from app.audience_intelligence_service import AUDIENCE_OPPORTUNITY_NAMESPACE
 from app.customer_growth_results import CustomerGrowthResultsService
 from app.customer_telegram_activity import timestamp
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.workspace_measurement import AcquisitionSummary, MeasurementProjection
 
 
 def micros(value: object) -> int | None:
@@ -45,6 +47,8 @@ class PerformancePublication(BaseModel):
     target_url: str | None = None
     content_text: str | None = None
     customers: int | None
+    context_text: str | None = None
+    preparation_basis: dict | None = None
 
 
 class PerformancePeriod(BaseModel):
@@ -62,6 +66,7 @@ class PerformancePeriod(BaseModel):
     publications: list[PerformancePublication]
     publication_count: int
     publication_customers: int
+    acquisition: AcquisitionSummary | None = None
 
 
 class CustomerPerformanceView(BaseModel):
@@ -69,6 +74,9 @@ class CustomerPerformanceView(BaseModel):
     timezone: Literal["UTC"] = "UTC"
     all_time_spent_usd: float | None
     periods: dict[str, PerformancePeriod] = Field(default_factory=dict)
+    spending_records: list[dict] = Field(default_factory=list)
+    spending_history_reconciled: bool = False
+    spending_history_truncated: bool = False
 
 
 class CustomerPerformanceService:
@@ -88,6 +96,7 @@ class CustomerPerformanceService:
         payments = (
             CustomerGrowthResultsService(self._store).first_payments(product_id, now)[0] if product_id else []
         )
+        measurement = MeasurementProjection(self._store, experiments, payments, now)
         by_action = {
             str(row.get("action_id")): key for key, row in experiments.items() if row.get("action_id")
         }
@@ -101,6 +110,40 @@ class CustomerPerformanceService:
         result = CustomerPerformanceView(
             as_of=now, all_time_spent_usd=total / 1e6 if total is not None else None
         )
+        records = []
+        if complete:
+            records.extend({
+                "kind": "SPEND", "occurred_at": occurred.isoformat(), "platform": platform,
+                "amount_usd": amount / 1e6,
+                "description": "Settled dated cost, including allocated management fees where applicable",
+            } for occurred, platform, amount in costs)
+        else:
+            # Incomplete provider data must never be scaled into apparently real
+            # transactions. Only independently saved direct charges are shown.
+            for charge in self._store.list_namespace("customer_growth_balance_service_charges"):
+                amount = charge.get("amount_micros")
+                occurred = timestamp(charge.get("created_at"))
+                if (str(charge.get("project_id")) == str(project_id) and occurred and occurred <= now
+                        and isinstance(amount, int) and not isinstance(amount, bool) and amount >= 0):
+                    records.append({
+                        "kind": "SPEND", "occurred_at": occurred.isoformat(), "platform": None,
+                        "amount_usd": amount / 1e6, "description": "Recorded service charge",
+                    })
+        for topup in self._store.list_namespace("customer_growth_balance_topups"):
+            if str(topup.get("project_id")) != str(project_id) or topup.get("state") != "PAID":
+                continue
+            amount = topup.get("amount_cents")
+            occurred = timestamp(topup.get("paid_at"))
+            if (isinstance(amount, int) and not isinstance(amount, bool) and amount >= 0
+                    and (occurred is None or occurred <= now)):
+                records.append({
+                    "kind": "TOPUP", "occurred_at": occurred.isoformat() if occurred else None,
+                    "platform": None, "amount_usd": amount / 100, "description": "Confirmed funds added",
+                })
+        records.sort(key=lambda row: row["occurred_at"] or "", reverse=True)
+        result.spending_records = records[:200]
+        result.spending_history_reconciled = complete
+        result.spending_history_truncated = len(records) > 200
         for days in (7, 30):
             start = now.date() - timedelta(days=days - 1)
             period_payments = [p for p in payments if p[0].date() >= start]
@@ -159,6 +202,8 @@ class CustomerPerformanceService:
                         )
                         if payments
                         else None,
+                        context_text=(action.get("content_payload") or {}).get("context_text"),
+                        preparation_basis=self._preparation_basis(product_id, action),
                     )
                 )
             publications.sort(key=lambda row: (row.published_at, row.action_id), reverse=True)
@@ -185,8 +230,24 @@ class CustomerPerformanceService:
                 publications=shown,
                 publication_count=len(publications),
                 publication_customers=sum(p.customers or 0 for p in shown),
+                acquisition=measurement.period(
+                    start=start, days=days, publications=publications,
+                    costs=dated_costs, complete=complete,
+                ),
             )
         return result
+
+    def _preparation_basis(self, product_id, action):
+        action_id = str(action.get("id"))
+        basis = self._store.get("distribution_action_basis", action_id)
+        if (not basis or str(basis.get("product_id")) != str(product_id)
+                or str(basis.get("action_id")) != str(action_id)
+                or basis.get("content_fingerprint") != content_fingerprint(action.get("content_text"))
+                or basis.get("target_fingerprint") != content_fingerprint(action.get("target_url"))):
+            return None
+        return {key: basis.get(key) for key in (
+            "prepared_at", "product_revision_id", "product_facts", "approach", "placement_reason",
+        )}
 
     def _costs(self, project_id, experiments, by_action, balance, now):
         """Date only actual entries; cumulative provider snapshots are not daily spend.

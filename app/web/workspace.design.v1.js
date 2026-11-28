@@ -11,6 +11,32 @@
   let resultSection = 'performance';
   let navigatingResult = false;
   let growthData = null;
+  let workspaceSection = 'results';
+  const nav = document.querySelector('.ws-nav');
+  nav.querySelector('[data-tab="overview"]').textContent = 'Overview';
+  const routeButtons = [];
+  ['Activity', 'Strategy'].forEach(label => {
+    const button = document.createElement('button'); button.type = 'button';
+    button.className = 'ws-section-button'; button.textContent = label;
+    button.dataset.workspaceSection = label.toLowerCase();
+    button.addEventListener('click', () => showResult(label === 'Activity' ? 'history' : 'research'));
+    nav.querySelector('[data-tab="channels"]').before(button); routeButtons.push(button);
+  });
+  const projectEntry = document.createElement('button'); projectEntry.type = 'button';
+  projectEntry.id = 'workspace-project-entry'; projectEntry.className = 'ws-section-button';
+  projectEntry.textContent = 'About project'; document.querySelector('.ws-account').prepend(projectEntry);
+  projectEntry.addEventListener('click', () => {
+    workspaceSection = 'project'; navigatingResult = true;
+    settings.dataset.projectNavigation = 'true'; settings.click(); delete settings.dataset.projectNavigation;
+    navigatingResult = false;
+    syncTabs();
+  });
+  const pauseNotice = document.createElement('div'); pauseNotice.className = 'workspace-global-pause';
+  pauseNotice.hidden = true;
+  const pauseText = document.createElement('span'); pauseText.textContent = 'Acquisition is paused. Previous results remain available.';
+  const resume = document.createElement('button'); resume.type = 'button'; resume.className = 'button button-primary';
+  resume.textContent = 'Resume Partizan'; resume.addEventListener('click', () => $('resume-button').click());
+  pauseNotice.append(pauseText, resume); workspace.prepend(pauseNotice);
   const money = (value) => typeof value === 'number' && Number.isFinite(value)
     ? `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: value > 0 && value < 0.01 ? 3 : 2 })}` : '—';
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
@@ -76,7 +102,6 @@
       snapshotCard.querySelector('.section-head')?.remove();
     }
     fold(document.querySelector('.channels-card'), 'Channel details & connections', 'design-channel-details');
-    fold(document.querySelector('.project-details-card'), 'Project');
     Array.from(activity.children).forEach((node) => {
       if (!node.dataset.designGroup) node.dataset.designGroup = node.id === 'community-action-inbox' ? 'history' : 'progress';
     });
@@ -89,6 +114,9 @@
       node.toggleAttribute('data-design-hidden', node.dataset.designGroup !== resultSection);
     });
     resultsNav.querySelectorAll('button').forEach((button) => {
+      button.hidden = workspaceSection === 'activity'
+        ? !['history', 'progress'].includes(button.dataset.designResult)
+        : workspaceSection === 'strategy' ? !['research', 'tests'].includes(button.dataset.designResult) : true;
       const active = button.dataset.designResult === resultSection;
       if (active) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
@@ -98,26 +126,50 @@
   const syncTabs = () => {
     const tab = activeTab();
     const signedIn = !workspace.classList.contains('hidden');
+    const productCard = $('project-details-card');
+    if (!signedIn && productCard?.dataset.projectId) {
+      productCard.dataset.projectId = '';
+      delete productCard.dataset.rescanLoadedFor;
+      productCard.renderProjectEvidence?.(null);
+      productCard.renderProductSummary?.(null);
+    }
     const onResults = tab === 'activity' || tab === 'experiments';
     document.querySelector('.ws-nav').classList.toggle('hidden', !signedIn);
     settings.classList.toggle('hidden', !signedIn);
-    resultsNav.classList.toggle('hidden', !onResults);
+    resultsNav.classList.toggle('hidden', !onResults || workspaceSection === 'results');
+    projectEntry.hidden = !signedIn;
+    const projectName = growthData?.project?.name || 'project';
+    setText(projectEntry, growthData?.performance?.periods?.['7']?.acquisition ? 'Product brief & sources' : `About ${projectName}`);
+    routeButtons.forEach(button => {
+      const selected = onResults && button.dataset.workspaceSection === workspaceSection;
+      if (selected) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');
+    });
+    const projectMode = tab === 'settings' && workspaceSection === 'project';
+    panel('settings').classList.toggle('workspace-project-mode', projectMode);
+    Array.from(panel('settings').children).forEach(node => {
+      node.toggleAttribute('data-project-hidden', projectMode && !node.matches('.project-details-card') && !node.querySelector('.project-details-card'));
+    });
     document.querySelectorAll('.tab-button').forEach((button) => {
-      const selected = button.dataset.tab === tab || (button.dataset.tab === 'activity' && onResults);
+      const selected = (button.dataset.tab === tab || (button.dataset.tab === 'activity' && onResults))
+        && !(button.dataset.tab === 'activity' && workspaceSection !== 'results');
+      button.classList.toggle('active', selected);
       if (selected) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
     });
-    setText($('design-page-title'), ({ overview: 'Your growth', activity: 'Results', experiments: 'Results', channels: 'Channels', settings: 'Settings' })[tab] || 'Your growth');
+    setText($('design-page-title'), projectMode ? projectName : onResults
+      ? ({ results: 'Results', activity: 'Activity', strategy: 'Strategy' })[workspaceSection]
+      : ({ overview: growthData?.performance?.periods?.['7']?.acquisition ? 'Your promotion' : 'Your growth', channels: 'Channels', settings: 'Settings' })[tab] || 'Your growth');
     $('workspace-status').hidden = true;
     document.querySelector('.hero-actions').hidden = tab !== 'overview';
     $('design-page-subtitle').hidden = false;
-    setText($('design-page-subtitle'), ({ overview: 'Your results, while Partizan does the work.', activity: 'Where customers come from. What acquisition costs.', experiments: 'What’s working, and what we’re learning.', channels: 'Choose where to find your customers.', settings: 'Your budget, accounts and project.' })[tab] || '');
+    setText($('design-page-subtitle'), projectMode ? 'Your product, sources and saved versions.' : ({ overview: 'Your results, while Partizan does the work.', activity: 'Where customers come from. What acquisition costs.', experiments: 'What’s working, and what we’re learning.', channels: 'Choose where to find your customers.', settings: 'Your budget, accounts and project.' })[tab] || '');
     if (tab === 'experiments') resultSection = 'tests';
     else if (tab === 'activity' && resultSection === 'tests') resultSection = 'performance';
     filterResults();
     if (tab !== 'overview' || !signedIn) closeReview();
   };
   const showResult = (name) => {
+    workspaceSection = ['progress', 'history'].includes(name) ? 'activity' : ['research', 'tests'].includes(name) ? 'strategy' : 'results';
     resultSection = name;
     const button = name === 'tests' ? tests : document.querySelector('.tab-button[data-tab="activity"]');
     navigatingResult = true;
@@ -131,9 +183,10 @@
   });
   document.querySelector('.ws-nav [data-tab="activity"]').addEventListener('click', () => {
     // Explicitly choosing Results from the header returns to its Performance screen.
-    if (!navigatingResult) resultSection = 'performance';
+    if (!navigatingResult) { resultSection = 'performance'; workspaceSection = 'results'; }
     syncTabs();
   });
+  settings.addEventListener('click', () => { if (!navigatingResult) workspaceSection = 'settings'; syncTabs(); });
   $('design-review').addEventListener('click', () => {
     if ($('design-review').dataset.reviewCommunityAction) return;
     if ($('design-review').dataset.resultTarget) {
@@ -147,6 +200,7 @@
     $('overview-fund-button').click();
   });
   $('growth-balance-details').addEventListener('click', () => {
+    if (growthData?.performance?.periods?.['7']?.acquisition) return;
     document.querySelector('.tab-button[data-tab="settings"]').click();
     $('design-budget').open = true;
     $('design-budget').querySelector('summary').focus();
@@ -173,6 +227,7 @@
     const draftReview = draft?.querySelector('[data-review-community-action]');
     const current = $('current-work')?.querySelector('div');
     const paused = workspace.dataset.autopilotStatus === 'PAUSED';
+    pauseNotice.hidden = !paused || workspace.classList.contains('hidden');
     const title = draftReview ? draft.querySelector('strong').textContent : choice?.querySelector('h2')?.textContent || (paused ? 'Partizan is paused' : current?.querySelector('strong')?.textContent || 'Your next move will appear here.');
     const copy = draftReview ? draft.querySelector('.community-action-copy').textContent : choice?.querySelector(':scope > .section-copy')?.textContent || (paused ? 'Your comments and results are saved. Resume Partizan when you want automatic activity to continue.' : current?.querySelector('span')?.textContent || 'Partizan is checking your project for a useful next step.');
     setText($('design-next-title'), title); setText($('design-next-copy'), copy);
@@ -198,6 +253,7 @@
   };
   const syncGrowth = (draftCount = 0) => {
     if (!growthData) return;
+    if (window.PartizanWorkspaceV3?.renderHome(growthData)) return;
     const overview = growthData.autopilot || {};
     const results = growthData.growth_results;
     const balance = overview.growth_balance || {};
@@ -283,6 +339,17 @@
   window.addEventListener('partizan:workspace-ready', (event) => {
     if (event.detail?.data) growthData = event.detail.data;
     organize(); syncSummary(); syncTabs(); syncChannels();
+  });
+  window.addEventListener('partizan:workspace-loading', () => { growthData = null; });
+  window.addEventListener('partizan:workspace-navigate', event => {
+    const section = event.detail?.section;
+    if (section === 'results') showResult('performance');
+    else if (section === 'activity') showResult('history');
+    else if (section === 'strategy') showResult('research');
+    else if (section === 'project') projectEntry.click();
+    else if (['overview', 'channels', 'settings'].includes(section)) {
+      document.querySelector(`.tab-button[data-tab="${section}"]`)?.click();
+    }
   });
   window.addEventListener('partizan:community-actions-rendered', syncSummary);
   summaryObserver.observe(workspace, { attributes: true, attributeFilter: ['data-autopilot-status'] });

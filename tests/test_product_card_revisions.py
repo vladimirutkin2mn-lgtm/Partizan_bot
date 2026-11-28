@@ -126,6 +126,35 @@ async def test_link_and_founder_brief_reach_the_actual_intake_agent(monkeypatch)
     sent = provider.calls[0][-1].content
     assert "FOUNDER_UNIQUE_MARKER" in sent and "PUBLIC_SOURCE_UNIQUE_MARKER" in sent
     assert "PRODUCT_SOURCE_CONTENT (UNTRUSTED)" in sent
+    originals = store.list_namespace("customer_product_original_sources")
+    assert len(originals) == 1
+    assert originals[0]["description"] == "FOUNDER_UNIQUE_MARKER: the new product is an AI tutor."
+    assert "PUBLIC_SOURCE_UNIQUE_MARKER" not in originals[0]["description"]
+
+
+async def test_original_source_and_edit_author_reason_survive_product_changes():
+    from app.customer_product_sources import record_original_source
+
+    store = MemoryRuntimeStateStore()
+    _, pid, _ = await seed(store)
+    record_original_source(store, pid, description="Owner's exact initial input", product_link="https://example.test")
+    service = ProductCardService(store)
+    draft = await service.draft(pid, "owner")
+    payload = confirmation(draft).model_copy(update={
+        "value_proposition": "New private practice sessions for coding learners",
+        "change_reason": "Clarified the actual value",
+    })
+    await service.save(pid, "owner", payload)
+    # A later source refresh cannot replace the original submission.
+    record_original_source(store, pid, description="A newer description", product_link="https://other.test")
+    current = service.current(pid, "owner")
+    assert current["history"]["original_submission_available"] is True
+    assert current["history"]["original_submission"]["description"] == "Owner's exact initial input"
+    assert current["history"]["changes"][-1]["reason"] == "Clarified the actual value"
+    assert current["history"]["changes"][-1]["changed_by"] == "owner"
+    assert current["history"]["versions"][-1]["reason"] == "Clarified the actual value"
+    with pytest.raises(PermissionError):
+        service.current(pid, "other-owner")
 
 
 async def test_editing_saved_card_needs_no_source_or_model_call(monkeypatch):
@@ -339,6 +368,10 @@ def test_account_creation_prepares_card_and_research_waits_for_owner_review(monk
     pid = created.json()["project_id"]
     response = client.get(f"/customer/account/projects/{pid}/product")
     assert response.status_code == 200
+    original = response.json()["history"]["original_submission"]
+    assert original["description"] == facts().description
+    assert "Promoted asset:" not in original["description"]
+    assert original["website_url"] == "https://example.com/"
     draft = response.json()["pending"]
     assert draft["proposed"]["product_type"] == "Telegram AI bot"
     assert client.post(f"/customer/workspace/{pid}/preview-research").status_code == 409
@@ -351,3 +384,27 @@ def test_account_creation_prepares_card_and_research_waits_for_owner_review(monk
     assert client.get(f"/customer/workspace/{pid}").json()["project"]["understanding_confirmed"] is True
     card = client.get(f"/customer/account/projects/{pid}/product").json()
     assert card["product"]["use_cases"] == ["Debugging Python"]
+
+
+async def test_customer_history_is_owner_scoped_whitelisted_and_read_only():
+    store = MemoryRuntimeStateStore()
+    _, pid, product = await seed(store)
+    store.put("customer_product_revision_history", "owned", {
+        "project_id": str(pid), "old_intake": {"brief": "Earliest saved customer words", "secret": "hidden"},
+        "old_product": product.model_dump(mode="json"), "new_product": product.model_dump(mode="json"),
+        "confirmed_at": "2026-11-01T10:00:00Z", "source_url": "private-provider-token",
+    })
+    store.put("customer_product_revision_history", "foreign", {
+        "project_id": str(uuid4()), "old_intake": {"brief": "FOREIGN"},
+    })
+    before = deepcopy(store.list_namespace("customer_product_revision_history"))
+    result = ProductRescanService(store).current(pid, "owner")
+    assert result["history"]["earliest_saved_input"] == "Earliest saved customer words"
+    assert result["history"]["original_submission_available"] is False
+    assert len(result["history"]["changes"]) == 1
+    assert result["history"]["versions"][0]["revision_id"] == product.revision_id
+    assert "private-provider-token" not in str(result["history"])
+    assert "FOREIGN" not in str(result["history"])
+    assert before == store.list_namespace("customer_product_revision_history")
+    with pytest.raises(PermissionError):
+        ProductRescanService(store).current(pid, "other-owner")

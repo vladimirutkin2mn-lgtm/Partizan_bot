@@ -117,6 +117,9 @@ def test_creative_plan_persists_and_is_invalidated_when_text_or_target_changes(c
         return fresh.get_action(action_id)
 
     assert stored().content_payload["creative_plan"] == strategy
+    saved_basis = distribution_execution_service._store.get("distribution_action_basis", str(action_id))
+    assert saved_basis["product_id"] == product_id
+    assert saved_basis["product_facts"]["name"] == product_intake_service.get_product(UUID(product_id)).name
     assert client.patch(
         f"/v1/distribution-actions/{action_id}", json={"title": "Title only"},
     ).status_code == 200
@@ -126,6 +129,14 @@ def test_creative_plan_persists_and_is_invalidated_when_text_or_target_changes(c
         json=change,
     ).status_code == 200
     assert "creative_plan" not in stored().content_payload
+    assert (
+        distribution_execution_service._store.get("distribution_action_basis", str(action_id)) == saved_basis
+    )
+    from app.customer_performance import CustomerPerformanceService
+
+    assert CustomerPerformanceService(distribution_execution_service._store)._preparation_basis(
+        UUID(product_id), stored().model_dump(mode="json"),
+    ) is None  # A preparation snapshot must not be attributed to edited content/target.
 
 
 def test_paid_play_has_explicit_approval_and_execution_lifecycle() -> None:

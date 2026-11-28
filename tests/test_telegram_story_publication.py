@@ -48,6 +48,20 @@ def _request() -> TelegramStoryPublicationCreateRequest:
     )
 
 
+def test_saved_story_list_is_pack_and_project_scoped_without_remote_calls():
+    service, publisher, _, pack = _service()
+    own = service.create(pack.project_id, "customer-token", pack.id, _request())
+    original = service._store.get("telegram_story_publication", str(own.id))
+    foreign = {**original, "id": str(uuid4()), "project_id": str(uuid4())}
+    service._store.put("telegram_story_publication", foreign["id"], foreign)
+    rows = service.list_for_pack(pack.project_id, "customer-token", pack.id)
+    assert [row.id for row in rows] == [own.id]
+    assert rows[0].status == TelegramStoryPublicationStatus.DRAFT
+    assert publisher.publish_calls == publisher.observe_calls == publisher.delete_calls == []
+    with pytest.raises(AssertionError):
+        service.list_for_pack(uuid4(), "customer-token", pack.id)
+
+
 class FakePackService:
     def __init__(self, pack):
         self.pack = pack

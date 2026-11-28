@@ -407,6 +407,7 @@
               <label><span>Ways to use it (one per line)</span><textarea id="product-card-use-cases" rows="3"></textarea></label>
             </div>
           </details>
+          <label class="product-change-reason"><span>Why this correction? Optional</span><input id="product-change-reason" maxlength="1000" placeholder="What changed or needed correcting"></label>
           <p class="product-rescan-disclaimer">Review and save your product details. Your updates guide future audience research and writing.</p>
           <div id="product-rescan-error" class="project-form-error hidden" role="alert"></div>
           <div class="product-rescan-actions">
@@ -432,6 +433,73 @@
         <div><button id="project-delete-cancel" class="button button-secondary" type="button">Cancel</button><button id="project-delete-confirm-button" class="project-delete-confirm-button" type="button">Yes, delete project</button></div>
       </div>`;
     settings.appendChild(card);
+
+    const evidenceNav = document.createElement('nav');
+    evidenceNav.className = 'project-evidence-nav';
+    evidenceNav.setAttribute('aria-label', 'Project card sections');
+    for (const name of ['Product', 'Sources', 'History']) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.textContent = name;
+      button.addEventListener('click', () => {
+        card.dataset.projectView = name.toLowerCase();
+        evidenceNav.querySelectorAll('button').forEach(node => {
+          if (node === button) node.setAttribute('aria-current', 'page');
+          else node.removeAttribute('aria-current');
+        });
+      });
+      evidenceNav.append(button);
+    }
+    evidenceNav.firstElementChild.setAttribute('aria-current', 'page');
+    card.dataset.projectView = 'product';
+    card.querySelector('.project-details-head').after(evidenceNav);
+    const sources = document.createElement('section'); sources.className = 'project-evidence-sources';
+    const history = document.createElement('section'); history.className = 'project-evidence-history';
+    card.append(sources, history);
+    const message = (parent, value) => {
+      const p = document.createElement('p'); p.textContent = value; parent.append(p);
+    };
+    card.renderProjectEvidence = (data) => {
+      sources.replaceChildren(); history.replaceChildren();
+      let impact = card.querySelector('.product-impact-status');
+      if (!impact) { impact=document.createElement('p');impact.className='product-impact-status';card.querySelector('.product-rescan-panel').prepend(impact); }
+      impact.hidden=data?.dependent_research_status !== 'REFRESH_REQUIRED';
+      impact.textContent='Product facts changed. Dependent research needs fresh evidence; historical actions keep their saved basis. A completed strategy reassessment is not yet recorded.';
+      const original = data?.history?.original_submission;
+      if (data?.history?.original_submission_available && original) {
+        const h = document.createElement('h3'); h.textContent = 'Your original input'; sources.append(h);
+        message(sources, `Preserved · ${original.recorded_at || 'Date not recorded'} · Project creator`);
+        message(sources, original.description || 'No description supplied.');
+        if (original.product_link) message(sources, `Submitted product link: ${original.product_link}`);
+        if (original.website_url && original.website_url !== original.product_link) message(sources, `Submitted website: ${original.website_url}`);
+      } else {
+        message(sources, 'Original submission was not separately captured. The current project description is not an immutable original.');
+      }
+      if (data?.history?.earliest_saved_input) {
+        const h = document.createElement('h3'); h.textContent = 'Earliest saved input'; sources.append(h);
+        message(sources, data.history.earliest_saved_input);
+      }
+      const versions = data?.history?.versions || [];
+      if (!versions.length) message(history, 'No saved product versions available.');
+      versions.forEach((version, index) => {
+        const item = document.createElement('details');
+        const title = document.createElement('summary');
+        title.textContent = `Saved snapshot ${index + 1} · ${version.confirmed_at || 'Date not recorded'}`;
+        item.append(title);
+        message(item, `Revision: ${version.revision_id || 'Not recorded'}`);
+        message(item, version.changed_by ? 'Changed by the project owner.' : 'Author was not recorded.');
+        message(item, version.reason ? `Reason: ${version.reason}` : 'Change reason was not recorded.');
+        const previous = versions[index - 1]?.facts;
+        Object.entries(version.facts || {}).forEach(([key, value]) => {
+          if (previous && JSON.stringify(previous[key]) === JSON.stringify(value)) return;
+          const heading = document.createElement('h4'); heading.textContent = key.replaceAll('_', ' '); item.append(heading);
+          const printable = v => Array.isArray(v) ? v.join('; ') : String(v ?? 'Not established');
+          if (previous) message(item, `Before: ${printable(previous[key])}`);
+          message(item, `${previous ? 'After: ' : ''}${printable(value)}`);
+        });
+        history.append(item);
+      });
+    };
+    card.renderProjectEvidence(null);
 
     const renderSavedVoices = (voice) => {
       const container = document.getElementById('product-voice-versions');
@@ -525,8 +593,11 @@
       }
       [['Product', product.name], ['What it does', product.description],
         ['Type', product.product_type], ['Need it addresses', product.problem_or_desire],
-        ['What people get', product.value_proposition], ['Who it is for', (product.known_audience || []).join('; ')],
-        ['Ways to use it', (product.use_cases || []).join('; ')]].forEach(([label, value]) => {
+        ['What people get', product.value_proposition], ['Audience in saved understanding', (product.known_audience || []).join('; ')],
+        ['Ways to use it', (product.use_cases || []).join('; ')],
+        ['Audience hypotheses · not verified', (product.customer_hypotheses || []).join('; ')],
+        ['Distinctive value', product.usp], ['Language', product.language],
+        ['Pricing context', product.pricing_model || product.price]].forEach(([label, value]) => {
         const field = document.createElement('div');
         const heading = document.createElement('b');
         const text = document.createElement('p');
@@ -540,6 +611,7 @@
     const showRescan = (draft) => {
       if (!draft || draft.status !== 'PENDING') return;
       rescanInitial = { ...draft.proposed };
+      document.getElementById('product-change-reason').value = '';
       document.getElementById('product-rescan-scan-id').value = draft.scan_id;
       document.getElementById('product-rescan-name').value = draft.proposed.name || '';
       document.getElementById('product-rescan-description').value = draft.proposed.description || '';
@@ -628,6 +700,8 @@
         const uses = document.getElementById('product-card-use-cases').value
           .split('\n').map((value) => value.trim()).filter(Boolean);
         if (JSON.stringify(uses) !== JSON.stringify(rescanInitial.use_cases || [])) payload.use_cases = uses;
+        const reason = document.getElementById('product-change-reason').value.trim();
+        if (reason) payload.change_reason = reason;
         await api(
           `/customer/account/projects/${encodeURIComponent(projectId)}/product/confirm`,
           { method: 'POST', body: JSON.stringify(payload) },
@@ -635,7 +709,10 @@
         rescanForm.classList.add('hidden');
         rescanStatus.textContent = 'Saved. Partizan will use the updated product for future research.';
         const current = await api(`/customer/account/projects/${encodeURIComponent(projectId)}/product`);
-        if (card.dataset.projectId === String(projectId)) card.renderProductSummary(current.product);
+        if (card.dataset.projectId === String(projectId)) {
+          card.renderProductSummary(current.product);
+          card.renderProjectEvidence(current);
+        }
         await refreshProjectLabels();
         await refreshSavedVoices(projectId);
         window.dispatchEvent(new CustomEvent('partizan:workspace-ready'));
@@ -706,6 +783,8 @@
     document.getElementById('project-details-budget').textContent = `$${Number(project.budget_usd || 0).toLocaleString('en-US')}`;
     document.getElementById('project-details-brief').textContent = project.brief || 'No description added.';
     if (card.dataset.rescanLoadedFor !== String(project.project_id)) {
+      card.renderProjectEvidence(null);
+      card.renderProductSummary(null);
       card.dataset.rescanLoadedFor = String(project.project_id);
       document.getElementById('product-rescan-form').classList.add('hidden');
       document.getElementById('product-rescan-status').textContent = '';
@@ -714,6 +793,7 @@
           if (card.dataset.projectId !== String(project.project_id)) return;
           card.renderSavedVoices(result.voice);
           card.renderProductSummary(result.product);
+          card.renderProjectEvidence(result);
           if (result.pending && result.pending.status === 'PENDING') {
             card.showProductRescan(result.pending);
           }

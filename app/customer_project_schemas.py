@@ -56,6 +56,7 @@ class CustomerProductRescanConfirmRequest(BaseModel):
     description: str = Field(min_length=3, max_length=2000)
     value_proposition: str | None = Field(default=None, min_length=12, max_length=1600)
     known_audience: str | None = Field(default=None, min_length=8, max_length=500)
+    change_reason: str | None = Field(default=None, max_length=1000)
 
     @field_validator("name", "description", "value_proposition", "known_audience")
     @classmethod

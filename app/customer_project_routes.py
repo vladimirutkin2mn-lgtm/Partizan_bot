@@ -122,7 +122,8 @@ async def create_customer_account_project(
             market=payload.market,
             goal=payload.goal,
             budget_usd=payload.budget_usd,
-        )
+        ),
+        submitted_brief=payload.brief,
     )
     store = get_runtime_store()
     project = store.get(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id))
@@ -150,6 +151,7 @@ async def create_customer_account_project(
         current = store.get(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id))
         if current is not None and not current.get("customer_account_id"):
             store.delete(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id))
+            store.delete("customer_product_original_sources", str(preview.project_id))
         if isinstance(exc, CustomerAccountAuthenticationError):
             raise HTTPException(status_code=401, detail=str(exc)) from exc
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -287,6 +289,7 @@ def confirm_account_product_rescan(
             description=payload.description,
             value_proposition=payload.value_proposition,
             known_audience=payload.known_audience,
+            change_reason=payload.change_reason,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
