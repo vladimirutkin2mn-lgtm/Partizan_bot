@@ -28,9 +28,14 @@ reasons; final visual parity and touch chart inspection. Do not port the prototy
 local timer, sample budgets, per-channel limits or illustrative results into production.
 No new publication provenance is inferred for older actions.
 
-Validation: 55 DOM scenarios and 13 product revision tests passed before final cleanup;
+Validation: 56 DOM scenarios and 13 product revision tests passed before final cleanup;
 new scenarios exercise navigation, real snapshot rendering, XSS-safe source text,
 owner isolation and read-only history. Existing exact review/publish and channel
 management tests remain in that suite. No live Telegram/model calls. Full CI and final
 post-cleanup results are recorded in the PR; no production visual QA or deployment
 has been performed. This is a reviewable first slice, not completion of the redesign.
+
+PR #643 is a draft. Local full-suite database tests require PostgreSQL, unavailable
+in this executor; CI runs those tests with a PostgreSQL service. The first CI run is
+[46166688586](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/actions/runs/46166688586),
+source a4f2a4e; final navigation selection cleanup requires a new run.

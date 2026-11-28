@@ -150,6 +150,7 @@
     document.querySelectorAll('.tab-button').forEach((button) => {
       const selected = (button.dataset.tab === tab || (button.dataset.tab === 'activity' && onResults))
         && !(button.dataset.tab === 'activity' && workspaceSection !== 'results');
+      button.classList.toggle('active', selected);
       if (selected) button.setAttribute('aria-current', 'page');
       else button.removeAttribute('aria-current');
     });

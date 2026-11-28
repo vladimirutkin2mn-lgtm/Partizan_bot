@@ -1135,6 +1135,7 @@ test('workspace topology exposes real product sources and history without writes
   const {d}=ui;
   d.querySelector('[data-workspace-section=activity]').click(); await flush();
   assert.equal(d.getElementById('design-page-title').textContent, 'Activity');
+  assert.equal(d.querySelector('.ws-nav [data-tab=activity]').classList.contains('active'), false);
   d.querySelector('[data-workspace-section=strategy]').click(); await flush();
   assert.equal(d.getElementById('design-page-title').textContent, 'Strategy');
   d.getElementById('workspace-project-entry').click(); await flush();
