@@ -55,7 +55,9 @@ that every historical LLM prompt can be reconstructed.
 
 New project creation records the accepted original description and submitted links
 separately from model output. Sources never turn a mutable current brief into an
-original. Saved revisions include the authenticated owner and optional correction
+original. The signed-in create-project path preserves the customer's exact brief,
+without the internal asset-name/type prefix used for analysis. Saved revisions
+include the authenticated owner and optional correction
 reason. Old unrecorded authors/reasons stay unknown. Existing revision invalidation
 marks dependent research for refresh; the UI distinguishes this from a completed
 or explicitly queued strategy reassessment. No prototype timer or new paid model

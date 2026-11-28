@@ -368,6 +368,10 @@ def test_account_creation_prepares_card_and_research_waits_for_owner_review(monk
     pid = created.json()["project_id"]
     response = client.get(f"/customer/account/projects/{pid}/product")
     assert response.status_code == 200
+    original = response.json()["history"]["original_submission"]
+    assert original["description"] == facts().description
+    assert "Promoted asset:" not in original["description"]
+    assert original["website_url"] == "https://example.com/"
     draft = response.json()["pending"]
     assert draft["proposed"]["product_type"] == "Telegram AI bot"
     assert client.post(f"/customer/workspace/{pid}/preview-research").status_code == 409

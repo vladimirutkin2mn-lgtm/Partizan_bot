@@ -502,7 +502,9 @@ class CustomerFunnelService:
             managed_spend_fee_pct=settings.partizan_managed_spend_fee_pct,
         )
 
-    def create_preview(self, payload: CustomerPreviewRequest) -> CustomerPreviewResponse:
+    def create_preview(
+        self, payload: CustomerPreviewRequest, *, submitted_brief: str | None = None
+    ) -> CustomerPreviewResponse:
         project_id = uuid4()
         customer_token = secrets.token_urlsafe(32)
         preview_brief = self._preview_brief(payload)
@@ -551,7 +553,8 @@ class CustomerFunnelService:
         from app.customer_product_sources import record_original_source
 
         record_original_source(
-            self._store, project_id, description=payload.brief,
+            self._store, project_id,
+            description=payload.brief if submitted_brief is None else submitted_brief,
             product_link=payload.product_link, website_url=payload.website_url,
         )
         return CustomerPreviewResponse(
