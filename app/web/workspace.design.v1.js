@@ -156,7 +156,7 @@
     });
     setText($('design-page-title'), projectMode ? projectName : onResults
       ? ({ results: 'Results', activity: 'Activity', strategy: 'Strategy' })[workspaceSection]
-      : ({ overview: 'Your growth', channels: 'Channels', settings: 'Settings' })[tab] || 'Your growth');
+      : ({ overview: growthData?.performance?.periods?.['7']?.acquisition ? 'Your promotion' : 'Your growth', channels: 'Channels', settings: 'Settings' })[tab] || 'Your growth');
     $('workspace-status').hidden = true;
     document.querySelector('.hero-actions').hidden = tab !== 'overview';
     $('design-page-subtitle').hidden = false;
@@ -250,6 +250,7 @@
   };
   const syncGrowth = (draftCount = 0) => {
     if (!growthData) return;
+    if (window.PartizanWorkspaceV3?.renderHome(growthData)) return;
     const overview = growthData.autopilot || {};
     const results = growthData.growth_results;
     const balance = overview.growth_balance || {};
@@ -335,6 +336,17 @@
   window.addEventListener('partizan:workspace-ready', (event) => {
     if (event.detail?.data) growthData = event.detail.data;
     organize(); syncSummary(); syncTabs(); syncChannels();
+  });
+  window.addEventListener('partizan:workspace-loading', () => { growthData = null; });
+  window.addEventListener('partizan:workspace-navigate', event => {
+    const section = event.detail?.section;
+    if (section === 'results') showResult('performance');
+    else if (section === 'activity') showResult('history');
+    else if (section === 'strategy') showResult('research');
+    else if (section === 'project') projectEntry.click();
+    else if (['overview', 'channels', 'settings'].includes(section)) {
+      document.querySelector(`.tab-button[data-tab="${section}"]`)?.click();
+    }
   });
   window.addEventListener('partizan:community-actions-rendered', syncSummary);
   summaryObserver.observe(workspace, { attributes: true, attributeFilter: ['data-autopilot-status'] });

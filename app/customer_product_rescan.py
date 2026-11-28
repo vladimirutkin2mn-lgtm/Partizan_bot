@@ -12,6 +12,7 @@ import json
 from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
+from app.customer_product_sources import PRODUCT_SOURCE_NAMESPACE
 from app.models import ProductProfileStatus
 from app.product_intake import PRODUCT_INTAKE_NAMESPACE, product_intake_service
 from app.product_revisions import (
@@ -160,6 +161,7 @@ class ProductRescanService:
         versions = sorted(
             ({"revision_id": item.get("revision_id"),
               "confirmed_at": item.get("confirmed_at"),
+              "changed_by": item.get("changed_by"), "reason": item.get("reason"),
               "facts": semantic_facts(item.get("facts") or {})}
              for item in self.store.list_namespace(REVISION_NAMESPACE)
              if product and str(item.get("product_id")) == str(product.get("id"))),
@@ -167,21 +169,31 @@ class ProductRescanService:
         )
         # A mutable project brief is not proof of the original submission.
         earliest = (history[0].get("old_intake") or {}).get("brief") if history else None
+        original = self.store.get(PRODUCT_SOURCE_NAMESPACE, str(project_id))
+        if original and str(original.get("project_id")) != str(project_id):
+            original = None
         return {
             "project_id": str(project_id),
             "product": product,
             "product_revision_id": (product or {}).get("revision_id"),
             "pending": existing if existing and existing.get("status") == "PENDING" else None,
             "voice": self._generated_voice(project_id, project, product),
+            "dependent_research_status": "REFRESH_REQUIRED"
+            if project.get("research_requires_refresh") and not (
+                product and project.get("research_product_revision_id") == product.get("revision_id")
+                and project.get("research_state") == "READY"
+            ) else "NO_REFRESH_MARKER",
             "history": {
                 "versions": versions,
                 "earliest_saved_input": earliest,
-                "original_submission_available": False,
+                "original_submission_available": bool(original),
+                "original_submission": original,
                 "changes": [{
                     "confirmed_at": item.get("confirmed_at"),
                     "before": semantic_facts(item["old_product"]) if item.get("old_product") else None,
                     "after": semantic_facts(item["new_product"]) if item.get("new_product") else None,
-                    "changed_by": None, "reason": None,
+                    "changed_by": item.get("changed_by"), "reason": item.get("reason"),
+                    "changed_fields": item.get("changed_fields", []),
                 } for item in history],
             },
         }
@@ -286,6 +298,7 @@ class ProductRescanService:
         value_proposition: str | None = None,
         known_audience: str | None = None,
         product_facts: dict | None = None,
+        change_reason: str | None = None,
     ) -> dict:
         project = self._project(project_id, account_id)
         pending = self.store.get(PROPOSAL_NAMESPACE, str(project_id))
@@ -417,6 +430,9 @@ class ProductRescanService:
             "inference_basis": pending.get("inference_basis"),
             "inference_notice": pending.get("inference_notice"),
             "confirmed_at": datetime.now(UTC).isoformat(),
+            "changed_by": str(account_id), "reason": (change_reason or "").strip() or None,
+            "changed_fields": [key for key, value in semantic_facts(new_row["product"]).items()
+                               if value != semantic_facts(old_product or {}).get(key)],
         }
         if not self.store.put_if_absent(HISTORY_NAMESPACE, history_key, history):
             raise ValueError("RESCAN_ALREADY_CONFIRMED")
@@ -463,7 +479,9 @@ class ProductRescanService:
             raise ValueError("PROJECT_CHANGED_SINCE_RESCAN")
         # ProductIntakeService caches state. Invalidate only the affected entry.
         product_intake_service._states.pop(product_id, None)
-        record_revision(self.store, new_row["product"])
+        record_revision(
+            self.store, new_row["product"], changed_by=str(account_id), reason=history["reason"],
+        )
         invalidate_project_results(self.store, product_id, old_product, new_row["product"])
         self.store.put(PROPOSAL_NAMESPACE, str(project_id), {
             **pending, "status": "CONFIRMED", "confirmed_at": history["confirmed_at"],

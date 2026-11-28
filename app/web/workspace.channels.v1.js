@@ -155,6 +155,15 @@
     && !(connectionActive(channel.platform) || channel.connected === true);
 
   const overviewControl = (channel) => {
+    const v3 = Boolean(workspaceData?.data?.performance?.periods?.['7']?.acquisition);
+    if (v3) {
+      const on = channel.mode === 'AUTO';
+      if (!on && (channel.publisher_mode === 'MANUAL' || !canPublish(channel)
+          || setupNeeded(channel) || connectionReadErrors.has(channel.platform))) {
+        return `<button class="channel-connect-button" type="button" data-focus-channel="${escapeHtml(channel.platform)}">Set up promotion</button>`;
+      }
+      return `<label class="channel-toggle-control"><input class="channel-toggle" type="checkbox" data-platform="${escapeHtml(channel.platform)}" data-on-mode="AUTO" aria-label="${escapeHtml(channel.label)} promotion enabled"${on ? ' checked' : ''}><span class="channel-toggle-track" aria-hidden="true"></span><span class="channel-toggle-label">${on ? 'On' : 'Off'}</span></label>`;
+    }
     if (setupNeeded(channel) && clientOwnedMode(channel)?.available) {
       return `<button class="channel-connect-button" type="button" data-focus-channel="${escapeHtml(channel.platform)}">Set up</button>`;
     }
@@ -314,7 +323,7 @@
       ['RESEARCH_ONLY', 'Research only', 'Explore opportunities without publishing.'],
       ['OFF', 'Off', 'Exclude Telegram from new automatic activity. Keep saved results and history.'],
     ].map(([value, label, description]) => `<label><input type="radio" name="telegram_mode" value="${value}"${selected === value ? ' checked' : ''}${telegramModeSaving ? ' disabled' : ''}><span><strong>${label}</strong><small>${description}</small></span></label>`).join('');
-    return `<section class="channel-manage-telegram" aria-labelledby="channel-manage-title"><button type="button" class="text-button channel-manage-back" data-telegram-manage-back${telegramModeSaving ? ' disabled' : ''}>← All channels</button><header><div><h2 id="channel-manage-title" tabindex="-1">Telegram</h2><p>Account, activity and publishing settings.</p></div><span class="channel-manage-badge">${escapeHtml(modeLabels[channel.mode] || 'Unavailable')}</span></header><section class="channel-manage-status" aria-live="polite"><h3>${escapeHtml(title)}</h3><p>${escapeHtml(copy)}</p>${paused ? '<small>Resume Partizan from Home when you are ready.</small>' : ''}</section>${account}<form data-telegram-channel-mode><fieldset${telegramModeSaving ? ' disabled' : ''}><legend>How Partizan uses Telegram</legend><div class="channel-manage-modes">${options}</div></fieldset><div class="channel-manage-save"><span role="status">${escapeHtml(stale ? 'Settings changed. Reopen Telegram before saving.' : telegramModeMessage || (telegramModeDraft ? 'Unsaved changes' : 'Settings are up to date'))}</span><button class="button button-primary" type="submit"${!telegramModeDraft || telegramModeSaving || stale ? ' disabled' : ''}>${telegramModeSaving ? 'Saving…' : 'Save changes'}</button></div></form><details class="channel-manage-limits"><summary>Publishing &amp; limits</summary><label class="channel-manage-publisher">Account used for publishing<select class="channel-publisher-select" data-platform="TELEGRAM" aria-label="Telegram execution mode">${modeOptions(channel)}</select></label><p>${escapeHtml(publishingCopy)}</p>${connected ? telegramAutomationHtml() : '<p>Connect Telegram to view publishing permission and limits.</p>'}</details></section>`;
+    return `<section class="channel-manage-telegram" aria-labelledby="channel-manage-title"><button type="button" class="text-button channel-manage-back" data-telegram-manage-back${telegramModeSaving ? ' disabled' : ''}>← All channels</button><header><div><h2 id="channel-manage-title" tabindex="-1">Telegram</h2><p>Account, activity and publishing settings.</p></div><span class="channel-manage-badge">${escapeHtml(modeLabels[channel.mode] || 'Unavailable')}</span></header><section class="channel-manage-status" aria-live="polite"><h3>${escapeHtml(title)}</h3><p>${escapeHtml(copy)}</p>${paused ? '<small>Resume Partizan from Home when you are ready.</small>' : ''}</section>${account}${workspaceData?.data?.performance?.periods?.['7']?.acquisition ? `<div class="v3-channel-assets"><button class="text-button" type="button" data-v3-profile>Profile &amp; stories →</button></div><div class="channel-manage-promotion"><strong>Promotion</strong>${overviewControl(channel)}</div><details class="channel-manage-advanced"><summary>Advanced research mode</summary>` : ''}<form data-telegram-channel-mode><fieldset${telegramModeSaving ? ' disabled' : ''}><legend>How Partizan uses Telegram</legend><div class="channel-manage-modes">${options}</div></fieldset><div class="channel-manage-save"><span role="status">${escapeHtml(stale ? 'Settings changed. Reopen Telegram before saving.' : telegramModeMessage || (telegramModeDraft ? 'Unsaved changes' : 'Settings are up to date'))}</span><button class="button button-primary" type="submit"${!telegramModeDraft || telegramModeSaving || stale ? ' disabled' : ''}>${telegramModeSaving ? 'Saving…' : 'Save changes'}</button></div></form>${workspaceData?.data?.performance?.periods?.['7']?.acquisition ? '</details>' : ''}<details class="channel-manage-limits"><summary>Publishing &amp; limits</summary><label class="channel-manage-publisher">Account used for publishing<select class="channel-publisher-select" data-platform="TELEGRAM" aria-label="Telegram execution mode">${modeOptions(channel)}</select></label><p>${escapeHtml(publishingCopy)}</p>${connected ? telegramAutomationHtml() : '<p>Connect Telegram to view publishing permission and limits.</p>'}</details></section>`;
   };
 
   const applyManageView = () => {
@@ -383,7 +392,7 @@
   };
 
   const renderOverview = (channels) => {
-    const signature = JSON.stringify(channels);
+    const signature = JSON.stringify([channels, Boolean(workspaceData?.data?.performance?.periods?.['7']?.acquisition)]);
     if (overviewSignature === signature && snapshot.firstElementChild?.dataset.channelOverview === 'true') return;
     overviewSignature = signature;
     const ordered = [...channels].sort((a, b) => (b.spend_usd - a.spend_usd) || a.label.localeCompare(b.label));
@@ -542,7 +551,7 @@
           ? (action.replies == null ? '<p>Observation available.</p>' : `<p>${Number(action.replies || 0)} replies · ${Number(action.removals || 0) > 0 ? 'Removal reported' : 'Observation available'}</p>`)
           : '<p>Results are being collected.</p>') : ['PREPARED', 'APPROVED'].includes(action.action_status)
             ? '<p>This message has not been sent.</p>' : '<p>No confirmed publication is recorded.</p>';
-        return `<article class="community-action-card" data-action-status="${escapeHtml(action.action_status)}" data-executed-at="${escapeHtml(action.execution_at || '')}" data-action-type="${escapeHtml(action.action_type)}"><div class="community-action-heading"><strong>${escapeHtml(action.opportunity_title || action.platform)}</strong><span class="community-action-status${published ? ' is-published' : ''}">${escapeHtml(actionStatusLabel(action))}</span></div><div class="community-action-context">${escapeHtml(action.platform === 'TELEGRAM' ? 'Telegram' : action.platform === 'REDDIT' ? 'Reddit' : action.platform)} · ${escapeHtml(actionTypeLabel(action))} · ${actionTarget(action) || 'Target not recorded'}</div><p class="community-action-copy">${escapeHtml(action.content_text || 'No saved text')}</p><details class="community-action-details" data-action-details="${escapeHtml(action.action_id)}"${expanded.has(String(action.action_id)) ? ' open' : ''}><summary><span>${escapeHtml(actionStamp(action))}</span><span>${published ? 'View publication' : 'View draft'}</span></summary><div class="community-action-expanded"><pre>${escapeHtml(action.content_text || 'No saved text')}</pre><p>Account mode · ${escapeHtml(publisherModeLabel(action.publisher_mode))}</p>${observations}<div class="community-action-actions">${communityActionButton(action) || '<span>Review this action in activity details.</span>'}</div></div></details></article>`;
+        return `<article class="community-action-card" data-action-id="${escapeHtml(action.action_id)}" data-prepared-at="${escapeHtml(action.prepared_at || '')}" data-platform="${escapeHtml(action.platform)}" data-action-status="${escapeHtml(action.action_status)}" data-executed-at="${escapeHtml(action.execution_at || '')}" data-action-type="${escapeHtml(action.action_type)}"><div class="community-action-heading"><strong>${escapeHtml(action.opportunity_title || action.platform)}</strong><span class="community-action-status${published ? ' is-published' : ''}">${escapeHtml(actionStatusLabel(action))}</span></div><div class="community-action-context">${escapeHtml(action.platform === 'TELEGRAM' ? 'Telegram' : action.platform === 'REDDIT' ? 'Reddit' : action.platform)} · ${escapeHtml(actionTypeLabel(action))} · ${actionTarget(action) || 'Target not recorded'}</div><p class="community-action-copy">${escapeHtml(action.content_text || 'No saved text')}</p><details class="community-action-details" data-action-details="${escapeHtml(action.action_id)}"${expanded.has(String(action.action_id)) ? ' open' : ''}><summary><span>${escapeHtml(actionStamp(action))}</span><span>${published ? 'View publication' : 'View draft'}</span></summary><div class="community-action-expanded"><pre>${escapeHtml(action.content_text || 'No saved text')}</pre><p>Account mode · ${escapeHtml(publisherModeLabel(action.publisher_mode))}</p>${observations}<div class="community-action-actions">${communityActionButton(action) || '<span>Review this action in activity details.</span>'}</div></div></details></article>`;
       }).join('')}</section>`).join('') + '</div>';
     }
     syncCommunityExperimentRows();
@@ -895,7 +904,7 @@
     if (button) beginMetaConnect(button);
   });
 
-  snapshot.addEventListener('change', async (event) => {
+  const changePromotionToggle = async (event) => {
     const toggle = event.target.closest('.channel-toggle');
     if (!toggle) return;
     const mode = toggle.checked ? toggle.dataset.onMode : 'OFF';
@@ -913,7 +922,9 @@
     } finally {
       toggle.disabled = false;
     }
-  });
+  };
+  snapshot.addEventListener('change', changePromotionToggle);
+  tableBody.addEventListener('change', changePromotionToggle);
 
   tableBody.addEventListener('change', async (event) => {
     const radio = event.target.closest('[name="telegram_mode"]');

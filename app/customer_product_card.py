@@ -130,7 +130,9 @@ class ProductCardService(ProductRescanService):
                 reference_links=[],
             )
             facts = analysis.model_dump(mode="json")
-        supplied = payload.model_dump(exclude_unset=True, exclude={"scan_id", "name", "description"})
+        supplied = payload.model_dump(
+            exclude_unset=True, exclude={"scan_id", "name", "description", "change_reason"},
+        )
         facts.update(supplied)
         if facts.get("contradictions"):
             raise ValueError("PRODUCT_FACTS_NEED_CLARIFICATION")
@@ -152,4 +154,5 @@ class ProductCardService(ProductRescanService):
             value_proposition=facts.get("value_proposition") or "",
             known_audience=audience,
             product_facts=facts,
+            change_reason=payload.change_reason,
         )

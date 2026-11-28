@@ -407,6 +407,7 @@
               <label><span>Ways to use it (one per line)</span><textarea id="product-card-use-cases" rows="3"></textarea></label>
             </div>
           </details>
+          <label class="product-change-reason"><span>Why this correction? Optional</span><input id="product-change-reason" maxlength="1000" placeholder="What changed or needed correcting"></label>
           <p class="product-rescan-disclaimer">Review and save your product details. Your updates guide future audience research and writing.</p>
           <div id="product-rescan-error" class="project-form-error hidden" role="alert"></div>
           <div class="product-rescan-actions">
@@ -459,7 +460,20 @@
     };
     card.renderProjectEvidence = (data) => {
       sources.replaceChildren(); history.replaceChildren();
-      message(sources, 'Original submission was not separately captured. The current project description is not an immutable original.');
+      let impact = card.querySelector('.product-impact-status');
+      if (!impact) { impact=document.createElement('p');impact.className='product-impact-status';card.querySelector('.product-rescan-panel').prepend(impact); }
+      impact.hidden=data?.dependent_research_status !== 'REFRESH_REQUIRED';
+      impact.textContent='Product facts changed. Dependent research needs fresh evidence; historical actions keep their saved basis. A completed strategy reassessment is not yet recorded.';
+      const original = data?.history?.original_submission;
+      if (data?.history?.original_submission_available && original) {
+        const h = document.createElement('h3'); h.textContent = 'Your original input'; sources.append(h);
+        message(sources, `Preserved · ${original.recorded_at || 'Date not recorded'} · Project creator`);
+        message(sources, original.description || 'No description supplied.');
+        if (original.product_link) message(sources, `Submitted product link: ${original.product_link}`);
+        if (original.website_url && original.website_url !== original.product_link) message(sources, `Submitted website: ${original.website_url}`);
+      } else {
+        message(sources, 'Original submission was not separately captured. The current project description is not an immutable original.');
+      }
       if (data?.history?.earliest_saved_input) {
         const h = document.createElement('h3'); h.textContent = 'Earliest saved input'; sources.append(h);
         message(sources, data.history.earliest_saved_input);
@@ -472,7 +486,8 @@
         title.textContent = `Saved snapshot ${index + 1} · ${version.confirmed_at || 'Date not recorded'}`;
         item.append(title);
         message(item, `Revision: ${version.revision_id || 'Not recorded'}`);
-        message(item, 'Author and change reason were not recorded.');
+        message(item, version.changed_by ? 'Changed by the project owner.' : 'Author was not recorded.');
+        message(item, version.reason ? `Reason: ${version.reason}` : 'Change reason was not recorded.');
         const previous = versions[index - 1]?.facts;
         Object.entries(version.facts || {}).forEach(([key, value]) => {
           if (previous && JSON.stringify(previous[key]) === JSON.stringify(value)) return;
@@ -578,8 +593,11 @@
       }
       [['Product', product.name], ['What it does', product.description],
         ['Type', product.product_type], ['Need it addresses', product.problem_or_desire],
-        ['What people get', product.value_proposition], ['Who it is for', (product.known_audience || []).join('; ')],
-        ['Ways to use it', (product.use_cases || []).join('; ')]].forEach(([label, value]) => {
+        ['What people get', product.value_proposition], ['Audience in saved understanding', (product.known_audience || []).join('; ')],
+        ['Ways to use it', (product.use_cases || []).join('; ')],
+        ['Audience hypotheses · not verified', (product.customer_hypotheses || []).join('; ')],
+        ['Distinctive value', product.usp], ['Language', product.language],
+        ['Pricing context', product.pricing_model || product.price]].forEach(([label, value]) => {
         const field = document.createElement('div');
         const heading = document.createElement('b');
         const text = document.createElement('p');
@@ -593,6 +611,7 @@
     const showRescan = (draft) => {
       if (!draft || draft.status !== 'PENDING') return;
       rescanInitial = { ...draft.proposed };
+      document.getElementById('product-change-reason').value = '';
       document.getElementById('product-rescan-scan-id').value = draft.scan_id;
       document.getElementById('product-rescan-name').value = draft.proposed.name || '';
       document.getElementById('product-rescan-description').value = draft.proposed.description || '';
@@ -681,6 +700,8 @@
         const uses = document.getElementById('product-card-use-cases').value
           .split('\n').map((value) => value.trim()).filter(Boolean);
         if (JSON.stringify(uses) !== JSON.stringify(rescanInitial.use_cases || [])) payload.use_cases = uses;
+        const reason = document.getElementById('product-change-reason').value.trim();
+        if (reason) payload.change_reason = reason;
         await api(
           `/customer/account/projects/${encodeURIComponent(projectId)}/product/confirm`,
           { method: 'POST', body: JSON.stringify(payload) },

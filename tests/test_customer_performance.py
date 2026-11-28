@@ -64,6 +64,87 @@ def test_no_payments_means_unknown_while_confirmed_zero_expense_is_zero():
         assert period.spent_usd == 0 and period.cost_per_customer_usd is None
 
 
+@pytest.mark.parametrize("kind,actor", [("BOT_START", "reader"), ("SIGNUP", "reader"), ("VISIT", None)])
+def test_acquisition_uses_recorded_available_event_without_calling_it_a_customer(kind, actor):
+    data = setup()
+    store, _, _, exp, _, _ = data
+    put_payment(store, exp, actor, event_type=kind)
+    put_payment(store, exp, actor, event_type=kind)
+    result = read(data).periods["7"].acquisition
+    assert result.kind == kind and result.count == (2 if kind == "VISIT" else 1)
+    assert result.publication_count == 0
+    assert result.measured_platforms == ["TELEGRAM"]
+    assert result.cost_per_result_usd == 0
+    assert "reader" not in result.model_dump_json()
+
+
+def test_anonymous_conversions_foreign_synthetic_future_and_bad_events_do_not_enable_measurement():
+    data = setup()
+    store, _, _, exp, _, _ = data
+    put_payment(store, exp, "", event_type="BOT_START")
+    put_payment(store, "foreign-experiment", "foreign", event_type="SIGNUP")
+    put_payment(store, exp, "test", event_type="SIGNUP", properties={"synthetic": True})
+    put_payment(store, exp, "bad", event_type="VISIT", occurred_at="invalid")
+    put_payment(store, exp, "future", event_type="VISIT", occurred_at=(NOW + timedelta(days=1)).isoformat())
+    result = read(data).periods["7"].acquisition
+    assert result.kind == "WORK" and result.count == 0
+    assert result.cost_per_result_usd is None and result.last_event_at is None
+
+
+def test_empty_period_is_recorded_zero_without_inventing_feed_health():
+    data = setup()
+    store, _, _, exp, _, _ = data
+    put_payment(store, exp, "old", days=15, event_type="BOT_START")
+    result = read(data)
+    assert result.periods["7"].acquisition.count == 0
+    assert result.periods["30"].acquisition.count == 1
+    assert result.periods["7"].acquisition.kind == "BOT_START"
+    assert "not a live feed-health check" in result.periods["7"].acquisition.coverage_note
+
+
+def test_work_count_uses_confirmed_executions_and_known_communities_not_drafts():
+    data = setup()
+    store, _, _, _, action, _ = data
+    store.put("distribution_action", action, {
+        "id": action, "platform": "TELEGRAM", "status": "EXECUTED",
+        "target_url": "https://t.me/example/11", "executed_at": NOW.isoformat(),
+    })
+    result = read(data).periods["7"].acquisition
+    assert (result.kind, result.count, result.community_count) == ("WORK", 1, 1)
+    assert result.cost_per_result_usd is None
+
+
+def test_incomplete_or_unmeasured_cost_coverage_withholds_acquisition_cost():
+    data = setup()
+    store, project, product, exp, _, balance = data
+    put_payment(store, exp, "recorded", event_type="BOT_START")
+    other_exp = str(uuid4())
+    store.put("distribution_experiment", other_exp, {
+        "id": other_exp, "product_id": str(product), "platform": "REDDIT", "action_id": str(uuid4()),
+    })
+    store.put("distribution_experiment_spend", "cost", {
+        "experiment_id": other_exp, "amount": 10, "occurred_at": NOW.isoformat(), "properties": {},
+    })
+    balance.update(used_usd=10, acquisition_spend_usd=10)
+    result = read(data).periods["7"]
+    assert result.spent_usd == 10 and result.acquisition.count == 1
+    assert result.acquisition.cost_per_result_usd is None
+    assert "coverage differ" in result.acquisition.coverage_note
+
+
+def test_balance_history_does_not_leak_other_projects_or_expose_checkout_tokens():
+    data = setup()
+    store, project, _, _, _, _ = data
+    for pid, token in [(str(project), "private-checkout"), (str(uuid4()), "foreign-checkout")]:
+        store.put("customer_growth_balance_topups", token, {
+            "project_id": pid, "state": "PAID", "amount_cents": 1000, "paid_at": NOW.isoformat(),
+        })
+    result = read(data)
+    assert len(result.spending_records) == 1
+    assert result.spending_records[0]["amount_usd"] == 10
+    assert "checkout" not in result.model_dump_json()
+
+
 def test_first_payment_definition_matches_home_across_periods_and_channels():
     data = setup()
     store, _, product, exp, _, _ = data

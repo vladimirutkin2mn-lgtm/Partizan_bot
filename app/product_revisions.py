@@ -49,7 +49,7 @@ def product_revision(product: dict) -> str:
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-def record_revision(store: RuntimeStateStore, product: dict) -> None:
+def record_revision(store: RuntimeStateStore, product: dict, *, changed_by=None, reason=None) -> None:
     """History is immutable; repeated confirmation of the same facts is a no-op."""
     if str(product.get("status")) != "CONFIRMED":
         return
@@ -62,6 +62,7 @@ def record_revision(store: RuntimeStateStore, product: dict) -> None:
             "revision_id": revision,
             "facts": semantic_facts(product),
             "confirmed_at": datetime.now(UTC).isoformat(),
+            "changed_by": changed_by, "reason": reason,
         },
     )
 

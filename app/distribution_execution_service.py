@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import UUID, uuid4
 
+from app.action_preparation_basis import record_action_basis
 from app.audience_intelligence_service import audience_intelligence_service
 from app.config import get_settings
 from app.customer_execution_boundary import require_customer_bound_mutation_scope
@@ -211,6 +212,7 @@ class InMemoryDistributionExecutionService:
         self._experiments[experiment.id] = experiment
         self._persist_action(action)
         self._persist_experiment(experiment)
+        record_action_basis(self._store, product, play, opportunity, action)
         return DistributionExecutionPlanView(action=action, experiment=experiment)
 
     def edit(
@@ -672,6 +674,7 @@ class InMemoryDistributionExecutionService:
         if self._store.ephemeral:
             self._store.clear_namespace(DISTRIBUTION_ACTION_NAMESPACE)
             self._store.clear_namespace(DISTRIBUTION_EXPERIMENT_NAMESPACE)
+            self._store.clear_namespace("distribution_action_basis")
 
 
 distribution_execution_service = InMemoryDistributionExecutionService()

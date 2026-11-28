@@ -17,6 +17,7 @@
   const currentProject = () => $('project-switcher')?.value || new URLSearchParams(location.search).get('project');
   const render = () => {
     const payload = snapshot?.projectId === currentProject() ? snapshot.data : null;
+    if (window.PartizanWorkspaceV3?.renderResults(payload, metric, visible)) return;
     const data = payload?.periods?.[$('results-period').value];
     const observed = data?.payment_state === 'OBSERVED';
     const costKnown = data?.spend_state === 'OBSERVED';

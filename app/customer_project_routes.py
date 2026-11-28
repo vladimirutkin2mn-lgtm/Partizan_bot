@@ -287,6 +287,7 @@ def confirm_account_product_rescan(
             description=payload.description,
             value_proposition=payload.value_proposition,
             known_audience=payload.known_audience,
+            change_reason=payload.change_reason,
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

@@ -126,6 +126,35 @@ async def test_link_and_founder_brief_reach_the_actual_intake_agent(monkeypatch)
     sent = provider.calls[0][-1].content
     assert "FOUNDER_UNIQUE_MARKER" in sent and "PUBLIC_SOURCE_UNIQUE_MARKER" in sent
     assert "PRODUCT_SOURCE_CONTENT (UNTRUSTED)" in sent
+    originals = store.list_namespace("customer_product_original_sources")
+    assert len(originals) == 1
+    assert originals[0]["description"] == "FOUNDER_UNIQUE_MARKER: the new product is an AI tutor."
+    assert "PUBLIC_SOURCE_UNIQUE_MARKER" not in originals[0]["description"]
+
+
+async def test_original_source_and_edit_author_reason_survive_product_changes():
+    from app.customer_product_sources import record_original_source
+
+    store = MemoryRuntimeStateStore()
+    _, pid, _ = await seed(store)
+    record_original_source(store, pid, description="Owner's exact initial input", product_link="https://example.test")
+    service = ProductCardService(store)
+    draft = await service.draft(pid, "owner")
+    payload = confirmation(draft).model_copy(update={
+        "value_proposition": "New private practice sessions for coding learners",
+        "change_reason": "Clarified the actual value",
+    })
+    await service.save(pid, "owner", payload)
+    # A later source refresh cannot replace the original submission.
+    record_original_source(store, pid, description="A newer description", product_link="https://other.test")
+    current = service.current(pid, "owner")
+    assert current["history"]["original_submission_available"] is True
+    assert current["history"]["original_submission"]["description"] == "Owner's exact initial input"
+    assert current["history"]["changes"][-1]["reason"] == "Clarified the actual value"
+    assert current["history"]["changes"][-1]["changed_by"] == "owner"
+    assert current["history"]["versions"][-1]["reason"] == "Clarified the actual value"
+    with pytest.raises(PermissionError):
+        service.current(pid, "other-owner")
 
 
 async def test_editing_saved_card_needs_no_source_or_model_call(monkeypatch):

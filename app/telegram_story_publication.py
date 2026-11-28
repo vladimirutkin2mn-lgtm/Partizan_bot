@@ -132,6 +132,16 @@ class TelegramStoryPublicationService:
         self._publish = publish_service or customer_telegram_client_publish_service
         self._signals = story_signal_service or telegram_story_signal_service
 
+    def list_for_pack(self, project_id: UUID, customer_token: str, pack_id: UUID):
+        """Retained story assets only; never observe, publish or contact Telegram."""
+        pack = self._packs.get(project_id, customer_token, pack_id)
+        rows = [row for row in self._store.list_namespace(TELEGRAM_STORY_PUBLICATION_NAMESPACE)
+                if str(row.get("project_id")) == str(project_id)
+                and str(row.get("product_id")) == str(pack.product_id)
+                and str(row.get("pack_id")) == str(pack_id)]
+        rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
+        return [self._view(row) for row in rows[:100]]
+
     def create(
         self,
         project_id: UUID,
