@@ -206,7 +206,7 @@ with sync_playwright() as p:
     ]
     page.reload()
     page.locator('.ws-nav [data-tab="activity"]').click()
-    page.locator('#design-results-nav [data-design-result="history"]').click()
+    page.locator('.ws-nav [data-workspace-section="activity"]').click()
     page.locator(".community-action-card").nth(3).wait_for()
     assert page.locator(".community-action-card").count() == 4
     page.screenshot(path=str(OUT / "06-history-desktop.png"), full_page=True)
@@ -216,9 +216,10 @@ with sync_playwright() as p:
     page.screenshot(path=str(OUT / "08-history-mobile.png"), full_page=True)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "History overflows mobile"
     page.set_viewport_size({"width": 1365, "height": 950})
+    page.locator('.ws-nav [data-workspace-section="activity"]').click()
     page.locator('#design-results-nav [data-design-result="progress"]').click()
     page.locator("#current-work").screenshot(path=str(OUT / "09-progress-actions.png"))
-    page.locator('#design-results-nav [data-design-result="research"]').click()
+    page.locator('.ws-nav [data-workspace-section="strategy"]').click()
     sources = page.locator("#telegram-communities-panel")
     sources.wait_for()
     assert sources.locator("#tg-saved-list .tg-community-card").count() == 2
@@ -269,6 +270,7 @@ with sync_playwright() as p:
     assert page.locator(".growth-bar").count() == 0
     page.screenshot(path=str(OUT / "16-growth-home-no-data.png"), full_page=True)
     page.locator('.ws-nav [data-tab="activity"]').click()
+    page.locator('.ws-nav [data-workspace-section="activity"]').click()
     page.locator('#design-results-nav [data-design-result="progress"]').click()
     assert page.locator("#growth-learning-details").get_attribute("open") is None
     page.screenshot(path=str(OUT / "17-growth-progress.png"), full_page=True)
