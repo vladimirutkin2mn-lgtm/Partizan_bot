@@ -39,3 +39,8 @@ PR #643 is a draft. Local full-suite database tests require PostgreSQL, unavaila
 in this executor; CI runs those tests with a PostgreSQL service. The first CI run is
 [46166688586](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/actions/runs/46166688586),
 source a4f2a4e; final navigation selection cleanup requires a new run.
+
+Visual CI 46166967537 on 4094894b passed 43 frames, no overflow or page errors;
+only the established synthetic publish scenario mutated. Sources at 320px was
+inspected; its repeated budget/project metadata is removed in the final cleanup
+so source text is available immediately below its tabs. Final CI remains pending.

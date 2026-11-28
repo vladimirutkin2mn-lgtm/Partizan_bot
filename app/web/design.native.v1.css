@@ -572,5 +572,6 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 .project-evidence-history p,.project-evidence-sources p{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.6}
 .project-evidence-history h4{text-transform:none;font-size:13px;margin:16px 0 6px}
 .workspace-project-mode .product-voice-panel,.workspace-project-mode .project-danger-zone,.workspace-project-mode .project-delete-confirm{display:none}
+.workspace-project-mode .project-detail-grid,.workspace-project-mode .project-description-block{display:none}
 @media(max-width:700px){.ws-nav{flex-wrap:wrap}.ws-section-button{min-height:44px}#workspace-project-entry{max-width:210px;overflow-wrap:anywhere}}
 @media(max-width:700px){.ws-header .ws-account{width:100%;margin-left:0;justify-content:flex-start;gap:10px}.ws-header .ws-nav{overflow:visible;gap:6px;justify-content:flex-start}.ws-header .ws-nav button{padding:8px 10px}}
