@@ -72,6 +72,9 @@ communities = [
 ]
 requests = []
 errors = []
+telegram_connection = {}
+telegram_permission = {}
+telegram_connection_error = False
 clock = datetime.now(UTC)
 activity = dict(
     state="PAUSED", as_of=clock.isoformat(), channel_mode="OFF",
@@ -109,6 +112,13 @@ def route(req):
         payload = data
     elif path.endswith("/channels"):
         payload = channels
+    elif path.endswith("/telegram/connection"):
+        if telegram_connection_error:
+            req.fulfill(status=503, json={"detail": "Synthetic connection read failure"})
+            return
+        payload = telegram_connection
+    elif path.endswith("/telegram/automation"):
+        payload = telegram_permission
     elif path.endswith("/telegram-communities"):
         payload = communities
     elif path.endswith("/telegram-discovery"):
@@ -375,6 +385,49 @@ with sync_playwright() as p:
     page.locator('.ws-nav [data-tab="activity"]').click()
     page.locator("#results-chart-spend").click()
     page.screenshot(path=str(OUT / "32-results-undated-costs.png"), full_page=True)
+    # Selected Telegram Manage, synthetic saved state only. No setting is changed.
+    telegram_connection.update(status="ACTIVE", display_name="Demo account", username="demo_profile")
+    telegram_permission.update(status="ENABLED", max_publishes_per_day=1,
+                               allow_community_joins=False, readiness_ok=True)
+    channels[0].update(mode="AUTO", publisher_mode="CLIENT_OWNED", connected=True,
+                       execution_ready=True, publisher_modes=[dict(mode="CLIENT_OWNED", available=True),
+                                                             dict(mode="MANUAL", available=True)])
+    data["autopilot"]["autopilot_status"] = "PAUSED"
+    page.reload()
+    page.locator('.ws-nav [data-tab="channels"]').click()
+    page.locator('[data-design-manage="TELEGRAM"]').click()
+    page.locator('.channel-manage-account-row').wait_for()
+    assert page.locator('.channel-manage-limits').get_attribute('open') is None
+    page.screenshot(path=str(OUT / "33-telegram-manage-desktop.png"), full_page=True)
+    page.locator('[name="telegram_mode"][value="OFF"]').check()
+    assert page.locator('[data-telegram-channel-mode] [type="submit"]').is_enabled()
+    page.screenshot(path=str(OUT / "34-telegram-unsaved-mode.png"), full_page=True)
+    page.locator('.channel-manage-limits>summary').click()
+    page.screenshot(path=str(OUT / "35-telegram-publishing-limits.png"), full_page=True)
+    page.locator('.channel-manage-limits>summary').click()
+    for width, number in [(390, 36), (320, 37)]:
+        page.set_viewport_size({"width": width, "height": 844})
+        page.screenshot(path=str(OUT / f"{number}-telegram-manage-{width}.png"), full_page=True)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Telegram Manage overflow"
+        assert page.locator('.channel-manage-modes').evaluate(
+            "node => Array.from(node.querySelectorAll('label>span')).every("
+            "span => span.getBoundingClientRect().right <= node.getBoundingClientRect().right + 1)"
+        ), "Telegram mode descriptions overflow"
+    page.set_viewport_size({"width": 1365, "height": 1000})
+    telegram_connection.update(status="DISCONNECTED")
+    channels[0].update(connected=False, execution_ready=False, execution_blocker="Connect Telegram")
+    page.reload()
+    page.locator('.ws-nav [data-tab="channels"]').click()
+    page.locator('[data-design-manage="TELEGRAM"]').click()
+    page.locator('[data-telegram-start]').wait_for()
+    page.screenshot(path=str(OUT / "38-telegram-connect.png"), full_page=True)
+    telegram_connection_error = True
+    page.reload()
+    page.locator('.ws-nav [data-tab="channels"]').click()
+    page.locator('[data-design-manage="TELEGRAM"]').click()
+    page.locator('.channel-manage-account .channel-manage-error').wait_for()
+    assert page.locator('[data-telegram-start]').count() == 0
+    page.screenshot(path=str(OUT / "39-telegram-connection-unavailable.png"), full_page=True)
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors
     print(

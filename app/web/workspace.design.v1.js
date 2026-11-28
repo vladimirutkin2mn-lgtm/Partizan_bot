@@ -251,6 +251,10 @@
       button.dataset.designManage = row.dataset.platform; button.textContent = 'Manage ›';
       button.setAttribute('aria-label', `Manage ${row.querySelector('strong')?.textContent || row.dataset.platform}`);
       button.addEventListener('click', () => {
+        if (row.dataset.platform === 'TELEGRAM') {
+          window.dispatchEvent(new CustomEvent('partizan:manage-channel', { detail: { platform: 'TELEGRAM' } }));
+          return;
+        }
         $('design-channel-details').open = true;
         const target = Array.from($('channels-table-body').querySelectorAll('[data-execution-platform]'))
           .find((node) => node.dataset.executionPlatform === row.dataset.platform);
