@@ -504,3 +504,50 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
   .results-publications-table td:last-child{grid-column:1/-1}
   .results-mobile-label{display:inline;color:var(--muted);font-size:11px}
 }
+/* Selected Telegram settings; native table handlers remain the single controller. */
+.is-managing-telegram>.channel-snapshot-card{display:none}
+.is-managing-telegram>#design-channel-details>summary{display:none}
+.is-managing-telegram .channels-head,.is-managing-telegram .channels-summary,.is-managing-telegram .channels-card>.note,.is-managing-telegram .channel-table>thead{display:none}
+.is-managing-telegram .channels-card{border:0;padding:0;background:transparent}
+.is-managing-telegram .channel-table-wrap{overflow:visible;border:0}
+.is-managing-telegram .channel-table,.is-managing-telegram .channel-table tbody,.is-managing-telegram .channel-table tr,.is-managing-telegram .channel-table td{display:block;width:100%;min-width:0;border:0;padding:0!important;background:transparent}
+.is-managing-telegram .channel-execution-panel{display:block;padding:0;border:0;background:transparent;outline:0}
+.channel-manage-telegram{max-width:680px;margin:0 auto;min-width:0}
+.channel-manage-telegram .channel-manage-back{font-size:12px;margin:0 0 24px;padding:0;color:var(--accent)}
+.channel-manage-telegram>header{display:flex;justify-content:space-between;gap:16px;margin-bottom:26px;align-items:start}
+.channel-manage-telegram #channel-manage-title{font-size:27px;line-height:1.25;margin:0 0 5px;color:var(--text)}
+.channel-manage-telegram p{font-size:13px;line-height:1.55;color:var(--muted);margin:5px 0}
+.channel-manage-badge{font-size:11px;padding:4px 8px;background:var(--surface2);color:var(--accent);border-radius:5px;white-space:nowrap}
+.channel-manage-status{padding:18px 20px;background:var(--surface2);border-radius:9px}
+.channel-manage-telegram h3{font-size:15px;line-height:1.4;margin:0 0 6px;font-weight:500}
+.channel-manage-telegram small{font-size:12px;color:var(--muted);display:block;line-height:1.5}
+.channel-manage-status p{font-size:12px}
+.channel-manage-account{padding:26px 0;border-bottom:1px solid var(--line)}
+.channel-manage-account-row{display:flex;gap:12px;align-items:center;margin:16px 0 11px;flex-wrap:wrap}
+.channel-manage-account-row>div{min-width:0;overflow-wrap:anywhere}
+.channel-manage-account-row strong{font-size:14px;font-weight:500}
+.channel-manage-avatar{display:grid;place-items:center;flex-shrink:0;width:38px;height:38px;border-radius:50%;background:var(--surface2);color:var(--accent)}
+.channel-manage-connected{margin-left:auto;font-size:12px;color:var(--accent)}
+.channel-manage-telegram summary{padding:13px 0;font-size:12px;color:var(--accent);cursor:pointer}
+.channel-manage-telegram fieldset{border:0;padding:0;margin:25px 0 0;min-width:0}
+.channel-manage-telegram legend{font-size:15px;font-weight:500;padding:0;margin-bottom:16px}
+.channel-manage-modes{display:grid;gap:15px}
+.channel-manage-modes label{display:flex;gap:11px;align-items:flex-start;font-size:14px;cursor:pointer;padding:2px 0;white-space:normal}
+.channel-manage-modes input{width:16px;height:16px;flex-shrink:0;margin:4px 0 0;accent-color:var(--accent)}
+.channel-manage-modes strong{font-weight:500}
+.channel-manage-modes small{margin-top:3px}
+.channel-manage-save{display:flex;justify-content:space-between;gap:20px;align-items:center;padding:18px 0;margin-top:24px;border-top:1px solid var(--line);flex-wrap:wrap}
+.channel-manage-save>span{font-size:12px;color:var(--muted);overflow-wrap:anywhere;flex:1;min-width:150px}
+.channel-manage-save .button{font-size:13px;white-space:nowrap}
+.channel-manage-limits{border-top:1px solid var(--line)}
+.channel-manage-publisher{display:block;font-size:12px;color:var(--muted)}
+.channel-manage-publisher select{display:block;margin:8px 0;max-width:100%}
+.channel-manage-telegram .channel-connection-box{border:0;padding:12px 0;background:transparent;min-width:0}
+.channel-manage-telegram .channel-inline-form input,.channel-manage-telegram select,.channel-manage-telegram .telegram-automation-limit input{background:var(--surface);color:var(--text);font-size:14px}
+.channel-manage-telegram .telegram-automation-confirm{font-size:12px}
+.channel-manage-telegram .telegram-automation-limit{font-size:12px}
+.channel-manage-telegram .telegram-automation-panel header small{font-size:12px}
+.channel-manage-telegram .channel-safe-note{font-size:12px!important}
+.channel-manage-error{color:var(--danger)!important}
+@media(max-width:600px){.channel-manage-telegram .channel-inline-form,.channel-manage-telegram .channel-inline-form.telegram-confirm{grid-template-columns:1fr}.channel-manage-telegram .channel-inline-form input{font-size:16px}}
+@media(max-width:390px){.channel-manage-connected{margin-left:50px}.channel-manage-telegram>header{flex-wrap:wrap}}

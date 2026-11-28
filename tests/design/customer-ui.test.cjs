@@ -69,10 +69,12 @@ async function open(route, options = {}) {
     const failed = Number.isInteger(failedStatus);
     const status = denied ? 401 : (failed ? failedStatus : 200);
     const detail = denied ? 'Sign in required' : `Test failure (${status})`;
+    const json = async () => denied || failed ? { detail } : structuredClone(payload);
     return {
       ok: !denied && !failed,
       status,
-      json: async () => denied || failed ? { detail } : structuredClone(payload),
+      json,
+      clone: () => ({ json }),
     };
   };
   const scripts = [...d.querySelectorAll('script')];
@@ -90,6 +92,135 @@ const submit = (ui, id) => {
   form.dispatchEvent(new ui.w.SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: form.querySelector('[type=submit]') }));
 };
 const mutations = ui => ui.calls.filter(call => !['GET', 'HEAD'].includes(call.method));
+
+const manageChannels = () => [{ ...channels[0], label: 'Telegram', mode: 'AUTO', publisher_mode: 'CLIENT_OWNED', connected: true, execution_ready: true, publisher_modes: [{ mode: 'CLIENT_OWNED', available: true }, { mode: 'MANUAL', available: true }] }, channels[1], channels[2]];
+const manageConnection = { status: 'ACTIVE', display_name: 'Demo <script>bad()</script>', username: 'demo_profile' };
+const managePermission = { status: 'ENABLED', max_publishes_per_day: 1, allow_community_joins: false, readiness_ok: true };
+const manageRespond = (rows, extra) => async call => {
+  const override = await extra?.(call); if (override !== undefined) return override;
+  if (call.url.endsWith('/channels')) return rows;
+  if (call.url.endsWith('/telegram/connection')) return manageConnection;
+  if (call.url.endsWith('/telegram/automation')) return managePermission;
+};
+const enterTelegram = async ui => {
+  ui.d.querySelector('.ws-nav [data-tab="channels"]').click();
+  ui.d.querySelector('[data-design-manage="TELEGRAM"]').click();
+  await flush(); await flush();
+};
+const chooseTelegramMode = (ui, mode) => {
+  const radio = ui.d.querySelector(`[name="telegram_mode"][value="${mode}"]`); radio.checked = true;
+  radio.dispatchEvent(new ui.w.Event('change', { bubbles: true }));
+};
+
+test('Telegram Manage opens only that channel, keeps permission folded and discards unsaved edits on Back', async t => {
+  const ui = await open('/workspace', { query: '?project=project-1', respond: manageRespond(manageChannels()) }); t.after(ui.close);
+  await enterTelegram(ui);
+  const pane = ui.d.querySelector('.channel-manage-telegram');
+  assert.ok(pane); assert.match(pane.textContent, /Partizan is paused/);
+  assert.match(pane.textContent, /@demo_profile/); assert.equal(pane.querySelector('script'), null);
+  assert.equal(pane.querySelector('.channel-manage-limits').open, false);
+  assert.equal(ui.d.querySelectorAll('#channels-table-body > tr:not([hidden])').length, 1);
+  chooseTelegramMode(ui, 'RESEARCH_ONLY');
+  assert.equal(ui.d.querySelector('[data-telegram-channel-mode] [type=submit]').disabled, false);
+  assert.equal(mutations(ui).length, 0);
+  ui.d.querySelector('[data-telegram-manage-back]').click();
+  assert.equal(ui.d.querySelector('[data-tab-panel="channels"]').classList.contains('is-managing-telegram'), false);
+  await enterTelegram(ui);
+  assert.equal(ui.d.querySelector('[name=telegram_mode]:checked').value, 'AUTO');
+  assert.equal(mutations(ui).length, 0); assert.deepEqual(ui.errors, []);
+});
+
+test('Telegram Save sends one channel-mode update and no authorization, account-mode, discovery or publication write', async t => {
+  const rows = manageChannels(); let release;
+  const ui = await open('/workspace', { query: '?project=project-1', respond: manageRespond(rows, async call => {
+    if (call.method === 'PUT' && call.url.endsWith('/channels')) {
+      await new Promise(resolve => { release = resolve; }); rows[0].mode = call.body.channels[0].mode; return rows;
+    }
+  }) }); t.after(ui.close); await enterTelegram(ui);
+  chooseTelegramMode(ui, 'RESEARCH_ONLY');
+  const form = ui.d.querySelector('[data-telegram-channel-mode]');
+  const fire = () => form.dispatchEvent(new ui.w.Event('submit', { bubbles: true, cancelable: true }));
+  fire(); fire(); await flush();
+  assert.equal(mutations(ui).length, 1); assert.equal(ui.d.querySelector('[name=telegram_mode]').disabled, true);
+  assert.deepEqual(mutations(ui)[0].body, { channels: [{ platform: 'TELEGRAM', mode: 'RESEARCH_ONLY' }] });
+  release(); await flush(); await flush(); await flush();
+  assert.equal(ui.d.querySelector('.channel-manage-badge').textContent, 'Research only');
+  assert.equal(ui.d.querySelector('[data-telegram-channel-mode] [type=submit]').disabled, true);
+  assert.equal(mutations(ui).length, 1); assert.deepEqual(ui.errors, []);
+});
+
+test('Telegram failed settings read provides no editable stale snapshot', async t => {
+  const ui = await open('/workspace', { query: '?project=project-1', respond: manageRespond(manageChannels()), fail: { '/customer/workspace/project-1/channels': 409 } }); t.after(ui.close);
+  // A failed channel GET produces no editable selected-channel snapshot.
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:manage-channel', { detail: { platform: 'TELEGRAM' } }));
+  await flush(); await flush();
+  assert.equal(ui.d.querySelector('[data-telegram-channel-mode]'), null);
+  assert.equal(mutations(ui).length, 0);
+});
+
+test('Telegram rejected save keeps the unsaved choice and surfaces the error beside Save', async t => {
+  const failures = {};
+  const ui = await open('/workspace', { query: '?project=project-1', respond: manageRespond(manageChannels()), fail: failures }); t.after(ui.close);
+  await enterTelegram(ui); chooseTelegramMode(ui, 'OFF');
+  failures['/customer/workspace/project-1/channels'] = 409;
+  ui.d.querySelector('[data-telegram-channel-mode]').dispatchEvent(new ui.w.Event('submit', { bubbles: true, cancelable: true }));
+  await flush(); await flush();
+  assert.match(ui.d.querySelector('.channel-manage-save').textContent, /Test failure \(409\)/);
+  assert.equal(ui.d.querySelector('[name=telegram_mode]:checked').value, 'OFF');
+  assert.equal(ui.d.querySelector('.channel-manage-badge').textContent, 'Enabled');
+  assert.equal(ui.d.querySelector('[data-telegram-channel-mode] [type=submit]').disabled, false);
+  assert.equal(mutations(ui).length, 1); assert.deepEqual(ui.errors, []);
+});
+
+test('Telegram selected channel retains phone, code and 2FA connection flow without authorizing publishing', async t => {
+  let stage = 0;
+  const rows = manageChannels(); rows[0].connected = false;
+  const ui = await open('/workspace', { query: '?project=project-1', respond: manageRespond(rows, call => {
+    if (call.url.endsWith('/telegram/connection/start')) { stage = 1; return { status: 'CODE_REQUIRED', challenge_id: 'demo-challenge', phone_hint: '***1234' }; }
+    if (call.url.endsWith('/telegram/connection/confirm')) {
+      if (!call.body.password) { stage = 2; return { status: 'PASSWORD_REQUIRED', challenge_id: 'demo-challenge', phone_hint: '***1234' }; }
+      stage = 3; rows[0].connected = true; return manageConnection;
+    }
+    if (call.url.endsWith('/telegram/connection')) return stage === 3 ? manageConnection : { status: 'DISCONNECTED' };
+  }) }); t.after(ui.close); await enterTelegram(ui);
+  const fire = selector => ui.d.querySelector(selector).dispatchEvent(new ui.w.Event('submit', { bubbles: true, cancelable: true }));
+  ui.d.querySelector('[name=phone_number]').value = '+15550001234'; fire('[data-telegram-start]');
+  await flush(); await flush();
+  ui.d.querySelector('[name=code]').value = '12345'; fire('[data-telegram-confirm]');
+  await flush(); await flush();
+  assert.equal(ui.d.querySelector('[data-telegram-confirm] [name=password]').required, true, JSON.stringify({stage, requests: mutations(ui).map(c => c.url), notice: ui.d.getElementById('notice').textContent}));
+  ui.d.querySelector('[name=code]').value = '12345'; ui.d.querySelector('[data-telegram-confirm] [name=password]').value = 'synthetic-2fa'; fire('[data-telegram-confirm]');
+  await flush(); await flush();
+  assert.match(ui.d.querySelector('.channel-manage-account').textContent, /@demo_profile/);
+  assert.equal(ui.d.querySelector('[data-telegram-confirm] [name=password]'), null);
+  assert.deepEqual(mutations(ui).map(call => call.url.split('/telegram/')[1]), ['connection/start', 'connection/confirm', 'connection/confirm']);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('Telegram account and permission read failures have no connect/enable form pretending to be a fresh state', async t => {
+  const ui = await open('/workspace', { query: '?project=project-1', respond: manageRespond(manageChannels()), fail: { '/customer/workspace/project-1/telegram/connection': 503, '/customer/workspace/project-1/telegram/automation': 503 } }); t.after(ui.close);
+  await enterTelegram(ui);
+  const pane = ui.d.querySelector('.channel-manage-telegram');
+  assert.match(pane.textContent, /Account status could not be read/);
+  assert.equal(pane.querySelector('[data-telegram-start], [data-telegram-automation-enable]'), null);
+  assert.equal(mutations(ui).length, 0); assert.deepEqual(ui.errors, []);
+});
+
+test('Telegram project change clears connected identity and drafts, and a late read cannot restore them', async t => {
+  let delay = false, release;
+  const ui = await open('/workspace', { query: '?project=project-1', respond: manageRespond(manageChannels(), call => {
+    if (delay && call.url.endsWith('/telegram/connection')) return new Promise(resolve => { release = () => resolve(manageConnection); });
+  }) }); t.after(ui.close); await enterTelegram(ui);
+  ui.d.querySelector('[data-telegram-manage-back]').click(); delay = true;
+  ui.d.querySelector('[data-design-manage="TELEGRAM"]').click(); await flush();
+  ui.w.history.replaceState({}, '', '/workspace?project=other');
+  ui.d.getElementById('project-switcher').dispatchEvent(new ui.w.Event('change', { bubbles: true }));
+  assert.equal(ui.d.querySelector('.channel-manage-telegram'), null);
+  release(); await flush(); await flush();
+  assert.equal(ui.d.querySelector('.channel-manage-telegram'), null);
+  assert.equal(ui.d.getElementById('channels-table-body').textContent.includes('@demo_profile'), false);
+  assert.equal(mutations(ui).length, 0);
+});
 
 function performanceFixture() {
   const data = structuredClone(fixture);
