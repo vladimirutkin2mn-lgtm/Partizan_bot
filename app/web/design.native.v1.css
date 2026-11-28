@@ -553,3 +553,20 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 .channel-manage-error{color:var(--danger)!important}
 @media(max-width:600px){.channel-manage-telegram .channel-inline-form,.channel-manage-telegram .channel-inline-form.telegram-confirm{grid-template-columns:1fr}.channel-manage-telegram .channel-inline-form input{font-size:16px}}
 @media(max-width:390px){.channel-manage-connected{margin-left:50px}.channel-manage-telegram>header{flex-wrap:wrap}}
+/* Workspace topology: native controls retain their original handlers. */
+.ws-section-button{background:transparent;border:0;color:var(--muted);font:inherit;padding:10px 8px}
+.ws-section-button[aria-current=page]{color:var(--accent);border-bottom:2px solid currentColor}
+.workspace-global-pause{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:14px 18px;background:var(--surface);border:1px solid var(--line);border-radius:8px;margin-bottom:24px}
+.workspace-global-pause[hidden],[data-project-hidden]{display:none!important}
+.project-evidence-nav{display:flex;gap:24px;border-bottom:1px solid var(--line);margin:18px 0}
+.project-evidence-nav button{background:transparent;border:0;color:var(--muted);padding:10px 0;font:inherit}
+.project-evidence-nav [aria-current=page]{color:var(--accent);border-bottom:2px solid currentColor}
+.project-evidence-sources,.project-evidence-history{display:none}
+.project-details-card[data-project-view=sources] .project-evidence-sources,.project-details-card[data-project-view=history] .project-evidence-history{display:block}
+.project-details-card[data-project-view=sources]>.product-rescan-panel,.project-details-card[data-project-view=history]>.product-rescan-panel,
+.project-details-card[data-project-view=sources]>.project-description-block,.project-details-card[data-project-view=history]>.project-description-block{display:none}
+.project-evidence-history details{padding:16px 0;border-bottom:1px solid var(--line)}
+.project-evidence-history p,.project-evidence-sources p{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.6}
+.project-evidence-history h4{text-transform:none;font-size:13px;margin:16px 0 6px}
+.workspace-project-mode .product-voice-panel,.workspace-project-mode .project-danger-zone,.workspace-project-mode .project-delete-confirm{display:none}
+@media(max-width:700px){.ws-nav{flex-wrap:wrap}.ws-section-button{min-height:44px}#workspace-project-entry{max-width:210px;overflow-wrap:anywhere}}

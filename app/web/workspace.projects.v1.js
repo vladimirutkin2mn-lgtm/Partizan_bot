@@ -433,6 +433,59 @@
       </div>`;
     settings.appendChild(card);
 
+    const evidenceNav = document.createElement('nav');
+    evidenceNav.className = 'project-evidence-nav';
+    evidenceNav.setAttribute('aria-label', 'Project card sections');
+    for (const name of ['Product', 'Sources', 'History']) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.textContent = name;
+      button.addEventListener('click', () => {
+        card.dataset.projectView = name.toLowerCase();
+        evidenceNav.querySelectorAll('button').forEach(node => {
+          if (node === button) node.setAttribute('aria-current', 'page');
+          else node.removeAttribute('aria-current');
+        });
+      });
+      evidenceNav.append(button);
+    }
+    evidenceNav.firstElementChild.setAttribute('aria-current', 'page');
+    card.dataset.projectView = 'product';
+    card.querySelector('.project-details-head').after(evidenceNav);
+    const sources = document.createElement('section'); sources.className = 'project-evidence-sources';
+    const history = document.createElement('section'); history.className = 'project-evidence-history';
+    card.append(sources, history);
+    const message = (parent, value) => {
+      const p = document.createElement('p'); p.textContent = value; parent.append(p);
+    };
+    card.renderProjectEvidence = (data) => {
+      sources.replaceChildren(); history.replaceChildren();
+      message(sources, 'Original submission was not separately captured. The current project description is not an immutable original.');
+      if (data?.history?.earliest_saved_input) {
+        const h = document.createElement('h3'); h.textContent = 'Earliest saved input'; sources.append(h);
+        message(sources, data.history.earliest_saved_input);
+      }
+      const versions = data?.history?.versions || [];
+      if (!versions.length) message(history, 'No saved product versions available.');
+      versions.forEach((version, index) => {
+        const item = document.createElement('details');
+        const title = document.createElement('summary');
+        title.textContent = `Saved snapshot ${index + 1} · ${version.confirmed_at || 'Date not recorded'}`;
+        item.append(title);
+        message(item, `Revision: ${version.revision_id || 'Not recorded'}`);
+        message(item, 'Author and change reason were not recorded.');
+        const previous = versions[index - 1]?.facts;
+        Object.entries(version.facts || {}).forEach(([key, value]) => {
+          if (previous && JSON.stringify(previous[key]) === JSON.stringify(value)) return;
+          const heading = document.createElement('h4'); heading.textContent = key.replaceAll('_', ' '); item.append(heading);
+          const printable = v => Array.isArray(v) ? v.join('; ') : String(v ?? 'Not established');
+          if (previous) message(item, `Before: ${printable(previous[key])}`);
+          message(item, `${previous ? 'After: ' : ''}${printable(value)}`);
+        });
+        history.append(item);
+      });
+    };
+    card.renderProjectEvidence(null);
+
     const renderSavedVoices = (voice) => {
       const container = document.getElementById('product-voice-versions');
       const status = document.getElementById('product-voice-status');
@@ -635,7 +688,10 @@
         rescanForm.classList.add('hidden');
         rescanStatus.textContent = 'Saved. Partizan will use the updated product for future research.';
         const current = await api(`/customer/account/projects/${encodeURIComponent(projectId)}/product`);
-        if (card.dataset.projectId === String(projectId)) card.renderProductSummary(current.product);
+        if (card.dataset.projectId === String(projectId)) {
+          card.renderProductSummary(current.product);
+          card.renderProjectEvidence(current);
+        }
         await refreshProjectLabels();
         await refreshSavedVoices(projectId);
         window.dispatchEvent(new CustomEvent('partizan:workspace-ready'));
@@ -706,6 +762,8 @@
     document.getElementById('project-details-budget').textContent = `$${Number(project.budget_usd || 0).toLocaleString('en-US')}`;
     document.getElementById('project-details-brief').textContent = project.brief || 'No description added.';
     if (card.dataset.rescanLoadedFor !== String(project.project_id)) {
+      card.renderProjectEvidence(null);
+      card.renderProductSummary(null);
       card.dataset.rescanLoadedFor = String(project.project_id);
       document.getElementById('product-rescan-form').classList.add('hidden');
       document.getElementById('product-rescan-status').textContent = '';
@@ -714,6 +772,7 @@
           if (card.dataset.projectId !== String(project.project_id)) return;
           card.renderSavedVoices(result.voice);
           card.renderProductSummary(result.product);
+          card.renderProjectEvidence(result);
           if (result.pending && result.pending.status === 'PENDING') {
             card.showProductRescan(result.pending);
           }

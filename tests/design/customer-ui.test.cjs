@@ -554,7 +554,7 @@ test('simple workspace keeps live metrics, result sections and all server channe
   const ui = await open('/workspace'); t.after(ui.close);
   const { d } = ui;
   assert.equal(d.getElementById('workspace').classList.contains('hidden'), false, `${d.getElementById('notice').textContent} ${ui.errors.map(e => e.stack)}`);
-  assert.deepEqual([...d.querySelectorAll('.ws-nav button')].map(n => n.textContent), ['Home', 'Results', 'Channels']);
+  assert.deepEqual([...d.querySelectorAll('.ws-nav button')].map(n => n.textContent), ['Overview', 'Results', 'Activity', 'Strategy', 'Channels']);
   assert.deepEqual([...d.querySelectorAll('.ws-summary strong')].map(n => n.textContent), ['—', '$46.20', '—']);
   assert.equal(d.querySelector('.growth-budget strong').textContent, '$53.8');
   assert.equal(d.getElementById('design-project-name').textContent, project.name);
@@ -564,7 +564,7 @@ test('simple workspace keeps live metrics, result sections and all server channe
   assert.equal(d.querySelector('.research-card').hasAttribute('data-design-hidden'), false);
   d.getElementById('autoresearch-tab').click(); await flush();
   assert.equal(d.getElementById('autoresearch-panel').classList.contains('hidden'), false);
-  assert.equal(d.querySelector('.ws-nav [data-tab=activity]').getAttribute('aria-current'), 'page');
+  assert.equal(d.querySelector('.ws-nav [data-workspace-section=strategy]').getAttribute('aria-current'), 'page');
   d.querySelector('#design-results-nav [data-design-result=history]').click(); await flush();
   assert.equal(d.querySelector('.experiments-card').hasAttribute('data-design-hidden'), false);
   assert.equal(d.getElementById('autoresearch-panel').classList.contains('hidden'), true);
@@ -1120,5 +1120,46 @@ test('Progress resume uses only the existing explicit status action', async t =>
     ['/customer/workspace/project-1/autopilot/status', { status: 'ACTIVE' }],
   ]);
   assert.match(ui.d.getElementById('growth-run-title').textContent, /Next search at/);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('workspace topology exposes real product sources and history without writes', async t => {
+  const ui = await open('/workspace', { query: '?project=project-1', respond: call => {
+    if (call.url.endsWith('/product')) return { product: { name: 'Product', description: 'Real saved description' }, history: {
+      earliest_saved_input: '<script>literal old input</script>', versions: [
+        { revision_id: 'revision-a', confirmed_at: '2026-10-01', facts: { description: 'First saved facts' } },
+        { revision_id: 'revision-b', confirmed_at: '2026-11-01', facts: { description: 'Updated saved facts' } },
+      ],
+    }};
+  }}); t.after(ui.close);
+  const {d}=ui;
+  d.querySelector('[data-workspace-section=activity]').click(); await flush();
+  assert.equal(d.getElementById('design-page-title').textContent, 'Activity');
+  d.querySelector('[data-workspace-section=strategy]').click(); await flush();
+  assert.equal(d.getElementById('design-page-title').textContent, 'Strategy');
+  d.getElementById('workspace-project-entry').click(); await flush();
+  assert.equal(d.querySelector('[data-tab-panel=settings]').classList.contains('workspace-project-mode'), true);
+  const tabs=d.querySelectorAll('.project-evidence-nav button');
+  tabs[1].click();
+  assert.match(d.querySelector('.project-evidence-sources').textContent, /literal old input/);
+  assert.equal(d.querySelector('.project-evidence-sources script'), null);
+  tabs[2].click();
+  assert.equal(d.querySelectorAll('.project-evidence-history details').length, 2);
+  assert.match(d.querySelector('.project-evidence-history').textContent, /Before: First saved facts/);
+  assert.equal(mutations(ui).length, 0); assert.deepEqual(ui.errors, []);
+});
+
+test('global pause notice resumes through the native status action from Channels', async t => {
+  const data = activityWorkspace(); data.autopilot.autopilot_status = 'PAUSED';
+  const ui = await open('/workspace', { query: '?project=project-1', fixture: data, respond: call => {
+    if (call.url.endsWith('/channels')) return activityChannels();
+    if (call.url.endsWith('/autopilot/status')) { data.autopilot.autopilot_status = call.body.status; return {}; }
+  }}); t.after(ui.close);
+  ui.d.querySelector('.ws-nav [data-tab=channels]').click(); await flush();
+  assert.equal(ui.d.querySelector('.workspace-global-pause').hidden, false);
+  ui.d.querySelector('.workspace-global-pause button').click(); await flush(); await flush();
+  assert.deepEqual(mutations(ui).map(call => [call.url, call.body]), [
+    ['/customer/workspace/project-1/autopilot/status', { status: 'ACTIVE' }],
+  ]);
   assert.deepEqual(ui.errors, []);
 });

@@ -351,3 +351,27 @@ def test_account_creation_prepares_card_and_research_waits_for_owner_review(monk
     assert client.get(f"/customer/workspace/{pid}").json()["project"]["understanding_confirmed"] is True
     card = client.get(f"/customer/account/projects/{pid}/product").json()
     assert card["product"]["use_cases"] == ["Debugging Python"]
+
+
+async def test_customer_history_is_owner_scoped_whitelisted_and_read_only():
+    store = MemoryRuntimeStateStore()
+    _, pid, product = await seed(store)
+    store.put("customer_product_revision_history", "owned", {
+        "project_id": str(pid), "old_intake": {"brief": "Earliest saved customer words", "secret": "hidden"},
+        "old_product": product.model_dump(mode="json"), "new_product": product.model_dump(mode="json"),
+        "confirmed_at": "2026-11-01T10:00:00Z", "source_url": "private-provider-token",
+    })
+    store.put("customer_product_revision_history", "foreign", {
+        "project_id": str(uuid4()), "old_intake": {"brief": "FOREIGN"},
+    })
+    before = deepcopy(store.list_namespace("customer_product_revision_history"))
+    result = ProductRescanService(store).current(pid, "owner")
+    assert result["history"]["earliest_saved_input"] == "Earliest saved customer words"
+    assert result["history"]["original_submission_available"] is False
+    assert len(result["history"]["changes"]) == 1
+    assert result["history"]["versions"][0]["revision_id"] == product.revision_id
+    assert "private-provider-token" not in str(result["history"])
+    assert "FOREIGN" not in str(result["history"])
+    assert before == store.list_namespace("customer_product_revision_history")
+    with pytest.raises(PermissionError):
+        ProductRescanService(store).current(pid, "other-owner")
