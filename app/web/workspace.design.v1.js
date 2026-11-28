@@ -26,7 +26,9 @@
   projectEntry.id = 'workspace-project-entry'; projectEntry.className = 'ws-section-button';
   projectEntry.textContent = 'About project'; document.querySelector('.ws-account').prepend(projectEntry);
   projectEntry.addEventListener('click', () => {
-    workspaceSection = 'project'; navigatingResult = true; settings.click(); navigatingResult = false;
+    workspaceSection = 'project'; navigatingResult = true;
+    settings.dataset.projectNavigation = 'true'; settings.click(); delete settings.dataset.projectNavigation;
+    navigatingResult = false;
     syncTabs();
   });
   const pauseNotice = document.createElement('div'); pauseNotice.className = 'workspace-global-pause';
@@ -198,6 +200,7 @@
     $('overview-fund-button').click();
   });
   $('growth-balance-details').addEventListener('click', () => {
+    if (growthData?.performance?.periods?.['7']?.acquisition) return;
     document.querySelector('.tab-button[data-tab="settings"]').click();
     $('design-budget').open = true;
     $('design-budget').querySelector('summary').focus();

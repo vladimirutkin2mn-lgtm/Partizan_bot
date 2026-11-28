@@ -1201,8 +1201,10 @@ test('v3 falls back to confirmed work and shares the selected period with Result
   const status=ui.d.getElementById('growth-run-title').closest('.telegram-activity-card');
   assert.equal(status.querySelector('.telegram-activity-times').parentElement.tagName,'DETAILS');
   assert.equal(status.querySelector('.telegram-activity-details').open,false);
+  const previousRouteCount=ui.w.history.length;
   ui.d.getElementById('project-menu').open=true;brief.click();await flush();
   assert.equal(ui.d.getElementById('project-menu').open,false);
+  assert.equal(ui.w.history.length,previousRouteCount+1);
   assert.equal(ui.d.querySelector('[data-tab-panel="settings"]').classList.contains('workspace-project-mode'),true);
   ui.d.querySelector('.ws-nav [data-tab=overview]').click();await flush();
   assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
@@ -1246,8 +1248,9 @@ test('v3 never substitutes todays product for a missing preparation snapshot',as
 
 test('v3 balance is read only, shows reservations separately and exposes native funding only on request',async t=>{
   const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture()});t.after(ui.close);
-  ui.d.getElementById('workspace-balance-entry').click();await flush();
+  ui.d.getElementById('growth-balance-details').click();await flush();
   const modal=ui.d.getElementById('workspace-evidence-dialog');assert.equal(modal.open,true);
+  assert.equal(ui.d.querySelector('[data-tab-panel="overview"]').classList.contains('hidden'),false);
   assert.match(modal.textContent,/Saved dated cost/);assert.match(modal.textContent,/Reserved · not spent/);
   assert.equal(mutations(ui).length,0);
   modal.querySelector('[data-v3-fund]').click();await flush();

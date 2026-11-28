@@ -284,7 +284,7 @@
     if(el.matches('[data-v3-manage]')){close();navigate('channels');window.dispatchEvent(new CustomEvent('partizan:manage-channel',{detail:{platform:el.dataset.v3Manage}}));setHash('channels');return;}
     if(el.matches('[data-v3-strategy]')){navigate('strategy');setHash('strategy');return;}
     if(el.id==='workspace-project-entry'){ $('project-menu').open=false;setHash('project/product'); }
-    if(el.matches('.tab-button[data-tab="settings"]')){ $('project-menu').open=false;setHash('settings'); }
+    if(el.matches('.tab-button[data-tab="settings"]')&&!el.dataset.projectNavigation){ $('project-menu').open=false;setHash('settings'); }
     if(el.closest('.project-evidence-nav'))setHash('project/'+el.textContent.toLowerCase());
     if(el.matches('.ws-nav [data-tab=overview]'))setHash('overview');
     if(el.matches('.ws-nav [data-tab=activity]'))setHash('results');
