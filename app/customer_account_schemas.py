@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, field_validator
 
 from app.customer_growth_results import CustomerGrowthResults
+from app.customer_performance import CustomerPerformanceView
 from app.customer_schemas import (
     CustomerAutopilotOverview,
     CustomerClarificationView,
@@ -70,6 +71,7 @@ class CustomerWorkspaceView(BaseModel):
     project: CustomerProjectView
     autopilot: CustomerAutopilotOverview
     growth_results: CustomerGrowthResults | None = None
+    performance: CustomerPerformanceView | None = None
     preview_directions: list[CustomerDirectionView] = Field(default_factory=list)
     preview_research_status: str = "NOT_RUN"
     preview_research_message: str = ""

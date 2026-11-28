@@ -282,12 +282,105 @@ with sync_playwright() as p:
     page.set_viewport_size({"width": 320, "height": 760})
     page.screenshot(path=str(OUT / "25-activity-narrow.png"), full_page=True)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Activity overflows 320px"
+    # Approved Results analysis: period changes, dated costs, attribution and no data.
+    def performance_period(days, customers, spend):
+        start = clock.date() - timedelta(days=days - 1)
+        return dict(
+            days=days,
+            start=start.isoformat(),
+            end=clock.date().isoformat(),
+            payment_state="OBSERVED",
+            spend_state="OBSERVED",
+            customers=customers,
+            spent_usd=spend,
+            cost_per_customer_usd=spend / customers,
+            daily=[
+                dict(
+                    day=(start + timedelta(days=i)).isoformat(),
+                    customers=customers if i == days - 1 else 0,
+                    spent_usd=spend if i == days - 1 else 0,
+                )
+                for i in range(days)
+            ],
+            channels=[
+                dict(
+                    platform="TELEGRAM",
+                    customers=customers,
+                    spent_usd=spend - 1,
+                    cost_per_customer_usd=(spend - 1) / customers,
+                )
+            ],
+            unassigned_spend_usd=1,
+            publication_count=1,
+            publication_customers=3,
+            publications=[
+                dict(
+                    action_id="demo-action",
+                    platform="TELEGRAM",
+                    title=action["opportunity_title"],
+                    published_at=(clock - timedelta(days=1)).isoformat(),
+                    customers=3,
+                    content_text=action["content_text"],
+                    target_url=action["target_url"],
+                )
+            ],
+        )
+
+    data["performance"] = dict(
+        as_of=clock.isoformat(),
+        all_time_spent_usd=38.4,
+        periods={"7": performance_period(7, 8, 25.6), "30": performance_period(30, 12, 38.4)},
+    )
+    page.set_viewport_size({"width": 1365, "height": 1000})
+    page.reload()
+    page.locator('.ws-nav [data-tab="activity"]').click()
+    page.locator("#results-chart-total").filter(has_text="8 customers").wait_for()
+    assert page.locator("#results-performance").is_visible()
+    assert not page.locator("#telegram-discovery-panel").is_visible()
+    page.screenshot(path=str(OUT / "26-results-performance-desktop.png"), full_page=True)
+    page.locator("#results-period").select_option("30")
+    page.locator("#results-chart-spend").click()
+    assert page.locator("#results-chart-total").inner_text() == "$38.40"
+    page.screenshot(path=str(OUT / "27-results-performance-month-spend.png"), full_page=True)
+    page.locator('[data-performance-detail="0"]').click()
+    page.screenshot(path=str(OUT / "28-results-publication-details.png"), full_page=True)
+    for width, number in [(390, 29), (320, 30)]:
+        page.set_viewport_size({"width": width, "height": 844})
+        page.screenshot(path=str(OUT / f"{number}-results-performance-{width}.png"), full_page=True)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Results overflow mobile"
+        assert page.locator('#design-results-nav').evaluate(
+            "node => node.scrollWidth <= node.clientWidth"
+        ), "Results tabs must fit without clipping"
+    for period in data["performance"]["periods"].values():
+        period.update(
+            payment_state="NO_DATA",
+            customers=None,
+            cost_per_customer_usd=None,
+            publications=[],
+            publication_count=0,
+            publication_customers=0,
+        )
+        for row in period["channels"]:
+            row.update(customers=None, cost_per_customer_usd=None)
+    page.set_viewport_size({"width": 1365, "height": 1000})
+    page.reload()
+    page.locator('.ws-nav [data-tab="activity"]').click()
+    assert page.locator("#results-chart-total").inner_text() == "—"
+    page.screenshot(path=str(OUT / "31-results-no-payments.png"), full_page=True)
+    for period in data["performance"]["periods"].values():
+        period.update(spend_state="UNAVAILABLE", spent_usd=None, unassigned_spend_usd=None)
+        for row in period["channels"]:
+            row.update(spent_usd=None)
+    page.reload()
+    page.locator('.ws-nav [data-tab="activity"]').click()
+    page.locator("#results-chart-spend").click()
+    page.screenshot(path=str(OUT / "32-results-undated-costs.png"), full_page=True)
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors
     print(
         json.dumps(
             {
-                "screenshots": 25,
+                "screenshots": len(list(OUT.glob("*.png"))),
                 "mobile_overflow": False,
                 "mock_publishes": 1,
                 "other_mutations": 0,

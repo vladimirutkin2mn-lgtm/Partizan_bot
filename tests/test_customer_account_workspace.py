@@ -76,6 +76,9 @@ def test_registration_claims_project_rotates_browser_token_and_sets_http_only_se
     assert workspace.json()["account"]["email"] == "founder@example.com"
     assert workspace.json()["growth_results"]["measurement_state"] == "NO_DATA"
     assert workspace.json()["growth_results"]["paid_customers"] is None
+    assert workspace.json()["performance"]["periods"]["7"]["customers"] is None
+    assert workspace.json()["performance"]["periods"]["30"]["days"] == 30
+    assert workspace.json()["performance"]["all_time_spent_usd"] == 0
     assert workspace.json()["preview_directions"]
     assert workspace.json()["preview_directions"][0]["name"] == preview.directions[0].name
     assert workspace.json()["preview_directions"][0]["rationale"] == preview.directions[0].rationale

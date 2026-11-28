@@ -91,6 +91,78 @@ const submit = (ui, id) => {
 };
 const mutations = ui => ui.calls.filter(call => !['GET', 'HEAD'].includes(call.method));
 
+function performanceFixture() {
+  const data = structuredClone(fixture);
+  const period = (days, customers, spent) => ({
+    days, start: days === 7 ? '2026-11-21' : '2026-10-29', end: '2026-11-27',
+    payment_state: 'OBSERVED', spend_state: 'OBSERVED', customers, spent_usd: spent,
+    cost_per_customer_usd: spent / customers,
+    daily: Array.from({ length: days }, (_, i) => ({ day: new Date(Date.UTC(2026, 10, 28 - days + i)).toISOString().slice(0, 10), customers: i === days - 1 ? customers : 0, spent_usd: i === days - 1 ? spent : 0 })),
+    channels: [{ platform: 'TELEGRAM', customers, spent_usd: spent - 1, cost_per_customer_usd: (spent - 1) / customers }],
+    unassigned_spend_usd: 1, publication_count: 12, publication_customers: 1,
+    publications: Array.from({ length: 12 }, (_, i) => ({ action_id: `published-${i}`, title: `Community ${i} <script>bad()</script>`, platform: 'TELEGRAM', published_at: '2026-11-26T12:00:00Z', customers: i === 0 ? 1 : 0, content_text: 'Exact text <script>bad()</script>', target_url: i === 0 ? 'javascript:bad()' : 'https://t.me/example/2148' })),
+  });
+  data.performance = { as_of: '2026-11-27T20:00:00Z', all_time_spent_usd: 38.4,
+    periods: { '7': period(7, 8, 25.6), '30': period(30, 12, 38.4) } };
+  return data;
+}
+
+test('Results defaults to period analysis, filters all sections and keeps Home status and balance separate', async t => {
+  const ui = await open('/workspace', { fixture: performanceFixture() }); t.after(ui.close);
+  ui.d.querySelector('.ws-nav [data-tab="activity"]').click(); await flush();
+  const root = ui.d.getElementById('results-performance');
+  assert.equal(root.hasAttribute('data-design-hidden'), false);
+  assert.equal(ui.d.getElementById('results-chart-total').textContent, '8 customers');
+  assert.match(ui.d.getElementById('results-channel-rows').textContent, /Unassigned spend/);
+  assert.equal(root.querySelector('#growth-balance-details, #discovery-activity-status'), null);
+  assert.equal(ui.d.getElementById('results-chart-bars').children.length, 7);
+  const period = ui.d.getElementById('results-period'); period.value = '30';
+  period.dispatchEvent(new ui.w.Event('change', { bubbles: true }));
+  assert.equal(ui.d.getElementById('results-chart-total').textContent, '12 customers');
+  assert.equal(ui.d.getElementById('results-chart-bars').children.length, 30);
+  assert.match(ui.d.getElementById('results-channel-rows').textContent, /38\.40/);
+  ui.d.getElementById('results-chart-spend').click();
+  assert.equal(ui.d.getElementById('results-chart-total').textContent, '$38.40');
+  assert.equal(ui.d.getElementById('results-chart-spend').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
+});
+
+test('Results details and pagination preserve exact text, reject unsafe URLs and never publish', async t => {
+  const ui = await open('/workspace', { fixture: performanceFixture() }); t.after(ui.close);
+  const root = ui.d.getElementById('results-performance');
+  assert.equal(root.querySelectorAll('[data-performance-detail]').length, 10);
+  root.querySelector('[data-performance-detail="0"]').click();
+  const detail = ui.d.getElementById('results-publication-0');
+  assert.equal(detail.hidden, false);
+  assert.match(detail.textContent, /Exact text <script>/);
+  assert.equal(root.querySelector('script, a[href^="javascript:"]'), null);
+  ui.d.getElementById('results-more-publications').click();
+  assert.equal(root.querySelectorAll('[data-performance-detail]').length, 12);
+  assert.equal(ui.d.getElementById('results-more-publications').hidden, true);
+  assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
+});
+
+test('Results distinguishes absent measurement from zero and does not revive stale data during a failed refresh', async t => {
+  const data = performanceFixture();
+  data.performance.periods['7'] = { ...data.performance.periods['7'], payment_state: 'NO_DATA', customers: null, spend_state: 'UNAVAILABLE', spent_usd: null, cost_per_customer_usd: null, daily: [], publications: [], channels: [] };
+  const ui = await open('/workspace', { fixture: data }); t.after(ui.close);
+  assert.equal(ui.d.getElementById('results-chart-total').textContent, '—');
+  assert.equal(ui.d.getElementById('results-chart-empty').hidden, false);
+  assert.match(ui.d.getElementById('results-chart-empty').textContent, /No payment data/);
+  ui.d.getElementById('results-chart-spend').click();
+  assert.match(ui.d.getElementById('results-chart-empty').textContent, /Daily costs are not available/);
+  assert.match(ui.d.getElementById('results-spend-note').textContent, /38\.40/);
+  ui.d.getElementById('results-period').value = '30';
+  ui.d.getElementById('results-period').dispatchEvent(new ui.w.Event('change'));
+  assert.equal(ui.d.getElementById('results-chart-total').textContent, '$38.40');
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-loading', { detail: { projectId: 'project-1' } }));
+  assert.equal(ui.d.getElementById('results-chart-total').textContent, '—');
+  assert.equal(ui.d.getElementById('results-publication-rows').children.length, 0);
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-ready', { detail: { projectId: 'foreign', data: performanceFixture() } }));
+  assert.equal(ui.d.getElementById('results-chart-total').textContent, '—');
+  assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
+});
+
 test('workspace explains reserved campaign budget separately from actual spend', async t => {
   const data = structuredClone(fixture);
   data.autopilot.growth_balance = { ...balance, available_usd: 9.8, reserved_usd: 44 };

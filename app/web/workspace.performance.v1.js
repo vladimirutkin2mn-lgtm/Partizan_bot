@@ -1,0 +1,91 @@
+/* Period analysis is read-only and uses the owner-scoped workspace response. */
+(() => {
+  const root = document.getElementById('results-performance');
+  if (!root) return;
+  const $ = id => document.getElementById(id);
+  const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const money = value => typeof value === 'number' && Number.isFinite(value)
+    ? `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: value > 0 && value < .01 ? 3 : 2 })}` : '—';
+  const day = value => {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : 'Unknown date';
+  };
+  const safeUrl = value => {
+    try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) ? url.href : ''; } catch (_) { return ''; }
+  };
+  let snapshot = null, metric = 'customers', visible = 10;
+  const currentProject = () => $('project-switcher')?.value || new URLSearchParams(location.search).get('project');
+  const render = () => {
+    const payload = snapshot?.projectId === currentProject() ? snapshot.data : null;
+    const data = payload?.periods?.[$('results-period').value];
+    const observed = data?.payment_state === 'OBSERVED';
+    const costKnown = data?.spend_state === 'OBSERVED';
+    $('results-period').disabled = !payload;
+    $('results-period-dates').textContent = data ? `${day(data.start)}–${day(data.end)} ${String(data.end).slice(0, 4)} · UTC` : 'Results are not available yet';
+    $('results-chart-customers').setAttribute('aria-pressed', String(metric === 'customers'));
+    $('results-chart-spend').setAttribute('aria-pressed', String(metric === 'spend'));
+    $('results-chart-total').textContent = metric === 'customers' ? (observed ? `${data.customers} customers` : '—') : money(costKnown ? data.spent_usd : null);
+    $('results-chart-companion').textContent = metric === 'customers'
+      ? (costKnown ? `${money(data.spent_usd)} spent in this period` : 'Period spend is not available')
+      : (observed ? `${data.customers} customers in this period` : 'No payment data yet');
+    const canPlot = metric === 'customers' ? observed : costKnown;
+    $('results-chart-empty').hidden = canPlot;
+    $('results-chart-empty').textContent = !data ? 'The latest results could not be read.' : metric === 'customers'
+      ? 'No payment data yet. Results appear when attributed payments are recorded from your product.'
+      : 'Daily costs are not available. Some expenses have no confirmed daily breakdown.';
+    const days = canPlot && Array.isArray(data.daily) ? data.daily : [];
+    const value = row => metric === 'customers' ? row.customers : row.spent_usd;
+    const max = Math.max(1e-6, ...days.map(row => Number(value(row)) || 0));
+    const bars = $('results-chart-bars'); bars.hidden = !canPlot;
+    bars.classList.toggle('results-chart-dense', days.length > 7);
+    bars.setAttribute('aria-label', `${metric === 'customers' ? 'Customers' : 'Spend, USD'} by day, UTC`);
+    bars.innerHTML = days.map((row, i) => {
+      const n = Number(value(row)) || 0, label = metric === 'customers' ? String(n) : money(n);
+      const tick = days.length <= 7 || [0, 10, 20, days.length - 1].includes(i);
+      return `<div class="results-chart-day"><b>${days.length <= 7 ? esc(label) : ''}</b><i style="height:${Math.max(0, n / max * 120)}px" aria-hidden="true"></i><span class="results-chart-a11y">${esc(day(row.day))}: ${esc(label)}</span>${tick ? `<span class="results-chart-tick">${esc(day(row.day))}</span>` : ''}</div>`;
+    }).join('');
+    $('results-chart-note').textContent = metric === 'customers' ? 'First recorded payment per identified customer.' : 'Daily used funds, including Partizan fees.';
+    const channels = Array.isArray(data?.channels) ? data.channels : [];
+    const row = (name, spent, count, cpa, cls = '') => `<tr class="${cls}"><th scope="row">${esc(name)}</th><td>${esc(money(spent))}</td><td>${count == null ? '—' : esc(count)}</td><td>${esc(money(cpa))}</td></tr>`;
+    const labels = { TELEGRAM: 'Telegram', REDDIT: 'Reddit', INSTAGRAM: 'Facebook & Instagram' };
+    $('results-channel-rows').innerHTML = channels.map(c => row(labels[c.platform] || c.platform, c.spent_usd, c.customers, c.cost_per_customer_usd)).join('')
+      + (data?.unassigned_spend_usd > 0 ? row('Unassigned spend', data.unassigned_spend_usd, null, null, 'results-unassigned') : '')
+      + row('Total', data?.spent_usd, data?.customers, data?.cost_per_customer_usd, 'results-total');
+    $('results-spend-note').textContent = costKnown
+      ? 'Includes Partizan fees. Expenses without a verified channel stay in Unassigned spend.'
+      : `Period costs need a confirmed dated breakdown. All-time spend${payload ? `: ${money(payload.all_time_spent_usd)}` : ''} remains on Home.`;
+    const publications = Array.isArray(data?.publications) ? data.publications : [];
+    $('results-publication-rows').innerHTML = publications.slice(0, visible).map((p, i) => {
+      const url = safeUrl(p.target_url);
+      return `<tr><td><strong>${esc(p.title)}</strong><small>${esc(labels[p.platform] || p.platform)} · Publication</small></td><td><span class="results-mobile-label">Published </span>${esc(day(p.published_at))}</td><td><span class="results-mobile-label">Customers </span>${p.customers == null ? '—' : esc(p.customers)}</td><td><button type="button" class="text-button" data-performance-detail="${i}" aria-expanded="false" aria-controls="results-publication-${i}">Details ↓</button></td></tr><tr id="results-publication-${i}" hidden><td colspan="4"><div class="results-publication-detail"><p>${esc(p.content_text || 'No text stored')}</p>${url ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">Publication target ↗</a>` : ''}<small>${p.customers == null ? 'No payment data yet' : `${esc(p.customers)} identified customers · First payment attributed to this publication`}</small></div></td></tr>`;
+    }).join('');
+    $('results-publications-empty').hidden = publications.length > 0;
+    $('results-publications-empty').textContent = data ? 'No confirmed publications in this period. Publication date is separate from the first-payment date.' : 'Publication results are unavailable.';
+    $('results-publication-coverage').textContent = data ? `${Math.min(visible, publications.length)} of ${data.publication_count} confirmed publications · ${observed ? `${publications.slice(0, visible).reduce((sum, p) => sum + (p.customers || 0), 0)} of ${data.customers} period customers linked to displayed publications` : 'No payment data yet'}` : '';
+    $('results-more-publications').hidden = visible >= publications.length;
+  };
+  $('results-period').addEventListener('change', () => { visible = 10; render(); });
+  $('results-chart-customers').addEventListener('click', () => { metric = 'customers'; render(); });
+  $('results-chart-spend').addEventListener('click', () => { metric = 'spend'; render(); });
+  $('results-more-publications').addEventListener('click', () => { visible += 10; render(); });
+  root.addEventListener('click', event => {
+    const button = event.target.closest('[data-performance-detail]');
+    if (!button) return;
+    const detail = $(`results-publication-${button.dataset.performanceDetail}`);
+    if (!detail) return;
+    const open = detail.hidden; detail.hidden = !open;
+    button.setAttribute('aria-expanded', String(open)); button.textContent = open ? 'Hide ↑' : 'Details ↓';
+  });
+  const clear = () => { snapshot = null; visible = 10; render(); };
+  $('project-switcher')?.addEventListener('change', clear, true);
+  window.addEventListener('partizan:workspace-loading', clear);
+  window.addEventListener('partizan:workspace-ready', event => {
+    const { projectId, data } = event.detail || {};
+    if (!projectId || projectId !== currentProject() || data?.project?.project_id !== projectId) return;
+    snapshot = { projectId, data: data.performance }; render();
+  });
+  new MutationObserver(() => {
+    if ($('workspace').classList.contains('hidden')) clear();
+  }).observe($('workspace'), { attributes: true, attributeFilter: ['class'] });
+  clear();
+})();
