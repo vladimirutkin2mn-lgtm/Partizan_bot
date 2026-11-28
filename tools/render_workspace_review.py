@@ -409,6 +409,10 @@ with sync_playwright() as p:
         page.set_viewport_size({"width": width, "height": 844})
         page.screenshot(path=str(OUT / f"{number}-telegram-manage-{width}.png"), full_page=True)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Telegram Manage overflow"
+        assert page.locator('.channel-manage-modes').evaluate(
+            "node => Array.from(node.querySelectorAll('label>span')).every("
+            "span => span.getBoundingClientRect().right <= node.getBoundingClientRect().right + 1)"
+        ), "Telegram mode descriptions overflow"
     page.set_viewport_size({"width": 1365, "height": 1000})
     telegram_connection.update(status="DISCONNECTED")
     channels[0].update(connected=False, execution_ready=False, execution_blocker="Connect Telegram")

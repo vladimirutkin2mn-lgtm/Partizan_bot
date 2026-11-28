@@ -172,6 +172,28 @@ test('Telegram rejected save keeps the unsaved choice and surfaces the error bes
   assert.equal(mutations(ui).length, 1); assert.deepEqual(ui.errors, []);
 });
 
+test('Telegram late save from a previous workspace cannot unlock a new in-flight save', async t => {
+  const rows = manageChannels(), releases = [];
+  const ui = await open('/workspace', { query: '?project=project-1', respond: manageRespond(rows, call => {
+    if (call.method === 'PUT' && call.url.endsWith('/channels')) return new Promise(resolve => {
+      releases.push(() => resolve(rows));
+    });
+  }) }); t.after(ui.close); await enterTelegram(ui);
+  const fire = () => ui.d.querySelector('[data-telegram-channel-mode]').dispatchEvent(new ui.w.Event('submit', { bubbles: true, cancelable: true }));
+  chooseTelegramMode(ui, 'OFF'); fire(); await flush();
+  const workspace = ui.d.getElementById('workspace');
+  workspace.classList.add('hidden'); await flush();
+  workspace.classList.remove('hidden'); await flush(); await flush();
+  await enterTelegram(ui); chooseTelegramMode(ui, 'RESEARCH_ONLY'); fire(); await flush();
+  assert.equal(releases.length, 2);
+  releases[0](); await flush(); await flush();
+  assert.equal(ui.d.querySelector('[data-telegram-channel-mode] [type=submit]').disabled, true);
+  assert.equal(mutations(ui).length, 2);
+  rows[0].mode = 'RESEARCH_ONLY'; releases[1](); await flush(); await flush();
+  assert.equal(ui.d.querySelector('[name=telegram_mode]:checked').value, 'RESEARCH_ONLY');
+  assert.deepEqual(ui.errors, []);
+});
+
 test('Telegram selected channel retains phone, code and 2FA connection flow without authorizing publishing', async t => {
   let stage = 0;
   const rows = manageChannels(); rows[0].connected = false;

@@ -52,9 +52,10 @@ login ответы не восстанавливают данные после �
 
 ## Проверки
 
-- 53 DOM-сценария: прежние exact review/publish/receipt flows плюс selected
+- 54 DOM-сценария: прежние exact review/publish/receipt flows плюс selected
   Manage, read-only navigation, local draft/back, одиночный PUT, save rejection,
-  connection/permission read failure, поздний ответ после смены проекта и
+  connection/permission read failure, поздний ответ после смены проекта, поздний Save
+  после повторного входа и
   штатные phone/code/PASSWORD_REQUIRED/ACTIVE. Transport полностью synthetic;
   mock Response.clone поддерживает прежний native mutation observer.
 - 20 целевых Python-проверок channel UI/backend/Telegram AUTO/cache прошли.

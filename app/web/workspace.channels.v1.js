@@ -956,20 +956,22 @@
       event.preventDefault();
       const projectId = currentProjectId();
       const channel = latestChannels.find(c => c.platform === 'TELEGRAM');
+      const epoch = projectEpoch;
       if (telegramModeSaving || channelReadProject !== projectId || !channel
           || telegramModeBase !== channel.mode || !['AUTO', 'RESEARCH_ONLY', 'OFF'].includes(telegramModeDraft)) return;
       const mode = telegramModeDraft;
       telegramModeSaving = true; telegramModeMessage = ''; render(latestChannels);
       try {
         await updateChannel('TELEGRAM', { mode });
-        if (projectId !== currentProjectId()) return;
+        if (projectId !== currentProjectId() || epoch !== projectEpoch) return;
         telegramModeDraft = null; telegramModeBase = null;
         const refreshed = await refresh();
         const confirmed = channelReadProject === projectId && latestChannels.find(c => c.platform === 'TELEGRAM')?.mode === mode;
         telegramModeMessage = refreshed || confirmed ? 'Settings saved' : 'Saved, but current settings could not be read. Reopen Telegram to check.';
       } catch (error) {
-        if (projectId === currentProjectId()) telegramModeMessage = error.message;
+        if (projectId === currentProjectId() && epoch === projectEpoch) telegramModeMessage = error.message;
       } finally {
+        if (epoch !== projectEpoch) return;
         telegramModeSaving = false;
         if (projectId === currentProjectId() && tableBody.querySelector('[data-telegram-channel-mode]')) render(latestChannels);
       }
@@ -1139,6 +1141,7 @@
     ++projectEpoch;
     ++channelReadGeneration; channelReadProject = null; workspaceData = null;
     focusedPlatform = null; telegramModeDraft = null; telegramModeBase = null;
+    telegramModeSaving = false;
     telegramModeMessage = ''; telegramChallenge = null; telegramAutomation = null;
     latestChannels = []; connectionState.clear(); connectionReadErrors.clear();
     overviewSignature = null; snapshot.innerHTML = '';
