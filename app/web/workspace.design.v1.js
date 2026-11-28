@@ -137,7 +137,7 @@
     resultsNav.classList.toggle('hidden', !onResults || workspaceSection === 'results');
     projectEntry.hidden = !signedIn;
     const projectName = growthData?.project?.name || 'project';
-    setText(projectEntry, `About ${projectName}`);
+    setText(projectEntry, growthData?.performance?.periods?.['7']?.acquisition ? 'Product brief & sources' : `About ${projectName}`);
     routeButtons.forEach(button => {
       const selected = onResults && button.dataset.workspaceSection === workspaceSection;
       if (selected) button.setAttribute('aria-current', 'page'); else button.removeAttribute('aria-current');

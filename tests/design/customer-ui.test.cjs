@@ -1196,6 +1196,15 @@ test('v3 falls back to confirmed work and shares the selected period with Result
   assert.equal(ui.d.getElementById('results-period').value,'30');
   assert.equal(ui.d.getElementById('growth-spend').textContent,'$38.40');
   assert.match(ui.d.getElementById('growth-tracking-note').textContent,/not a measure of acquired customers/);
+  const brief=ui.d.getElementById('workspace-project-entry');
+  assert.equal(brief.parentElement.id,'account-nav');
+  const status=ui.d.getElementById('growth-run-title').closest('.telegram-activity-card');
+  assert.equal(status.querySelector('.telegram-activity-times').parentElement.tagName,'DETAILS');
+  assert.equal(status.querySelector('.telegram-activity-details').open,false);
+  ui.d.getElementById('project-menu').open=true;brief.click();await flush();
+  assert.equal(ui.d.getElementById('project-menu').open,false);
+  assert.equal(ui.d.querySelector('[data-tab-panel="settings"]').classList.contains('workspace-project-mode'),true);
+  ui.d.querySelector('.ws-nav [data-tab=overview]').click();await flush();
   assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
 });
 

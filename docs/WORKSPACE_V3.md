@@ -1,4 +1,4 @@
-# Workspace v3 — approved 29 November 2026
+# Workspace v3 — approved prototype implementation, 28 November 2026 UTC
 
 The owner approved `partizan-workspace-review-v3.html` and requested implementation
 in the existing PR #643. The three measurement variants and lifecycle states are
@@ -75,6 +75,24 @@ input preservation, action-basis immutability and edited-content mismatch, URL/X
 project isolation, old unknown history, period sharing, funding/navigation reads
 and native AUTO-only mutation. Existing review/publish tests remain mocked.
 Final CI/visual evidence and the exact candidate commit are recorded in PR #643.
+
+Local validation: 52 targeted backend cases and all 65 customer interaction cases
+passed. Repository lint, JavaScript syntax, diff whitespace and the frozen
+10-post/30-variant Telegram benchmark integrity checks passed. The full local
+suite passed 2,235 cases, skipped one and failed seven database/production-readiness
+cases in an environment without PostgreSQL; the PostgreSQL-backed CI remains the
+release check. This is not reported as a passing full local suite.
+
+The application itself was reviewed offline on synthetic data at desktop and in
+320/390px frames, including Results, publication and balance details. Both phone
+frames had no document-level horizontal overflow. The review found duplicate
+project entries and excessive status detail on Home: the follow-up places product
+and settings in the existing project menu, keeps five section tabs, and folds the
+saved search/publication dates under Activity details. The 65 interaction cases
+passed again after that change, including preserved native product navigation and
+folded status details. A browser-policy denial prevented reopening the local page
+for a final visual check of that compact-header follow-up; do not describe it as
+visually verified. No production visual inspection was performed in this pass.
 
 This candidate is not merged or deployed. A green CI proves the tested candidate,
 not production runtime behaviour. Merge still requires the owner's explicit

@@ -191,6 +191,7 @@
       const markup = action ? `<button type="button" class="telegram-activity-action${['CONNECT', 'RESUME'].includes(action) ? ' is-primary' : ''}" data-activity-action="${action}">${actionLabel}</button>` : '';
       const actions = root.querySelector('[data-activity-actions]'); if (actions.innerHTML !== markup) actions.innerHTML = markup;
     }
+    window.PartizanWorkspaceV3?.compactStatus();
   };
 
   document.addEventListener('click', event => {

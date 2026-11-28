@@ -112,6 +112,24 @@
       <p>Optional tracking is not required to begin promotion. A publication count, a visit event, a bot start and a customer are different measures. No revenue or business-quality conclusion is drawn.</p>`);
   };
   function metric(label, value, note = '') {return `<div><span>${esc(label)}</span><strong>${esc(value)}</strong>${note?`<small>${esc(note)}</small>`:''}</div>`;}
+  const arrangeHeader = active => {
+    const account = document.querySelector('.ws-account'), menu = $('account-nav');
+    const brief = $('workspace-project-entry'), settings = document.querySelector('.tab-button[data-tab="settings"]');
+    if (active) {
+      if (brief.parentElement !== menu) menu.prepend(brief);
+      if (settings.parentElement !== menu) menu.append(settings);
+      if (!$('workspace-settings-label')) {
+        const label = document.createElement('span'); label.id = 'workspace-settings-label'; label.textContent = 'Settings'; settings.append(label);
+      }
+      text('workspace-project-entry','Product brief & sources');
+    } else if (brief.parentElement === menu) account.append(brief,settings);
+  };
+  const compactStatus = () => {
+    if (!enabled()) return;
+    const root = $('growth-run-title')?.closest('.telegram-activity-card');
+    const times = root?.querySelector('.telegram-activity-times'), details = root?.querySelector('.telegram-activity-details');
+    if (times && details && times.parentElement !== details) details.querySelector('summary').after(times);
+  };
   const homePeriod = () => {
     let control = $('growth-period-select');
     if (!control) {
@@ -155,6 +173,7 @@
     learning.innerHTML=`<h2>What we know</h2><p>${hypotheses.length?`${hypotheses.length} initial audience hypotheses are saved. Their customer acquisition effect is not established by the hypothesis itself.`:'Saved research and audience findings are available in Strategy when recorded. No acquisition improvement is inferred from completed work alone.'}</p><button class="text-button" data-v3-strategy>See approach & evidence →</button>`;
     $('workspace-balance-entry').hidden=false; text('workspace-balance-entry',`${money(b.available_usd)} available ↗`);
     document.body.classList.add('workspace-v3');
+    arrangeHeader(true); compactStatus();
     filterHistory();
     return true;
   }
@@ -232,8 +251,8 @@
   window.addEventListener('partizan:community-actions-rendered',filterHistory);
 
   const entry=document.createElement('button');entry.type='button';entry.id='workspace-balance-entry';entry.className='ws-section-button';entry.hidden=true;entry.dataset.v3Balance='';document.querySelector('.ws-account').prepend(entry);
-  function clear(){latest=null;close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('results-acquisition-summary')?.remove();$('results-day-inspector')?.remove();$('workspace-v3-learning')?.remove();}
-  window.PartizanWorkspaceV3={renderHome,renderResults,clear};
+  function clear(){latest=null;close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;arrangeHeader(false);document.body.classList.remove('workspace-v3');$('results-acquisition-summary')?.remove();$('results-day-inspector')?.remove();$('workspace-v3-learning')?.remove();}
+  window.PartizanWorkspaceV3={renderHome,renderResults,clear,compactStatus};
   function applyRoute(){
     if(!enabled())return;
     const [path,query]=location.hash.replace(/^#\//,'').split('?'), parts=(path||'overview').split('/');
@@ -264,7 +283,8 @@
     if(el.matches('[data-v3-fund],[data-v3-native-budget]')){close();navigate('settings');setHash('settings');$('design-budget').open=true;if(el.matches('[data-v3-fund]'))$('overview-fund-button').click();else $('design-budget').querySelector('summary').focus();return;}
     if(el.matches('[data-v3-manage]')){close();navigate('channels');window.dispatchEvent(new CustomEvent('partizan:manage-channel',{detail:{platform:el.dataset.v3Manage}}));setHash('channels');return;}
     if(el.matches('[data-v3-strategy]')){navigate('strategy');setHash('strategy');return;}
-    if(el.id==='workspace-project-entry')setHash('project/product');
+    if(el.id==='workspace-project-entry'){ $('project-menu').open=false;setHash('project/product'); }
+    if(el.matches('.tab-button[data-tab="settings"]')){ $('project-menu').open=false;setHash('settings'); }
     if(el.closest('.project-evidence-nav'))setHash('project/'+el.textContent.toLowerCase());
     if(el.matches('.ws-nav [data-tab=overview]'))setHash('overview');
     if(el.matches('.ws-nav [data-tab=activity]'))setHash('results');
