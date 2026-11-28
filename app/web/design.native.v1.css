@@ -555,6 +555,9 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 @media(max-width:390px){.channel-manage-connected{margin-left:50px}.channel-manage-telegram>header{flex-wrap:wrap}}
 /* Workspace topology: native controls retain their original handlers. */
 .ws-section-button{background:transparent;border:0;color:var(--muted);font:inherit;padding:10px 8px}
+.ws-header-inner{flex-wrap:wrap;gap:18px}
+.ws-header .ws-nav{flex-wrap:wrap;min-width:0}
+.ws-header .ws-account{max-width:100%;flex-wrap:wrap;min-width:0}
 .ws-section-button[aria-current=page]{color:var(--accent);border-bottom:2px solid currentColor}
 .workspace-global-pause{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:14px 18px;background:var(--surface);border:1px solid var(--line);border-radius:8px;margin-bottom:24px}
 .workspace-global-pause[hidden],[data-project-hidden]{display:none!important}
@@ -570,3 +573,4 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 .project-evidence-history h4{text-transform:none;font-size:13px;margin:16px 0 6px}
 .workspace-project-mode .product-voice-panel,.workspace-project-mode .project-danger-zone,.workspace-project-mode .project-delete-confirm{display:none}
 @media(max-width:700px){.ws-nav{flex-wrap:wrap}.ws-section-button{min-height:44px}#workspace-project-entry{max-width:210px;overflow-wrap:anywhere}}
+@media(max-width:700px){.ws-header .ws-account{width:100%;margin-left:0;justify-content:flex-start;gap:10px}.ws-header .ws-nav{overflow:visible;gap:6px;justify-content:flex-start}.ws-header .ws-nav button{padding:8px 10px}}
