@@ -543,6 +543,7 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 .channel-manage-limits{border-top:1px solid var(--line)}
 .channel-manage-publisher{display:block;font-size:12px;color:var(--muted)}
 .channel-manage-publisher select{display:block;margin:8px 0;max-width:100%}
+.channel-manage-telegram .channel-publisher-select{height:42px;min-height:42px;padding:6px 12px;line-height:1.4}
 .channel-manage-telegram .channel-connection-box{border:0;padding:12px 0;background:transparent;min-width:0}
 .channel-manage-telegram .channel-inline-form input,.channel-manage-telegram select,.channel-manage-telegram .telegram-automation-limit input{background:var(--surface);color:var(--text);font-size:14px}
 .channel-manage-telegram .telegram-automation-confirm{font-size:12px}
