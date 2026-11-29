@@ -12,6 +12,7 @@ from app.action_preparation_basis import content_fingerprint
 from app.audience_intelligence_service import AUDIENCE_OPPORTUNITY_NAMESPACE
 from app.customer_growth_results import CustomerGrowthResultsService
 from app.customer_telegram_activity import timestamp
+from app.distribution_reporting import reporting_experiments
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.workspace_measurement import AcquisitionSummary, MeasurementProjection
 
@@ -88,11 +89,7 @@ class CustomerPerformanceService:
     ) -> CustomerPerformanceView:
         now = now or datetime.now(UTC)
         now = now.replace(tzinfo=UTC) if now.tzinfo is None else now.astimezone(UTC)
-        experiments = {
-            str(row.get("id")): row
-            for row in self._store.list_namespace("distribution_experiment")
-            if product_id and str(row.get("product_id")) == str(product_id)
-        }
+        experiments = reporting_experiments(self._store, product_id)
         payments = (
             CustomerGrowthResultsService(self._store).first_payments(product_id, now)[0] if product_id else []
         )
@@ -104,6 +101,8 @@ class CustomerPerformanceService:
             str(row.get("id")): row
             for row in self._store.list_namespace("distribution_action")
             if str(row.get("id")) in by_action
+            and (not row.get("experiment_id")
+                 or str(row.get("experiment_id")) == by_action[str(row.get("id"))])
         }
         costs, complete = self._costs(project_id, experiments, by_action, balance, now)
         total = micros(balance.get("used_usd"))
@@ -206,6 +205,13 @@ class CustomerPerformanceService:
                         preparation_basis=self._preparation_basis(product_id, action),
                     )
                 )
+            existing_platforms = {row.platform for row in channels}
+            for platform in sorted({row.platform for row in publications} - existing_platforms):
+                channels.append(PerformanceChannel(
+                    platform=platform, customers=customers_by_channel[platform] if payments else None,
+                    spent_usd=spend_channels[platform] / 1e6 if complete else None,
+                    cost_per_customer_usd=None,
+                ))
             publications.sort(key=lambda row: (row.published_at, row.action_id), reverse=True)
             shown = publications[:200]
             result.periods[str(days)] = PerformancePeriod(

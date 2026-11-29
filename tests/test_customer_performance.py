@@ -64,6 +64,48 @@ def test_no_payments_means_unknown_while_confirmed_zero_expense_is_zero():
         assert period.spent_usd == 0 and period.cost_per_customer_usd is None
 
 
+@pytest.mark.parametrize("kind", ["PAID", "BOT_START", "VISIT"])
+def test_native_experiment_without_platform_joins_its_action_for_all_reports(kind):
+    data = setup()
+    store, _, product, exp, action, balance = data
+    row = store.get("distribution_experiment", exp)
+    row.pop("platform")  # Actual DistributionExperimentView schema, unlike old fixtures.
+    store.put("distribution_experiment", exp, row)
+    store.put("distribution_action", action, {
+        "id": action, "experiment_id": exp, "platform": "TELEGRAM", "status": "EXECUTED",
+        "executed_at": NOW.isoformat(), "target_url": "https://t.me/example/11",
+    })
+    store.put("distribution_experiment_spend", "cost", {
+        "experiment_id": exp, "amount": 2, "occurred_at": NOW.isoformat(),
+    })
+    balance.update(used_usd=2, acquisition_spend_usd=2)
+    put_payment(store, exp, "reader", event_type=kind)
+    result = read(data).periods["7"]
+    assert [c.platform for c in result.channels] == ["TELEGRAM"]
+    assert result.channels[0].spent_usd == 2
+    assert result.acquisition.channel_counts == {"TELEGRAM": 1}
+    assert result.acquisition.cost_per_result_usd == 2
+    if kind == "PAID":
+        growth = CustomerGrowthResultsService(store).for_product(product, now=NOW)
+        assert growth.customers_by_platform == {"TELEGRAM": 1}
+
+
+def test_reporting_does_not_take_channel_from_a_mismatched_action():
+    from app.distribution_reporting import reporting_experiments
+
+    data = setup()
+    store, _, product, exp, action, _ = data
+    row = store.get("distribution_experiment", exp)
+    row.pop("platform")
+    store.put("distribution_experiment", exp, row)
+    store.put("distribution_action", action, {
+        "id": action, "experiment_id": "foreign", "platform": "TELEGRAM",
+        "status": "EXECUTED", "executed_at": NOW.isoformat(),
+    })
+    assert reporting_experiments(store, product)[exp]["platform"] == "OTHER"
+    assert read(data).periods["7"].publications == []
+
+
 @pytest.mark.parametrize("kind,actor", [("BOT_START", "reader"), ("SIGNUP", "reader"), ("VISIT", None)])
 def test_acquisition_uses_recorded_available_event_without_calling_it_a_customer(kind, actor):
     data = setup()

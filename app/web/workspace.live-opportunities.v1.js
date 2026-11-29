@@ -190,6 +190,12 @@
       const actionLabel = ({ CONNECT: 'Reconnect Telegram', CHANNELS: 'Manage Telegram →', RESUME: 'Resume Partizan', PAUSE: 'Pause Partizan' })[action];
       const markup = action ? `<button type="button" class="telegram-activity-action${['CONNECT', 'RESUME'].includes(action) ? ' is-primary' : ''}" data-activity-action="${action}">${actionLabel}</button>` : '';
       const actions = root.querySelector('[data-activity-actions]'); if (actions.innerHTML !== markup) actions.innerHTML = markup;
+      let outcome = root.querySelector('.telegram-activity-outcome');
+      if (!outcome) { outcome=document.createElement('p');outcome.className='telegram-activity-outcome';root.querySelector('.telegram-activity-heading').after(outcome); }
+      outcome.textContent=value?.attempt_state==='COMPLETED'
+        ? `Last search completed${value.last_attempt_at?' · '+scheduleLabel(value.last_attempt_at):''}. Latest confirmed publication: ${scheduleLabel(value.last_publication_at)||'not recorded'}. The publication outcome of this search is not available in this status.`
+        : '';
+      outcome.hidden=!outcome.textContent;
     }
     window.PartizanWorkspaceV3?.compactStatus();
   };
@@ -433,7 +439,7 @@
       const confirmed = item.audience_decision === 'CONFIRMED';
       const checked = item.snapshot_state === 'CHECKED' && confirmed;
       const stamp = item.last_checked_at ? new Date(item.last_checked_at) : null;
-      const time = stamp && Number.isFinite(stamp.getTime()) ? stamp.toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }) : 'Date not recorded';
+      const time = stamp && Number.isFinite(stamp.getTime()) ? stamp.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone:'Europe/Moscow' })+' MSK' : 'Date not recorded';
       const rejected = item.audience_decision === 'REJECTED';
       const post = safeTelegramLink(item.last_post_url);
       return `<article class="tg-community-card" data-community-id="${escapeHtml(item.community_id)}"><div class="tg-community-top"><div><strong>${escapeHtml(item.title)}</strong><small>${safeTelegramLink(item.community_url, item.handle ? '@' + item.handle : 'Open community') || 'Saved private community'}</small></div><span class="tg-community-status${confirmed ? ' is-confirmed' : ''}">${rejected ? 'Excluded' : confirmed ? 'Audience confirmed' : 'Needs audience verification'}</span></div>${rejected ? `<p class="tg-community-detail">${escapeHtml(item.decision_detail || 'Excluded from the working pool')}</p><p class="tg-community-note">Not used for new targets or recurring audience checks.</p>` : `<div class="tg-community-post"><span>${checked ? 'Latest checked post' : 'Last saved post'}</span><div>${post || 'No saved public post'}</div><small>${checked ? 'Checked' : 'Last checked'} ${escapeHtml(time)}</small>${!checked ? '<p class="tg-community-warning">Freshness not confirmed. This saved snapshot is not a current publishing target.</p>' : '<p class="tg-community-note">Saved native check. The latest post is rechecked before drafting.</p>'}</div>`}</article>`;
@@ -442,6 +448,7 @@
     document.getElementById('tg-excluded-list').innerHTML = '<p class="tg-community-intro">Excluded communities are kept out of the working pool.</p>' + (excluded.map(renderCommunity).join('') || '<p class="live-opportunities-empty">No excluded communities.</p>');
     syncCommunitiesTabs();
     syncCommunitiesRunState();
+    window.dispatchEvent(new CustomEvent('partizan:communities-rendered'));
   };
 
   const loadCommunities = async (projectId, generation) => {

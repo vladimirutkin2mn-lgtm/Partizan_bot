@@ -4,6 +4,11 @@
   let account = null;
   let projectId = params.get('project');
   let workspace = null;
+  let workspaceSnapshotReady = false;
+  window.addEventListener('partizan:workspace-snapshot-request', () => {
+    if (workspaceSnapshotReady && account && workspace?.project?.project_id === projectId)
+      window.dispatchEvent(new CustomEvent('partizan:workspace-snapshot',{detail:{projectId,data:workspace}}));
+  });
   let metaOptions = null;
   let lastResearchResult = null;
   let activeTab = 'overview';
@@ -640,6 +645,7 @@
   };
 
   const loadWorkspace = async () => {
+    workspaceSnapshotReady = false;
     window.dispatchEvent(new CustomEvent('partizan:workspace-loading', { detail: { projectId } }));
     const data = await api(
       `/customer/workspace/${projectId}`,
@@ -659,6 +665,7 @@
     }
     data.channels = channels;
     renderWorkspace(data);
+    workspaceSnapshotReady = true;
     window.dispatchEvent(new CustomEvent('partizan:workspace-ready', {
       detail: { projectId, data },
     }));

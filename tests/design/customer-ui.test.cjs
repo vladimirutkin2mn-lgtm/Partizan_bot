@@ -80,10 +80,11 @@ async function open(route, options = {}) {
   const scripts = [...d.querySelectorAll('script')];
   // Inline scripts execute during parsing, deferred assets execute in document order.
   scripts.filter(s => !s.src).forEach(s => w.eval(s.textContent));
-  scripts.filter(s => s.src).forEach(s => {
+  for (const s of scripts.filter(s => s.src)) {
     const filename = path.basename(new URL(s.src).pathname);
+    if(options.lateAdapters && filename==='workspace.design.v1.js') await flush();
     w.eval(fs.readFileSync(path.join(root, 'app/web', filename), 'utf8'));
-  });
+  }
   await flush(); await flush();
   return { w, d, calls, errors, close: () => dom.window.close() };
 }
@@ -456,8 +457,9 @@ test('a new project reviews its prepared product card before researching an audi
     },
   }); t.after(ui.close);
   assert.equal(ui.d.getElementById('activation-heading').textContent, 'Review your product.');
-  assert.equal(ui.d.getElementById('product-rescan-form').classList.contains('hidden'), false);
+  assert.equal(ui.d.getElementById('product-rescan-form').classList.contains('hidden'), true);
   ui.d.getElementById('activation-review-product').click();
+  assert.equal(ui.d.getElementById('product-rescan-form').classList.contains('hidden'), false);
   assert.equal(ui.d.querySelector('[data-tab-panel=settings]').classList.contains('hidden'), false);
   assert.equal(mutations(ui).length, 0, 'opening the prepared card must not start analysis or research');
   assert.deepEqual(ui.errors, []);
@@ -1288,4 +1290,70 @@ test('v3 failed asset reads are not described as an empty profile',async t=>{
   ui.d.querySelector('[data-v3-profile]').click();await flush();await flush();
   const modal=ui.d.getElementById('workspace-evidence-dialog');assert.match(modal.textContent,/could not be read/);
   assert.doesNotMatch(modal.textContent,/No saved profile pack/);assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('v3 current activity survives the real nested native click and deep link',async t=>{
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture()});t.after(ui.close);
+  ui.d.querySelector('[data-workspace-section=activity]').click();await flush();
+  ui.d.querySelector('[data-design-result=progress]').click();await flush();await flush();
+  assert.match(ui.w.location.hash,/^#\/activity\/progress\?/);
+  assert.equal(ui.d.getElementById('design-page-title').textContent,'Activity');
+  assert.equal(ui.d.getElementById('current-work').hasAttribute('data-design-hidden'),false);
+  ui.d.querySelector('[data-design-result=history]').click();await flush();
+  assert.match(ui.w.location.hash,/^#\/activity\/history\?/);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('v3 close exits a chain of publication, channel and balance details in one click',async t=>{
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture()});t.after(ui.close);
+  ui.d.querySelector('.ws-nav [data-tab=activity]').click();await flush();
+  ui.d.querySelector('[data-v3-publication="published-0"]').click();await flush();
+  const modal=ui.d.getElementById('workspace-evidence-dialog');
+  modal.querySelector('[data-v3-channel]').click();await flush();modal.querySelector('[data-v3-balance]').click();await flush();
+  assert.ok(modal.querySelector('[data-v3-back]'));
+  modal.querySelector('[data-v3-close]').click();await flush();
+  assert.equal(modal.open,false);assert.match(ui.w.location.hash,/^#\/results\?/);
+  assert.equal(ui.d.getElementById('design-page-title').textContent,'Results');
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('v3 strategy uses retained product and voice, folds diagnostics and does not count channels as audience hypotheses',async t=>{
+  const data=acquisitionFixture();data.preview_directions=[{name:'Telegram'},{name:'Reddit'},{name:'Meta'},{name:'TikTok'}];
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:data,respond(call){
+    if(call.url.endsWith('/product'))return {product:{...productCard,status:'CONFIRMED',customer_hypotheses:['Audience <script>bad()</script>']},voice:{versions:[{status:'ASSIGNED_VOICE',source_matches_current_product:true,character:{character_summary:'A specific saved voice',default_tone:'Concise and playful'}}]},history:{versions:[]}};
+  }});t.after(ui.close);
+  ui.d.querySelector('[data-workspace-section=strategy]').click();await flush();
+  const summary=ui.d.getElementById('workspace-strategy-summary');
+  assert.equal(summary.hasAttribute('data-design-hidden'),false);
+  assert.match(summary.textContent,/A specific saved voice/);
+  assert.match(summary.textContent,/Audience <script>bad\(\)<\/script>/);
+  assert.equal(summary.querySelector('script'),null);
+  assert.doesNotMatch(ui.d.getElementById('workspace-v3-learning').textContent,/4 saved audience hypotheses/);
+  assert.equal(ui.d.querySelector('.research-card').closest('.v3-strategy-archive').open,false);
+  ui.d.getElementById('autoresearch-tab').click();await flush();assert.match(ui.w.location.hash,/strategy\/tests/);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('v3 product separates a pending clarification from legacy facts and opens it without a new analysis',async t=>{
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture(),respond(call){
+    if(call.url.endsWith('/product'))return {product:{...productCard,name:'Promoted asset: legacy',description:'Promoted asset: legacy Asset type: channel Market: any',value_proposition:'Promoted asset: legacy'},pending:productDraft,history:{versions:[]},voice:{versions:[]}};
+  }});t.after(ui.close);
+  const summary=ui.d.getElementById('product-card-summary');
+  assert.doesNotMatch(summary.textContent,/Promoted asset:/);assert.match(summary.textContent,/needs review/);
+  assert.equal(ui.d.getElementById('product-rescan-form').classList.contains('hidden'),true);
+  ui.d.getElementById('product-rescan-start').click();await flush();
+  assert.equal(ui.d.getElementById('product-rescan-form').classList.contains('hidden'),false);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('v3 late adapters replay an already loaded workspace without reloading it',async t=>{
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture(),lateAdapters:true});t.after(ui.close);
+  assert.equal(ui.d.getElementById('growth-customers').textContent,'12');
+  assert.equal(ui.d.getElementById('growth-customers').previousElementSibling.textContent,'Confirmed publications');
+  ui.d.querySelector('[data-workspace-section=strategy]').click();await flush();
+  assert.equal(ui.d.getElementById('workspace-strategy-summary').hasAttribute('data-design-hidden'),false);
+  const reads=ui.calls.filter(c=>c.url==='/customer/workspace/project-1').length;
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-snapshot-request'));await flush();
+  assert.equal(ui.calls.filter(c=>c.url==='/customer/workspace/project-1').length,reads);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
 });

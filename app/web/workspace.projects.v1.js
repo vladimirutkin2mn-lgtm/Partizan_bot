@@ -233,7 +233,9 @@
         '<button id="activation-review-product" class="button button-primary" type="button">Review product</button></li>';
       document.getElementById('activation-review-product').addEventListener('click', () => {
         document.querySelector('.tab-button[data-tab="settings"]')?.click();
-        document.getElementById('project-details-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        const card = document.getElementById('project-details-card');
+        if (card?.savedPending) card.showProductRescan(card.savedPending);
+        card?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       });
       return;
     }
@@ -459,6 +461,9 @@
       const p = document.createElement('p'); p.textContent = value; parent.append(p);
     };
     card.renderProjectEvidence = (data) => {
+      card.savedProductEvidence = data;
+      card.savedPending = data?.pending?.status === 'PENDING' ? data.pending : null;
+      window.dispatchEvent(new CustomEvent('partizan:product-evidence-ready',{detail:{projectId:card.dataset.projectId,data}}));
       sources.replaceChildren(); history.replaceChildren();
       let impact = card.querySelector('.product-impact-status');
       if (!impact) { impact=document.createElement('p');impact.className='product-impact-status';card.querySelector('.product-rescan-panel').prepend(impact); }
@@ -473,13 +478,14 @@
         if (original.website_url && original.website_url !== original.product_link) message(sources, `Submitted website: ${original.website_url}`);
       } else {
         message(sources, 'Original submission was not separately captured. The current project description is not an immutable original.');
+        message(sources, 'You can review the current product on the Product tab. Future confirmations will retain versions; an old original cannot be reconstructed automatically.');
       }
       if (data?.history?.earliest_saved_input) {
         const h = document.createElement('h3'); h.textContent = 'Earliest saved input'; sources.append(h);
         message(sources, data.history.earliest_saved_input);
       }
       const versions = data?.history?.versions || [];
-      if (!versions.length) message(history, 'No saved product versions available.');
+      if (!versions.length) message(history, 'No saved product versions available. Review and confirm the product on the Product tab to establish a version for future changes.');
       versions.forEach((version, index) => {
         const item = document.createElement('details');
         const title = document.createElement('summary');
@@ -591,13 +597,20 @@
         summary.textContent = 'Review the prepared product details below to finish setup.';
         return;
       }
-      [['Product', product.name], ['What it does', product.description],
+      const legacy = /^Promoted asset:/i.test(product.description || '');
+      const missing = [];
+      if (legacy) {
+        const note=document.createElement('p'); note.className='product-impact-status';
+        note.textContent='The saved legacy description includes setup metadata and needs review. Your current project description is shown below; these are not newly confirmed product facts.'; summary.append(note);
+      }
+      [['Product', legacy ? document.getElementById('project-details-name').textContent : product.name], ['What it does', legacy ? document.getElementById('project-details-brief').textContent : product.description],
         ['Type', product.product_type], ['Need it addresses', product.problem_or_desire],
-        ['What people get', product.value_proposition], ['Audience in saved understanding', (product.known_audience || []).join('; ')],
+        ['What people get', /^Promoted asset:/i.test(product.value_proposition || '') ? null : product.value_proposition], ['Audience in saved understanding', (product.known_audience || []).join('; ')],
         ['Ways to use it', (product.use_cases || []).join('; ')],
         ['Audience hypotheses · not verified', (product.customer_hypotheses || []).join('; ')],
         ['Distinctive value', product.usp], ['Language', product.language],
         ['Pricing context', product.pricing_model || product.price]].forEach(([label, value]) => {
+        if (!value) {missing.push(label);return;}
         const field = document.createElement('div');
         const heading = document.createElement('b');
         const text = document.createElement('p');
@@ -606,6 +619,7 @@
         field.append(heading, text);
         summary.appendChild(field);
       });
+      if(missing.length){const note=document.createElement('p');note.className='v3-meta';note.textContent='Not established yet: '+missing.join(', ')+'. Review the prepared clarification or edit the product.';summary.append(note);}
     };
     card.renderProductSummary = renderProductSummary;
     const showRescan = (draft) => {
@@ -662,7 +676,7 @@
         rescanStart.textContent = 'Edit product';
       }
     };
-    rescanStart.addEventListener('click', () => openProductDraft(false));
+    rescanStart.addEventListener('click', () => card.savedPending ? showRescan(card.savedPending) : openProductDraft(false));
     document.getElementById('product-card-refresh-source').addEventListener('click', () => openProductDraft(true));
     document.getElementById('product-rescan-cancel').addEventListener('click', () => {
       rescanForm.classList.add('hidden');
@@ -795,8 +809,9 @@
           card.renderProductSummary(result.product);
           card.renderProjectEvidence(result);
           if (result.pending && result.pending.status === 'PENDING') {
-            card.showProductRescan(result.pending);
-          }
+            document.getElementById('product-rescan-status').textContent='A prepared clarification is waiting for your review. It has not replaced the saved product.';
+            document.getElementById('product-rescan-start').textContent='Review prepared clarification';
+          } else document.getElementById('product-rescan-start').textContent='Edit product';
         }).catch(() => {
           const status = document.getElementById('product-voice-status');
           if (status) status.textContent = 'Could not load saved voice';
