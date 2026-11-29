@@ -7,7 +7,7 @@ Telegram-отправки всё ещё RUNNING при cap=2; Growth Manager п�
 старых plays. [Follow-up](../WORKSPACE_EXECUTION_LIFECYCLE_AND_TRACE.md) завершает
 подтверждённые разовые доставки, сохраняет приём поздних событий, показывает отдельный
 worker-check после поиска и исправляет смешение текущей/сохранённой работы. Новый
-код пока не merged/deployed. После выкладки нужен свежий срез; прохождение следующих
+код в [PR #645](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/pull/645) пока не merged/deployed. После выкладки нужен свежий срез; прохождение следующих
 publish gates не подразумевается. Строгая историческая analytics без play, сверка
 provider costs/charges, восстановление основы продукта/тона и P04 остаются открытыми.
 Timeout получает один bounded GET retry; серверная причина задержки не установлена.

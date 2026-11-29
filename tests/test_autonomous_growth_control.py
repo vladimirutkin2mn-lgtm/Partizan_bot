@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 
+from app.action_drafting import DistributionActionDraftingService, SelectedActionTarget
 from app.audience_intelligence_service import audience_intelligence_service
 from app.autonomous_growth_control import (
     AUTONOMOUS_GROWTH_CONTROL_AUDIT_NAMESPACE,
@@ -79,6 +80,32 @@ def test_two_delivered_messages_no_longer_saturate_concurrency_limit():
         uuid4(), UUID(product_id), {"used_usd": 0},
     )
     assert performance.periods["7"].publication_count == 2
+
+
+@pytest.mark.parametrize("action_type", ["COMMENT", "REPLY"])
+def test_finishing_delivery_preserves_repeat_target_guard(action_type):
+    product_id = _create_product()
+    action_id, experiment_id = _published_telegram(product_id, action_type=action_type)
+    mandate = _mandate(product_id)
+    store = get_runtime_store()
+    action = store.get("distribution_action", str(action_id))
+    action["target_url"] = "https://t.me/example/147"
+    store.put("distribution_action", str(action_id), action)
+    assert AutonomousGrowthControlService(store=store).evaluate_running(mandate).finished == 1
+    assert distribution_execution_service.get_experiment(experiment_id).status == "FINISHED"
+    saved = distribution_execution_service.get_action(action_id)
+    play = SimpleNamespace(
+        platform=saved.platform, action_type=saved.action_type,
+        selected_identity_id=saved.distribution_identity_id,
+    )
+    product = SimpleNamespace(id=UUID(product_id))
+    with pytest.raises(ValueError, match="already has a prepared"):
+        DistributionActionDraftingService._require_unprocessed_telegram_target(
+            product, play, SelectedActionTarget("https://t.me/example/147", "same post", "native"),
+        )
+    DistributionActionDraftingService._require_unprocessed_telegram_target(
+        product, play, SelectedActionTarget("https://t.me/example/148", "new post", "native"),
+    )
 
 
 @pytest.mark.parametrize("invalid", ["IN_PROGRESS", "FAILED", "missing", "foreign", "future", "unexecuted"])

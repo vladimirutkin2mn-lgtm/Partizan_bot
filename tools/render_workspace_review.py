@@ -476,8 +476,13 @@ with sync_playwright() as p:
         data["performance"]["periods"][str(days)] = period
     activity.update(
         state="SCHEDULED",
+        as_of=datetime.now(UTC).isoformat(),
+        channel_mode="AUTO",
         connection_state="CONNECTED",
         next_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+        started_at=None,
+        attempt_state="COMPLETED",
+        overdue_at=None,
         execution=dict(
             state="BLOCKED",
             reason_code="CONCURRENT_EXECUTION_LIMIT",
@@ -490,6 +495,9 @@ with sync_playwright() as p:
     page.reload()
     page.locator('[data-workspace-section="activity"]').click()
     page.locator('[data-design-result="progress"]').click()
+    page.locator('#discovery-activity-status .telegram-activity-outcome').filter(
+        has_text='Automatic publication is waiting: the execution limit is reached.',
+    ).wait_for()
     assert page.locator('.v3-progress-archive').get_attribute('open') is None
     assert not page.locator('#current-work').is_visible()
     assert 'execution limit' in page.locator('#discovery-activity-status').inner_text()

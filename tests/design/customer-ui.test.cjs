@@ -1376,8 +1376,9 @@ test('v3 folds every undated record including failed delivery with an unrelated 
   assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
 });
 
-test('v3 explains a blocked publishing check separately from the next search and folds saved work',async t=>{
+for (const attemptState of ['COMPLETED', 'FAILED']) test(`v3 separates a blocked publishing check from a ${attemptState} search and folds saved work`,async t=>{
   const value=activityExample('SCHEDULED');value.execution={state:'BLOCKED',reason_code:'CONCURRENT_EXECUTION_LIMIT',recorded_at:value.last_attempt_at,message:'Automatic publication is waiting: the limit for simultaneous executions is reached.'};
+  value.attempt_state=attemptState;
   const data=acquisitionFixture();data.autopilot.autopilot_status='ACTIVE';
   const ui=await open('/workspace',{query:'?project=project-1',fixture:data,respond:c=>c.url.endsWith('/telegram-discovery')?{activity:value,stages:[]}:undefined});t.after(ui.close);
   assert.match(ui.d.querySelector('#growth-dashboard .telegram-activity-outcome').textContent,/Publishing check.*limit for simultaneous/s);

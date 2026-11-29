@@ -47,6 +47,7 @@ it does not assert that every subsequent publishing check will pass.
   the owned experiment, action and native receipt must agree. Absent/old/future
   evidence remains unknown. Search schedule and execution outcome stay separate;
   temporal ordering is not fabricated into a shared search/publish run identifier.
+  The latest publishing check remains visible even when the latest search failed.
 - Customer wording separates technical operational failures from learning decisions.
   Raw audits remain available to operators. Strategy shows retained learning
   decisions; it does not present a BLOCK or an exception as a marketing strategy.
@@ -64,7 +65,8 @@ it does not assert that every subsequent publishing check will pass.
 
 Regression scenarios cover replaced discovery plans, all three one-shot message
 kinds, release of two saturated slots without changing the cap, uncertain receipts,
-late analytics, scope/time filtering, confirmed-publication evidence and read-only
+late analytics, the preserved duplicate-comment/reply guard after delivery finishes,
+new-post eligibility, scope/time filtering, confirmed-publication evidence and read-only
 status projections. DOM scenarios exercise undated failed attempts, separate
 search/execution status, folded saved work, Strategy error filtering and bounded
 boot recovery. Exact final local counts and full PostgreSQL CI are recorded in the PR.
