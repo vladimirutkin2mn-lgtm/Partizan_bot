@@ -16,7 +16,7 @@
   const project = () => $('project-switcher')?.value || new URLSearchParams(location.search).get('project');
   let latest = null, lastProject = null, period = '7', applyingRoute = false;
   let activePublication = null, savedFocus = null, internalNavigation = false, viewGeneration = 0;
-  let detailOrigin = '#/overview', evidence = null;
+  let detailOrigin = '#/overview', evidence = null, undatedExpanded = false;
   const current = () => latest?.projectId === project() ? latest.data : null;
   const selected = () => current()?.performance?.periods?.[period];
   const enabled = () => Boolean(selected()?.acquisition);
@@ -167,7 +167,7 @@
     const hypotheses = [...new Set(audience)].filter(Boolean);
     const voice = saved?.voice?.versions?.find(v => v.status === 'ASSIGNED_VOICE' && v.source_matches_current_product);
     const basis = selected()?.publications?.find(p => p.preparation_basis)?.preparation_basis;
-    const decisions = current()?.autopilot?.recent_decisions || [];
+    const decisions = (current()?.autopilot?.recent_decisions || []).filter(d => d.kind === 'GROWTH_CONTROL' && ['SCALE','CONTINUE','MODIFY','STOP'].includes(d.decision) && !['FAILED','BLOCKED'].includes(d.outcome));
     const detail = (heading, body) => `<section><h3>${esc(heading)}</h3>${body}</section>`;
     summary.innerHTML = `<h2>The approach & its evidence</h2>
       <p class="v3-meta">${reviewed ? 'Saved product understanding' : pending ? 'Proposed understanding · waiting for your review' : 'Product understanding needs review'}${saved?.product_revision_id ? ' · revision '+esc(saved.product_revision_id.slice(0,12)) : ''}</p>
@@ -176,7 +176,7 @@
       ${detail('Who we are looking for',hypotheses.length ? '<ul>'+hypotheses.map(h=>`<li>${esc(h)}</li>`).join('')+'</ul><p class="v3-meta">Product-derived hypotheses; customer response has not validated these segments.</p>' : '<p>No specific audience hypothesis is saved. Review the product details to establish the basis for future research.</p>')}
       ${detail('Approach recorded for the latest available publication',basis ? `<p>${esc(basis.approach?.hypothesis || 'No hypothesis recorded')}</p><p class="v3-meta">Historical preparation · ${esc(date(basis.prepared_at))}. This is not proof of today’s active strategy.</p>` : '<p>No preparation approach was retained for these historical publications. A new strategy or learning is not inferred from their existence.</p>')}
       ${detail('Character & tone',voice ? `<p>${esc(voice.character?.character_summary)}</p><p>${esc(voice.character?.default_tone)}</p>` : '<p>No current assigned writing style is recorded. Saved candidates and previous versions can be inspected in the product settings.</p>')}
-      ${detail('Recorded decisions',decisions.length ? decisions.slice(0,5).map(d=>`<p><strong>${esc(d.decision || d.outcome || 'Saved decision')}</strong> · ${esc((d.reasons || []).join('; '))}</p>`).join('') : '<p>No saved decision explains a change of approach yet.</p>')}
+      ${detail('Recorded learning decisions',decisions.length ? decisions.slice(0,5).map(d=>`<p><strong>${esc(d.decision || d.outcome || 'Saved decision')}</strong> · ${esc((d.reasons || []).join('; '))}</p>`).join('') : '<p>No retained learning decision explains a change of approach yet. Operational checks are shown in Activity.</p>')}
       ${detail('Still unknown',`<p>${esc(selected().acquisition.kind === 'WORK' ? 'Customer response is not measured. Publications do not establish visits, bot starts or customers.' : 'Recorded attribution does not prove incremental impact or identify which audience hypothesis works best.')}</p>`)}
       <div class="v3-actions"><button class="text-button" data-v3-product>Review product & sources →</button><button class="text-button" data-v3-tests>Tests & learning →</button></div>`;
     for (const [node,label] of [[$('telegram-communities-panel'),'Saved communities & access evidence'],[document.querySelector('.research-card'),'Research archive · hypotheses and source diagnostics']]) {
@@ -224,11 +224,12 @@
     $('growth-channels').innerHTML = (data.channels || []).map(c=>`<div class="growth-channel"><div><strong>${esc(name(c.platform))} · ${c.mode==='OFF'?'Off':c.mode==='RESEARCH_ONLY'?'Research only':'Enabled'}</strong><small>${esc(c.mode==='OFF'?'New work stopped; history remains':data.autopilot.autopilot_status==='PAUSED'?'New work paused':c.execution_blocker||'See the actual task status above; enabled does not mean running now.')}</small></div><button class="text-button" data-v3-manage="${esc(c.platform)}">Details →</button></div>`).join('');
     let learning=$('workspace-v3-learning');
     if(!learning){learning=document.createElement('section');learning.id='workspace-v3-learning';learning.className='v3-learning';$('growth-channels').after(learning);}
-    const hypotheses=data.preview_directions || [];
-    learning.innerHTML=`<h2>What we know</h2><p>${hypotheses.length?`${hypotheses.length} initial audience hypotheses are saved. Their customer acquisition effect is not established by the hypothesis itself.`:'Saved research and audience findings are available in Strategy when recorded. No acquisition improvement is inferred from completed work alone.'}</p><button class="text-button" data-v3-strategy>See approach & evidence →</button>`;
+    learning.replaceChildren();
     $('workspace-balance-entry').hidden=false; text('workspace-balance-entry',`${money(b.available_usd)} available ↗`);
     document.body.classList.add('workspace-v3');
     arrangeHeader(true); compactStatus();
+    const savedWork=document.querySelector('.current-card');
+    if(savedWork&&!savedWork.closest('.v3-progress-archive')){const archive=document.createElement('details');archive.className='v3-progress-archive design-disclosure';const label=document.createElement('summary');label.textContent='Saved actions & reviews';savedWork.before(archive);archive.append(label,savedWork);}
     renderStrategy();
     filterHistory();
     return true;
@@ -294,7 +295,7 @@
     controls.querySelectorAll('[data-history-filter]').forEach(n=>n.value=historyFilters[n.dataset.historyFilter]);
     const cards=[...inbox.querySelectorAll('.community-action-card')], asOf=new Date(current()?.performance?.as_of).getTime();let shown=0;
     for(const card of cards){
-      const stamp=card.dataset.executedAt||card.dataset.preparedAt, time=stamp?new Date(stamp).getTime():NaN;
+      const stamp=card.dataset.actionStatus==='EXECUTED'?card.dataset.executedAt:card.dataset.preparedAt, time=stamp?new Date(stamp).getTime():NaN;
       const known=Number.isFinite(time), cutoff=asOf-(Number(historyFilters.days)-1)*86400000;
       const visible=(historyFilters.status==='ALL'||card.dataset.actionStatus===historyFilters.status)
         &&(historyFilters.platform==='ALL'||card.dataset.platform===historyFilters.platform)
@@ -304,9 +305,9 @@
     inbox.querySelectorAll('.community-action-day').forEach(group=>{
       const rows=[...group.querySelectorAll('.community-action-card')];
       group.hidden=!rows.some(card=>!card.hidden);
-      if(rows.length && rows.every(card=>!card.dataset.preparedAt&&!card.dataset.executedAt)) {
+      if(rows.length && rows.every(card=>!card.dataset.displayAt)) {
         let archive=group.querySelector('.v3-undated-archive');
-        if(!archive){archive=document.createElement('details');archive.className='v3-undated-archive';const label=document.createElement('summary');label.textContent=`${rows.length} saved actions · date not recorded`;archive.append(label,...rows);group.querySelector('h4')?.remove();group.append(archive);}
+        if(!archive){archive=document.createElement('details');archive.className='v3-undated-archive';const label=document.createElement('summary');label.textContent=`${rows.length} saved actions · date not recorded`;archive.append(label,...rows);group.querySelector('h4')?.remove();group.append(archive);archive.open=undatedExpanded;archive.addEventListener('toggle',()=>{if(archive.isConnected)undatedExpanded=archive.open;});}
         if(historyFilters.days==='UNKNOWN')archive.open=true;
       }
     });
@@ -316,7 +317,7 @@
   window.addEventListener('partizan:community-actions-rendered',filterHistory);
 
   const entry=document.createElement('button');entry.type='button';entry.id='workspace-balance-entry';entry.className='ws-section-button';entry.hidden=true;entry.dataset.v3Balance='';document.querySelector('.ws-account').prepend(entry);
-  function clear(){latest=null;evidence=null;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;arrangeHeader(false);document.body.classList.remove('workspace-v3');$('results-acquisition-summary')?.remove();$('results-day-inspector')?.remove();$('workspace-v3-learning')?.remove();}
+  function clear(){latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;arrangeHeader(false);document.body.classList.remove('workspace-v3');$('results-acquisition-summary')?.remove();$('results-day-inspector')?.remove();$('workspace-v3-learning')?.remove();}
   window.PartizanWorkspaceV3={renderHome,renderResults,clear,compactStatus};
   function applyRoute(){
     if(!enabled())return;

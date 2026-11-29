@@ -193,7 +193,7 @@
       let outcome = root.querySelector('.telegram-activity-outcome');
       if (!outcome) { outcome=document.createElement('p');outcome.className='telegram-activity-outcome';root.querySelector('.telegram-activity-heading').after(outcome); }
       outcome.textContent=value?.attempt_state==='COMPLETED'
-        ? `Last search completed${value.last_attempt_at?' · '+scheduleLabel(value.last_attempt_at):''}. Latest confirmed publication: ${scheduleLabel(value.last_publication_at)||'not recorded'}. The publication outcome of this search is not available in this status.`
+        ? `Last search completed${value.last_attempt_at?' · '+scheduleLabel(value.last_attempt_at):''}. Latest confirmed publication: ${scheduleLabel(value.last_publication_at)||'not recorded'}. ${value.execution ? (value.execution.recorded_at ? 'Publishing check · '+scheduleLabel(value.execution.recorded_at)+': ' : '')+value.execution.message : 'The publication outcome of this search is not available in this status.'}`
         : '';
       outcome.hidden=!outcome.textContent;
     }

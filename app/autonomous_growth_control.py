@@ -14,7 +14,7 @@ from app.distribution_growth_manager_service import (
     InMemoryDistributionGrowthManagerService,
     distribution_growth_manager_service,
 )
-from app.distribution_types import DistributionActionType, DistributionPlatform
+from app.distribution_types import DistributionActionStatus, DistributionActionType, DistributionPlatform
 from app.meta_paid_control import MetaPaidControlService, meta_paid_control_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.tiktok_paid_control import TikTokPaidControlService, tiktok_paid_control_service
@@ -84,6 +84,21 @@ class AutonomousGrowthControlService:
         ]
         for experiment in running:
             action = distribution_execution_service.get_action(experiment.action_id)
+            if self._confirmed_telegram_delivery(experiment, action):
+                # A message is a one-shot delivery, not a continuously running
+                # campaign. Late analytics remain ingestible for FINISHED tests.
+                # Do not require a mutable discovery play to close delivered work.
+                distribution_execution_service.finish_experiment(experiment.id)
+                audits.append(self._record(
+                    mandate=mandate, experiment_id=experiment.id, action_id=action.id,
+                    platform=action.platform, growth_action="DELIVERY_COMPLETE",
+                    outcome=AutonomousGrowthControlOutcome.FINISHED,
+                    reasons=[
+                        "Confirmed Telegram message delivery is complete; the execution slot is free. "
+                        "Results may still be collected. This does not establish acquisition success."
+                    ],
+                ))
+                continue
             paid_snapshot = None
             if action.action_type == DistributionActionType.PAID_CAMPAIGN:
                 try:
@@ -235,6 +250,35 @@ class AutonomousGrowthControlService:
             blocked=sum(item.outcome == AutonomousGrowthControlOutcome.BLOCKED for item in audits),
             failed=sum(item.outcome == AutonomousGrowthControlOutcome.FAILED for item in audits),
             audits=audits,
+        )
+
+    def _confirmed_telegram_delivery(self, experiment, action) -> bool:
+        if not (
+            action.platform == DistributionPlatform.TELEGRAM
+            and action.action_type
+            in {
+                DistributionActionType.COMMENT,
+                DistributionActionType.REPLY,
+                DistributionActionType.STANDALONE_POST,
+            }
+            and action.status == DistributionActionStatus.EXECUTED
+            and action.experiment_id == experiment.id
+            and action.id == experiment.action_id
+            and action.opportunity_id == experiment.opportunity_id
+        ):
+            return False
+        receipt = self._store.get("customer_telegram_publish_receipt", str(action.id)) or {}
+        try:
+            published = datetime.fromisoformat(str(receipt.get("published_at")))
+            published = (
+                published.replace(tzinfo=UTC) if published.tzinfo is None else published.astimezone(UTC)
+            )
+        except (ValueError, TypeError):
+            return False
+        return (
+            receipt.get("outcome") == "EXECUTED"
+            and str(receipt.get("action_id")) == str(action.id)
+            and published <= datetime.now(UTC)
         )
 
     def _sync_paid(self, platform: DistributionPlatform, action_id: UUID):

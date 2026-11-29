@@ -41,7 +41,7 @@ async function open(route, options = {}) {
   w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   w.HTMLDialogElement.prototype.close = function () { this.open = false; };
   w.fetch = async (url, init = {}) => {
-    const call = { url: String(url), method: init.method || 'GET', body: init.body && JSON.parse(init.body), credentials: init.credentials };
+    const call = { url: String(url), method: init.method || 'GET', body: init.body && JSON.parse(init.body), credentials: init.credentials, timed: Boolean(init.signal) };
     calls.push(call);
     if (options.hang?.includes(call.url)) {
       return new Promise((_, reject) => {
@@ -1355,5 +1355,63 @@ test('v3 late adapters replay an already loaded workspace without reloading it',
   const reads=ui.calls.filter(c=>c.url==='/customer/workspace/project-1').length;
   ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-snapshot-request'));await flush();
   assert.equal(ui.calls.filter(c=>c.url==='/customer/workspace/project-1').length,reads);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('v3 folds every undated record including failed delivery with an unrelated execution timestamp',async t=>{
+  const actions=[
+    {action_id:'published',platform:'TELEGRAM',action_type:'COMMENT',action_status:'EXECUTED',execution_at:'2026-11-26T12:00:00Z',content_text:'Published'},
+    {action_id:'undated',platform:'TELEGRAM',action_type:'COMMENT',action_status:'PREPARED',prepared_at:'invalid',content_text:'Saved draft'},
+    {action_id:'failed',platform:'TELEGRAM',action_type:'COMMENT',action_status:'FAILED',execution_at:'2026-09-23T12:00:00Z',content_text:'Old failed attempt'},
+  ];
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture(),respond:c=>c.url.endsWith('/community-actions')?actions:undefined});t.after(ui.close);
+  ui.d.querySelector('[data-workspace-section=activity]').click();await flush();
+  const archive=ui.d.querySelector('.v3-undated-archive');assert.ok(archive);assert.equal(archive.open,false);
+  assert.equal(archive.querySelectorAll('.community-action-card').length,2);
+  const period=ui.d.querySelector('[data-history-filter=days]');period.value='UNKNOWN';period.dispatchEvent(new ui.w.Event('change',{bubbles:true}));
+  assert.equal(archive.open,true);assert.equal(ui.d.querySelector('[data-action-id=failed]').hidden,false);
+  period.value='7';period.dispatchEvent(new ui.w.Event('change',{bubbles:true}));
+  assert.equal(archive.closest('.community-action-day').hidden,true);
+  assert.equal(ui.d.querySelector('[data-action-id=published]').hidden,false);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('v3 explains a blocked publishing check separately from the next search and folds saved work',async t=>{
+  const value=activityExample('SCHEDULED');value.execution={state:'BLOCKED',reason_code:'CONCURRENT_EXECUTION_LIMIT',recorded_at:value.last_attempt_at,message:'Automatic publication is waiting: the limit for simultaneous executions is reached.'};
+  const data=acquisitionFixture();data.autopilot.autopilot_status='ACTIVE';
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:data,respond:c=>c.url.endsWith('/telegram-discovery')?{activity:value,stages:[]}:undefined});t.after(ui.close);
+  assert.match(ui.d.querySelector('#growth-dashboard .telegram-activity-outcome').textContent,/Publishing check.*limit for simultaneous/s);
+  assert.match(ui.d.getElementById('growth-run-title').textContent,/Next search/);
+  ui.d.querySelector('[data-workspace-section=activity]').click();await flush();ui.d.querySelector('[data-design-result=progress]').click();await flush();
+  assert.match(ui.d.querySelector('#discovery-activity-status .telegram-activity-outcome').textContent,/Publishing check.*limit for simultaneous/s);
+  assert.equal(ui.d.getElementById('work-state').textContent,'Saved');
+  assert.equal(ui.d.querySelector('.current-card').closest('.v3-progress-archive').open,false);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('v3 Strategy retains learning decisions without presenting operational failures as strategy',async t=>{
+  const data=acquisitionFixture();data.autopilot.recent_decisions=[
+    {kind:'GROWTH_CONTROL',outcome:'FAILED',decision:'UNKNOWN',reasons:['Growth Manager evaluation failed: UUID(PRIVATE)']},
+    {kind:'LAUNCH',outcome:'BLOCKED',decision:'BLOCK',reasons:['Maximum concurrent RUNNING experiments has been reached']},
+    {kind:'GROWTH_CONTROL',outcome:'CONTINUED',decision:'CONTINUE',reasons:['Two saved replies; gather more conversion evidence']},
+  ];
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:data});t.after(ui.close);
+  ui.d.querySelector('[data-workspace-section=strategy]').click();await flush();
+  const summary=ui.d.getElementById('workspace-strategy-summary').textContent;
+  assert.match(summary,/Two saved replies/);assert.doesNotMatch(summary,/PRIVATE|UUID|RUNNING|evaluation failed/);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+for(const persistent of [false,true])test(`workspace timeout recovery is bounded and read only (${persistent?'persistent':'temporary'})`,async t=>{
+  let timed=0;
+  const ui=await open('/workspace',{respond(call){
+    if(call.url==='/customer/workspace/project-1'&&call.timed){
+      timed++;
+      if(persistent||timed===1)throw Object.assign(new Error('timeout'),{name:'AbortError'});
+    }
+  }});t.after(ui.close);
+  assert.equal(timed,2);
+  assert.equal(ui.d.getElementById('workspace').classList.contains('hidden'),persistent);
+  if(persistent)assert.equal(ui.d.getElementById('workspace-loading-actions').classList.contains('hidden'),false);
   assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
 });

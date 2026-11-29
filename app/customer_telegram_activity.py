@@ -20,6 +20,13 @@ def timestamp(value: object) -> datetime | None:
         return None
 
 
+class CustomerTelegramExecutionView(BaseModel):
+    state: Literal["PUBLISHED", "BLOCKED", "FAILED", "WAITING_APPROVAL", "NOT_SENT", "NOT_RECORDED"]
+    reason_code: str
+    message: str
+    recorded_at: datetime | None = None
+
+
 class CustomerTelegramActivityView(BaseModel):
     state: Literal[
         "SCHEDULED", "SEARCHING", "PAUSED", "ACTION_REQUIRED", "DELAYED",
@@ -35,6 +42,7 @@ class CustomerTelegramActivityView(BaseModel):
     channel_mode: Literal["AUTO", "OFF", "RESEARCH_ONLY"] = "RESEARCH_ONLY"
     connection_state: Literal["CONNECTED", "NOT_CONNECTED"] = "NOT_CONNECTED"
     publication_permission: Literal["ENABLED", "PAUSED", "REVOKED", "NOT_CONFIGURED"] = "NOT_CONFIGURED"
+    execution: CustomerTelegramExecutionView | None = None
     as_of: datetime
 
 
@@ -93,6 +101,7 @@ class CustomerTelegramActivityService:
             connection_state="CONNECTED" if connection.get("status") == "ACTIVE" else "NOT_CONNECTED",
             publication_permission=permission, as_of=current,
         )
+        view.execution = self._execution(product_id, current, view.last_success_at)
         if mandate.get("status") == "PAUSED":
             view.state = "PAUSED"
         elif mode == "OFF":
@@ -121,6 +130,89 @@ class CustomerTelegramActivityService:
                     and view.connection_state == "NOT_CONNECTED"):
                 view.state = "ACTION_REQUIRED"
         return view
+
+    def _execution(self, product_id, now, last_search) -> CustomerTelegramExecutionView:
+        # This is the latest recorded worker check after discovery, not proof that
+        # discovery itself published, and not a fresh publishing permission check.
+        candidates = []
+        if product_id:
+            for row in self._store.list_namespace("autonomous_growth_decision"):
+                at = timestamp(row.get("recorded_at"))
+                if (
+                    str(row.get("product_id")) == str(product_id)
+                    and row.get("platform") == "TELEGRAM"
+                    and at
+                    and at <= now
+                    and (not last_search or at >= last_search)
+                ):
+                    candidates.append((at, str(row.get("id") or ""), row))
+        if not candidates:
+            return CustomerTelegramExecutionView(
+                state="NOT_RECORDED",
+                reason_code="NO_EXECUTION_CHECK",
+                message="No publishing check has been recorded since the last completed search."
+                if last_search
+                else "No publishing check is recorded yet.",
+            )
+        at, _, row = max(candidates, key=lambda item: item[:2])
+        outcome = row.get("outcome")
+        reasons = row.get("reasons") or []
+        state, code, message = "NOT_SENT", "NO_CONFIRMED_SEND", "No publication was confirmed by this check."
+        if outcome == "BLOCKED":
+            state, code, message = (
+                "BLOCKED",
+                "EXECUTION_BLOCKED",
+                "Automatic publication was blocked by an execution check.",
+            )
+            if any(str(r).startswith("Maximum concurrent RUNNING") for r in reasons):
+                code = "CONCURRENT_EXECUTION_LIMIT"
+                message = (
+                    "Automatic publication is waiting: the limit for simultaneous executions is reached."
+                )
+            elif any("Mandate changed" in str(r) for r in reasons):
+                code, message = (
+                    "POLICY_CHANGED",
+                    "Publishing settings changed during the check; a new check is needed.",
+                )
+        elif outcome in {"FAILED", "ERROR"}:
+            state, code, message = (
+                "FAILED",
+                "EXECUTION_FAILED",
+                "The last publishing check failed. No successful publication is inferred.",
+            )
+        elif outcome == "WAITING_APPROVAL":
+            state, code, message = (
+                "WAITING_APPROVAL",
+                "REVIEW_REQUIRED",
+                "A prepared action is waiting for approval.",
+            )
+        elif outcome == "EXECUTED" and self._confirmed_execution(row, product_id, now):
+            state, code, message = (
+                "PUBLISHED",
+                "CONFIRMED_PUBLICATION",
+                "A Telegram publication was confirmed. Open Results for the saved message.",
+            )
+        return CustomerTelegramExecutionView(state=state, reason_code=code, message=message, recorded_at=at)
+
+    def _confirmed_execution(self, row, product_id, now):
+        experiment = self._store.get("distribution_experiment", str(row.get("experiment_id"))) or {}
+        action_id = str(row.get("action_id"))
+        action = self._store.get("distribution_action", action_id) or {}
+        receipt = self._store.get("customer_telegram_publish_receipt", action_id) or {}
+        at = timestamp(receipt.get("published_at"))
+        return (
+            str(experiment.get("product_id")) == str(product_id)
+            and str(experiment.get("id")) == str(row.get("experiment_id"))
+            and str(experiment.get("action_id")) == action_id
+            and str(action.get("experiment_id")) == str(experiment.get("id"))
+            and str(action.get("id")) == action_id
+            and action.get("status") == "EXECUTED"
+            and action.get("platform") == "TELEGRAM"
+            and str(receipt.get("action_id")) == action_id
+            and receipt.get("outcome") == "EXECUTED"
+            and at is not None
+            and at <= now
+        )
 
     def _last_publication(self, product_id: UUID | None, now: datetime) -> datetime | None:
         if product_id is None:

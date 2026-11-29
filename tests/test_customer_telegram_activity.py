@@ -52,6 +52,72 @@ def test_future_schedule_and_success_use_distinct_persisted_timestamps_without_w
     assert not result.last_publication_at
 
 
+def decision(data, *, outcome="BLOCKED", **changes):
+    row = dict(id=str(uuid4()), product_id=str(data[2]), platform="TELEGRAM",
+               outcome=outcome, recorded_at=(NOW - timedelta(minutes=5)).isoformat(),
+               reasons=["Maximum concurrent RUNNING experiments has been reached"])
+    row.update(changes)
+    data[0].put("autonomous_growth_decision", row["id"], row)
+    return row
+
+
+def test_execution_block_is_distinct_from_successful_search_and_future_schedule():
+    data = fixture()
+    decision(data)
+    result = view(data)
+    assert result.state == "SCHEDULED" and result.attempt_state == "COMPLETED"
+    assert result.execution.state == "BLOCKED"
+    assert result.execution.reason_code == "CONCURRENT_EXECUTION_LIMIT"
+    assert result.execution.recorded_at == NOW - timedelta(minutes=5)
+
+
+@pytest.mark.parametrize("changes", [
+    {"product_id": str(uuid4())}, {"platform": "INSTAGRAM"},
+    {"recorded_at": (NOW - timedelta(days=1)).isoformat()},
+    {"recorded_at": (NOW + timedelta(minutes=5)).isoformat()},
+])
+def test_foreign_old_or_future_execution_is_not_presented_as_current_search_outcome(changes):
+    data = fixture()
+    decision(data, **changes)
+    result = view(data)
+    assert result.execution.state == "NOT_RECORDED"
+    assert result.execution.recorded_at is None
+
+
+@pytest.mark.parametrize("outcome,state", [("WAITING_APPROVAL", "WAITING_APPROVAL"),
+                                          ("FAILED", "FAILED"), ("ERROR", "FAILED"),
+                                          ("SKIPPED", "NOT_SENT")])
+def test_execution_projection_explains_outcome_without_exposing_internal_errors(outcome, state):
+    data = fixture()
+    decision(data, outcome=outcome, reasons=["PRIVATE_PROVIDER_EXCEPTION / private invite"])
+    result = view(data)
+    assert result.execution.state == state
+    assert "PRIVATE" not in result.model_dump_json()
+    assert "invite" not in result.model_dump_json()
+
+
+@pytest.mark.parametrize("invalid", [None, "foreign_product", "missing_receipt", "wrong_action"])
+def test_executed_worker_decision_requires_owned_confirmed_publication(invalid):
+    data = fixture()
+    store, _, product, _, _ = data
+    action, experiment = str(uuid4()), str(uuid4())
+    decision(data, outcome="EXECUTED", action_id=action, experiment_id=experiment)
+    store.put("distribution_experiment", experiment, {
+        "id": experiment, "product_id": str(uuid4()) if invalid == "foreign_product" else str(product),
+        "action_id": action,
+    })
+    store.put("distribution_action", action, {
+        "id": action, "experiment_id": experiment, "platform": "TELEGRAM", "status": "EXECUTED",
+    })
+    if invalid != "missing_receipt":
+        store.put("customer_telegram_publish_receipt", action, {
+            "action_id": str(uuid4()) if invalid == "wrong_action" else action,
+            "outcome": "EXECUTED", "published_at": (NOW - timedelta(minutes=5)).isoformat(),
+        })
+    result = view(data)
+    assert result.execution.state == ("PUBLISHED" if invalid is None else "NOT_SENT")
+
+
 @pytest.mark.parametrize("mode,state", [("OFF", "OFF"), ("RESEARCH_ONLY", "RESEARCH_ONLY")])
 def test_channel_mode_overrides_saved_permission_and_future_schedule(mode, state):
     data = fixture()
