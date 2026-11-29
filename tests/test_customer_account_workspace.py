@@ -484,7 +484,7 @@ def test_customer_workspace_page_is_separate_from_internal_operator_app() -> Non
     assert page.status_code == 200
     assert "Partizan Workspace" in page.text
     assert "Acquisition budget" in page.text
-    assert "Current work" in page.text
+    assert "Saved actions & reviews" in page.text
     assert "Account access" in page.text
     assert "What's the most you'd pay for one new customer?" in page.text
     assert "Let's find your first users." in page.text
