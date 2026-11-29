@@ -25,7 +25,7 @@ pipeline findings. Read the relevant linked source before relying on a chat summ
   user's current channel and sending instructions; do not infer permission from a benchmark.
 - Product understanding updates belong in the customer product card and its optional source-refresh flow. Do not repair a
   project's facts by inventing fields or directly editing production database records.
-- This repository is public. Never commit credentials, sessions, private invite tokens,
+- Repository visibility can change (verified private on 2026-11-29). Never commit credentials, sessions, private invite tokens,
   customer access tokens or raw production database dumps. Preserve scoped, redacted
   evidence and reproducible synthetic fixtures instead.
 

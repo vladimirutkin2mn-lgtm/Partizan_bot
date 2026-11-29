@@ -10,6 +10,7 @@ from app.autonomy_service import growth_mandate_service
 from app.config import get_settings
 from app.customer_channels import customer_channel_service
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_service
+from app.customer_growth_messages import public_growth_reasons
 from app.customer_paid_campaign_lifecycle import (
     AUTOPILOT_CUSTOMER_PAUSE_REASON,
     customer_paid_campaign_lifecycle_service,
@@ -436,7 +437,7 @@ class CustomerAutopilotService:
                 kind=item.kind.value,
                 outcome=item.outcome,
                 decision=item.decision,
-                reasons=item.reasons,
+                reasons=public_growth_reasons(item.reasons),
             )
             for item in autonomy.recent_decisions[:12]
         ]

@@ -597,8 +597,8 @@
       : 'Add money only when a recommended action needs paid budget. Partizan charges its fee only on acquisition money actually spent.';
     $('balance-note').classList.toggle('warning', funded && !balance.settlement_ready);
 
-    $('work-state').textContent = overview.autopilot_status === 'ACTIVE' ? 'Working' : (overview.autopilot_status === 'PAUSED' ? 'Paused' : 'Preparing');
-    $('work-state').classList.toggle('good', overview.autopilot_status === 'ACTIVE');
+    $('work-state').textContent = 'Saved';
+    $('work-state').classList.remove('good');
     $('blockers').textContent = friendlyBlockers(overview, data);
 
     if (data.target_max_cac != null) $('max-cac').value = String(data.target_max_cac);
@@ -644,13 +644,19 @@
     setActiveTab(activeTab);
   };
 
-  const loadWorkspace = async () => {
+  const loadWorkspace = async ({ recoverTimeout = false } = {}) => {
     workspaceSnapshotReady = false;
     window.dispatchEvent(new CustomEvent('partizan:workspace-loading', { detail: { projectId } }));
-    const data = await api(
-      `/customer/workspace/${projectId}`,
-      { timeoutMs: WORKSPACE_BOOT_TIMEOUT_MS },
-    );
+    const requestedProject = projectId;
+    let data;
+    try {
+      data = await api(`/customer/workspace/${requestedProject}`, { timeoutMs: WORKSPACE_BOOT_TIMEOUT_MS });
+    } catch (error) {
+      if (!recoverTimeout || error.status !== 408 || !account || projectId !== requestedProject) throw error;
+      $('workspace-loading-copy').textContent = 'This project is taking longer to open. Retrying once…';
+      data = await api(`/customer/workspace/${requestedProject}`, { timeoutMs: WORKSPACE_BOOT_TIMEOUT_MS });
+    }
+    if (!account || projectId !== requestedProject) return data;
     let channels = workspace?.channels || [];
     try {
       channels = await api(
@@ -849,7 +855,7 @@
     renderAccountNav();
     window.history.replaceState({}, '', `/workspace?project=${encodeURIComponent(projectId)}${window.location.search.includes('growth_balance=') || window.location.search.includes('meta=') ? `&${window.location.search.slice(1).replace(/^project=[^&]*&?/, '')}` : ''}${window.location.hash}`);
     try {
-      const initial = await loadWorkspace();
+      const initial = await loadWorkspace({ recoverTimeout: true });
       await handleCallbacks(initial);
       return initial;
     } catch (error) {
@@ -1089,7 +1095,7 @@
     setWorkspaceLoadingState();
     $('loading').classList.remove('hidden');
     try {
-      const initial = await loadWorkspace();
+      const initial = await loadWorkspace({ recoverTimeout: true });
       await handleCallbacks(initial);
     } catch (error) {
       showWorkspaceLoadFailure(error);

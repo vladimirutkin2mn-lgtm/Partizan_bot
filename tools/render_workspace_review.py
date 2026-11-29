@@ -452,6 +452,65 @@ with sync_playwright() as p:
     page.locator('.project-evidence-nav button').filter(has_text="Sources").click()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.screenshot(path=str(OUT / "43-project-sources-320.png"), full_page=True)
+    # Native v3 measurement schema, including the historical failed-action shape
+    # that previously prevented the undated archive from being constructed.
+    data["autopilot"]["autopilot_status"] = "ACTIVE"
+    data["autopilot"]["recent_decisions"] = [dict(
+        kind="GROWTH_CONTROL", outcome="FAILED", decision="UNKNOWN",
+        reasons=["Growth Manager evaluation failed: UUID('synthetic-reference')"],
+    )]
+    for days in (7, 30):
+        period = performance_period(days, 2, 1)
+        period.update(payment_state="NO_DATA", customers=None, cost_per_customer_usd=None,
+                      unassigned_spend_usd=0)
+        period["channels"][0].update(customers=None, spent_usd=1, cost_per_customer_usd=None)
+        period["acquisition"] = dict(
+            kind="WORK", label="Confirmed publications", count=1, publication_count=1,
+            community_count=1, cost_per_result_usd=None, measured_platforms=[],
+            channel_counts={"TELEGRAM": 1},
+            daily=[dict(day=row["day"], count=int(i == days - 1))
+                   for i, row in enumerate(period["daily"])],
+            definition="Confirmed work, not acquired customers.",
+            coverage_note="Customer response is not measured.",
+        )
+        data["performance"]["periods"][str(days)] = period
+    activity.update(
+        state="SCHEDULED",
+        as_of=datetime.now(UTC).isoformat(),
+        channel_mode="AUTO",
+        connection_state="CONNECTED",
+        next_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+        started_at=None,
+        attempt_state="COMPLETED",
+        overdue_at=None,
+        execution=dict(
+            state="BLOCKED",
+            reason_code="CONCURRENT_EXECUTION_LIMIT",
+            recorded_at=clock.isoformat(),
+            message="Automatic publication is waiting: the execution limit is reached.",
+        ),
+    )
+    history_actions[-1].update(action_status="FAILED", execution_at="2026-09-23T12:00:00Z")
+    page.set_viewport_size({"width": 1365, "height": 950})
+    page.reload()
+    page.locator('[data-workspace-section="activity"]').click()
+    page.locator('[data-design-result="progress"]').click()
+    page.locator('#discovery-activity-status .telegram-activity-outcome').filter(
+        has_text='Automatic publication is waiting: the execution limit is reached.',
+    ).wait_for()
+    assert page.locator('.v3-progress-archive').get_attribute('open') is None
+    assert not page.locator('#current-work').is_visible()
+    assert 'execution limit' in page.locator('#discovery-activity-status').inner_text()
+    page.screenshot(path=str(OUT / "44-v3-execution-status.png"), full_page=True)
+    page.locator('#design-results-nav [data-design-result="history"]').click()
+    assert page.locator('.v3-undated-archive').get_attribute('open') is None
+    page.locator('.v3-undated-archive > summary').click()
+    page.set_viewport_size({"width": 320, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.screenshot(path=str(OUT / "45-v3-history-320.png"), full_page=True)
+    page.locator('[data-workspace-section="strategy"]').click()
+    assert 'evaluation failed' not in page.locator('#workspace-strategy-summary').inner_text()
+    page.screenshot(path=str(OUT / "46-v3-strategy-320.png"), full_page=True)
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors
     print(
