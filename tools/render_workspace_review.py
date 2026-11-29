@@ -502,7 +502,7 @@ with sync_playwright() as p:
     assert not page.locator('#current-work').is_visible()
     assert 'execution limit' in page.locator('#discovery-activity-status').inner_text()
     page.screenshot(path=str(OUT / "44-v3-execution-status.png"), full_page=True)
-    page.locator('[data-design-result="history"]').click()
+    page.locator('#design-results-nav [data-design-result="history"]').click()
     assert page.locator('.v3-undated-archive').get_attribute('open') is None
     page.locator('.v3-undated-archive > summary').click()
     page.set_viewport_size({"width": 320, "height": 844})
