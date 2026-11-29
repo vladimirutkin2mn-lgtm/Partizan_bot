@@ -138,7 +138,7 @@
     settings.classList.toggle('hidden', !signedIn);
     resultsNav.classList.toggle('hidden', !onResults || workspaceSection === 'results');
     projectEntry.hidden = !signedIn;
-    const projectName = growthData?.project?.name || 'project';
+    const projectName = growthData?.project?.name || $('project-details-name')?.textContent || 'Project';
     setText(projectEntry, growthData?.performance?.periods?.['7']?.acquisition ? 'Product brief & sources' : `About ${projectName}`);
     routeButtons.forEach(button => {
       const selected = onResults && button.dataset.workspaceSection === workspaceSection;
@@ -162,7 +162,7 @@
     $('workspace-status').hidden = true;
     document.querySelector('.hero-actions').hidden = tab !== 'overview';
     $('design-page-subtitle').hidden = false;
-    setText($('design-page-subtitle'), projectMode ? 'Your product, sources and saved versions.' : ({ overview: 'Your results, while Partizan does the work.', activity: 'Where customers come from. What acquisition costs.', experiments: 'What’s working, and what we’re learning.', channels: 'Choose where to find your customers.', settings: 'Your budget, accounts and project.' })[tab] || '');
+    setText($('design-page-subtitle'), projectMode ? 'Your product, sources and saved versions.' : onResults ? ({results:'Recorded outcomes, work and spending.',activity:'Completed work, saved drafts and current activity.',strategy:'Who we are looking for, how we write, and the evidence behind the approach.'})[workspaceSection] : ({ overview: 'Your results, while Partizan does the work.', channels: 'Choose where to find your customers.', settings: 'Your budget, accounts and project.' })[tab] || '');
     if (tab === 'experiments') resultSection = 'tests';
     else if (tab === 'activity' && resultSection === 'tests') resultSection = 'performance';
     filterResults();
@@ -173,7 +173,9 @@
     resultSection = name;
     const button = name === 'tests' ? tests : document.querySelector('.tab-button[data-tab="activity"]');
     navigatingResult = true;
+    if (button) button.dataset.workspaceInternalNavigation = 'true';
     button?.click();
+    if (button) delete button.dataset.workspaceInternalNavigation;
     navigatingResult = false;
     filterResults(); syncTabs();
   };
@@ -336,16 +338,18 @@
     if (node) summaryObserver.observe(node, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class'] });
   });
   new MutationObserver(syncChannels).observe($('channel-snapshot'), { childList: true });
-  window.addEventListener('partizan:workspace-ready', (event) => {
+  const receiveWorkspace = (event) => {
     if (event.detail?.data) growthData = event.detail.data;
     organize(); syncSummary(); syncTabs(); syncChannels();
-  });
+  };
+  window.addEventListener('partizan:workspace-ready', receiveWorkspace);
+  window.addEventListener('partizan:workspace-snapshot', receiveWorkspace);
   window.addEventListener('partizan:workspace-loading', () => { growthData = null; });
   window.addEventListener('partizan:workspace-navigate', event => {
     const section = event.detail?.section;
     if (section === 'results') showResult('performance');
-    else if (section === 'activity') showResult('history');
-    else if (section === 'strategy') showResult('research');
+    else if (section === 'activity') showResult(event.detail.view === 'progress' ? 'progress' : 'history');
+    else if (section === 'strategy') showResult(event.detail.view === 'tests' ? 'tests' : 'research');
     else if (section === 'project') projectEntry.click();
     else if (['overview', 'channels', 'settings'].includes(section)) {
       document.querySelector(`.tab-button[data-tab="${section}"]`)?.click();

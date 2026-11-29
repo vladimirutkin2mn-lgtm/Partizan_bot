@@ -80,11 +80,13 @@
   const clear = () => { snapshot = null; visible = 10; render(); };
   $('project-switcher')?.addEventListener('change', clear, true);
   window.addEventListener('partizan:workspace-loading', clear);
-  window.addEventListener('partizan:workspace-ready', event => {
+  const receiveWorkspace = event => {
     const { projectId, data } = event.detail || {};
     if (!projectId || projectId !== currentProject() || data?.project?.project_id !== projectId) return;
     snapshot = { projectId, data: data.performance }; render();
-  });
+  };
+  window.addEventListener('partizan:workspace-ready', receiveWorkspace);
+  window.addEventListener('partizan:workspace-snapshot', receiveWorkspace);
   new MutationObserver(() => {
     if ($('workspace').classList.contains('hidden')) clear();
   }).observe($('workspace'), { attributes: true, attributeFilter: ['class'] });

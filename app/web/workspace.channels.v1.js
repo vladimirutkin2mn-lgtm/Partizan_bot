@@ -499,12 +499,12 @@
     const date = raw ? new Date(raw) : null;
     return date && Number.isFinite(date.getTime()) ? date : null;
   };
-  const dateGroup = (action) => actionDate(action)?.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' }) || 'Date not recorded';
+  const dateGroup = (action) => actionDate(action)?.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone:'Europe/Moscow' }) || 'Date not recorded';
   const actionStamp = (action) => {
     const date = actionDate(action);
     if (!date) return 'Date not recorded';
     const label = action.action_status === 'EXECUTED' ? 'Published' : 'Prepared';
-    return `${label} ${date.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' })}`;
+    return `${label} ${date.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone:'Europe/Moscow' })} MSK`;
   };
   const actionTarget = (action) => {
     try {

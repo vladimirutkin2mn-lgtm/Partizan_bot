@@ -624,6 +624,18 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 @media(max-width:700px){.ws-header .ws-account{width:100%;margin-left:0;justify-content:flex-start;gap:10px}.ws-header .ws-nav{overflow:visible;gap:6px;justify-content:flex-start}.ws-header .ws-nav button{padding:8px 10px}}
 /* The v3 shell keeps one project menu and puts results within the first screen. */
 #workspace-settings-label{display:none}
+.v3-strategy-summary{padding-bottom:22px;max-width:850px}
+.v3-strategy-summary>h2{font-size:24px;font-weight:500;margin:0 0 10px}
+.v3-strategy-summary>section{margin:25px 0;padding-bottom:18px;border-bottom:1px solid var(--line)}
+.v3-strategy-summary h3{font-size:16px;font-weight:500;margin:0 0 10px}
+.v3-strategy-summary p,.v3-strategy-summary li{font-size:13px;line-height:1.7;overflow-wrap:anywhere}
+.v3-strategy-summary ul{padding-left:20px}
+.v3-strategy-archive,.v3-undated-archive{border-top:1px solid var(--line);padding:18px 0}
+.v3-strategy-archive>summary,.v3-undated-archive>summary{font-size:13px;color:var(--accent);cursor:pointer}
+.v3-strategy-archive>section{margin-top:20px}
+.workspace-evidence-dialog>header [data-v3-back]{font-size:12px;padding:0 0 12px}
+.telegram-activity-outcome{font-size:12px!important;line-height:1.6;color:var(--muted);margin:14px 0}
+.workspace-v3 .community-action-day[hidden]{display:none!important}
 .workspace-v3 .ws-header-inner{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:16px 28px;min-height:0;padding-top:23px;padding-bottom:0}
 .workspace-v3 .ws-header .brand{grid-column:1;grid-row:1}
 .workspace-v3 .ws-header .ws-account{display:contents}
@@ -652,3 +664,4 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
   .workspace-v3 .ws-page-heading{margin-bottom:22px}
   .workspace-v3 #growth-dashboard .telegram-activity-card{padding:18px}
 }
+@media(max-width:480px){.workspace-v3 .ws-header .ws-nav{gap:6px;justify-content:space-between}.workspace-v3 .ws-header .ws-nav button{font-size:12px}}

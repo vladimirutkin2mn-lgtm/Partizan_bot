@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from app.distribution_analytics_service import DISTRIBUTION_ANALYTICS_EVENT_NAMESPACE
-from app.distribution_execution_service import DISTRIBUTION_EXPERIMENT_NAMESPACE
+from app.distribution_reporting import reporting_experiments
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 
 
@@ -66,8 +66,7 @@ class CustomerGrowthResultsService:
         # replaced. Never trust a product_id supplied in event properties.
         platforms = {
             str(row.get("id")): str(row.get("platform") or "OTHER")
-            for row in self._store.list_namespace(DISTRIBUTION_EXPERIMENT_NAMESPACE)
-            if str(row.get("product_id")) == str(product_id)
+            for row in reporting_experiments(self._store, product_id).values()
         }
         payments = []
         for row in self._store.list_namespace(DISTRIBUTION_ANALYTICS_EVENT_NAMESPACE):
