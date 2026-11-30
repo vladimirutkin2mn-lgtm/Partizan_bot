@@ -58,6 +58,11 @@ from app.customer_schemas import (
 from app.growth_balance import growth_balance_service
 from app.self_dogfood import self_dogfood_service
 from app.stripe_objects import stripe_field
+from app.workspace_llm_costs import (
+    WorkspaceLlmCostsView,
+    workspace_llm_costs,
+    workspace_llm_costs_enabled,
+)
 
 router = APIRouter(tags=["customer-account"])
 
@@ -260,6 +265,10 @@ def get_customer_workspace(
         performance=customer_performance_service.for_project(
             project_id, autopilot.product_id, autopilot.growth_balance.model_dump(),
         ),
+        llm_costs_available=(
+            workspace_llm_costs_enabled(project_id, settings)
+            and account.account_id == settings.workspace_llm_cost_operator_account_id
+        ),
         preview_directions=preview_directions,
         preview_research_status=str(preview_payload.get("free_research_status") or "NOT_RUN"),
         preview_research_message=str(preview_payload.get("free_research_message") or ""),
@@ -269,6 +278,23 @@ def get_customer_workspace(
         target_max_cac=float(target_max_cac_raw) if target_max_cac_raw is not None else None,
         autonomous_spend_confirmed=bool(project_payload.get("autopilot_spend_confirmed")),
     )
+
+
+@router.get("/customer/workspace/{project_id}/llm-costs", response_model=WorkspaceLlmCostsView)
+def get_workspace_llm_costs(
+    project_id: UUID,
+    response: Response,
+    settings: Annotated[Settings, Depends(get_settings)],
+    session_token: Annotated[str | None, Depends(_session_cookie)] = None,
+) -> WorkspaceLlmCostsView:
+    account, _ = _project_access(session_token, project_id)
+    if (
+        not workspace_llm_costs_enabled(project_id, settings)
+        or account.account_id != settings.workspace_llm_cost_operator_account_id
+    ):
+        raise HTTPException(status_code=404, detail="LLM costs are not available for this workspace")
+    response.headers["Cache-Control"] = "private, no-store"
+    return workspace_llm_costs(project_id)
 
 
 @router.put(

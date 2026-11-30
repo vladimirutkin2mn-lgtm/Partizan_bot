@@ -17,6 +17,7 @@ from app.customer_schemas import (
 )
 from app.distribution_types import DistributionPlatform
 from app.icp_service import icp_service
+from app.openai_usage import workspace_llm_cost_context
 from app.product_intake import product_intake_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 
@@ -70,16 +71,17 @@ class CustomerStartingMoveService:
             raise ValueError(
                 "Review the product understanding before researching this channel."
             ) from exc
-        try:
-            icp_result = icp_service.get(product_id)
-        except KeyError:
-            icp_result = await icp_service.generate(product)
+        with workspace_llm_cost_context(project["id"], product_id):
+            try:
+                icp_result = icp_service.get(product_id)
+            except KeyError:
+                icp_result = await icp_service.generate(product)
 
-        opportunity = await self._broad_research.discover_platform_preview(
-            product,
-            icp_result,
-            platform,
-        )
+            opportunity = await self._broad_research.discover_platform_preview(
+                product,
+                icp_result,
+                platform,
+            )
         key = self._research_key(project, platform)
         searched_at = datetime.now(UTC).isoformat()
         if opportunity is None:

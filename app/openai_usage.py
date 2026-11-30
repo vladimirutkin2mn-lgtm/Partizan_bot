@@ -24,6 +24,71 @@ _run_id: ContextVar[str | None] = ContextVar("openai_usage_run_id", default=None
 _step_id: ContextVar[str | None] = ContextVar("openai_usage_step_id", default=None)
 _query_id: ContextVar[str | None] = ContextVar("openai_usage_query_id", default=None)
 _collector: ContextVar[list[dict] | None] = ContextVar("openai_usage_collector", default=None)
+_workspace_cost_scope: ContextVar[tuple[UUID, str] | None] = ContextVar(
+    "openai_workspace_cost_scope", default=None,
+)
+
+
+@contextmanager
+def workspace_llm_cost_context(
+    project_id: UUID | str | None, product_id: UUID | str,
+) -> Iterator[None]:
+    """Opt in at a verified production workflow boundary, independently of logging."""
+    scope = None
+    settings = get_settings()
+    pilot = settings.workspace_llm_cost_project_id
+    owner = settings.workspace_llm_cost_operator_account_id
+    if pilot is not None and owner is not None and str(project_id) == str(pilot):
+        try:
+            from app.runtime_store import get_runtime_store
+
+            project = get_runtime_store().get("customer_acquisition_projects", str(pilot)) or {}
+            if (
+                not project.get("deleted_at")
+                and str(project.get("product_id")) == str(product_id)
+                and str(project.get("customer_account_id")) == str(owner)
+            ):
+                scope = (pilot, str(product_id))
+        except Exception as exc:
+            _logger.warning("Workspace LLM scope unavailable (%s)", type(exc).__name__)
+    token = _workspace_cost_scope.set(scope)
+    try:
+        yield
+    finally:
+        _workspace_cost_scope.reset(token)
+
+
+def _record_workspace_response(response: Any, payload: dict) -> None:
+    scope = _workspace_cost_scope.get()
+    if scope is None:
+        return
+    project_id, product_id = scope
+    if payload.get("product_id") not in (None, product_id):
+        return
+    try:
+        from app.workspace_llm_costs import record_openai_response
+
+        record_openai_response(
+            project_id,
+            {
+                **payload,
+                "response_model": getattr(response, "model", None),
+                "service_tier": getattr(response, "service_tier", None),
+                "provider_created_at": getattr(response, "created_at", None),
+                # This pilot prices text and hosted web search. Other hosted tool
+                # charges cannot safely be folded into the token subtotal.
+                "unsupported_usage": any(
+                    getattr(item, "type", None) in {
+                        "file_search_call", "image_generation_call",
+                        "code_interpreter_call", "computer_call",
+                    }
+                    for item in getattr(response, "output", None) or []
+                ),
+            },
+            settings=get_settings(),
+        )
+    except Exception as exc:
+        _logger.warning("Workspace LLM usage was not saved (%s)", type(exc).__name__)
 
 
 @contextmanager
@@ -153,6 +218,7 @@ def log_openai_usage(
         if collector is not None:
             collector.append(dict(payload))
         _logger.info(json.dumps(payload))
+        _record_workspace_response(response, payload)
     except Exception as exc:
         # JsonFormatter drops tracebacks, so keep the error itself in the message.
         _logger.exception(

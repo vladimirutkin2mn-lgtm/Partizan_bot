@@ -488,6 +488,11 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 .results-performance-definitions summary{padding:15px 0;color:var(--accent);font-size:12px;cursor:pointer}
 .results-performance-definitions>div{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px;margin:4px 0 18px}
 .results-performance-definitions strong{display:block;margin-bottom:6px;color:var(--text)}
+.results-llm-daily{max-height:22rem;overflow:auto;margin:14px 0 20px}
+.results-llm-daily .results-performance-table{margin-top:0}
+.results-llm-daily thead th{position:sticky;top:0;background:var(--panel)}
+.results-llm-task-label{display:flex;align-items:center;flex-wrap:wrap;gap:10px;color:var(--muted);font-size:12px}
+.results-llm-task-label select{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:8px 12px;font:inherit;max-width:100%}
 @media(max-width:600px){.results-performance-table{font-size:12px}.results-performance-table td,.results-performance-table th{padding:12px 5px}.results-performance-table .text-button{font-size:11px}.results-chart-bars{gap:8px}.results-chart-bars.results-chart-dense{gap:3px}.results-performance-definitions>div{grid-template-columns:1fr}.results-chart-summary{gap:10px}}
 @media(max-width:390px){.results-chart-bars:not(.results-chart-dense) .results-chart-day:nth-child(even) .results-chart-tick{visibility:hidden}.results-chart-footer{flex-wrap:wrap}}
 .results-mobile-label{display:none}

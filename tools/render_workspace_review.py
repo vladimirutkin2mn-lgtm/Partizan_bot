@@ -75,6 +75,7 @@ errors = []
 telegram_connection = {}
 telegram_permission = {}
 telegram_connection_error = False
+llm_costs = {}
 clock = datetime.now(UTC)
 activity = dict(
     state="PAUSED", as_of=clock.isoformat(), channel_mode="OFF",
@@ -110,6 +111,8 @@ def route(req):
         payload = [project]
     elif path == "/customer/workspace/project-1":
         payload = data
+    elif path == "/customer/workspace/project-1/llm-costs":
+        payload = llm_costs
     elif path.endswith("/channels"):
         payload = channels
     elif path.endswith("/product"):
@@ -612,6 +615,36 @@ with sync_playwright() as p:
     page.set_viewport_size({"width": 320, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Access state overflow"
     page.screenshot(path=str(OUT / "56-community-access-320.png"), full_page=True)
+
+    # This report is available only in the separately enabled internal workspace.
+    data['llm_costs_available'] = True
+    llm_costs.update(timezone='UTC', periods={})
+    for days, period in data['performance']['periods'].items():
+        daily = [dict(day=row['day'], request_count=0, priced_request_count=0,
+                      estimated_cost_usd=None, by_task=[]) for row in period['daily']]
+        daily[-1].update(request_count=4, priced_request_count=2, estimated_cost_usd=.017082, by_task=[
+            dict(task='DISCOVERY', request_count=1, priced_request_count=1, estimated_cost_usd=.017),
+            dict(task='AUDIENCE', request_count=1, priced_request_count=1, estimated_cost_usd=.000082),
+            dict(task='DRAFTING', request_count=2, priced_request_count=0, estimated_cost_usd=None),
+        ])
+        llm_costs['periods'][days] = dict(
+            days=int(days), start=period['start'], end=period['end'], daily=daily,
+            request_count=4, priced_request_count=2, estimated_cost_usd=.017082,
+        )
+    page.set_viewport_size({'width': 1365, 'height': 950})
+    page.reload()
+    page.locator('.ws-nav [data-tab="activity"]').click()
+    costs = page.locator('#results-llm-costs')
+    costs.get_by_text('$0.017082 (partial)', exact=True).first.wait_for()
+    assert 'No data' in costs.inner_text()
+    assert 'Cost unavailable' in costs.inner_text()
+    assert 'separate from Growth Balance' in costs.inner_text()
+    costs.screenshot(path=str(OUT / "57-v3-llm-costs.png"))
+    page.set_viewport_size({'width': 320, 'height': 844})
+    page.locator('#results-period').select_option('30')
+    assert costs.locator('.results-llm-daily tbody tr').count() == 30
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'LLM costs overflow'
+    costs.screenshot(path=str(OUT / "58-v3-llm-costs-320.png"))
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors
     print(

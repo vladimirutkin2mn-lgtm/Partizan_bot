@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     openai_task_models: str = ""
     openai_task_reasoning_effort: str = ""
     openai_api_key: str | None = None
+    # Internal workspace pilot. Both IDs are required, and neither enables spending.
+    workspace_llm_cost_project_id: UUID | None = None
+    workspace_llm_cost_operator_account_id: UUID | None = None
+    workspace_llm_cost_tariffs_json: str = ""
     telegram_catalog_discovery_enabled: bool = False
     telegram_paid_discovery_enabled: bool = False
     # Opt-in semantic fit: separate daily budget, never publisher authorization.
@@ -123,7 +127,12 @@ class Settings(BaseSettings):
             return None
         return value
 
-    @field_validator("partizan_self_dogfood_product_id", mode="before")
+    @field_validator(
+        "partizan_self_dogfood_product_id",
+        "workspace_llm_cost_project_id",
+        "workspace_llm_cost_operator_account_id",
+        mode="before",
+    )
     @classmethod
     def normalize_optional_uuid(cls, value: object) -> object:
         if isinstance(value, str):

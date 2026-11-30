@@ -15,6 +15,113 @@
   };
   let snapshot = null, metric = 'customers', visible = 10;
   const currentProject = () => $('project-switcher')?.value || new URLSearchParams(location.search).get('project');
+  const costCard = $('results-llm-costs'), costContent = $('results-llm-costs-content');
+  const activityPanel = root.closest('[data-tab-panel]'), workspace = $('workspace');
+  const tasks = new Map([
+    ['DISCOVERY', 'Opportunity search'], ['AUDIENCE', 'Audience analysis'],
+    ['DRAFTING', 'Draft preparation'], ['OTHER', 'Other recorded work'],
+  ]);
+  let costProject = null, costReport = null, costRequest = null, costError = false, costDenied = false;
+  const costsVisible = () => Boolean(costProject && costProject === currentProject() && !costDenied
+    && !workspace.classList.contains('hidden') && !activityPanel.classList.contains('hidden')
+    && !root.hasAttribute('data-design-hidden'));
+  const clearCosts = () => {
+    const request = costRequest;
+    costRequest = null; costReport = null; costError = false;
+    request?.abort();
+    costCard.hidden = true;
+    costContent.replaceChildren();
+    costContent.setAttribute('aria-busy', 'false');
+  };
+  const costAmount = value => typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? (value > 0 && value < .000001 ? '<$0.000001' : `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`)
+    : null;
+  const estimate = row => {
+    if (!row?.request_count) return 'No data';
+    const amount = costAmount(row.estimated_cost_usd);
+    if (amount == null || !row.priced_request_count) return 'Cost unavailable';
+    return amount + (row.priced_request_count < row.request_count ? ' (partial)' : '');
+  };
+  const counts = row => row?.request_count > 0 ? String(row.request_count) : '—';
+  const reportDay = (row, label) => `<tr><th scope="row">${esc(label)}</th><td>${esc(counts(row))}</td><td>${esc(estimate(row))}</td></tr>`;
+  const rowsFor = (rows, first, label) => `<table class="results-performance-table" aria-label="${esc(label)}"><thead><tr><th scope="col">${first}</th><th scope="col">Requests</th><th scope="col">Estimated cost</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const showCostReport = () => {
+    const period = costReport?.periods?.[$('results-period').value];
+    if (!period || !costsVisible()) return;
+    const previousDay = costContent.querySelector('select')?.value;
+    const daily = [...period.daily].reverse();
+    const recorded = daily.filter(row => row.request_count > 0);
+    const subtotal = estimate(period);
+    costContent.innerHTML = recorded.length ? `
+      <div class="results-chart-summary"><strong>${esc(subtotal)}</strong><span>${esc(counts(period))} recorded requests · ${esc(period.start)}–${esc(period.end)} · UTC</span></div>
+      ${period.priced_request_count < period.request_count ? `<p class="results-performance-note">Cost is available for ${esc(period.priced_request_count)} of ${esc(period.request_count)} recorded requests.</p>` : ''}
+      <div class="results-llm-daily" role="region" aria-label="Daily LLM costs" tabindex="0">${rowsFor(daily.map(row => reportDay(row, day(row.day))).join(''), 'Day', 'Daily OpenAI costs, UTC')}</div>
+      <label class="results-llm-task-label">Task breakdown<select id="results-llm-day">${recorded.map(row => `<option value="${esc(row.day)}">${esc(day(row.day))}</option>`).join('')}</select></label>
+      <div id="results-llm-tasks"></div>
+      <p class="results-performance-note">Dates without recorded requests show no data. Estimates cover recorded work and may not include all billed usage.</p>`
+      : '<p class="results-performance-empty">No daily LLM usage is recorded for this period.</p>';
+    if (!recorded.length) return;
+    const picker = $('results-llm-day');
+    if (recorded.some(row => row.day === previousDay)) picker.value = previousDay;
+    const showTasks = () => {
+      const row = recorded.find(item => item.day === picker.value);
+      const breakdown = row?.by_task || [];
+      $('results-llm-tasks').innerHTML = breakdown.length
+        ? rowsFor(breakdown.map(item => reportDay(item, tasks.get(item.task) || 'Other recorded work')).join(''), 'Task', 'LLM costs by task')
+        : '<p class="results-performance-note">No task breakdown was recorded for this day.</p>';
+    };
+    picker.addEventListener('change', showTasks);
+    showTasks();
+  };
+  const readCosts = async () => {
+    const requestedProject = costProject;
+    const request = new AbortController();
+    costRequest = request;
+    const current = () => request === costRequest && costProject === requestedProject && costsVisible();
+    costContent.setAttribute('aria-busy', 'true');
+    costContent.innerHTML = '<p class="results-performance-note" role="status">Reading daily LLM costs…</p>';
+    const timeout = window.setTimeout(() => request.abort(), 10000);
+    try {
+      const response = await fetch(`/customer/workspace/${encodeURIComponent(requestedProject)}/llm-costs`, {
+        credentials: 'same-origin', cache: 'no-store', signal: request.signal,
+      });
+      if (!current()) return;
+      if ([401, 403, 404].includes(response.status)) {
+        costDenied = true;
+        clearCosts();
+        return;
+      }
+      if (!response.ok) throw new Error('LLM costs unavailable');
+      const report = await response.json();
+      if (!current()) return;
+      if (report.timezone !== 'UTC' || !['7', '30'].every(days => Array.isArray(report.periods?.[days]?.daily)))
+        throw new Error('Invalid LLM cost report');
+      costReport = report;
+      showCostReport();
+    } catch (_) {
+      if (!current()) return;
+      costReport = null; costError = true;
+      costContent.innerHTML = '<p class="results-performance-note" role="status">Daily LLM costs could not be read.</p><button type="button" class="text-button" data-retry-llm-costs>Retry</button>';
+    } finally {
+      window.clearTimeout(timeout);
+      if (request === costRequest) {
+        costRequest = null;
+        costContent.setAttribute('aria-busy', 'false');
+      }
+    }
+  };
+  const syncCosts = () => {
+    if (!costsVisible()) { clearCosts(); return; }
+    costCard.hidden = false;
+    if (!costRequest && !costReport && !costError) void readCosts();
+  };
+  costContent.addEventListener('click', event => {
+    if (event.target.closest('[data-retry-llm-costs]')) { costError = false; syncCosts(); }
+  });
+  const costObserver = new MutationObserver(syncCosts);
+  [workspace, activityPanel, root].forEach(node => costObserver.observe(node, {
+    attributes: true, attributeFilter: ['class', 'data-design-hidden'],
+  }));
   const render = () => {
     const payload = snapshot?.projectId === currentProject() ? snapshot.data : null;
     if (window.PartizanWorkspaceV3?.renderResults(payload, metric, visible)) return;
@@ -65,7 +172,7 @@
     $('results-publication-coverage').textContent = data ? `${Math.min(visible, publications.length)} of ${data.publication_count} confirmed publications · ${observed ? `${publications.slice(0, visible).reduce((sum, p) => sum + (p.customers || 0), 0)} of ${data.customers} period customers linked to displayed publications` : 'No payment data yet'}` : '';
     $('results-more-publications').hidden = visible >= publications.length;
   };
-  $('results-period').addEventListener('change', () => { visible = 10; render(); });
+  $('results-period').addEventListener('change', () => { visible = 10; render(); showCostReport(); });
   $('results-chart-customers').addEventListener('click', () => { metric = 'customers'; render(); });
   $('results-chart-spend').addEventListener('click', () => { metric = 'spend'; render(); });
   $('results-more-publications').addEventListener('click', () => { visible += 10; render(); });
@@ -77,18 +184,24 @@
     const open = detail.hidden; detail.hidden = !open;
     button.setAttribute('aria-expanded', String(open)); button.textContent = open ? 'Hide ↑' : 'Details ↓';
   });
-  const clear = () => { snapshot = null; visible = 10; render(); };
+  const clear = () => {
+    snapshot = null; visible = 10;
+    costProject = null; costDenied = false; clearCosts();
+    render();
+  };
   $('project-switcher')?.addEventListener('change', clear, true);
   window.addEventListener('partizan:workspace-loading', clear);
   const receiveWorkspace = event => {
     const { projectId, data } = event.detail || {};
     if (!projectId || projectId !== currentProject() || data?.project?.project_id !== projectId) return;
     snapshot = { projectId, data: data.performance }; render();
+    costProject = data.llm_costs_available === true ? projectId : null;
+    syncCosts();
   };
   window.addEventListener('partizan:workspace-ready', receiveWorkspace);
   window.addEventListener('partizan:workspace-snapshot', receiveWorkspace);
   new MutationObserver(() => {
     if ($('workspace').classList.contains('hidden')) clear();
-  }).observe($('workspace'), { attributes: true, attributeFilter: ['class'] });
+  }).observe(workspace, { attributes: true, attributeFilter: ['class'] });
   clear();
 })();
