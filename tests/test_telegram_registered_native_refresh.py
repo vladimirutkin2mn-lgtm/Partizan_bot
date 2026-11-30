@@ -417,3 +417,33 @@ async def test_connector_latest_only_reads_one_while_unknown_peers_keep_four():
         ("inspect_known", ("founders0", "founders1"), 1),
         ("inspect_known", ("founders2",), 4),
     ]
+
+
+@pytest.mark.asyncio
+async def test_known_publisher_ban_prevents_latest_post_read_and_preserves_audience_fit():
+    from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
+
+    store = MemoryRuntimeStateStore()
+    product = _product()
+    project = uuid4()
+    _stored(store, product.id, "peer1", 101)
+    store.put(
+        "customer_acquisition_projects",
+        str(project),
+        {
+            "id": str(project),
+            "product_id": str(product.id),
+            "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+        },
+    )
+    store.put("customer_telegram_connection", str(project), {"status": "ACTIVE", "telegram_user_id": 100})
+    memory = TelegramCommunityRestrictionMemory(store)
+    memory.remember(project, "peer1", reason="ACCOUNT_BANNED_IN_COMMUNITY")
+    connector = FakeKnownPeerConnector()
+    adapter = CommunityFirstTelegramDiscoveryAdapter(store=store, research_connector=connector)
+    rows = await adapter.refresh_registered(product, [_icp()])
+    assert connector.calls == []
+    assert len(rows) == 1
+    assert rows[0].metadata["community_fit_pass"] is True
+    assert rows[0].metadata["action_target_url"] is None
+    assert rows[0].metadata["community_only_reason"] == "PUBLISHER_ACCESS_NO_WRITE_ACCESS"

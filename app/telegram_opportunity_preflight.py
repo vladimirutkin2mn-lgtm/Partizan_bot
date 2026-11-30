@@ -12,7 +12,7 @@ from telethon.tl.functions.channels import GetParticipantRequest
 
 from app.config import get_settings
 from app.telegram_client_publishing import customer_telegram_client_publish_service
-from app.telegram_comment_access import preflight_comment_access
+from app.telegram_comment_access import _send_messages_blocked, preflight_comment_access
 from app.telegram_community_restrictions import telegram_community_restriction_memory
 from app.telegram_participation_target import TelegramParticipationMode
 
@@ -78,15 +78,15 @@ class TelegramOpportunityPreflightService:
         client_factory: ClientFactory | None = None,
         access_checker: AccessChecker | None = None,
         restriction_checker: RestrictionChecker | None = None,
+        restriction_memory=None,
     ) -> None:
         self._session_provider = (
             session_provider or customer_telegram_client_publish_service._active_session_internal
         )
         self._client_factory = client_factory or self._default_client
         self._access_checker = access_checker or preflight_comment_access
-        self._restriction_checker = (
-            restriction_checker or telegram_community_restriction_memory.get
-        )
+        self._restriction_memory = restriction_memory or telegram_community_restriction_memory
+        self._restriction_checker = restriction_checker or self._restriction_memory.get
 
     async def check_target(
         self,
@@ -101,14 +101,91 @@ class TelegramOpportunityPreflightService:
             TelegramParticipationMode.GROUP_REPLY.value,
             TelegramParticipationMode.STANDALONE_POST.value,
         }:
-            return await self._check_group_target(project_id, target_url, mode)
+            return await self._observed_check(
+                project_id, self._check_group_target(project_id, target_url, mode)
+            )
         return TelegramOpportunityPreflightResult(
             status="PRECHECK_FAILED",
             reason="UNSUPPORTED_ACTION_TARGET_MODE",
             action_target_mode=mode or None,
         )
 
-    async def check_comment_target(
+    async def _observed_check(self, project_id, operation):
+        account = self._restriction_memory.account_key(project_id)
+        result = await operation
+        if self._restriction_memory.account_key(project_id) != account:
+            return TelegramOpportunityPreflightResult(
+                status="PRECHECK_FAILED",
+                handle=result.handle,
+                reason="PUBLISHER_ACCOUNT_CHANGED",
+                action_target_mode=result.action_target_mode,
+            )
+        self._restriction_memory.observe_preflight(project_id, result, account_key=account)
+        return result
+
+    async def check_comment_target(self, project_id: UUID, target_url: str):
+        return await self._observed_check(project_id, self._check_comment_target(project_id, target_url))
+
+    async def check_community(self, project_id: UUID, handle: str):
+        """Read current publisher rights without fetching/analysing any post or joining."""
+        return await self._observed_check(project_id, self._check_community(project_id, handle))
+
+    async def _check_community(self, project_id, handle):
+        handle = str(handle or "").strip().lstrip("@").casefold()
+        if not self._parse_public_target(f"https://t.me/{handle}", require_message=False):
+            return TelegramOpportunityPreflightResult(
+                status="PRECHECK_FAILED", reason="INVALID_COMMUNITY_HANDLE"
+            )
+        known = self._restriction_checker(project_id, handle)
+        if known is not None:
+            return TelegramOpportunityPreflightResult(
+                status="NO_WRITE_ACCESS",
+                handle=handle,
+                reason="LEGACY_ACCOUNT_SCOPE_UNVERIFIED"
+                if known.get("account_scope_unverified")
+                else str(known.get("reason") or "KNOWN_COMMUNITY_WRITE_RESTRICTION"),
+            )
+        client, error = self._client_for_project(project_id, handle, None, None)
+        if error is not None:
+            return error
+        try:
+            await client.connect()
+            if not await client.is_user_authorized():
+                return TelegramOpportunityPreflightResult(
+                    status="PRECHECK_FAILED", handle=handle, reason="SESSION_NOT_AUTHORIZED"
+                )
+            if not await self._publisher_account_matches(project_id, client):
+                return TelegramOpportunityPreflightResult(
+                    status="PRECHECK_FAILED", handle=handle, reason="PUBLISHER_ACCOUNT_CHANGED"
+                )
+            entity = await client.get_entity(f"@{handle}")
+            if bool(getattr(entity, "megagroup", False)):
+                status, reason = await self._group_write_status(client, entity)
+                return TelegramOpportunityPreflightResult(status=status, handle=handle, reason=reason)
+            access = await self._access_checker(client, entity)
+            status = str(getattr(access, "status", "PRECHECK_FAILED"))
+            reason = str(getattr(access, "error_type", "") or "") or None
+            if status == "NO_WRITE_ACCESS" and reason is None:
+                reason = "WRITE_ACCESS_RIGHTS_BLOCKED"
+            return TelegramOpportunityPreflightResult(
+                status=status,
+                handle=handle,
+                reason=reason,
+                linked_chat_id=getattr(access, "linked_chat_id", None),
+            )
+        except Exception as exc:
+            error_type = type(exc).__name__
+            return TelegramOpportunityPreflightResult(
+                status="NO_WRITE_ACCESS"
+                if error_type in {"UserBannedInChannelError", "ChatWriteForbiddenError"}
+                else "PRECHECK_FAILED",
+                handle=handle,
+                reason=error_type,
+            )
+        finally:
+            await self._disconnect_safely(client)
+
+    async def _check_comment_target(
         self,
         project_id: UUID,
         target_url: str,
@@ -128,10 +205,7 @@ class TelegramOpportunityPreflightService:
                 status="NO_WRITE_ACCESS",
                 handle=target.handle,
                 post_id=target.post_id,
-                reason=str(
-                    known_restriction.get("reason")
-                    or "KNOWN_COMMUNITY_WRITE_RESTRICTION"
-                ),
+                reason=str(known_restriction.get("reason") or "KNOWN_COMMUNITY_WRITE_RESTRICTION"),
                 action_target_mode=mode,
             )
 
@@ -151,6 +225,10 @@ class TelegramOpportunityPreflightService:
                     action_target_mode=mode,
                 )
 
+            if not await self._publisher_account_matches(project_id, client):
+                return TelegramOpportunityPreflightResult(
+                    status="PRECHECK_FAILED", handle=target.handle, reason="PUBLISHER_ACCOUNT_CHANGED"
+                )
             entity = await client.get_entity(f"@{target.handle}")
             message = await client.get_messages(entity, ids=target.post_id)
             if message is None or int(getattr(message, "id", 0) or 0) != target.post_id:
@@ -175,10 +253,11 @@ class TelegramOpportunityPreflightService:
                 status=str(getattr(access, "status", "PRECHECK_FAILED")),
                 handle=target.handle,
                 post_id=target.post_id,
-                linked_chat_id=(
-                    int(getattr(access, "linked_chat_id", 0) or 0) or None
+                linked_chat_id=(int(getattr(access, "linked_chat_id", 0) or 0) or None),
+                reason=(
+                    str(getattr(access, "error_type", "") or "")
+                    or ("WRITE_ACCESS_RIGHTS_BLOCKED" if access.status == "NO_WRITE_ACCESS" else None)
                 ),
-                reason=(str(getattr(access, "error_type", "") or "") or None),
                 action_target_mode=mode,
             )
         except Exception as exc:
@@ -214,10 +293,7 @@ class TelegramOpportunityPreflightService:
                 status="NO_WRITE_ACCESS",
                 handle=handle,
                 post_id=post_id,
-                reason=str(
-                    known_restriction.get("reason")
-                    or "KNOWN_COMMUNITY_WRITE_RESTRICTION"
-                ),
+                reason=str(known_restriction.get("reason") or "KNOWN_COMMUNITY_WRITE_RESTRICTION"),
                 action_target_mode=mode,
             )
 
@@ -235,6 +311,10 @@ class TelegramOpportunityPreflightService:
                     post_id=post_id,
                     reason="SESSION_NOT_AUTHORIZED",
                     action_target_mode=mode,
+                )
+            if not await self._publisher_account_matches(project_id, client):
+                return TelegramOpportunityPreflightResult(
+                    status="PRECHECK_FAILED", handle=handle, reason="PUBLISHER_ACCOUNT_CHANGED"
                 )
             entity = await client.get_entity(f"@{handle}")
             if not bool(getattr(entity, "megagroup", False)):
@@ -288,6 +368,8 @@ class TelegramOpportunityPreflightService:
             return "PRECHECK_FAILED", error_type
 
         participant = getattr(participant_result, "participant", participant_result)
+        if _send_messages_blocked(entity, participant):
+            return "NO_WRITE_ACCESS", "WRITE_ACCESS_RIGHTS_BLOCKED"
         participant_name = type(participant).__name__
         if participant_name not in {"ChannelParticipantCreator", "ChannelParticipantAdmin"}:
             participant_rights = getattr(participant, "banned_rights", None)
@@ -297,6 +379,17 @@ class TelegramOpportunityPreflightService:
             if bool(getattr(default_rights, "send_messages", False)):
                 return "NO_WRITE_ACCESS", "DEFAULT_SEND_MESSAGES_BLOCKED"
         return "READY", None
+
+    async def _publisher_account_matches(self, project_id, client):
+        expected = self._restriction_memory.account_key(project_id)
+        get_me = getattr(client, "get_me", None)
+        if not callable(get_me):
+            return True  # Injected offline transports have no remote identity API.
+        me = await get_me()
+        return bool(
+            expected
+            and self._restriction_memory.account_key_from_user_id(getattr(me, "id", None)) == expected
+        )
 
     def _client_for_project(
         self,

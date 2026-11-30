@@ -550,3 +550,63 @@ async def test_refresh_sync_uses_completion_time_and_keeps_explicit_clock(monkey
     assert received == [base + timedelta(seconds=3)]
     await adapter.refresh_registered(product, [_icp()], now=base)
     assert received[-1] == base
+
+
+@pytest.mark.asyncio
+async def test_blocked_audience_matches_do_not_count_as_usable_registry_coverage(monkeypatch):
+    from app.community_first_telegram_adapter import TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE
+
+    store = MemoryRuntimeStateStore()
+    product, icp = _product(), _icp()
+    store.put(GROWTH_MANDATE_NAMESPACE, str(product.id), {
+        "product_id": str(product.id), "status": "ACTIVE", "allowed_platforms": ["TELEGRAM"],
+    })
+    for i in range(3):
+        store.put(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, f"{product.id}:entity:{i + 100}", {
+            "id": f"{product.id}:entity:{i + 100}", "product_id": str(product.id),
+            "canonical_key": f"telegram:{i + 100}:community", "title": f"FemDom community {i}",
+            "url": f"https://t.me/example{i}", "kind": "CHANNEL",
+            "metadata": {"handle": f"example{i}", "telegram_entity_id": i + 100,
+                         "native_research_status": "VERIFIED", "community_fit_pass": True,
+                         "community_fit_terms": ["femdom"], "publisher_target_eligible": False,
+                         "opportunity_scope": "COMMUNITY", "actionability": "RESEARCH_ONLY"},
+        })
+    engine = CommunityFirstAudienceIntelligenceEngine(MockSearchProvider(), store=store)
+    adapter = next(a for a in engine._all_adapters if isinstance(a, CommunityFirstTelegramDiscoveryAdapter))
+    counts = []
+
+    async def replenish(product, icps, *, confirmed_count):
+        counts.append(confirmed_count)
+        return []
+
+    async def catalog(product, icps, *, confirmed_count):
+        assert confirmed_count == 0
+        return {"status": "DISABLED", "staged_count": 0}
+
+    monkeypatch.setattr(adapter, "replenish_native", replenish)
+    monkeypatch.setattr(engine._catalog_expansion, "replenish", catalog)
+    opportunities = await engine.discover(product, [icp], max_opportunities=20)
+    assert counts == [0]
+    assert len(opportunities) == 3, "keep blocked communities as audience evidence"
+    assert all(item.metadata["community_fit_pass"] for item in opportunities)
+
+
+@pytest.mark.asyncio
+async def test_native_replenishment_returns_only_usable_matches_without_changing_fit(monkeypatch):
+    class Connector:
+        async def discover(self, **kwargs):
+            raise AssertionError("transport must be intercepted")
+
+    adapter = CommunityFirstTelegramDiscoveryAdapter(
+        store=MemoryRuntimeStateStore(), research_connector=Connector(),
+    )
+    blocked = SimpleNamespace(metadata={"community_fit_pass": True, "publisher_target_eligible": False})
+    usable = SimpleNamespace(metadata={"community_fit_pass": True, "publisher_target_eligible": True})
+
+    async def candidates(*args):
+        return [blocked, usable]
+
+    monkeypatch.setattr(adapter, "enrich_candidates", candidates)
+    result = await adapter.replenish_native(_product(), [_icp()], confirmed_count=0)
+    assert result == [usable]
+    assert blocked.metadata["community_fit_pass"] is True

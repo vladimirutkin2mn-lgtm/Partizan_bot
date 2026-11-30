@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.telegram_community_registry import TelegramCommunityRegistry
+from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
 
 # Presentation only: the normal discovery cadence. Never grants execution permission.
 SNAPSHOT_DISPLAY_WINDOW = timedelta(hours=6)
@@ -55,12 +56,58 @@ class CustomerTelegramCommunityView(BaseModel):
     last_checked_at: datetime | None = None
     snapshot_state: Literal["CHECKED", "OLDER", "UNVERIFIED"] = "UNVERIFIED"
     source: Literal["SAVED_REGISTRY"] = "SAVED_REGISTRY"
+    write_access_state: Literal[
+        "UNKNOWN", "READY", "JOIN_REQUIRED", "BLOCKED", "RECHECK_REQUIRED"
+    ] = "UNKNOWN"
+    write_access_detail: str = "Writing access for the connected account has not been confirmed."
+    write_access_checked_at: datetime | None = None
 
 
 class CustomerTelegramCommunityService:
     def __init__(self, store: RuntimeStateStore | None = None):
         self._store = store or get_runtime_store()
         self._registry = TelegramCommunityRegistry(self._store)
+        self._restrictions = TelegramCommunityRestrictionMemory(self._store)
+
+    def _write_access(self, project_id, handle, current):
+        if not handle:
+            return {}
+        restriction = self._restrictions.get(project_id, handle)
+        if restriction:
+            legacy = restriction.get("account_scope_unverified") is True
+            checked = timestamp(restriction.get("last_observed_at"))
+            return dict(
+                write_access_state="RECHECK_REQUIRED" if legacy else "BLOCKED",
+                write_access_detail=(
+                    "A saved writing restriction needs review for the connected account. "
+                    "This community is not a publishing target."
+                    if legacy else
+                    "Writing is restricted for this connected account. "
+                    "This community is excluded from publishing until the restriction is reviewed."
+                ),
+                write_access_checked_at=checked if checked and checked <= current else None,
+            )
+        access = self._restrictions.latest_access(project_id, handle) or {}
+        checked = timestamp(access.get("checked_at"))
+        if not checked or checked > current:
+            return {}
+        state = access.get("status") or access.get("state")
+        if state == "READY" and current - checked <= SNAPSHOT_DISPLAY_WINDOW:
+            state, detail = "READY", (
+                "The last saved check allowed this account to write. "
+                "Access is checked again before drafting and sending."
+            )
+        elif state == "JOIN_REQUIRED":
+            state, detail = "JOIN_REQUIRED", (
+                "This account must join the discussion before writing. "
+                "No message is prepared until access is verified."
+            )
+        else:
+            state, detail = "RECHECK_REQUIRED", (
+                "Writing access needs a fresh check. "
+                "This is not a confirmed permanent ban or a publishing target."
+            )
+        return dict(write_access_state=state, write_access_detail=detail, write_access_checked_at=checked)
 
     def _rows(self, project_id: UUID) -> list[dict]:
         project = self._store.get("customer_acquisition_projects", str(project_id)) or {}
@@ -84,6 +131,8 @@ class CustomerTelegramCommunityService:
                 url = str(item.url).rstrip("/")
                 metadata = known.get(telegram_handle(url) or url, {})
                 if metadata.get("audience_decision") == "REJECTED":
+                    continue
+                if self._restrictions.get(project_id, telegram_handle(url) or ""):
                     continue
                 latest = str(metadata.get("action_target_url") or "").rstrip("/")
                 if (metadata.get("audience_decision") == "CONFIRMED"
@@ -134,6 +183,7 @@ class CustomerTelegramCommunityService:
                 community_url=community_url, handle=handle, audience_decision=decision,
                 decision_detail=detail, last_post_url=post, last_checked_at=checked,
                 snapshot_state=state,
+                **self._write_access(project_id, handle, current),
             ))
         return sorted(result, key=lambda item: (item.title.casefold(), item.community_id))
 
@@ -148,7 +198,12 @@ class CustomerTelegramCommunityService:
             row = by_handle.get(telegram_handle(item.url))
             if row and row.audience_decision == "REJECTED":
                 continue
-            if (not row or row.audience_decision != "CONFIRMED"
+            if row and row.write_access_state in {"BLOCKED", "RECHECK_REQUIRED", "JOIN_REQUIRED"}:
+                item = item.model_copy(update={
+                    "status": "STALE", "freshness": "STALE", "publishability": "NEEDS_REVIEW",
+                    "publishability_detail": row.write_access_detail,
+                })
+            elif (not row or row.audience_decision != "CONFIRMED"
                     or row.snapshot_state != "CHECKED"
                     or public_telegram_url(item.url) != row.last_post_url):
                 item = item.model_copy(update={

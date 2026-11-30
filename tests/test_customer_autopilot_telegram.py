@@ -123,7 +123,7 @@ def test_telegram_only_autopilot_uses_funded_balance_without_paid_guardrails(
         DistributionActionType.STANDALONE_POST,
     }
     assert mandate.autonomous_prepare is True
-    assert mandate.autonomous_approve is True
+    assert mandate.autonomous_approve is False
     assert mandate.autonomous_paid_activation is False
     assert mandate_service.get(product_id).status.value == "ACTIVE"
 
@@ -208,3 +208,32 @@ def test_meta_autopilot_still_requires_paid_spend_guardrails(monkeypatch) -> Non
         pass
     else:
         raise AssertionError("Meta paid mandate must not exist without spend guardrails")
+
+
+def test_repeated_channel_policy_reconciliation_keeps_telegram_manual_and_meta_delegation(monkeypatch):
+    for paid in (False, True):
+        store = MemoryRuntimeStateStore()
+        platforms = [DistributionPlatform.TELEGRAM]
+        if paid:
+            platforms.append(DistributionPlatform.INSTAGRAM)
+        _patch_common(monkeypatch, store, platforms)
+        monkeypatch.setattr(
+            autopilot, "paid_provider_connection_service", SimpleNamespace(get_meta=lambda pid: object())
+        )
+        service = CustomerAutopilotService(store=store)
+        service._balance = SimpleNamespace(summary=lambda *a: SimpleNamespace(
+            available_usd=1, funded_usd=1, remaining_acquisition_capacity_usd=1,
+            acquisition_capacity_usd=1, settlement_ready=True,
+        ))
+        project_id, product_id = uuid4(), uuid4()
+        project = {
+            "id": str(project_id), "product_id": str(product_id), "research_state": "READY",
+            "autopilot_spend_confirmed": True, "autopilot_target_max_cac": 10,
+            "telegram_review_policy": "REQUIRE_APPROVAL",
+        }
+        for _ in range(2):
+            mandate = service._ensure_mandate_if_ready(project_id, project, product_id, force_update=True)
+            assert mandate is not None
+            assert mandate.autonomous_approve is paid
+            assert mandate.autonomous_paid_activation is paid
+            assert project["telegram_review_policy"] == "REQUIRE_APPROVAL"

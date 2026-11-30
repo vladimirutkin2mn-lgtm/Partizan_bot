@@ -39,6 +39,7 @@ from app.telegram_autonomous_execution import (
     CustomerTelegramAutonomousExecutionService,
     customer_telegram_autonomous_execution_service,
 )
+from app.telegram_review_policy import customer_telegram_review_required
 
 AUTONOMOUS_GROWTH_RUN_NAMESPACE = "autonomous_growth_run"
 AUTONOMOUS_GROWTH_DECISION_NAMESPACE = "autonomous_growth_decision"
@@ -319,6 +320,19 @@ class AutonomousGrowthSweepService:
                     )
                 )
                 continue
+
+            # AUTO/channel authorization is distinct from permission to approve
+            # this exact draft. Enforce customer review even in a mixed mandate.
+            if (play.platform == DistributionPlatform.TELEGRAM
+                    and customer_telegram_review_required(self._store, mandate.product_id)):
+                return decisions + [self._record(
+                    run_id=run_id, mandate=mandate, play_id=play.id,
+                    action_id=plan.action.id, experiment_id=plan.experiment.id,
+                    platform=play.platform.value, action_type=play.action_type.value,
+                    evaluation_decision=AutonomyDecision.REQUIRE_APPROVAL,
+                    outcome=AutonomousGrowthOutcome.WAITING_APPROVAL,
+                    reasons=["Manual approval of this exact Telegram draft is required"],
+                )]
 
             approval_check = self._mandate_service.evaluate(
                 mandate.product_id,

@@ -319,3 +319,32 @@ def test_portfolio_defaults_do_not_exclude_human_preview_opportunities(env):
     # worker request, not a global UI/planner change.
     items = env.manager.portfolio(env.product_id).items
     assert {item.play.id for item in items} == {env.old.id, env.fresh.id}
+
+
+@pytest.mark.asyncio
+async def test_customer_telegram_policy_wins_over_legacy_automatic_or_mixed_mandate(env, monkeypatch):
+    customer = uuid4()
+    env.store.put("customer_acquisition_projects", str(customer), {
+        "id": str(customer), "product_id": str(env.product_id),
+        "channel_preferences": {"TELEGRAM": "AUTO"},
+        "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+    })
+    # Simulate an old/mixed mandate which still delegates global approval.
+    env.mandates.upsert(env.product_id, GrowthMandateUpsertRequest(
+        total_budget_cap=10, max_autonomous_spend_per_experiment=.001,
+        max_autonomous_spend_per_day=10, allowed_platforms=[DistributionPlatform.TELEGRAM],
+        allowed_actions=[DistributionActionType.COMMENT], autonomous_prepare=True,
+        autonomous_approve=True, autonomous_paid_activation=False,
+    ))
+    def allow(pid, request):
+        return AutonomyEvaluationView(
+            decision=AutonomyDecision.ALLOW, reasons=["Legacy automatic delegation"],
+            mandate_id=env.mandates.get(pid).id, mandate_version=env.mandates.get(pid).version,
+        )
+    env.service._mandate_service = SimpleNamespace(evaluate=allow, get=env.mandates.get)
+    monkeypatch.setattr(env.execution, "approve", lambda *a: pytest.fail("Human approval required"))
+    result = await env.service.run_once(product_id=env.product_id)
+    assert result.waiting_approval_count == 1
+    assert result.executed_count == 0
+    assert "Manual approval" in result.decisions[0].reasons[0]
+    assert env.execution.get_action(result.decisions[0].action_id).status == DistributionActionStatus.PREPARED

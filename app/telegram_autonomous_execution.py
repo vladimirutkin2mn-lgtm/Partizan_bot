@@ -31,6 +31,7 @@ from app.telegram_client_publishing import (
     TelegramClientPublishOutcome,
     TelegramPublishRequest,
 )
+from app.telegram_review_policy import telegram_review_policy
 
 
 class CustomerTelegramAutonomousExecutionService:
@@ -65,6 +66,11 @@ class CustomerTelegramAutonomousExecutionService:
         if telegram_mode != "AUTO":
             raise CustomerTelegramClientPublishError(
                 "Telegram channel is not in AUTO mode for this project"
+            )
+
+        if telegram_review_policy(project) == "REQUIRE_APPROVAL":
+            raise CustomerTelegramClientPublishError(
+                "Manual approval of this exact Telegram draft is required; use customer review"
             )
 
         plan = distribution_execution_service.get_plan(action_id)

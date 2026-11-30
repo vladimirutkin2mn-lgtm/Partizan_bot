@@ -82,6 +82,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         adaptive_hints: list[str] | tuple[str, ...] | None = None,
         relevance_learning_service: DiscoveryRelevanceLearningService | None = None,
         store: RuntimeStateStore | None = None,
+        publisher_access_gate=None,
     ) -> None:
         super().__init__(
             research_connector=research_connector,
@@ -90,6 +91,9 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             relevance_learning_service=(relevance_learning_service or discovery_relevance_learning_service),
         )
         self._store = store or get_runtime_store()
+        from app.telegram_publisher_access import TelegramPublisherAccessGate
+
+        self._publisher_access = publisher_access_gate or TelegramPublisherAccessGate(self._store)
         self._registry = TelegramCommunityRegistry(self._store)
         self._semantic_fit = TelegramAudienceSemanticFit(store=self._store)
         self._product_id: UUID | None = None
@@ -266,6 +270,13 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             if not handle:
                 continue
             by_handle.setdefault(handle, row)
+        project = self._publisher_access.project_id(self._product_id)
+        if project is not None:
+            by_handle = {
+                handle: row
+                for handle, row in by_handle.items()
+                if self._publisher_access.restrictions.get(project, handle) is None
+            }
         handles = sorted(by_handle)
         cursor_namespace = "telegram_registered_native_refresh_cursor"
         cursor_key = str(self._product_id)
@@ -292,6 +303,12 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         latest_only_handles = confirmed_handles if callable(latest_inspector) else []
         # A legacy test/transport with no single-post method can still
         # inspect old peers normally; production Telethon supports both.
+        publisher_results = {}
+        for handle in batch:
+            metadata = dict(self._registry.hydrate_metadata(by_handle[handle]))
+            if not await self._writable_for_research(metadata, handle):
+                publisher_results[handle] = metadata
+                per_handle_error[handle] = metadata["community_only_reason"]
         plan = [
             (
                 confirmed_handles,
@@ -306,6 +323,11 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         has_inspector = any(handles_for_method and callable(method) for handles_for_method, method in plan)
         if batch and not deferred_for_flood:
             for handles_for_method, method in plan:
+                if not handles_for_method:
+                    continue
+                handles_for_method = [
+                    handle for handle in handles_for_method if handle not in publisher_results
+                ]
                 if not handles_for_method:
                     continue
                 if not callable(method):
@@ -377,6 +399,10 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         for row in rows:
             metadata = self._registry.hydrate_metadata(row)
             handle = str(metadata.get("handle") or "").strip().lstrip("@").casefold()
+            if project is not None and self._publisher_access.restrictions.get(project, handle) is not None:
+                await self._writable_for_research(metadata, handle)
+            if handle in publisher_results:
+                metadata.update(publisher_results[handle])
             has_fit = metadata.get("community_fit_pass") is True
             metadata["registry_confirmed"] = bool(has_fit)
             metadata["community_fit_pass"] = bool(has_fit)
@@ -480,7 +506,9 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 # Comparing it with the earlier batch clock makes fresh data
                 # look future-dated and clears an otherwise usable target.
                 sync_verified_telegram_opportunity(
-                    self._store, self._product_id, candidate,
+                    self._store,
+                    self._product_id,
+                    candidate,
                     now=checked_at if now is not None else datetime.now(UTC),
                 )
             if metadata.get("audience_decision") != "REJECTED":
@@ -585,6 +613,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 c
                 for c in await self.enrich_candidates(request, [])
                 if c.metadata.get("community_fit_pass") is True
+                and c.metadata.get("publisher_target_eligible") is not False
             ]
         except Exception as exc:
             state["last_status"] = "RETRYABLE_FAILED"
@@ -704,8 +733,48 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             }
         )
 
+    async def _writable_for_research(self, metadata, handle, *, check_target=False):
+        if self._product_id is None:
+            return True
+        result = await self._publisher_access.community(self._product_id, handle)
+        if result is None:
+            return True
+        metadata["publisher_community_access"] = {
+            **result.public_dict(),
+            "checked_at": datetime.now(UTC).isoformat(),
+        }
+        if result.status == "READY" and check_target:
+            result = await self._publisher_access.target(
+                self._product_id,
+                str(metadata.get("action_target_url") or ""),
+                str(metadata.get("action_target_mode") or ""),
+            )
+            if result is None:
+                return True
+        if result.status == "READY":
+            metadata["publisher_target_eligible"] = True
+            return True
+        metadata["publisher_target_eligible"] = False
+        # Availability belongs to this publisher, never to the audience-fit verdict.
+        metadata.update(
+            actionability="RESEARCH_ONLY",
+            action_target_url=None,
+            action_target_specific=False,
+            community_only_reason="PUBLISHER_ACCESS_" + result.status,
+        )
+        metadata["surface_capabilities"] = {
+            **(metadata.get("surface_capabilities") or {}),
+            "comment": "UNAVAILABLE",
+            "reply": "UNAVAILABLE",
+            "standalone_post": "UNAVAILABLE",
+            "publisher_permission_verified": False,
+        }
+        return False
+
     async def _assess_audience(self, metadata, title, handle):
         if self._fit_product is None or metadata.get("audience_decision") in {"CONFIRMED", "REJECTED"}:
+            return
+        if not await self._writable_for_research(metadata, handle, check_target=True):
             return
         product = self._fit_product
         scope = self._source_audience_revision
@@ -737,10 +806,14 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
     async def enrich_candidates(self, request, candidates):
         if self._product_id is not None:
             self._registry.apply_reviewed_corrections(self._product_id)
-        pending, confirmed = [], []
+        pending, confirmed, blocked = [], [], []
         for candidate in candidates:
             saved = self._saved_metadata(candidate)
             if saved.get("audience_decision") == "REJECTED":
+                continue
+            handle = str(candidate.metadata.get("handle") or saved.get("handle") or "")
+            if handle and not await self._writable_for_research(candidate.metadata, handle):
+                blocked.append(candidate)
                 continue
             if saved.get("audience_decision") == "CONFIRMED":
                 candidate.metadata.update(
@@ -781,7 +854,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 snapshots = await self._research_connector.discover(
                     query=request.topic or request.discovery_query.query,
                     known_handles=[str(c.metadata.get("handle") or "") for c in unknown],
-                    excluded_handles={str(m.get("handle") or "").casefold() for m in settled},
+                    excluded_handles={str(m.get("handle") or "").casefold() for m in settled}
+                    | self._publisher_access.restricted_handles(self._product_id),
                     excluded_entity_ids={
                         int(m["telegram_entity_id"])
                         for m in settled
@@ -798,11 +872,14 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 item.snapshot for item in observations if item.status == "VERIFIED" and item.snapshot
             ]
             confirmed = self._merge_native_snapshots(request, confirmed, snapshots)
-        result = []
+        result = list(blocked)
         for candidate in [*confirmed, *native, *enriched, *invites]:
             if self._looks_like_bot(candidate):
                 continue
             metadata = candidate.metadata
+            if not await self._writable_for_research(metadata, str(metadata.get("handle") or "")):
+                result.append(candidate)
+                continue
             if metadata.get("native_research_status") == "VERIFIED":
                 metadata["source_type"] = str(metadata.get("surface_kind") or "UNKNOWN").upper()
                 if metadata.get("telegram_entity_id") is not None:

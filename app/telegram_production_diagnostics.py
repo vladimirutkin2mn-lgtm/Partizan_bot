@@ -32,7 +32,7 @@ last_checked_at expires_at kind content_payload text target_url executed_url exe
 opportunities evidence query snippet canonical_key research_signals blocked_keys negative_terms
 max_publishes_per_day allow_community_joins max_community_joins_per_day authorized_at paused_at revoked_at
 history latest state checked_at published_at remote_message_id target_username provider_code
-restriction_signal
+restriction_signal restriction_type first_observed_at last_observed_at account_scope_unverified
 native_join_count native_join_delta native_attribution_pending native_attribution_synced_at
 run_id stage priority candidate_count gate started_at finished_at next_attempt_at error_type last_error_type
 interval_seconds run_count last_heartbeat_at last_success_at attempted_at consecutive_failures
@@ -50,7 +50,8 @@ comment
 standalone_post research_last_native_checked_at research_peer_type research_peer_status native_refresh_status
 community_commercial_rules allows_participation allows_promotion research_audience_reason
 research_audience_evidence
-channel_preferences channel_publisher_modes TELEGRAM META REDDIT GOOGLE TIKTOK INSTAGRAM
+channel_preferences channel_publisher_modes telegram_review_policy review_policy
+TELEGRAM META REDDIT GOOGLE TIKTOK INSTAGRAM
 acquisition_status autopilot_status autopilot_pause_reason status_reason blocked_reason blockers error_code
 paused pause_reason acquisition_enabled autonomy_mode acquisition_paused_at
 mode automation_level attribution_level action_type creative_plan intent attention_technique draft
@@ -122,6 +123,7 @@ SCOPED_COLLECTIONS = (
     "voice_draft_generations",
     "customer_telegram_publish_preview",
     "telegram_community_restriction",
+    "telegram_publisher_access",
     "telegram_autonomous_join_attempts_v1",
     "telegram_linked_group_join_intents_v1",
     "telegram_linked_group_join_attempts_v1",

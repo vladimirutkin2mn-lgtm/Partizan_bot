@@ -579,6 +579,39 @@ with sync_playwright() as p:
         page.locator('.ws-nav [data-tab="overview"]').click()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Home overflow"
         page.screenshot(path=str(OUT / f"{number}-v3-publication-limit-{width}.png"), full_page=True)
+    # Current customer phase: saved transport grant does not delegate draft approval.
+    telegram_permission['review_policy'] = 'REQUIRE_APPROVAL'
+    activity['publishing'] = dict(
+        state='REVIEW_REQUIRED',
+        message='Each Telegram message requires your approval. Review prepared messages in Activity.',
+    )
+    communities[0].update(
+        write_access_state='BLOCKED',
+        write_access_detail='The connected account has a recorded write restriction in this community.',
+        last_post_url=None,
+    )
+    page.set_viewport_size({"width": 1365, "height": 950})
+    page.goto("https://partizan.test/workspace?project=project-1#/channels?period=7")
+    # A hash-only navigation retains the previous open Telegram management panel.
+    # Reload the new fixture before entering management from the channel list.
+    page.reload()
+    page.locator('[data-design-manage="TELEGRAM"]').click()
+    page.locator('.channel-manage-limits > summary').click()
+    page.locator('.channel-review-policy').filter(has_text='Manual approval required').wait_for()
+    assert 'manual approval' in page.locator('.channel-review-policy').inner_text().lower()
+    assert 'prepare, approve and publish' not in page.locator('.channel-manage-limits').inner_text()
+    page.screenshot(path=str(OUT / "54-telegram-manual-review-policy.png"), full_page=True)
+    page.locator('[data-workspace-section="strategy"]').click()
+    page.get_by_text('Saved communities & access evidence', exact=True).click()
+    blocked = page.locator('[data-community-id="atmosphere"]')
+    blocked.locator('.tg-community-write-access').filter(has_text='Writing blocked').wait_for()
+    assert 'Audience confirmed' in blocked.inner_text()
+    assert 'Writing blocked' in blocked.inner_text()
+    assert blocked.locator('a[href="https://t.me/a_sfera/2148"]').count() == 0
+    page.screenshot(path=str(OUT / "55-community-audience-access-separate.png"), full_page=True)
+    page.set_viewport_size({"width": 320, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Access state overflow"
+    page.screenshot(path=str(OUT / "56-community-access-320.png"), full_page=True)
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors
     print(

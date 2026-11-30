@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from app.runtime_store import RuntimeStateStore
+from app.telegram_review_policy import telegram_review_policy
 
 # Presentation freshness only. This does not expire a worker lease or schedule work.
 RUN_DISPLAY_WINDOW = timedelta(minutes=30)
@@ -28,7 +29,9 @@ class CustomerTelegramExecutionView(BaseModel):
 
 
 class CustomerTelegramPublishingView(BaseModel):
-    state: Literal["WAITING_LIMIT", "READY_FOR_CHECK", "PAUSED", "OFF", "SETUP_REQUIRED", "UNKNOWN"]
+    state: Literal[
+        "WAITING_LIMIT", "READY_FOR_CHECK", "REVIEW_REQUIRED", "PAUSED", "OFF", "SETUP_REQUIRED", "UNKNOWN",
+    ]
     message: str
     max_publishes_per_day: int | None = None
     confirmed_publishes_in_window: int | None = None
@@ -158,6 +161,11 @@ class CustomerTelegramActivityService:
             return status(
                 "SETUP_REQUIRED", "Review the Telegram connection and publishing settings in Channels.")
         maximum = authorization.get("max_publishes_per_day", 1)
+        if telegram_review_policy(project) == "REQUIRE_APPROVAL":
+            return status(
+                "REVIEW_REQUIRED",
+                "Each Telegram message requires your approval. Review prepared messages in Activity.",
+            )
         if not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 1:
             return status("UNKNOWN", "The saved publishing limit could not be read. Check Telegram settings.")
         guard = self._store.get("customer_telegram_publish_guard", str(project_id)) or {}

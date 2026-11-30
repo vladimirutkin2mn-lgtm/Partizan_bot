@@ -128,6 +128,7 @@ def _fixture(monkeypatch):
         "id": project_id,
         "project_id": project_id,
         "product_id": product_id,
+        "telegram_review_policy": "AUTOMATIC",
         "channel_publisher_modes": {
             DistributionPlatform.TELEGRAM.value: PublisherMode.CLIENT_OWNED.value,
         },
@@ -523,3 +524,28 @@ def test_internal_automation_authorization_and_pause_reuse_live_gates(monkeypatc
 
     paused = service.pause_automation_internal(project_id)
     assert paused.status == TelegramAutomationStatus.PAUSED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("internal", [False, True])
+async def test_legacy_grant_or_resuming_automation_does_not_bypass_exact_manual_review(monkeypatch, internal):
+    store, project, action, _, publish_service = _fixture(monkeypatch)
+    project.pop("telegram_review_policy")
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project["project_id"]), project)
+    action.status = "APPROVED"  # The old worker can have produced this status itself.
+    publish_service.receipt = None
+    service = _service(store)
+    project_id = project["project_id"]
+    grant = TelegramAutomationAuthorizationRequest(confirm_client_owned_execution=True)
+    enabled = service.authorize_automation(project_id, "customer-token", grant)
+    assert enabled.status == TelegramAutomationStatus.ENABLED
+    assert enabled.review_policy == "REQUIRE_APPROVAL"
+    service.pause_automation(project_id, "customer-token")
+    resumed = service.authorize_automation(project_id, "customer-token", grant)
+    assert resumed.review_policy == "REQUIRE_APPROVAL"
+    with pytest.raises(CustomerTelegramClientPublishError, match="Manual approval"):
+        if internal:
+            await service.automated_publish_internal(project_id, action.id, TelegramPublishRequest())
+        else:
+            await service.automated_publish(project_id, "customer-token", action.id, TelegramPublishRequest())
+    assert publish_service.publish_calls == []

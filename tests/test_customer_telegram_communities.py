@@ -2,6 +2,8 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
+
 from app.customer_live_opportunities import CustomerLiveOpportunityService, CustomerLiveOpportunityUpsert
 from app.customer_telegram_communities import CustomerTelegramCommunityService
 from app.runtime_store import MemoryRuntimeStateStore
@@ -121,6 +123,94 @@ def test_preflight_selection_reuses_decisions_without_presentation_ttl_or_state_
     assert [str(item.url) for item in selected] == [
         'https://t.me/example/100', 'https://t.me/unknownpeer/4',
     ]
+
+
+def test_account_write_restriction_does_not_reject_audience_or_expose_account_identity(monkeypatch):
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    seed(store, product, checked=now.isoformat())
+    service = CustomerTelegramCommunityService(store)
+    monkeypatch.setattr(service._restrictions, 'get', lambda *_: {
+        'reason': 'WRITE_FORBIDDEN', 'last_observed_at': now.isoformat(),
+        'publisher_account_key': 'PRIVATE_ACCOUNT_HASH',
+    })
+    store.locked = True
+    row = service.for_project(project, now=now)[0]
+    assert row.audience_decision == 'CONFIRMED'
+    assert row.write_access_state == 'BLOCKED'
+    assert row.write_access_checked_at == now
+    assert 'PRIVATE_' not in row.model_dump_json()
+    item = SimpleNamespace(platform='TELEGRAM', url='https://t.me/example/99')
+    assert service.preflight_targets(project, [item]) == []
+
+
+def test_saved_transient_access_failure_is_not_presented_as_a_permanent_ban(monkeypatch):
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    seed(store, product, checked=now.isoformat())
+    service = CustomerTelegramCommunityService(store)
+    monkeypatch.setattr(service._restrictions, 'get', lambda *_: None)
+    monkeypatch.setattr(service._restrictions, 'latest_access', lambda *_: {
+        'status': 'PRECHECK_FAILED', 'reason': 'ChannelPrivateError', 'checked_at': now.isoformat(),
+        'publisher_account_key': 'PRIVATE_ACCOUNT_HASH',
+    })
+    store.locked = True
+    row = service.for_project(project, now=now)[0]
+    assert row.audience_decision == 'CONFIRMED'
+    assert row.write_access_state == 'RECHECK_REQUIRED'
+    assert 'not a confirmed permanent ban' in row.write_access_detail
+    assert 'PRIVATE_' not in row.model_dump_json()
+
+
+def test_legacy_restriction_requires_review_instead_of_claiming_current_account_ban(monkeypatch):
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    seed(store, product, checked=now.isoformat())
+    service = CustomerTelegramCommunityService(store)
+    monkeypatch.setattr(service._restrictions, 'get', lambda *_: {
+        'reason': 'ACCOUNT_BANNED_IN_COMMUNITY', 'account_scope_unverified': True,
+    })
+    row = service.for_project(project, now=now)[0]
+    assert row.write_access_state == 'RECHECK_REQUIRED'
+    assert 'needs review for the connected account' in row.write_access_detail
+    assert row.audience_decision == 'CONFIRMED'
+
+
+def test_blocked_registry_target_cannot_remain_active_when_its_post_snapshot_is_fresh(monkeypatch):
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    seed(store, product, checked=now.isoformat())
+    cache = CustomerLiveOpportunityService(store)
+    cache.upsert(project, CustomerLiveOpportunityUpsert(
+        platform='TELEGRAM', title='Saved target', url='https://t.me/example/99',
+        rationale='Saved', recommended_action='Review', discovered_at=now, publishability='READY',
+    ))
+    service = CustomerTelegramCommunityService(store)
+    monkeypatch.setattr(service._restrictions, 'get', lambda *_: {'reason': 'WRITE_FORBIDDEN'})
+    store.locked = True
+    original = cache.list_for_project(project)
+    row = service.live_for_project(project, original)[0]
+    assert row.status == 'STALE'
+    assert 'excluded from publishing' in row.publishability_detail
+    assert original[0].status == 'ACTIVE'
+
+
+@pytest.mark.parametrize(('age', 'expected'), [
+    (timedelta(hours=2), 'READY'),
+    (timedelta(hours=7), 'RECHECK_REQUIRED'),
+    (timedelta(hours=-1), 'UNKNOWN'),
+])
+def test_saved_access_check_is_not_presented_as_current_when_old_or_in_the_future(monkeypatch, age, expected):
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    seed(store, product, checked=now.isoformat())
+    service = CustomerTelegramCommunityService(store)
+    monkeypatch.setattr(service._restrictions, 'get', lambda *_: None)
+    monkeypatch.setattr(service._restrictions, 'latest_access', lambda *_: {
+        'status': 'READY', 'checked_at': (now - age).isoformat(),
+    })
+    store.locked = True
+    assert service.for_project(project, now=now)[0].write_access_state == expected
 
 
 async def _preflight_check(project_id, target_url, mode):

@@ -114,6 +114,7 @@ async def test_autonomous_telegram_routes_through_client_owned_governance(monkey
             "id": str(project_id),
             "product_id": str(product_id),
             "channel_preferences": {"TELEGRAM": "AUTO"},
+            "telegram_review_policy": "AUTOMATIC",
             "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
         },
     )
@@ -195,6 +196,7 @@ async def test_failed_telegram_publish_does_not_charge_growth_balance(monkeypatc
             "id": str(project_id),
             "product_id": str(product_id),
             "channel_preferences": {"TELEGRAM": "AUTO"},
+            "telegram_review_policy": "AUTOMATIC",
             "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
         },
     )
@@ -252,6 +254,7 @@ async def test_autonomous_telegram_requires_available_growth_balance(monkeypatch
             "id": str(project_id),
             "product_id": str(product_id),
             "channel_preferences": {"TELEGRAM": "AUTO"},
+            "telegram_review_policy": "AUTOMATIC",
             "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
         },
     )
@@ -316,3 +319,23 @@ async def test_autonomous_telegram_fails_closed_outside_auto_mode(monkeypatch) -
         )
 
     assert governance.calls == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_approved_action_cannot_reach_join_or_publisher_without_manual_review(monkeypatch):
+    store = MemoryRuntimeStateStore()
+    project_id, product_id, action_id = uuid4(), uuid4(), uuid4()
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project_id), {
+        "id": str(project_id), "product_id": str(product_id),
+        "channel_preferences": {"TELEGRAM": "AUTO"},
+        "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+    })
+    # No drafting/analytics/membership/provider is allowed for an already approved legacy action.
+    class Forbidden:
+        def __getattr__(self, key):
+            pytest.fail(f"Manual-review guard must precede {key}")
+    monkeypatch.setattr(autonomous, "distribution_execution_service", Forbidden())
+    monkeypatch.setattr(autonomous, "customer_telegram_governance_service", Forbidden())
+    service = CustomerTelegramAutonomousExecutionService(store=store)
+    with pytest.raises(CustomerTelegramClientPublishError, match="Manual approval"):
+        await service.execute(product_id=product_id, action_id=action_id)
