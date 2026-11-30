@@ -561,7 +561,7 @@ with sync_playwright() as p:
     assert 'Total spent · all time$0.001' in page.locator('#customer-economics').text_content()
     page.screenshot(path=str(OUT / "49-v3-canonical-spending.png"), full_page=True)
     page.locator('.ws-nav [data-tab="activity"]').click()
-    page.locator('[data-v3-publication="demo-action"]').first.click()
+    page.locator('#results-publication-rows [data-v3-publication="demo-action"]').click()
     assert 'not retained at preparation' in page.locator('#workspace-evidence-dialog').inner_text()
     assert 'fit=0.00' not in page.locator('#workspace-evidence-dialog').inner_text()
     page.screenshot(path=str(OUT / "50-v3-readable-placement.png"), full_page=True)
