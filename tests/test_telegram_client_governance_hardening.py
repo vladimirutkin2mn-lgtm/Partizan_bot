@@ -160,6 +160,7 @@ async def test_automated_publish_preserves_idempotent_receipt_before_daily_limit
     project = {
         "project_id": project_id,
         "product_id": product_id,
+        "telegram_review_policy": "AUTOMATIC",
         "channel_publisher_modes": {
             DistributionPlatform.TELEGRAM.value: PublisherMode.CLIENT_OWNED.value,
         },

@@ -31,6 +31,7 @@ from app.telegram_native_attribution import (
     TelegramNativeAttributionError,
     telegram_native_attribution_service,
 )
+from app.telegram_review_policy import TelegramReviewPolicy, telegram_review_policy
 
 CUSTOMER_TELEGRAM_OBSERVATION_NAMESPACE = "customer_telegram_publish_observation"
 CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE = "customer_telegram_automation_authorization"
@@ -89,6 +90,7 @@ class TelegramAutomationAuthorizationRequest(BaseModel):
 class TelegramAutomationView(BaseModel):
     project_id: UUID
     status: TelegramAutomationStatus
+    review_policy: TelegramReviewPolicy = "REQUIRE_APPROVAL"
     max_publishes_per_day: int = 1
     allow_community_joins: bool = False
     authorized_at: datetime | None = None
@@ -353,6 +355,10 @@ class CustomerTelegramGovernanceService:
         payload: TelegramPublishRequest,
     ) -> TelegramClientPublishReceipt:
         project = customer_funnel_service.get_project_payload(project_id, customer_token)
+        if telegram_review_policy(project) == "REQUIRE_APPROVAL":
+            raise CustomerTelegramClientPublishError(
+                "Manual approval of this exact Telegram draft is required; use customer review"
+            )
         authorization = self.automation_status(project_id, customer_token)
         if authorization.status != TelegramAutomationStatus.ENABLED:
             raise CustomerTelegramClientPublishError(
@@ -386,6 +392,10 @@ class CustomerTelegramGovernanceService:
         payload: TelegramPublishRequest,
     ) -> TelegramClientPublishReceipt:
         project = self._internal_project(project_id)
+        if telegram_review_policy(project) == "REQUIRE_APPROVAL":
+            raise CustomerTelegramClientPublishError(
+                "Manual approval of this exact Telegram draft is required; use customer review"
+            )
         authorization = self._automation_view(project_id, project)
         if authorization.status != TelegramAutomationStatus.ENABLED:
             raise CustomerTelegramClientPublishError(
@@ -558,12 +568,14 @@ class CustomerTelegramGovernanceService:
             return TelegramAutomationView(
                 project_id=project_id,
                 status=TelegramAutomationStatus.DISABLED,
+                review_policy=telegram_review_policy(project),
                 readiness_ok=not blockers,
                 blockers=blockers,
             )
         return TelegramAutomationView(
             project_id=project_id,
             status=TelegramAutomationStatus(str(record["status"])),
+            review_policy=telegram_review_policy(project),
             max_publishes_per_day=int(record.get("max_publishes_per_day") or 1),
             allow_community_joins=record.get("allow_community_joins") is True,
             authorized_at=self._optional_datetime(record.get("authorized_at")),

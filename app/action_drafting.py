@@ -814,7 +814,10 @@ class DistributionActionDraftingService:
         self,
         selector: ActionTargetSelector | None = None,
         composer: DistributionActionComposer | None = None,
+        publisher_access_gate=None,
     ) -> None:
+        from app.telegram_publisher_access import TelegramPublisherAccessGate
+        self._publisher_access = publisher_access_gate or TelegramPublisherAccessGate()
         self._selector = selector or ActionTargetSelector()
         self._composer = composer or DistributionActionComposer(get_llm_provider())
 
@@ -877,6 +880,7 @@ class DistributionActionDraftingService:
         if play.status != DistributionPlayStatus.READY:
             raise ValueError("Only READY DistributionPlay objects can be auto-prepared")
         opportunity = audience_intelligence_service.find_opportunity(play.opportunity_id)
+        await self._publisher_access.require_target(product.id, play, opportunity, project_id=project_id)
         target = self._selector.select(play, opportunity)
         self._require_unprocessed_telegram_target(product, play, target)
         policy = self._applied_policy(play, opportunity)
@@ -992,6 +996,7 @@ class DistributionActionDraftingService:
         if play.status != DistributionPlayStatus.READY:
             raise ValueError("Only READY DistributionPlay objects can be auto-prepared")
         opportunity = audience_intelligence_service.find_opportunity(play.opportunity_id)
+        await self._publisher_access.require_target(product.id, play, opportunity, project_id=project_id)
         target = self._selector.select(play, opportunity)
         self._require_unprocessed_telegram_target(product, play, target)
         policy = self._applied_policy(play, opportunity)

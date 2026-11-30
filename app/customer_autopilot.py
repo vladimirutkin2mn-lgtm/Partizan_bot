@@ -34,6 +34,7 @@ from app.paid_provider_connections import (
 )
 from app.product_intake import product_intake_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_review_policy import telegram_review_policy
 
 STAGED_META_CONNECTION_KEY = "meta_connection_staged"
 AUTOPILOT_PROVIDER_PAUSE_REASONS = {
@@ -593,7 +594,7 @@ class CustomerAutopilotService:
                 allowed_platforms=auto_platforms,
                 allowed_actions=allowed_actions,
                 autonomous_prepare=True,
-                autonomous_approve=True,
+                autonomous_approve=paid_auto or telegram_review_policy(project) == "AUTOMATIC",
                 autonomous_paid_activation=paid_auto,
                 approval_threshold=None,
             ),

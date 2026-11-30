@@ -181,7 +181,11 @@
       ${detail('Still unknown',`<p>${esc(selected().acquisition.kind === 'WORK' ? 'Customer response is not measured. Publications do not establish visits, bot starts or customers.' : 'Recorded attribution does not prove incremental impact or identify which audience hypothesis works best.')}</p>`)}
       <div class="v3-actions"><button class="text-button" data-v3-product>Review product & sources →</button><button class="text-button" data-v3-tests>Tests & learning →</button></div>`;
     for (const [node,label] of [[$('telegram-communities-panel'),'Saved communities & access evidence'],[document.querySelector('.research-card'),'Research archive · hypotheses and source diagnostics']]) {
-      if (!node || node.closest('.v3-strategy-archive')) continue;
+      if (!node) continue;
+      // The disclosure wrapper owns route visibility after this panel is moved.
+      // A mask retained from its former top-level position would hide open contents.
+      node.removeAttribute('data-design-hidden');
+      if (node.closest('.v3-strategy-archive')) continue;
       const wrapper = document.createElement('details'); wrapper.className = 'v3-strategy-archive'; wrapper.dataset.designGroup = 'research';
       const title = document.createElement('summary'); title.textContent = label;
       node.before(wrapper); wrapper.append(title,node);

@@ -1525,3 +1525,43 @@ test('a failed channel refresh removes previously editable Telegram settings unt
   await enterTelegram(ui);assert.notEqual(ui.d.querySelector('[data-telegram-channel-mode]'),null);
   assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
 });
+
+for(const policy of [undefined,'REQUIRE_APPROVAL','AUTOMATIC'])test(`Telegram consent separates saved transport permission from review policy (${policy||'legacy'})`,async t=>{
+  const ui=await open('/workspace',{query:'?project=project-1',respond:manageRespond(manageChannels(),c=>c.url.endsWith('/telegram/automation')?{...managePermission,review_policy:policy}:undefined)});t.after(ui.close);
+  await enterTelegram(ui);
+  const details=ui.d.querySelector('.channel-manage-limits');details.open=true;
+  const panel=ui.d.querySelector('.channel-manage-telegram').textContent;
+  if(policy==='AUTOMATIC')assert.match(panel,/Automatic acquisition|automatic/i);
+  else{
+    assert.match(panel,/manual approval|requires your approval|review required/i);
+    assert.doesNotMatch(panel,/authorize Partizan to prepare, approve and publish/i);
+  }
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('a blocked community retains audience confirmation but cannot present its old post as an active target',async t=>{
+  const rows=[{community_id:'blocked',title:'Known audience',handle:'example',community_url:'https://t.me/example',audience_decision:'CONFIRMED',last_post_url:'https://t.me/example/99',snapshot_state:'CHECKED',write_access_state:'BLOCKED',write_access_detail:'This account cannot write in this community.'}];
+  const ui=await open('/workspace',{query:'?project=project-1',respond:c=>c.url.endsWith('/telegram-communities')?rows:undefined});t.after(ui.close);
+  const panel=ui.d.getElementById('tg-saved-list');assert.match(panel.textContent,/Audience confirmed/);assert.match(panel.textContent,/Writing blocked|cannot write/);
+  assert.equal(panel.querySelector('a[href="https://t.me/example/99"]'),null);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('Strategy disclosure reveals late saved communities after moving their route visibility to its wrapper',async t=>{
+  let resolveCommunities;
+  const rows=[{community_id:'blocked-access',title:'Known audience',handle:'example',community_url:'https://t.me/example',audience_decision:'CONFIRMED',snapshot_state:'CHECKED',write_access_state:'BLOCKED',write_access_detail:'This account cannot write here.'}];
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture(),respond:c=>c.url.endsWith('/telegram-communities')?new Promise(resolve=>{resolveCommunities=resolve;}):undefined});t.after(ui.close);
+  resolveCommunities(rows);await flush();await flush();
+  ui.d.querySelector('[data-workspace-section=strategy]').click();await flush();
+  const panel=ui.d.getElementById('telegram-communities-panel'),archive=panel.closest('.v3-strategy-archive');
+  assert.equal(archive.open,false);
+  archive.querySelector('summary').click();await flush();
+  assert.equal(archive.open,true);
+  assert.equal(panel.closest('[data-design-hidden], [hidden]'),null,'an open Strategy disclosure must not retain the old child route mask');
+  assert.match(panel.textContent,/Audience confirmed/);assert.match(panel.textContent,/Writing blocked/);
+  ui.d.querySelector('[data-workspace-section=activity]').click();await flush();
+  assert.equal(archive.hasAttribute('data-design-hidden'),true,'the wrapper still owns route visibility');
+  ui.d.querySelector('[data-workspace-section=strategy]').click();await flush();
+  assert.equal(panel.closest('[data-design-hidden], [hidden]'),null);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});

@@ -128,6 +128,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 candidate.metadata.get("community_fit_pass") is True
                 and candidate.metadata.get("native_research_status") == "VERIFIED"
                 and candidate.metadata.get("access_state") != "JOIN_REQUIRED"
+                and candidate.metadata.get("publisher_target_eligible") is not False
                 for candidate in registered
             )
             # Zero-community products take the same read-only, free native
@@ -152,6 +153,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             # already found a qualifying community.
             if confirmed_count < 3 and not any(
                 item.metadata.get("community_fit_pass") is True
+                and item.metadata.get("publisher_target_eligible") is not False
                 for item in new_communities
             ):
                 catalog_result = await self._catalog_expansion.replenish(

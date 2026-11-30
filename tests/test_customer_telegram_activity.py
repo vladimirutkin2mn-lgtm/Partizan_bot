@@ -65,7 +65,7 @@ class ReadOnlyStore(MemoryRuntimeStateStore):
 def fixture():
     store = ReadOnlyStore()
     project_id, product_id = uuid4(), uuid4()
-    project = {"channel_preferences": {"TELEGRAM": "AUTO"},
+    project = {"telegram_review_policy": "AUTOMATIC", "channel_preferences": {"TELEGRAM": "AUTO"},
                "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"}}
     store.put("growth_mandate", str(product_id), {"status": "ACTIVE", "allowed_platforms": ["TELEGRAM"]})
     store.put("customer_telegram_connection", str(project_id), {"status": "ACTIVE", "secret": "PRIVATE"})
@@ -271,3 +271,17 @@ def test_future_corrupt_historical_dates_are_not_shown_as_completed_work():
     result = view(data)
     assert result.last_success_at is None
     assert result.last_attempt_at is None
+
+
+@pytest.mark.parametrize('policy', [None, 'REQUIRE_APPROVAL', 'unknown'])
+def test_legacy_grant_and_expired_limit_do_not_promise_an_automatic_send_under_manual_policy(policy):
+    data = fixture()
+    data[3].pop('telegram_review_policy')
+    if policy is not None:
+        data[3]['telegram_review_policy'] = policy
+    data[0].put('customer_telegram_publish_guard', str(data[1]), {'history': []})
+    result = view(data)
+    assert result.publishing.state == 'REVIEW_REQUIRED'
+    assert result.publishing.next_allowed_at is None
+    assert 'requires your approval' in result.publishing.message
+    assert result.state == 'SCHEDULED', 'discovery timing remains independent of sending'

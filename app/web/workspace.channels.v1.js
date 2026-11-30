@@ -240,6 +240,11 @@
     return `<span class="channel-capability${ready}"${title}>${escapeHtml(CAPABILITY_LABELS[item.capability] || item.capability)} ${item.ready ? '✓' : '·'}</span>`;
   }).join('');
 
+  const telegramNeedsReview = () => telegramAutomation?.review_policy !== 'AUTOMATIC';
+  const telegramReviewCopy = () => telegramNeedsReview()
+    ? 'Manual approval required. Partizan can prepare drafts; each comment needs your review and exact-text confirmation before sending. Enabling or resuming this permission keeps manual approval required.'
+    : 'Automatic publishing is enabled by the saved review policy. Eligible messages may be approved and sent without per-comment confirmation within the saved limits.';
+
   const telegramAutomationHtml = () => {
     if (automationReadFailed) return '<p class="channel-manage-error">Publishing permission could not be read. Reopen Telegram to retry.</p>';
     const automation = telegramAutomation || {};
@@ -250,7 +255,7 @@
     const automaticChannelOn = latestChannels.find((item) => item.platform === 'TELEGRAM')?.mode === 'AUTO';
     const statusLabel = {
       DISABLED: 'Disabled',
-      ENABLED: automaticChannelOn ? 'Permission enabled' : 'Channel off · permission saved',
+      ENABLED: automaticChannelOn ? (telegramNeedsReview() ? 'Permission saved · manual approval' : 'Permission enabled') : 'Channel off · permission saved',
       PAUSED: 'Paused',
       REVOKED: 'Revoked',
     }[status] || status;
@@ -258,11 +263,11 @@
       ? `<div class="telegram-automation-blockers">${escapeHtml(blockers.join(' · '))}</div>`
       : '';
     if (status === 'ENABLED') {
-      return `<div class="telegram-automation-panel"><header><div><strong>Telegram automation</strong><small>Up to ${cap} confirmed publish${cap === 1 ? '' : 'es'} per rolling 24 hours</small></div><span class="channel-detail-status ${statusClass}">${escapeHtml(statusLabel)}</span></header><div class="channel-connection-actions"><button class="button button-secondary" type="button" data-telegram-automation-pause>Pause automation</button><button class="button button-secondary" type="button" data-telegram-automation-revoke>Revoke automation</button></div><p class="channel-safe-note">Your automation permission is saved. Automatic publishing also needs Telegram turned on and Partizan running. Reviewing or manually sending one comment does not turn automation on. Automatic community joins: ${automation.allow_community_joins ? 'enabled (up to 3/day)' : 'disabled'}. Community rules and account restrictions still apply.</p>${blockersHtml}</div>`;
+      return `<div class="telegram-automation-panel"><header><div><strong>Telegram automation</strong><small>Up to ${cap} confirmed publish${cap === 1 ? '' : 'es'} per rolling 24 hours</small></div><span class="channel-detail-status ${statusClass}">${escapeHtml(statusLabel)}</span></header><div class="channel-connection-actions"><button class="button button-secondary" type="button" data-telegram-automation-pause>Pause automation</button><button class="button button-secondary" type="button" data-telegram-automation-revoke>Revoke automation</button></div><p class="channel-review-policy" role="status">${escapeHtml(telegramReviewCopy())}</p><p class="channel-safe-note">Saved permission and per-comment review are separate settings. Automatic community joins: ${automation.allow_community_joins ? 'enabled (up to 3/day)' : 'disabled'}. Community rules and account restrictions still apply.</p>${blockersHtml}</div>`;
     }
     const buttonLabel = status === 'PAUSED' ? 'Resume automation' : (status === 'REVOKED' ? 'Re-enable automation' : 'Enable automation');
     const disabled = automation.readiness_ok === false ? ' disabled' : '';
-    return `<div class="telegram-automation-panel"><header><div><strong>Telegram automation</strong><small>Explicitly authorize bounded client-owned publishing</small></div><span class="channel-detail-status ${statusClass}">${escapeHtml(statusLabel)}</span></header><form class="telegram-automation-form" data-telegram-automation-enable><label class="telegram-automation-limit"><span>Maximum confirmed publishes per rolling 24 hours</span><input name="max_publishes_per_day" type="number" min="1" max="10" step="1" value="${Math.min(10, Math.max(1, cap))}" required></label><label class="telegram-automation-confirm"><input name="confirm_client_owned_execution" type="checkbox" required> <span>I explicitly authorize Partizan to prepare, approve and publish eligible Telegram distribution actions from this connected account within the selected daily limit. I can pause or revoke this at any time.</span></label><label class="telegram-automation-confirm"><input name="allow_community_joins" type="checkbox" checked> <span>Allow Partizan to join relevant public Telegram groups automatically when required, after checking community rules and account permissions (maximum 3 joins per day).</span></label><div class="channel-connection-actions"><button class="button button-primary" type="submit"${disabled}>${escapeHtml(buttonLabel)}</button></div></form>${blockersHtml}<p class="channel-safe-note">This authorization does not publish immediately. Target, content, connection health, duplicate guards, daily limits and provider readiness are re-checked at publish time.</p></div>`;
+    return `<div class="telegram-automation-panel"><header><div><strong>Telegram automation</strong><small>${telegramNeedsReview() ? 'Authorize draft preparation with manual review' : 'Explicitly authorize bounded client-owned publishing'}</small></div><span class="channel-detail-status ${statusClass}">${escapeHtml(statusLabel)}</span></header><form class="telegram-automation-form" data-telegram-automation-enable><label class="telegram-automation-limit"><span>Maximum confirmed publishes per rolling 24 hours</span><input name="max_publishes_per_day" type="number" min="1" max="10" step="1" value="${Math.min(10, Math.max(1, cap))}" required></label><label class="telegram-automation-confirm"><input name="confirm_client_owned_execution" type="checkbox" required> <span>${telegramNeedsReview() ? 'I authorize Partizan to prepare Telegram drafts. Each comment still requires my review and exact-text confirmation before sending from this connected account. I can pause or revoke this permission at any time.' : 'I explicitly authorize Partizan to prepare, approve and publish eligible Telegram distribution actions from this connected account within the selected daily limit. I can pause or revoke this at any time.'}</span></label><label class="telegram-automation-confirm"><input name="allow_community_joins" type="checkbox" checked> <span>Allow Partizan to join relevant public Telegram groups automatically when required, after checking community rules and account permissions (maximum 3 joins per day).</span></label><div class="channel-connection-actions"><button class="button button-primary" type="submit"${disabled}>${escapeHtml(buttonLabel)}</button></div></form>${blockersHtml}<p class="channel-review-policy" role="status">${escapeHtml(telegramReviewCopy())}</p><p class="channel-safe-note">This authorization does not publish immediately. Target, content, connection health, duplicate guards, daily limits and provider readiness are re-checked at publish time.</p></div>`;
   };
 
   const telegramConnectionHtml = (channel) => {
@@ -304,10 +309,12 @@
       title = 'Connection status unavailable'; copy = 'Telegram account status could not be read. Reopen Telegram to retry.';
     } else if (channel.connected === false || connectionFor('TELEGRAM')?.status === 'DISCONNECTED') {
       title = 'Connect Telegram to continue'; copy = 'Connect your account for account-based activity. Public-source research may continue.';
+    } else if (automationReadFailed) {
+      title = 'Publishing policy unavailable'; copy = 'The saved publishing permission and review policy could not be read. Reopen Telegram to retry.';
     } else if (channel.execution_ready === false) {
       title = 'Setup needs attention'; copy = channel.execution_blocker || 'Check publishing permissions and account setup below.';
     } else if (workspaceData?.projectId === currentProjectId()) {
-      title = 'Automatic acquisition enabled'; copy = 'Telegram is enabled. Eligible actions still need the usual execution checks and limits.';
+      title = telegramNeedsReview() ? 'Manual approval required' : 'Automatic acquisition enabled'; copy = telegramNeedsReview() ? 'Telegram is enabled for finding opportunities and preparing drafts. Each comment requires your review and exact-text confirmation before sending.' : 'Telegram is enabled. Eligible actions still need the usual execution checks and limits.';
     }
     const connection = connectionFor('TELEGRAM');
     const connected = connection?.status === 'ACTIVE';
@@ -320,7 +327,7 @@
     const selected = telegramModeDraft || channel.mode;
     const stale = telegramModeDraft && telegramModeBase !== channel.mode;
     const options = [
-      ['AUTO', 'Automatic acquisition', 'Find opportunities and publish when the project is running and execution checks pass.'],
+      ['AUTO', automationReadFailed ? 'Enabled channel' : telegramNeedsReview() ? 'Find opportunities & prepare drafts' : 'Automatic acquisition', automationReadFailed ? 'Publishing permission and review policy could not be read. Reopen Telegram to retry.' : telegramNeedsReview() ? 'Prepare eligible comments for your approval. Nothing is sent without your per-comment confirmation.' : 'Find opportunities and publish when the project is running and execution checks pass.'],
       ['RESEARCH_ONLY', 'Research only', 'Explore opportunities without publishing.'],
       ['OFF', 'Off', 'Exclude Telegram from new automatic activity. Keep saved results and history.'],
     ].map(([value, label, description]) => `<label><input type="radio" name="telegram_mode" value="${value}"${selected === value ? ' checked' : ''}${telegramModeSaving ? ' disabled' : ''}><span><strong>${label}</strong><small>${description}</small></span></label>`).join('');

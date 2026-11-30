@@ -1396,6 +1396,7 @@ class CustomerTelegramClientPublishService:
                         "action_type": action.action_type.value,
                         "target_username": target.username,
                         "error_code": exc.code,
+                        "telegram_user_id": connection.get("telegram_user_id"),
                         "restriction_signal": exc.restriction_signal,
                     },
                     created_at=datetime.now(UTC),
