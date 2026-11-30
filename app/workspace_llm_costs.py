@@ -33,6 +33,9 @@ _MILLION = Decimal(1_000_000)
 _RATE_FIELDS = (
     "input_per_million", "cached_input_per_million", "output_per_million", "web_search_per_call",
 )
+_CACHE_WRITE_RATE_FIELDS = ("cache_write_30m_per_million", "cache_write_12h_per_million")
+# The standard models covered by the pilot can write cached input at 1,024 tokens.
+_MIN_CACHEABLE_INPUT_TOKENS = 1_024
 
 
 class _CostTotals(BaseModel):
@@ -70,6 +73,8 @@ class _UnitRates:
     output_per_million: Decimal
     web_search_per_call: Decimal
     max_input_tokens: int | None
+    cache_write_30m_per_million: Decimal | None = None
+    cache_write_12h_per_million: Decimal | None = None
 
 
 def _label(value: object) -> str | None:
@@ -99,6 +104,13 @@ def _count(value: object) -> int | None:
     return value if type(value) is int and 0 <= value <= 2**63 - 1 else None
 
 
+def _unit_rate(value: object) -> Decimal | None:
+    rate = _nonnegative_decimal(value)
+    if rate and not -30 <= rate.adjusted() <= 20:
+        return None
+    return rate
+
+
 @lru_cache(maxsize=8)
 def _price_book(raw: str) -> tuple[str | None, dict[tuple[str, str], _UnitRates]]:
     try:
@@ -119,13 +131,24 @@ def _price_book(raw: str) -> tuple[str | None, dict[tuple[str, str], _UnitRates]
         for tier, tariff in tiers.items():
             if not _label(tier) or not isinstance(tariff, dict):
                 continue
-            fields = tuple(_nonnegative_decimal(tariff.get(field)) for field in _RATE_FIELDS)
-            if any(value is None or (value and not -30 <= value.adjusted() <= 20) for value in fields):
+            fields = tuple(_unit_rate(tariff.get(field)) for field in _RATE_FIELDS)
+            if any(value is None for value in fields):
+                continue
+            cache_write_30m, cache_write_12h = (
+                _unit_rate(tariff.get(field)) for field in _CACHE_WRITE_RATE_FIELDS
+            )
+            if any(field in tariff for field in _CACHE_WRITE_RATE_FIELDS) and (
+                cache_write_30m is None or cache_write_12h is None
+            ):
                 continue
             maximum = _count(tariff.get("max_input_tokens"))
             if "max_input_tokens" in tariff and not maximum:
                 continue
-            rates[model, tier] = _UnitRates(*fields, max_input_tokens=maximum)
+            rates[model, tier] = _UnitRates(
+                *fields, max_input_tokens=maximum,
+                cache_write_30m_per_million=cache_write_30m,
+                cache_write_12h_per_million=cache_write_12h,
+            )
     return version, rates
 
 
@@ -166,6 +189,10 @@ def _estimated_cost(
     cached_tokens: int | None,
     output_tokens: int | None,
     web_calls: int | None,
+    *,
+    cache_write_tokens: object = None,
+    cache_write_30m_tokens: object = None,
+    cache_write_12h_tokens: object = None,
 ) -> Decimal | None:
     if rates is None or input_tokens is None or output_tokens is None or web_calls is None:
         return None
@@ -175,12 +202,41 @@ def _estimated_cost(
         if input_tokens and rates.input_per_million != rates.cached_input_per_million:
             return None
         cached_tokens = 0
-    if cached_tokens > input_tokens:
+    writes = _count(cache_write_tokens)
+    writes_30m = _count(cache_write_30m_tokens)
+    writes_12h = _count(cache_write_12h_tokens)
+    if any(raw is not None and parsed is None for raw, parsed in (
+        (cache_write_tokens, writes),
+        (cache_write_30m_tokens, writes_30m),
+        (cache_write_12h_tokens, writes_12h),
+    )):
         return None
-    # Reported output already includes reasoning. Cached input is a subset of input.
+    if writes is None and rates.cache_write_30m_per_million is not None and (
+        input_tokens >= _MIN_CACHEABLE_INPUT_TOKENS
+    ):
+        return None
+    writes = writes or 0
+    if cached_tokens + writes > input_tokens:
+        return None
+    write_cost = Decimal(0)
+    if writes:
+        if (
+            writes_30m is None or writes_12h is None or writes_30m + writes_12h != writes
+            or rates.cache_write_30m_per_million is None or rates.cache_write_12h_per_million is None
+        ):
+            return None
+        write_cost = (
+            writes_30m * rates.cache_write_30m_per_million
+            + writes_12h * rates.cache_write_12h_per_million
+        )
+    elif writes_30m or writes_12h:
+        return None
+    # Reported output includes reasoning. Cache reads and each write lifetime are
+    # disjoint portions of reported input, so subtract them from ordinary input.
     return (
-        (input_tokens - cached_tokens) * rates.input_per_million
+        (input_tokens - cached_tokens - writes) * rates.input_per_million
         + cached_tokens * rates.cached_input_per_million
+        + write_cost
         + output_tokens * rates.output_per_million
     ) / _MILLION + web_calls * rates.web_search_per_call
 
@@ -220,6 +276,9 @@ def record_openai_response(
     ):
         amount = _estimated_cost(
             rates.get((model, tier)), input_tokens, cached_tokens, output_tokens, web_calls,
+            cache_write_tokens=payload.get("cache_write_tokens"),
+            cache_write_30m_tokens=payload.get("cache_write_30m_tokens"),
+            cache_write_12h_tokens=payload.get("cache_write_12h_tokens"),
         )
     category = _TASK_CATEGORIES.get(_label(payload.get("task")) or "", "OTHER")
     return (store or get_runtime_store()).put_if_absent(
@@ -234,6 +293,9 @@ def record_openai_response(
             "service_tier": tier,
             "input_tokens": input_tokens,
             "cached_input_tokens": cached_tokens,
+            "cache_write_tokens": _count(payload.get("cache_write_tokens")),
+            "cache_write_30m_tokens": _count(payload.get("cache_write_30m_tokens")),
+            "cache_write_12h_tokens": _count(payload.get("cache_write_12h_tokens")),
             "output_tokens": output_tokens,
             "web_search_calls": web_calls,
             "tariff_version": version if amount is not None else None,

@@ -108,6 +108,15 @@ ssh_remote "cd '${DEPLOY_PATH}' && ${RELEASE_ENV} ${REMOTE_COMPOSE} up -d postgr
 echo "==> Applying migrations"
 ssh_remote "cd '${DEPLOY_PATH}' && ${RELEASE_ENV} ${REMOTE_COMPOSE} run --rm migrate"
 
+echo "==> Preparing private workspace LLM costs pilot"
+pilot_status="$(ssh_remote "cd '${DEPLOY_PATH}' && ${RELEASE_ENV} bash tools/configure_workspace_llm_cost_pilot.sh ${REMOTE_COMPOSE}")"
+case "${pilot_status}" in
+  applied) echo "LLM costs pilot configured" ;;
+  preserved) echo "LLM costs pilot: existing explicit configuration preserved" ;;
+  unavailable) echo "LLM costs pilot: reviewed owned workspace not present" ;;
+  *) echo "LLM costs pilot returned an unexpected setup status" >&2; exit 1 ;;
+esac
+
 echo "==> Starting API, workers and configured edge"
 ssh_remote "cd '${DEPLOY_PATH}' && ${RELEASE_ENV} ${REMOTE_COMPOSE} up -d --remove-orphans ${START_SERVICES}"
 
@@ -116,6 +125,16 @@ ssh_remote "cd '${DEPLOY_PATH}' && for i in \$(seq 1 30); do if ${RELEASE_ENV} $
 
 echo "==> Waiting for successful post-start worker sweeps"
 ssh_remote "cd '${DEPLOY_PATH}' && for i in \$(seq 1 90); do if ${RELEASE_ENV} ${REMOTE_COMPOSE} exec -T api python -m app.worker_health_probe >/dev/null 2>&1; then ${RELEASE_ENV} ${REMOTE_COMPOSE} exec -T api python -m app.worker_health_probe; exit 0; fi; sleep 2; done; ${RELEASE_ENV} ${REMOTE_COMPOSE} exec -T api python -m app.worker_health_probe || true; ${RELEASE_ENV} ${REMOTE_COMPOSE} ps; exit 1"
+
+if [[ "${pilot_status}" == "applied" ]]; then
+  for service in api autonomous-growth-worker; do
+    ssh_remote "cd '${DEPLOY_PATH}' && ${RELEASE_ENV} ${REMOTE_COMPOSE} exec -T '${service}' python -B -m app.workspace_llm_cost_pilot --expected-release '${PARTIZAN_RELEASE_SHA}' --verify >/dev/null 2>&1" || {
+      echo "LLM costs pilot verification failed in ${service}" >&2
+      exit 1
+    }
+    echo "LLM costs pilot scope and tariff verified in ${service}"
+  done
+fi
 
 echo "==> Internal production smoke"
 ssh_remote "cd '${DEPLOY_PATH}' && ${RELEASE_ENV} ${REMOTE_COMPOSE} exec -T api python -c \"

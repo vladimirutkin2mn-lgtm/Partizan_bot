@@ -1,10 +1,13 @@
 import json
 from datetime import UTC, date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
+from openai.types.responses.response_usage import ResponseUsage
 
 from app.config import Settings
+from app.openai_usage import log_openai_usage, openai_usage_context, workspace_llm_cost_context
 from app.runtime_store import MemoryRuntimeStateStore
 from app.workspace_llm_costs import record_openai_response, workspace_llm_costs, workspace_llm_costs_enabled
 
@@ -53,6 +56,123 @@ def _response(**overrides):
         "web_search_calls": 2,
         **overrides,
     }
+
+
+def _cache_write_settings(**overrides):
+    tariffs = json.loads(_settings().workspace_llm_cost_tariffs_json)
+    tariffs["models"]["actual-model"]["default"].update({
+        "cache_write_30m_per_million": "0.375",
+        "cache_write_12h_per_million": "0.75",
+        **overrides,
+    })
+    return _settings(workspace_llm_cost_tariffs_json=json.dumps(tariffs))
+
+
+def test_cache_write_prices_use_reported_lifetimes_without_double_counting_input():
+    store = MemoryRuntimeStateStore()
+    assert record_openai_response(
+        PROJECT,
+        _response(input_tokens=2_000, cache_write_tokens=1_000,
+                  cache_write_30m_tokens=700, cache_write_12h_tokens=300),
+        settings=_cache_write_settings(), now=NOW, store=store,
+    )
+    total = workspace_llm_costs(PROJECT, now=NOW, store=store).periods["7"]
+    assert total.priced_request_count == 1
+    # 600 ordinary + 400 cache reads + 700 writes at 30m + 300 writes at 12h.
+    assert total.estimated_cost_usd == pytest.approx(0.0208075)
+
+
+def test_cache_write_metadata_from_sdk_is_captured_only_in_private_cost_ledger(monkeypatch):
+    store = MemoryRuntimeStateStore()
+    settings = _cache_write_settings()
+    product = "synthetic-product"
+    store.put("customer_acquisition_projects", str(PROJECT), {
+        "product_id": product,
+        "customer_account_id": str(OPERATOR),
+    })
+    monkeypatch.setattr("app.openai_usage.get_settings", lambda: settings)
+    monkeypatch.setattr("app.runtime_store.get_runtime_store", lambda: store)
+    monkeypatch.setattr("app.workspace_llm_costs.get_runtime_store", lambda: store)
+    response = SimpleNamespace(
+        id="synthetic-response", model="actual-model", service_tier="default", output=[],
+        usage=ResponseUsage.model_validate({
+            "input_tokens": 2_000,
+            "output_tokens": 100,
+            "total_tokens": 2_100,
+            "input_tokens_details": {
+                "cached_tokens": 400,
+                "cache_write_tokens": 1_000,
+                "cache_write_tokens_details": {"ttl_30m_tokens": 700, "ttl_12h_tokens": 300},
+            },
+            "output_tokens_details": {"reasoning_tokens": 80},
+        }),
+    )
+    diagnostics = []
+    with workspace_llm_cost_context(PROJECT, product), openai_usage_context(
+        "telegram_paid_discovery", product, collector=diagnostics,
+    ):
+        log_openai_usage(response, options={"model": "requested-alias"}, duration_seconds=0.1)
+    total = workspace_llm_costs(PROJECT, store=store).periods["7"]
+    assert total.request_count == total.priced_request_count == 1
+    assert total.estimated_cost_usd == pytest.approx(0.0008075)
+    assert len(diagnostics) == 1
+    assert not any(key.startswith("cache_write") for key in diagnostics[0])
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"cache_write_tokens": None, "cache_write_30m_tokens": None, "cache_write_12h_tokens": None},
+        {"cache_write_tokens": True},
+        {"cache_write_tokens": 1601, "cache_write_30m_tokens": 1601, "cache_write_12h_tokens": 0},
+        {"cache_write_30m_tokens": None},
+        {"cache_write_12h_tokens": -1},
+        {"cache_write_12h_tokens": 301},
+        {"cache_write_tokens": 0},
+    ],
+)
+def test_missing_or_inconsistent_cache_write_metadata_leaves_cost_unknown(changes):
+    store = MemoryRuntimeStateStore()
+    payload = _response(input_tokens=2_000, cache_write_tokens=1_000,
+                        cache_write_30m_tokens=700, cache_write_12h_tokens=300)
+    assert record_openai_response(
+        PROJECT, {**payload, **changes}, settings=_cache_write_settings(), now=NOW, store=store,
+    )
+    total = workspace_llm_costs(PROJECT, now=NOW, store=store).periods["7"]
+    assert total.request_count == 1
+    assert total.priced_request_count == 0
+    assert total.estimated_cost_usd is None
+
+
+def test_short_or_explicit_zero_cache_writes_keep_ordinary_pricing():
+    store = MemoryRuntimeStateStore()
+    settings = _cache_write_settings()
+    assert record_openai_response(PROJECT, _response(), settings=settings, now=NOW, store=store)
+    assert record_openai_response(
+        PROJECT, _response(response_id="zero-writes", input_tokens=2_000, cache_write_tokens=0),
+        settings=settings, now=NOW, store=store,
+    )
+    total = workspace_llm_costs(PROJECT, now=NOW, store=store).periods["7"]
+    assert total.priced_request_count == 2
+    assert total.estimated_cost_usd == pytest.approx(0.04094)
+
+
+def test_invalid_tariff_or_observed_cache_writes_without_tariff_are_unpriced():
+    store = MemoryRuntimeStateStore()
+    assert record_openai_response(
+        PROJECT, _response(), settings=_cache_write_settings(cache_write_12h_per_million=None),
+        now=NOW, store=store,
+    )
+    assert record_openai_response(
+        PROJECT,
+        _response(response_id="writes-no-tariff", input_tokens=2_000, cache_write_tokens=1_000,
+                  cache_write_30m_tokens=1_000, cache_write_12h_tokens=0),
+        settings=_settings(), now=NOW, store=store,
+    )
+    total = workspace_llm_costs(PROJECT, now=NOW, store=store).periods["7"]
+    assert total.request_count == 2
+    assert total.priced_request_count == 0
+    assert total.estimated_cost_usd is None
 
 
 def test_pricing_uses_returned_model_and_cached_tokens_and_is_immutable():
