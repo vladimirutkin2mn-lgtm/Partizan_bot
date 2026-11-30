@@ -1,16 +1,18 @@
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
+
 from app.autonomous_growth_worker import AutonomousGrowthWorker
 from app.runtime_store import MemoryRuntimeStateStore
 
 
 class FakeRefreshService:
     def __init__(self) -> None:
-        self.calls: list[tuple[object, int]] = []
+        self.calls: list[tuple[object, int, bool]] = []
 
-    async def run_once(self, *, product_id=None, interval_seconds: int):
-        self.calls.append((product_id, interval_seconds))
+    async def run_once(self, *, product_id=None, interval_seconds: int, prepare_group_memberships: bool):
+        self.calls.append((product_id, interval_seconds, prepare_group_memberships))
         return []
 
 
@@ -49,5 +51,37 @@ def test_one_shot_worker_refreshes_opportunities_before_execution_sweep() -> Non
     )
 
     assert result == 0
-    assert refresh.calls == [(product_id, 21600)]
+    assert refresh.calls == [(product_id, 21600, False)]
     assert sweep.calls == 1
+
+
+@pytest.mark.parametrize(("once", "scoped", "prepare_memberships"), [
+    (True, False, False),
+    (False, True, False),
+    (False, False, True),
+])
+def test_only_the_unscoped_recurring_worker_can_prepare_memberships(
+    monkeypatch, once, scoped, prepare_memberships,
+):
+    monkeypatch.setattr(
+        "app.autonomous_growth_worker.customer_autopilot_service.reconcile_safety_policy",
+        lambda **kwargs: None,
+    )
+    refresh, sweep = FakeRefreshService(), FakeSweepService()
+    sweep.store.ephemeral = once  # Represent the recurring worker's required durable store.
+    worker = AutonomousGrowthWorker(
+        sweep_service=sweep,
+        autoresearch_execution_service=FakeAsyncService(),
+        autoresearch_loop_service=FakeAsyncService(),
+        opportunity_refresh_service=refresh,
+    )
+    product_id = uuid4() if scoped else None
+
+    assert worker.run(
+        once=once,
+        interval_seconds=300,
+        product_id=product_id,
+        max_runs=1,
+        emit=lambda _: None,
+    ) == 0
+    assert refresh.calls == [(product_id, 21600, prepare_memberships)]

@@ -53,6 +53,7 @@ class CustomerTelegramCommunityView(BaseModel):
     audience_decision: Literal["CONFIRMED", "REJECTED", "UNKNOWN"]
     decision_detail: str
     last_post_url: str | None = None
+    standalone_target_url: str | None = None
     last_checked_at: datetime | None = None
     snapshot_state: Literal["CHECKED", "OLDER", "UNVERIFIED"] = "UNVERIFIED"
     source: Literal["SAVED_REGISTRY"] = "SAVED_REGISTRY"
@@ -156,17 +157,28 @@ class CustomerTelegramCommunityService:
             handle = telegram_handle(community_url)
             # Never expose invite tokens, private peer IDs or arbitrary registry metadata.
             community_url = f"https://t.me/{handle}" if handle else None
-            post = public_telegram_url(metadata.get("action_target_url"))
-            if not handle or telegram_handle(post) != handle or decision != "CONFIRMED":
-                post = None
-            if post and len(urlsplit(post).path.strip("/").split("/")) != 2:
-                post = None
+            verified = metadata.get("native_research_status") == "VERIFIED"
+            target = public_telegram_url(metadata.get("action_target_url"))
+            post = standalone = None
+            if target and handle and telegram_handle(target) == handle and decision == "CONFIRMED":
+                mode = metadata.get("action_target_mode")
+                if mode == "STANDALONE_POST":
+                    capabilities = metadata.get("surface_capabilities")
+                    if (
+                        verified and row.get("kind") == "GROUP"
+                        and target.casefold() == community_url
+                        and metadata.get("action_target_specific") is False
+                        and isinstance(capabilities, dict)
+                        and capabilities.get("standalone_post") == "AVAILABLE"
+                    ):
+                        standalone = community_url
+                elif len(urlsplit(target).path.strip("/").split("/")) == 2:
+                    post = target
             checked = timestamp(metadata.get("source_checked_at"))
             if checked and checked > current:
                 checked = None
-            verified = metadata.get("native_research_status") == "VERIFIED"
             state = "UNVERIFIED"
-            if post and checked and verified:
+            if (post or standalone) and checked and verified:
                 state = "CHECKED" if timedelta(0) <= current - checked <= SNAPSHOT_DISPLAY_WINDOW else "OLDER"
             reason = str(metadata.get("community_fit_reason") or "")
             detail = (
@@ -181,7 +193,8 @@ class CustomerTelegramCommunityService:
                 ).encode()).hexdigest()[:24],
                 title=str(row.get("title") or "Saved Telegram community")[:300],
                 community_url=community_url, handle=handle, audience_decision=decision,
-                decision_detail=detail, last_post_url=post, last_checked_at=checked,
+                decision_detail=detail, last_post_url=post, standalone_target_url=standalone,
+                last_checked_at=checked,
                 snapshot_state=state,
                 **self._write_access(project_id, handle, current),
             ))
@@ -198,6 +211,13 @@ class CustomerTelegramCommunityService:
             row = by_handle.get(telegram_handle(item.url))
             if row and row.audience_decision == "REJECTED":
                 continue
+            target = public_telegram_url(item.url)
+            matches = row is not None and target is not None and target == row.last_post_url
+            if row is not None and item.kind == "STANDALONE_POST":
+                matches = (
+                    target is not None and target.casefold() == row.standalone_target_url
+                    and row.write_access_state == "READY" and item.publishability == "READY"
+                )
             if row and row.write_access_state in {"BLOCKED", "RECHECK_REQUIRED", "JOIN_REQUIRED"}:
                 item = item.model_copy(update={
                     "status": "STALE", "freshness": "STALE", "publishability": "NEEDS_REVIEW",
@@ -205,7 +225,7 @@ class CustomerTelegramCommunityService:
                 })
             elif (not row or row.audience_decision != "CONFIRMED"
                     or row.snapshot_state != "CHECKED"
-                    or public_telegram_url(item.url) != row.last_post_url):
+                    or not matches):
                 item = item.model_copy(update={
                     "status": "STALE", "freshness": "STALE", "publishability": "NEEDS_REVIEW",
                     "publishability_detail": "Saved historical snapshot; not a current publishing target.",

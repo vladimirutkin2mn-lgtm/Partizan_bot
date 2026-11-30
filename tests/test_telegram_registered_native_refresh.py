@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -10,7 +11,9 @@ from app.community_first_telegram_adapter import (
     CommunityFirstTelegramDiscoveryAdapter,
 )
 from app.runtime_store import MemoryRuntimeStateStore
+from app.telegram_autonomous_membership_recovery import AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS
 from app.telegram_community_registry import TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE
+from app.telegram_publisher_access import TelegramPublisherAccessGate
 from app.telegram_research import (
     SurfaceAvailability,
     TelegramCommunitySnapshot,
@@ -150,6 +153,94 @@ async def test_registry_rotates_seven_peers_without_research_search_calls():
     assert failed["native_snapshot"]["source_checked_at"] == (
         "2026-01-01T00:00:00+00:00"
     )
+
+
+def _joined_refresh_fixture():
+    now = datetime(2026, 11, 30, 14, tzinfo=UTC)
+    store = MemoryRuntimeStateStore()
+    product, project = _product(), uuid4()
+    store.put("customer_acquisition_projects", str(project), {
+        "id": str(project), "product_id": str(product.id),
+        "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+    })
+    store.put("customer_telegram_connection", str(project), {
+        "status": "ACTIVE", "telegram_user_id": 42,
+    })
+    for i in range(7):
+        _stored(store, product.id, f"founders{i}", 100 + i, invite=i == 6)
+    row_key = f"{product.id}:entity:106"
+    joined_row = store.get(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, row_key)
+    joined_row["native_snapshot"]["source_checked_at"] = (now - timedelta(hours=1)).isoformat()
+    joined_row["metadata"]["publisher_target_eligible"] = False
+    store.put(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, row_key, joined_row)
+
+    class Preflight:
+        async def check_community(self, *_args):
+            return SimpleNamespace(status="READY", public_dict=lambda: {"status": "READY"})
+
+    class Native(FakeKnownPeerConnector):
+        async def inspect_known(self, handles):
+            results = await super().inspect_known(handles)
+            return [
+                replace(item, snapshot=replace(item.snapshot, source_checked_at=now))
+                for item in results
+            ]
+
+    gate = TelegramPublisherAccessGate(store, Preflight())
+    native = Native()
+    adapter = CommunityFirstTelegramDiscoveryAdapter(
+        research_connector=native, store=store, publisher_access_gate=gate,
+    )
+    record = {
+        "status": "JOINED_AND_READY", "product_id": str(product.id), "target_id": 106,
+        "publisher_account_key": gate.restrictions.account_key(project), "handle": "founders6",
+        "ready_at": (now - timedelta(minutes=1)).isoformat(),
+    }
+    return store, product, project, now, native, adapter, record
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("offset", "first", "second"), [
+    (0, ("founders6", "founders0", "founders1"), ("founders2", "founders3", "founders4")),
+    (4, ("founders6", "founders4", "founders5"), ("founders0", "founders1", "founders2")),
+])
+async def test_joined_group_keeps_normal_refresh_rotation(offset, first, second):
+    store, product, project, now, native, adapter, record = _joined_refresh_fixture()
+    store.put(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS, f"{project}:106", record)
+    store.put("telegram_registered_native_refresh_cursor", str(product.id), {"next_index": offset})
+
+    candidates = await adapter.refresh_registered(product, [_icp()], now=now)
+    joined = next(candidate for candidate in candidates if candidate.metadata.get("handle") == "founders6")
+    assert native.calls == [first]
+    assert joined.metadata["registry_refresh_status"] == "VERIFIED"
+    assert joined.metadata["access_state"] == "PUBLIC"
+    assert joined.metadata["publisher_target_eligible"] is True
+    assert joined.metadata["action_target_url"] == "https://t.me/founders6"
+    assert joined.metadata["action_target_mode"] == "STANDALONE_POST"
+
+    await adapter.refresh_registered(product, [_icp()], now=now)
+    assert native.calls[-1] == second
+    assert store.list_namespace(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS) == [record]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["other_account", "other_entity", "expired", "failed"])
+async def test_priority_ignores_unrelated_expired_or_unsuccessful_membership(invalid):
+    store, product, project, now, native, adapter, record = _joined_refresh_fixture()
+    if invalid == "other_account":
+        record["publisher_account_key"] = "different-account"
+    elif invalid == "other_entity":
+        record["target_id"] = 107
+    elif invalid == "expired":
+        record["ready_at"] = (now - timedelta(days=2)).isoformat()
+    else:
+        record["status"] = "JOIN_ATTEMPTED"
+    store.put(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS, f"{project}:106", record)
+
+    candidates = await adapter.refresh_registered(product, [_icp()], now=now)
+    joined = next(candidate for candidate in candidates if candidate.metadata.get("handle") == "founders6")
+    assert joined.metadata["registry_refresh_status"] == "DEFERRED"
+    assert native.calls == [("founders0", "founders1", "founders2")]
 
 
 @pytest.mark.asyncio

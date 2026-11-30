@@ -62,7 +62,7 @@
     panel = document.createElement('section');
     panel.id = PANEL_ID;
     panel.className = 'live-opportunities-panel';
-    panel.innerHTML = '<div class="live-opportunities-head"><div><span class="eyebrow">Saved discoveries</span><h2>Other opportunities &amp; historical snapshots</h2><p>Saved operational cards. Telegram community decisions and the latest saved native checks are shown above.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="live-opportunities-list"><div class="live-opportunities-empty">Checking the latest opportunities…</div></div>';
+    panel.innerHTML = '<div class="live-opportunities-head"><div><span class="eyebrow">Saved discoveries</span><h2>Other opportunities &amp; historical snapshots</h2><p>Active opportunities include standalone Telegram group messages with verified access. Saved Telegram post snapshots are shown in history.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="live-opportunities-list"><div class="live-opportunities-empty">Checking the latest opportunities…</div></div>';
     activity.insertBefore(panel, activity.firstChild);
     return panel;
   };
@@ -332,13 +332,14 @@
   const card = (item, stale = false) => {
     const expires = formatDate(item.expires_at);
     const checked = formatDate(item.last_checked_at);
+    const groupMessage = item.platform === 'TELEGRAM' && item.kind === 'STANDALONE_POST';
     return `<article class="live-opportunity${stale ? ' live-opportunity-stale' : ''}">
       <div class="live-opportunity-top"><strong>${escapeHtml(item.title)}</strong><div class="live-opportunity-badges"><span class="live-opportunity-badge">${escapeHtml(freshnessLabel(item.freshness))}</span><span class="live-opportunity-badge ${badgeClass(item.publishability)}">${escapeHtml(publishabilityLabel(item.publishability))}</span>${item.status === 'PUBLISHED' ? '<span class="live-opportunity-badge ready">Published</span>' : ''}</div></div>
-      <div class="live-opportunity-meta">${escapeHtml(item.platform)} · ${escapeHtml(item.kind)}${expires ? ` · useful until ${escapeHtml(expires)}` : ''}${checked ? ` · checked ${escapeHtml(checked)}` : ''}</div>
+      <div class="live-opportunity-meta">${escapeHtml(item.platform)} · ${groupMessage ? 'Group message' : escapeHtml(item.kind)}${expires ? ` · useful until ${escapeHtml(expires)}` : ''}${checked ? ` · checked ${escapeHtml(checked)}` : ''}</div>
       <p>${escapeHtml(publicRationale(item.rationale))}</p>
       <div class="live-opportunity-action"><b>Partizan recommends</b><p>${escapeHtml(item.recommended_action)}</p></div>
       ${item.publishability_detail ? `<p>${escapeHtml(item.publishability_detail)}</p>` : ''}
-      <div class="live-opportunity-links"><a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">Open target ↗</a></div>
+      <div class="live-opportunity-links"><a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${groupMessage ? 'Open group' : 'Open target'} ↗</a></div>
       ${item.suggested_content ? `<details><summary>Draft Partizan would review before publishing</summary><pre>${escapeHtml(item.suggested_content)}</pre></details>` : ''}
     </article>`;
   };
@@ -370,8 +371,11 @@
     if (!panel) return;
     const list = panel.querySelector('.live-opportunities-list');
     const count = panel.querySelector('.live-opportunities-count');
-    const active = items.filter((item) => item.platform !== 'TELEGRAM' && item.freshness !== 'STALE' && !['DISMISSED', 'STALE'].includes(item.status));
-    const history = items.filter((item) => item.platform === 'TELEGRAM' || item.freshness === 'STALE' || ['DISMISSED', 'STALE'].includes(item.status));
+    const isActive = item => item.freshness !== 'STALE' && (item.platform === 'TELEGRAM'
+      ? item.kind === 'STANDALONE_POST' && item.status === 'ACTIVE' && item.publishability === 'READY'
+      : !['DISMISSED', 'STALE'].includes(item.status));
+    const active = items.filter(isActive);
+    const history = items.filter(item => !isActive(item));
     count.textContent = active.length ? `${active.length} active` : 'No active';
     if (!active.length && !history.length) {
       list.innerHTML = '<div class="live-opportunities-empty">No live opportunities yet. New operational discoveries will appear here automatically.</div>';
@@ -456,12 +460,17 @@
       const stamp = item.last_checked_at ? new Date(item.last_checked_at) : null;
       const time = stamp && Number.isFinite(stamp.getTime()) ? stamp.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone:'Europe/Moscow' })+' MSK' : 'Date not recorded';
       const rejected = item.audience_decision === 'REJECTED';
-      const accessUnavailable = ['BLOCKED','RECHECK_REQUIRED'].includes(item.write_access_state);
-      const post = accessUnavailable ? '' : safeTelegramLink(item.last_post_url);
+      const standalone = Boolean(item.standalone_target_url);
+      const accessUnavailable = ['BLOCKED','RECHECK_REQUIRED'].includes(item.write_access_state)
+        || (standalone && item.write_access_state !== 'READY');
+      const target = accessUnavailable ? '' : standalone
+        ? safeTelegramLink(item.standalone_target_url, 'Open group') : safeTelegramLink(item.last_post_url);
+      const targetLabel = standalone ? 'Standalone group message' : checked ? 'Latest checked post' : 'Last saved post';
+      const snapshotNote = standalone ? 'This group can be addressed without replying to a post.' : 'Saved post snapshot.';
       const accessLabel = ({BLOCKED:'Writing blocked', RECHECK_REQUIRED:'Access needs review', JOIN_REQUIRED:'Join needed', READY:'Saved access check'})[item.write_access_state] || 'Access not confirmed';
       const accessDetail = item.write_access_detail || 'Writing access for the connected account has not been confirmed.';
       const access = `<div class="tg-community-write-access" aria-label="Writing access"><strong>${escapeHtml(accessLabel)}</strong><p class="tg-community-note">${escapeHtml(accessDetail)}</p></div>`;
-      return `<article class="tg-community-card" data-community-id="${escapeHtml(item.community_id)}"><div class="tg-community-top"><div><strong>${escapeHtml(item.title)}</strong><small>${safeTelegramLink(item.community_url, item.handle ? '@' + item.handle : 'Open community') || 'Saved private community'}</small></div><span class="tg-community-status${confirmed ? ' is-confirmed' : ''}">${rejected ? 'Excluded' : confirmed ? 'Audience confirmed' : 'Needs audience verification'}</span></div>${rejected ? `<p class="tg-community-detail">${escapeHtml(item.decision_detail || 'Excluded from the working pool')}</p><p class="tg-community-note">Not used for new targets or recurring audience checks.</p>` : `<div class="tg-community-post"><span>${checked ? 'Latest checked post' : 'Last saved post'}</span><div>${post || (accessUnavailable ? 'No current publishing target' : 'No saved public post')}</div><small>${checked ? 'Checked' : 'Last checked'} ${escapeHtml(time)}</small>${!checked ? '<p class="tg-community-warning">Freshness not confirmed. This saved snapshot is not a current publishing target.</p>' : '<p class="tg-community-note">Saved post snapshot. The connected account’s writing access is checked before analysis and drafting.</p>'}</div>${access}`}</article>`;
+      return `<article class="tg-community-card" data-community-id="${escapeHtml(item.community_id)}"><div class="tg-community-top"><div><strong>${escapeHtml(item.title)}</strong><small>${safeTelegramLink(item.community_url, item.handle ? '@' + item.handle : 'Open community') || 'Saved private community'}</small></div><span class="tg-community-status${confirmed ? ' is-confirmed' : ''}">${rejected ? 'Excluded' : confirmed ? 'Audience confirmed' : 'Needs audience verification'}</span></div>${rejected ? `<p class="tg-community-detail">${escapeHtml(item.decision_detail || 'Excluded from the working pool')}</p><p class="tg-community-note">Not used for new targets or recurring audience checks.</p>` : `<div class="tg-community-post"><span>${targetLabel}</span><div>${target || (accessUnavailable ? 'No current publishing target' : 'No saved public post')}</div><small>${checked ? 'Checked' : 'Last checked'} ${escapeHtml(time)}</small>${!checked ? '<p class="tg-community-warning">Freshness not confirmed. This saved snapshot is not a current publishing target.</p>' : `<p class="tg-community-note">${snapshotNote} The connected account’s writing access is checked before analysis and drafting.</p>`}</div>${access}`}</article>`;
     };
     document.getElementById('tg-saved-list').innerHTML = '<p class="tg-community-intro">Audience fit and permission to write are separate. Partizan checks the connected account’s access before analysing a post or preparing a comment.</p>' + (saved.map(renderCommunity).join('') || '<p class="live-opportunities-empty">No saved Telegram communities yet.</p>') + '<p class="tg-community-note tg-community-footer">Nothing is sent from this list.</p>';
     document.getElementById('tg-excluded-list').innerHTML = '<p class="tg-community-intro">Excluded communities are kept out of the working pool.</p>' + (excluded.map(renderCommunity).join('') || '<p class="live-opportunities-empty">No excluded communities.</p>');

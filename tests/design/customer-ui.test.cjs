@@ -1003,6 +1003,35 @@ test('a failing Telegram registry read never revives the previous contents as ac
   assert.deepEqual(ui.errors, []);
 });
 
+test('fresh standalone Telegram group messages stay active without requiring a post link', async t => {
+  const group = { platform: 'TELEGRAM', kind: 'STANDALONE_POST', title: 'Ready example group', url: 'https://t.me/example_group', status: 'ACTIVE', freshness: 'FRESH', publishability: 'READY', rationale: 'Matched audience', recommended_action: 'Review' };
+  const historical = [
+    { ...group, title: 'Join needed group', url: 'https://t.me/join_needed', publishability: 'JOIN_REQUIRED' },
+    { ...group, title: 'Stale group', url: 'https://t.me/stale_group', status: 'STALE', freshness: 'STALE' },
+    { ...group, title: 'Saved comment', url: 'https://t.me/example_channel/12', kind: 'COMMENT' },
+  ];
+  const registry = { community_id: 'current-group', title: group.title, handle: 'example_group', community_url: group.url, audience_decision: 'CONFIRMED', standalone_target_url: group.url, snapshot_state: 'CHECKED', write_access_state: 'READY' };
+  const ui = await open('/workspace', { query: '?project=project-1', respond: call => {
+    if (call.url.endsWith('/live-opportunities')) return [group, ...historical];
+    if (call.url.endsWith('/telegram-communities')) return [registry];
+  } }); t.after(ui.close);
+
+  const panel = ui.d.getElementById('live-opportunities-panel');
+  assert.equal(panel.querySelector('.live-opportunities-count').textContent, '1 active');
+  const active = panel.querySelector('.live-opportunities-list > .live-opportunity');
+  assert.match(active.textContent, /Group message/);
+  assert.equal(active.querySelector('a').href, group.url);
+  assert.equal(panel.querySelectorAll('.live-opportunities-history .live-opportunity').length, 3);
+  assert.doesNotMatch(panel.querySelector('.live-opportunities-history').textContent, /Ready example group/);
+
+  const target = ui.d.querySelector('[data-community-id="current-group"] .tg-community-post');
+  assert.match(target.textContent, /Standalone group message/);
+  assert.doesNotMatch(target.textContent, /No saved public post|Freshness not confirmed/);
+  assert.equal(target.querySelector('a').href, group.url);
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
 test('restored previous-plan text opens from history without approval or publishing', async t => {
   const action = { action_id: 'archived-action', experiment_id: 'old-test', platform: 'TELEGRAM',
     action_type: 'COMMENT', action_status: 'PREPARED', publisher_mode: 'MANUAL',

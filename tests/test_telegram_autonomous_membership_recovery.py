@@ -1,7 +1,7 @@
 """Automatic Telegram membership is part of authorized execution, not discovery."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -29,6 +29,7 @@ from app.telegram_autonomous_membership_recovery import (
     TelegramAutonomousMembershipRecovery,
 )
 from app.telegram_comment_access import TelegramCommentAccess
+from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_opportunity_preflight import TelegramOpportunityPreflightResult
 
 
@@ -54,6 +55,9 @@ class FakeClient:
 
     async def is_user_authorized(self):
         return True
+
+    async def get_me(self):
+        return SimpleNamespace(id=42)
 
     async def get_entity(self, handle):
         assert handle == "@community"
@@ -153,6 +157,113 @@ async def _fake_access(client, _entity):
         linked_chat_id=client.linked_id,
         _linked_entity=client.linked,
     )
+
+
+def review_group_fixture(*, checked=None, about=""):
+    store, project, product, _action, client, preflight = fixture(mode="STANDALONE_POST")
+    # No action, plan or approval record is required to join for manual review.
+    store.delete("audience_distribution_map", str(product))
+    store.put("customer_acquisition_projects", str(project), {
+        "product_id": str(product),
+        "channel_preferences": {"TELEGRAM": "AUTO"},
+        "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+    })
+    store.put("customer_telegram_connection", str(project), {"status": "ACTIVE", "telegram_user_id": 42})
+    store.put("growth_mandate", str(product), {
+        "status": "ACTIVE", "allowed_platforms": ["TELEGRAM"],
+        "allowed_actions": ["STANDALONE_POST"], "autonomous_prepare": True,
+    })
+    store.put("customer_telegram_automation_authorization", str(project), {
+        "status": "ENABLED", "allow_community_joins": True,
+    })
+    TelegramCommunityRegistry(store).upsert(
+        product_id=product, canonical_key="telegram:456:community",
+        title="Example group", url="https://t.me/community", kind="GROUP",
+        metadata={
+            "handle": "community", "telegram_entity_id": 456,
+            "audience_decision": "CONFIRMED", "community_fit_pass": True,
+            "native_research_status": "VERIFIED", "about": about,
+            "source_checked_at": (checked or datetime.now(UTC)).isoformat(),
+        },
+    )
+    recovery = TelegramAutonomousMembershipRecovery(store, preflight=preflight)
+    kwargs = {"project_id": project, "product_id": product, "target_url": "https://t.me/community"}
+    return store, recovery, kwargs, client, preflight
+
+
+@pytest.mark.asyncio
+async def test_manual_review_membership_joins_once_and_rechecks_exact_group():
+    store, recovery, kwargs, client, preflight = review_group_fixture()
+    assert await recovery.prepare_group_for_review(**kwargs) == "JOINED_AND_READY"
+    assert await recovery.prepare_group_for_review(**kwargs) == "READY"
+    assert client.joins == 1
+    assert client.disconnected
+    assert preflight.calls == [("https://t.me/community", "STANDALONE_POST")] * 3
+    saved, = store.list_namespace(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS)
+    assert (saved["status"], saved["handle"], saved["target_id"]) == ("JOINED_AND_READY", "community", 456)
+    assert saved["ready_at"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("grant", [
+    {"status": "ENABLED"},
+    {"status": "PAUSED", "allow_community_joins": True},
+    {"status": "REVOKED", "allow_community_joins": True},
+])
+async def test_review_join_requires_explicit_enabled_scope(grant):
+    store, recovery, kwargs, client, preflight = review_group_fixture()
+    store.put("customer_telegram_automation_authorization", str(kwargs["project_id"]), grant)
+    with pytest.raises(TelegramAutonomousJoinBlocked, match="REVIEW_JOIN_NOT_AUTHORIZED"):
+        await recovery.prepare_group_for_review(**kwargs)
+    assert preflight.calls == []
+    assert client.joins == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("options", "reason"), [
+    ({"about": "Разговоры о настольных играх, реклама запрещена"}, "COMMUNITY_PROHIBITS_PROMOTION"),
+    ({"checked": datetime.now(UTC) - timedelta(days=2)}, "LATEST_NATIVE_EVIDENCE_STALE"),
+])
+async def test_review_join_blocks_prohibited_groups_and_stale_evidence(options, reason):
+    _store, recovery, kwargs, client, preflight = review_group_fixture(**options)
+    with pytest.raises(TelegramAutonomousJoinBlocked, match=reason):
+        await recovery.prepare_group_for_review(**kwargs)
+    assert client.joins == 0
+    assert preflight.calls == []
+
+
+@pytest.mark.asyncio
+async def test_review_join_rechecks_authorization_after_last_provider_read():
+    store, recovery, kwargs, client, preflight = review_group_fixture()
+
+    async def rights_after_pause(_client, _entity):
+        store.put("customer_telegram_automation_authorization", str(kwargs["project_id"]), {
+            "status": "PAUSED", "allow_community_joins": True,
+        })
+        return "JOIN_REQUIRED", None
+
+    preflight._group_write_status = rights_after_pause
+    with pytest.raises(TelegramAutonomousJoinBlocked, match="REVIEW_JOIN_NOT_AUTHORIZED"):
+        await recovery.prepare_group_for_review(**kwargs)
+    assert client.joins == 0
+
+
+@pytest.mark.asyncio
+async def test_review_join_never_marks_permissions_ready_when_still_not_a_member():
+    store, recovery, kwargs, client, _preflight = review_group_fixture()
+
+    async def join_request_only(candidate, _entity):
+        candidate.joins += 1
+
+    recovery.joiner = join_request_only
+    with pytest.raises(TelegramAutonomousJoinBlocked, match="POST_JOIN_WRITE_PREFLIGHT_JOIN_REQUIRED"):
+        await recovery.prepare_group_for_review(**kwargs)
+    with pytest.raises(TelegramAutonomousJoinBlocked, match="PREVIOUS_JOIN_ATTEMPT_REQUIRES_REVIEW"):
+        await recovery.prepare_group_for_review(**kwargs)
+    assert client.joins == 1
+    saved, = store.list_namespace(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS)
+    assert saved["status"] == "JOIN_ATTEMPTED"
+    assert "ready_at" not in saved
 
 
 @pytest.mark.asyncio
