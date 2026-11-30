@@ -592,6 +592,9 @@ with sync_playwright() as p:
     )
     page.set_viewport_size({"width": 1365, "height": 950})
     page.goto("https://partizan.test/workspace?project=project-1#/channels?period=7")
+    # A hash-only navigation retains the previous open Telegram management panel.
+    # Reload the new fixture before entering management from the channel list.
+    page.reload()
     page.locator('[data-design-manage="TELEGRAM"]').click()
     page.locator('.channel-manage-limits > summary').click()
     page.locator('.channel-review-policy').filter(has_text='Manual approval required').wait_for()
