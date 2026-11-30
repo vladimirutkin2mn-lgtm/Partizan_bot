@@ -75,6 +75,7 @@ class AutonomousGrowthWorker:
             raise RuntimeError(
                 "Recurring autonomous-growth worker requires RUNTIME_STORAGE=database"
             )
+        scheduled_run = not once and product_id is None
         heartbeat = self._heartbeat()
         if heartbeat is not None:
             heartbeat.mark_started(AUTONOMOUS_GROWTH_WORKER, interval_seconds=interval_seconds)
@@ -89,13 +90,14 @@ class AutonomousGrowthWorker:
 
                 # Fresh public opportunities are a separate research concern from the
                 # five-minute execution loop. Refresh them on a slower cadence, rebuild
-                # Distribution Plays, then let the existing mandate/governance stack decide
-                # whether any concrete action is allowed. This step never publishes or joins.
-                with scheduled_workspace_llm_work(not once and product_id is None):
+                # Distribution Plays. The normal recurring worker can first resolve
+                # explicitly authorized group membership, without sending any content.
+                with scheduled_workspace_llm_work(scheduled_run):
                     asyncio.run(
                         self._opportunity_refresh_service.run_once(
                             product_id=product_id,
                             interval_seconds=discovery_interval_seconds,
+                            prepare_group_memberships=scheduled_run,
                         )
                     )
 

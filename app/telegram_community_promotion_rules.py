@@ -31,9 +31,13 @@ _ALLOW = re.compile(
 )
 
 
+def explicitly_prohibits_promotion(about: object) -> bool:
+    return bool(_DENY.search(str(about or "")[:4000]))
+
+
 def public_community_promotion_rules(snapshot: TelegramCommunitySnapshot) -> dict:
     about = str(snapshot.about or "")[:4000]
-    verified = bool(_ALLOW.search(about)) and not bool(_DENY.search(about))
+    verified = bool(_ALLOW.search(about)) and not explicitly_prohibits_promotion(about)
     return {
         "status": "VERIFIED_ALLOWED" if verified else "UNVERIFIED",
         "allows_participation": verified,

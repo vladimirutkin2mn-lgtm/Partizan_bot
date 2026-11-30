@@ -42,6 +42,7 @@ TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE = "telegram_native_replenishment_d
 TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES = 3
 TELEGRAM_NATIVE_REPLENISH_COOLDOWN = timedelta(hours=24)
 TELEGRAM_NATIVE_QUERY_CACHE_TTL = timedelta(days=7)
+_POST_JOIN_REFRESH_WINDOW = timedelta(hours=24)
 
 _SEMANTIC_UTILITY_TERMS = {
     "site",
@@ -221,6 +222,53 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             reconciled += 1
         return reconciled
 
+    @staticmethod
+    def _is_public_group_url(url: object, handle: str) -> bool:
+        return bool(
+            re.fullmatch(r"[a-z0-9_]{5,32}", handle)
+            and str(url or "").rstrip("/").casefold()
+            in {f"https://t.me/{handle}", f"https://telegram.me/{handle}"}
+        )
+
+    def _joined_group_for_refresh(
+        self, project_id: UUID | None, account_key: str | None, row: dict, metadata: dict,
+        handle: str, now: datetime,
+    ) -> tuple[str, datetime] | None:
+        if (
+            project_id is None
+            or account_key is None
+            or row.get("kind") != OpportunityKind.GROUP.value
+            or metadata.get("audience_decision") != "CONFIRMED"
+            or metadata.get("native_research_status") != "VERIFIED"
+            or metadata.get("surface_kind") != TelegramSurfaceKind.GROUP.value
+            or not self._is_public_group_url(row.get("url"), handle)
+        ):
+            return None
+        entity_id = str(metadata.get("telegram_entity_id") or "")
+        if not re.fullmatch(r"[1-9][0-9]*", entity_id):
+            return None
+        from app.telegram_autonomous_membership_recovery import AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS
+
+        attempt = self._store.get(
+            AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS, f"{project_id}:{entity_id}"
+        ) or {}
+        if (
+            attempt.get("status") != "JOINED_AND_READY"
+            or str(attempt.get("product_id")) != str(self._product_id)
+            or attempt.get("publisher_account_key") != account_key
+            or attempt.get("handle") != handle
+            or str(attempt.get("target_id")) != entity_id
+        ):
+            return None
+        ready_at = self._replenishment_timestamp(attempt.get("ready_at"))
+        previous = self._replenishment_timestamp(metadata.get("source_checked_at"))
+        if (
+            not timedelta(0) <= now - ready_at <= _POST_JOIN_REFRESH_WINDOW
+            or not datetime.min.replace(tzinfo=UTC) < previous < ready_at
+        ):
+            return None
+        return entity_id, ready_at
+
     async def refresh_registered(
         self, product, icps, *, now: datetime | None = None
     ) -> list[PlatformCandidate]:
@@ -258,19 +306,24 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         # Only public handles can be inspected directly. Unverified invite
         # links remain in the registry and cannot become READY by refresh.
         by_handle: dict[str, dict] = {}
+        joined: dict[str, tuple[str, datetime]] = {}
+        project = self._publisher_access.project_id(self._product_id)
+        account_key = self._publisher_access.restrictions.account_key(project) if project else None
         for row in rows:
             stored = self._registry.hydrate_metadata(row)
             original = row.get("metadata") or {}
-            if any(
+            handle = str(stored.get("handle") or "").strip().lstrip("@").casefold()
+            if not handle or handle in by_handle:
+                continue
+            receipt = self._joined_group_for_refresh(project, account_key, row, stored, handle, checked_at)
+            if receipt is None and any(
                 str(source.get("access_state") or "").upper() == "JOIN_REQUIRED"
                 for source in (stored, original)
             ):
                 continue
-            handle = str(stored.get("handle") or "").strip().lstrip("@").casefold()
-            if not handle:
-                continue
-            by_handle.setdefault(handle, row)
-        project = self._publisher_access.project_id(self._product_id)
+            by_handle[handle] = row
+            if receipt is not None:
+                joined[handle] = receipt
         if project is not None:
             by_handle = {
                 handle: row
@@ -283,7 +336,23 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         cursor = self._store.get(cursor_namespace, cursor_key) or {}
         offset = int(cursor.get("next_index") or 0) % len(handles) if handles else 0
         batch_size = 3  # Matches the conservative known-peer native request budget.
-        batch = handles[offset : offset + batch_size]
+        last_attempt = self._replenishment_timestamp(cursor.get("last_attempt_at"))
+        previous_batch = set(cursor.get("last_batch") or []) if not cursor.get("blocked_until") else set()
+        priority = [
+            handle for handle in handles
+            if handle in joined and not (handle in previous_batch and last_attempt >= joined[handle][1])
+        ][:batch_size]
+        batch = list(priority)
+        next_offset = offset
+        # Prioritizing a group ahead of the cursor must not skip the next peers
+        # in the normal rotation. Progress only past peers selected here.
+        while next_offset < len(handles):
+            handle = handles[next_offset]
+            if handle not in batch:
+                if len(batch) == batch_size:
+                    break
+                batch.append(handle)
+            next_offset += 1
         results = {}
         per_handle_error: dict[str, str] = {}
         inspection_error = None
@@ -304,11 +373,20 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         # A legacy test/transport with no single-post method can still
         # inspect old peers normally; production Telethon supports both.
         publisher_results = {}
+        joined_publisher_access = {}
         for handle in batch:
             metadata = dict(self._registry.hydrate_metadata(by_handle[handle]))
+            if handle in joined:
+                metadata.pop("publisher_community_access", None)
             if not await self._writable_for_research(metadata, handle):
                 publisher_results[handle] = metadata
                 per_handle_error[handle] = metadata["community_only_reason"]
+            elif (
+                handle in joined
+                and (metadata.get("publisher_community_access") or {}).get("status") == "READY"
+                and account_key == self._publisher_access.restrictions.account_key(project)
+            ):
+                joined_publisher_access[handle] = metadata["publisher_community_access"]
         plan = [
             (
                 confirmed_handles,
@@ -350,6 +428,20 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                         per_handle_error[handle] = error_type
                     inspection_error = inspection_error or error_type
 
+        # A reused Telegram username is not the group we joined. Never carry
+        # the old audience decision or join evidence onto the new identity.
+        for handle in batch:
+            snapshot = getattr(results.get(handle), "snapshot", None)
+            if handle in joined and snapshot is not None and (
+                str(snapshot.entity_id) != joined[handle][0]
+                or snapshot.kind != TelegramSurfaceKind.GROUP
+                or str(snapshot.username or "").casefold() != handle
+                or not self._is_public_group_url(snapshot.url, handle)
+                or self._replenishment_timestamp(snapshot.source_checked_at) < joined[handle][1]
+            ):
+                results.pop(handle)
+                per_handle_error[handle] = "POST_JOIN_NATIVE_IDENTITY_NOT_VERIFIED"
+
         if batch and has_inspector and blocked_until is None:
             # A single peer-group error does not erase successfully inspected
             # neighbours. FloodWait keeps the interrupted batch pending.
@@ -365,7 +457,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 cursor_namespace,
                 cursor_key,
                 {
-                    "next_index": (offset + len(batch)) % len(handles),
+                    "next_index": next_offset % len(handles),
                     "last_batch": batch,
                     "last_batch_latest_only": len(latest_only_handles) == len(batch),
                     "last_batch_latest_handles": latest_only_handles,
@@ -446,6 +538,13 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             snapshot = getattr(inspected, "snapshot", None)
             if snapshot is not None:
                 metadata.update(self._native_metadata(request, snapshot))
+                if handle in joined_publisher_access:
+                    # Native inspection and the publisher gate both ran; the
+                    # old invite-only hint no longer describes this public group.
+                    metadata.update(
+                        access_state="PUBLIC", publisher_target_eligible=True,
+                        publisher_community_access=joined_publisher_access[handle],
+                    )
                 metadata["registry_refresh_status"] = "VERIFIED"
                 metadata["registry_refresh_attempted"] = True
                 canonical_key = f"telegram:{snapshot.entity_id}:community"

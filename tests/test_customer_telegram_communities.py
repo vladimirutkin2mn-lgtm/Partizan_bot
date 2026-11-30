@@ -195,6 +195,84 @@ def test_blocked_registry_target_cannot_remain_active_when_its_post_snapshot_is_
     assert original[0].status == 'ACTIVE'
 
 
+def seed_group_target(store, product, checked, *, kind='GROUP', **overrides):
+    url = 'https://t.me/example_group'
+    TelegramCommunityRegistry(store).upsert(
+        product_id=product, canonical_key='telegram:123:community', title='Example group',
+        url=url, kind=kind, metadata={
+            'handle': 'example_group', 'telegram_entity_id': 123,
+            'audience_decision': 'CONFIRMED', 'community_fit_pass': True,
+            'native_research_status': 'VERIFIED', 'source_checked_at': checked.isoformat(),
+            'action_target_mode': 'STANDALONE_POST', 'action_target_url': url,
+            'action_target_specific': False, 'surface_capabilities': {'standalone_post': 'AVAILABLE'},
+            **overrides,
+        },
+    )
+    return url
+
+
+def test_current_standalone_group_target_does_not_require_a_post_id(monkeypatch):
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    url = seed_group_target(store, product, now)
+    cache = CustomerLiveOpportunityService(store)
+    item = cache.upsert(project, CustomerLiveOpportunityUpsert(
+        platform='TELEGRAM', kind='STANDALONE_POST', title='Group target', url=url,
+        rationale='Saved', recommended_action='Review', discovered_at=now, publishability='READY',
+    ))
+    service = CustomerTelegramCommunityService(store)
+    monkeypatch.setattr(service._restrictions, 'latest_access', lambda *_: {
+        'status': 'READY', 'checked_at': now.isoformat(),
+    })
+    store.locked = True
+
+    row, = service.for_project(project)
+    assert row.last_post_url is None
+    assert row.standalone_target_url == url
+    assert row.snapshot_state == 'CHECKED'
+    assert service.live_for_project(project, [item]) == [item]
+    published = item.model_copy(update={'status': 'PUBLISHED'})
+    assert service.live_for_project(project, [published])[0].status == 'PUBLISHED'
+    assert cache.list_for_project(project) == [item]
+
+
+@pytest.mark.parametrize(('overrides', 'age', 'access', 'item_changes'), [
+    ({'kind': 'CHANNEL'}, 0, 'READY', {}),
+    ({'action_target_mode': 'GROUP_REPLY'}, 0, 'READY', {}),
+    ({'action_target_url': 'https://t.me/other_group'}, 0, 'READY', {}),
+    ({'native_research_status': 'UNVERIFIED'}, 0, 'READY', {}),
+    ({'audience_decision': 'UNKNOWN', 'community_fit_pass': False}, 0, 'READY', {}),
+    ({}, 7, 'READY', {}),
+    ({}, 0, 'JOIN_REQUIRED', {}),
+    ({}, 0, 'BLOCKED', {}),
+    ({}, 0, None, {}),
+    ({}, 0, 'READY', {'publishability': 'PRECHECK_FAILED'}),
+    ({}, 0, 'READY', {'kind': 'COMMENT'}),
+])
+def test_unverified_group_targets_do_not_become_active(monkeypatch, overrides, age, access, item_changes):
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    url = seed_group_target(store, product, now - timedelta(hours=age), **overrides)
+    item = CustomerLiveOpportunityService(store).upsert(project, CustomerLiveOpportunityUpsert(**{
+        'platform': 'TELEGRAM', 'kind': 'STANDALONE_POST', 'title': 'Group target', 'url': url,
+        'rationale': 'Saved', 'recommended_action': 'Review', 'discovered_at': now, 'publishability': 'READY',
+        **item_changes,
+    }))
+    service = CustomerTelegramCommunityService(store)
+    if access == 'BLOCKED':
+        monkeypatch.setattr(service._restrictions, 'get', lambda *_: {'reason': 'WRITE_FORBIDDEN'})
+    elif access:
+        monkeypatch.setattr(service._restrictions, 'latest_access', lambda *_: {
+            'status': access, 'checked_at': now.isoformat(),
+        })
+    store.locked = True
+
+    result, = service.live_for_project(project, [item])
+    assert result.status == 'STALE'
+    assert result.publishability == 'NEEDS_REVIEW'
+    assert item.status == 'ACTIVE'
+
+
 @pytest.mark.parametrize(('age', 'expected'), [
     (timedelta(hours=2), 'READY'),
     (timedelta(hours=7), 'RECHECK_REQUIRED'),

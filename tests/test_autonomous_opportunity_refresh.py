@@ -12,8 +12,14 @@ from app.autonomous_opportunity_refresh import (
 )
 from app.autonomy_schemas import GrowthMandateStatus, GrowthMandateView
 from app.autonomy_service import GROWTH_MANDATE_NAMESPACE
+from app.customer_live_opportunities import CUSTOMER_PROJECT_NAMESPACE
 from app.distribution_types import DistributionActionType, DistributionPlatform
 from app.runtime_store import MemoryRuntimeStateStore
+from app.telegram_autonomous_membership_recovery import TelegramAutonomousJoinBlocked
+from app.telegram_client_governance import CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE
+from app.telegram_client_publishing import CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE
+from app.telegram_community_registry import TelegramCommunityRegistry
+from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
 
 
 class FakeAudienceService:
@@ -99,6 +105,119 @@ async def test_refresh_discovers_and_rebuilds_plays_only_when_due(monkeypatch) -
     assert marker is not None
     assert marker["status"] == "REFRESHED"
     assert marker["last_success_at"]
+
+
+@pytest.mark.parametrize(("options", "authorized", "expected_group_calls"), [
+    ({}, True, 0),
+    ({"prepare_group_memberships": True}, False, 0),
+    ({"prepare_group_memberships": True}, True, 2),
+])
+@pytest.mark.asyncio
+async def test_due_refresh_prepares_only_opted_in_confirmed_known_groups_before_discovery(
+    monkeypatch, options, authorized, expected_group_calls,
+) -> None:
+    store = MemoryRuntimeStateStore()
+    mandate = _mandate().model_copy(
+        update={"allowed_actions": [DistributionActionType.STANDALONE_POST]},
+    )
+    product_id = mandate.product_id
+    project_id = uuid4()
+    store.put(GROWTH_MANDATE_NAMESPACE, str(product_id), mandate.model_dump(mode="json"))
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project_id), {
+        "id": str(project_id),
+        "product_id": str(product_id),
+        "telegram_review_policy": "REQUIRE_APPROVAL",
+        "channel_preferences": {"TELEGRAM": "AUTO"},
+        "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+    })
+    store.put(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id), {
+        "status": "ENABLED",
+        "allow_community_joins": authorized,
+    })
+    store.put(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(project_id), {
+        "status": "ACTIVE",
+        "telegram_user_id": 12345,
+    })
+    registry = TelegramCommunityRegistry(store)
+    restrictions = TelegramCommunityRestrictionMemory(store)
+    for entity_id, (handle, decision, native_status, kind, access) in enumerate([
+        ("confirmedgroup", "CONFIRMED", "VERIFIED", "GROUP", "JOIN_REQUIRED"),
+        ("blockedjoin", "CONFIRMED", "VERIFIED", "GROUP", "JOIN_REQUIRED"),
+        ("unconfirmedaudience", "UNKNOWN", "VERIFIED", "GROUP", "JOIN_REQUIRED"),
+        ("unverifiednative", "CONFIRMED", "UNVERIFIED", "GROUP", "JOIN_REQUIRED"),
+        ("channelpeer", "CONFIRMED", "VERIFIED", "CHANNEL", "JOIN_REQUIRED"),
+        ("alreadyready", "CONFIRMED", "VERIFIED", "GROUP", "READY"),
+    ], start=100):
+        registry.upsert(
+            product_id=product_id,
+            canonical_key=f"telegram:{entity_id}:community",
+            title=handle, url=f"https://t.me/{handle}", kind=kind,
+            metadata={
+                "handle": handle,
+                "telegram_entity_id": entity_id,
+                "audience_decision": decision,
+                "community_fit_pass": decision == "CONFIRMED",
+                "native_research_status": native_status,
+            },
+        )
+        restrictions.observe_preflight(
+            project_id, SimpleNamespace(status=access, handle=handle),
+            account_key=restrictions.account_key(project_id),
+        )
+
+    calls = []
+
+    class Membership:
+        async def prepare_group_for_review(self, **payload):
+            assert payload["project_id"] == project_id
+            assert payload["product_id"] == product_id
+            calls.append(payload["target_url"])
+            if payload["target_url"].endswith("/blockedjoin"):
+                raise TelegramAutonomousJoinBlocked("PRIVATE_PROVIDER_ERROR")
+            return "JOINED_AND_READY"
+
+    class Audience(FakeAudienceService):
+        async def discover(self, product, icps):
+            calls.append("DISCOVER")
+            return await super().discover(product, icps)
+
+    service = AutonomousOpportunityRefreshService(
+        store=store, audience_service=Audience(), telegram_membership_service=Membership(),
+    )
+    monkeypatch.setattr(
+        "app.autonomous_opportunity_refresh.product_intake_service.get_product",
+        lambda product_id: SimpleNamespace(id=product_id),
+    )
+    monkeypatch.setattr(
+        "app.autonomous_opportunity_refresh.icp_service.get", lambda product_id: [],
+    )
+    for method in ("list_identities", "list_policies", "list_campaign_slots"):
+        monkeypatch.setattr(
+            f"app.autonomous_opportunity_refresh.distribution_control_plane_service.{method}",
+            lambda: [],
+        )
+    monkeypatch.setattr(
+        "app.autonomous_opportunity_refresh.distribution_play_service.generate",
+        lambda *args, **kwargs: SimpleNamespace(play_count=1, ready_count=1),
+    )
+
+    result, = await service.run_once(**options)
+    assert result["status"] == "REFRESHED"
+    assert calls[-1] == "DISCOVER"
+    assert len(calls[:-1]) == expected_group_calls
+    if expected_group_calls:
+        assert set(calls[:-1]) == {"https://t.me/confirmedgroup", "https://t.me/blockedjoin"}
+        assert result["telegram_group_membership"] == {
+            "attempted": 2, "joined_and_ready": 1, "already_ready": 0, "blocked": 1,
+        }
+        assert "PRIVATE_PROVIDER_ERROR" not in str(result)
+        assert "https://t.me/" not in str(result)
+    else:
+        assert "telegram_group_membership" not in result
+
+    not_due, = await service.run_once(**options)
+    assert not_due["status"] == "NOT_DUE"
+    assert len(calls) == expected_group_calls + 1
 
 
 @pytest.mark.asyncio

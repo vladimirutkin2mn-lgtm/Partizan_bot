@@ -14,13 +14,27 @@ from app.customer_live_opportunities import (
     CUSTOMER_PROJECT_NAMESPACE,
     customer_live_opportunity_service,
 )
-from app.customer_telegram_communities import CustomerTelegramCommunityService
+from app.customer_telegram_communities import (
+    CustomerTelegramCommunityService,
+    public_telegram_url,
+    telegram_handle,
+)
 from app.distribution_control_plane_service import distribution_control_plane_service
 from app.distribution_play_service import distribution_play_service
-from app.distribution_types import DistributionPlatform
+from app.distribution_types import DistributionActionType, DistributionPlatform, OpportunityKind
 from app.icp_service import icp_service
 from app.product_intake import product_intake_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_autonomous_membership_recovery import (
+    TelegramAutonomousJoinBlocked,
+    TelegramAutonomousMembershipRecovery,
+)
+from app.telegram_client_governance import (
+    CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE,
+    TelegramAutomationStatus,
+)
+from app.telegram_community_registry import TelegramCommunityRegistry
+from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
 from app.telegram_discovery_strategy import (
     MAX_ADAPTIVE_DISCOVERY_ROUNDS,
@@ -32,6 +46,7 @@ from app.telegram_opportunity_preflight import (
     telegram_opportunity_preflight_service,
 )
 from app.telegram_participation_target import TelegramParticipationMode
+from app.telegram_review_policy import telegram_review_policy
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 
 AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE = "autonomous_opportunity_refresh"
@@ -59,9 +74,9 @@ _CAPABILITY_BY_MODE = {
 class AutonomousOpportunityRefreshService:
     """Periodically refresh execution opportunities for active autonomous products.
 
-    Discovery is deliberately separate from execution. This service may read public
-    evidence, persist fresh opportunities and rebuild Distribution Plays, but it never
-    publishes, joins a community, changes a profile or mutates a provider account.
+    Discovery reads public evidence and refreshes Distribution Plays. Ordinary calls do
+    not mutate Telegram. The recurring worker may explicitly request a separate,
+    opted-in group membership step before discovery. This service never sends content.
 
     The refresh is adaptive: after the first discovery pass it checks explicit Telegram
     participation targets with the connected customer account. If fewer than the target
@@ -76,11 +91,15 @@ class AutonomousOpportunityRefreshService:
         store: RuntimeStateStore | None = None,
         audience_service: InMemoryAudienceIntelligenceService | None = None,
         telegram_preflight_service: TelegramOpportunityPreflightService | None = None,
+        telegram_membership_service: TelegramAutonomousMembershipRecovery | None = None,
     ) -> None:
         self._store = store or get_runtime_store()
         self._audience_service = audience_service or audience_intelligence_service
         self._telegram_preflight = (
             telegram_preflight_service or telegram_opportunity_preflight_service
+        )
+        self._telegram_membership = telegram_membership_service or TelegramAutonomousMembershipRecovery(
+            self._store, preflight=self._telegram_preflight,
         )
 
     async def run_once(
@@ -88,6 +107,7 @@ class AutonomousOpportunityRefreshService:
         *,
         product_id: UUID | None = None,
         interval_seconds: int = DEFAULT_AUTONOMOUS_DISCOVERY_INTERVAL_SECONDS,
+        prepare_group_memberships: bool = False,
     ) -> list[dict]:
         if interval_seconds < MIN_AUTONOMOUS_DISCOVERY_INTERVAL_SECONDS:
             raise ValueError(
@@ -121,13 +141,24 @@ class AutonomousOpportunityRefreshService:
             adaptive_rounds = 1
             adaptive_stop_reason = "NO_PUBLISHER_PROJECT"
             adaptive_hints_used: set[str] = set()
+            membership: dict[str, int] | None = None
             try:
                 product = product_intake_service.get_product(candidate.product_id)
                 icps = icp_service.get(candidate.product_id)
+                project_id = self._project_id_for_product(candidate.product_id)
+                if (
+                    prepare_group_memberships
+                    and product_id is None
+                    and project_id is not None
+                    and candidate.autonomous_prepare
+                    and DistributionActionType.STANDALONE_POST in candidate.allowed_actions
+                ):
+                    membership = await self._prepare_saved_groups_for_review(
+                        project_id, candidate.product_id,
+                    )
                 with scheduled_workspace_llm_cost_context(self._store, product.id):
                     distribution = await self._audience_service.discover(product, icps)
 
-                project_id = self._project_id_for_product(candidate.product_id)
                 preflight_by_url: dict[str, TelegramOpportunityPreflightResult] = {}
                 if project_id is not None:
                     preflight_by_url = await self._preflight_live_comment_targets(project_id)
@@ -225,6 +256,8 @@ class AutonomousOpportunityRefreshService:
                     "last_success_at": previous.get("last_success_at") if previous else None,
                     "updated_at": failed_at.isoformat(),
                 }
+                if membership is not None:
+                    record["telegram_group_membership"] = membership
                 self._store.put(
                     AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
                     str(candidate.product_id),
@@ -270,6 +303,8 @@ class AutonomousOpportunityRefreshService:
                 "last_success_at": completed_at.isoformat(),
                 "updated_at": completed_at.isoformat(),
             }
+            if membership is not None:
+                record["telegram_group_membership"] = membership
             self._store.put(
                 AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
                 str(candidate.product_id),
@@ -277,6 +312,64 @@ class AutonomousOpportunityRefreshService:
             )
             results.append(record)
         return results
+
+    async def _prepare_saved_groups_for_review(
+        self, project_id: UUID, product_id: UUID,
+    ) -> dict[str, int] | None:
+        project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
+        authorization = self._store.get(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id)) or {}
+        if (
+            project.get("deleted_at")
+            or str(project.get("product_id")) != str(product_id)
+            or telegram_review_policy(project) != "REQUIRE_APPROVAL"
+            or (project.get("channel_preferences") or {}).get("TELEGRAM") != "AUTO"
+            or (project.get("channel_publisher_modes") or {}).get("TELEGRAM") != "CLIENT_OWNED"
+            or authorization.get("status") != TelegramAutomationStatus.ENABLED.value
+            or authorization.get("allow_community_joins") is not True
+        ):
+            return None
+        restrictions = TelegramCommunityRestrictionMemory(self._store)
+        if restrictions.account_key(project_id) is None:
+            return None
+
+        registry = TelegramCommunityRegistry(self._store)
+        counts = {"attempted": 0, "joined_and_ready": 0, "already_ready": 0, "blocked": 0}
+        seen = set()
+        for row in registry.list_for_product(product_id):
+            if row.get("kind") != OpportunityKind.GROUP.value:
+                continue
+            metadata = registry.hydrate_metadata(row)
+            if (
+                metadata.get("audience_decision") != "CONFIRMED"
+                or metadata.get("native_research_status") != "VERIFIED"
+            ):
+                continue
+            url = public_telegram_url(row.get("url"))
+            handle = telegram_handle(url)
+            if not handle or url.lower() != f"https://t.me/{handle}" or handle in seen:
+                continue
+            access = restrictions.latest_access(project_id, handle) or {}
+            if access.get("status") != "JOIN_REQUIRED" or restrictions.get(project_id, handle):
+                continue
+            seen.add(handle)
+
+            # Recovery owns fresh account, entity, rule and permission checks,
+            # plus the durable attempt claim. No action has been approved here.
+            counts["attempted"] += 1
+            try:
+                result = await self._telegram_membership.prepare_group_for_review(
+                    project_id=project_id, product_id=product_id, target_url=url,
+                )
+            except TelegramAutonomousJoinBlocked:
+                counts["blocked"] += 1
+            else:
+                if result == "JOINED_AND_READY":
+                    counts["joined_and_ready"] += 1
+                elif result == "READY":
+                    counts["already_ready"] += 1
+                else:
+                    raise RuntimeError("Unexpected Telegram group membership result")
+        return counts if counts["attempted"] else None
 
     def _adaptive_discovery_hints(
         self,
