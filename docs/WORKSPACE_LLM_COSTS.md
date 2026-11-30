@@ -26,8 +26,10 @@ are not counted twice. No new OpenAI or Telegram calls are made for this report.
 An estimate uses the actual response model and service tier, the uncached and
 cached portions of input once each, total output (including reasoning, counted
 once), and the reported hosted search calls when a suitable web-search rate is
-configured. The write stores the pricing version and subtotal, so later tariff
-edits do not rewrite estimates. Unknown pricing, missing counters, unsupported
+configured. The FemDom card also prices cache writes when the provider reports
+the billable token counts by lifetime. An unknown write count on a cache-eligible
+request is not treated as zero. The write stores the pricing version and subtotal,
+so later tariff edits do not rewrite estimates. Unknown pricing, missing counters, unsupported
 usage or an out-of-range context make that response unpriced. A day with no
 records has no amount; mixed days show the priced subtotal and partial coverage.
 This does not reconcile to the provider's invoice.
@@ -40,11 +42,21 @@ The pilot requires both deployment settings:
 - `WORKSPACE_LLM_COST_OPERATOR_ACCOUNT_ID`: the Partizan account UUID of the
   operator who owns that workspace. Browser session ownership is also checked.
 
-Neither is set by default. Configure matching values for the API and worker
-through the existing deployment environment. Leave them empty to disable the
-pilot without changing workflow or publication permissions. Verify the account
-and project IDs through the authenticated workspace, without copying credentials
-or session cookies. Never put an OpenAI billing or admin key into the browser.
+Neither is set by application defaults. Configure matching values for the API
+and worker through the existing deployment environment.
+
+During a normal production deploy, the FemDom bootstrap resolves the existing
+FemDom project/product binding already used by the seed workflow. It verifies
+the saved owner and the matching workspace claim before adding the pilot settings
+and [reviewed tariff JSON](../ops/femdom/workspace_llm_cost_tariffs.json) to the
+host's environment. No project data or credentials are copied to GitHub. A
+different install without that binding is unaffected. An existing pilot setting,
+even blank or partial, takes precedence over bootstrap. To disable the pilot,
+set `WORKSPACE_LLM_COST_PROJECT_ID=` explicitly on the host and deploy normally;
+do not remove it if you want the pilot to stay off. This does not change workflow
+or publication permissions. For a manual override, verify the account and project
+IDs through the authenticated workspace, without copying credentials or session
+cookies. Never put an OpenAI billing or admin key into the browser.
 
 `WORKSPACE_LLM_COST_TARIFFS_JSON` is an operator-reviewed JSON rate card. The
 response model and tier must match exactly (including snapshots if returned).
@@ -78,8 +90,20 @@ version to update rates. An organization cost bucket from the
 is not a Partizan workspace cost unless the provider scope maps unambiguously
 to that workspace. Billing reconciliation and historical backfill are separate.
 
-After deployment and configuration, wait for a normal scheduled search, then
-verify a scoped response appears, the operator can open the report, and other
-accounts do not see it. Historical totals should remain unavailable. Do not
-trigger a search or a publication for this smoke. This change is prepared for
-review; production capture and display have not yet been verified.
+The bundled FemDom tariff is the public Standard, short-context list rate
+checked on 30 November 2026: [5.6 Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna),
+[5.6 Terra](https://developers.openai.com/api/docs/models/gpt-5.6-terra),
+[6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) and
+[6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna).
+[Cache writes](https://developers.openai.com/api/docs/guides/prompt-caching)
+use separate rates for 30 minutes and 12 hours. Other tiers, snapshots and
+longer contexts remain unpriced until verified. The estimate is not adjusted
+for organization-specific discounts or regional premiums.
+
+The deploy checks that API and worker received the scoped settings when it
+applies them. Once it completes, check Results in the owner's workspace; the
+section can open before any usage is recorded. Wait for a normal scheduled
+search to verify the first scoped response. Historical totals should remain
+unavailable. Do not trigger a search or publication for this smoke. The
+activation change is prepared for review; production capture and display have
+not yet been verified.

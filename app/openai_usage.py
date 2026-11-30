@@ -1,6 +1,6 @@
 import json
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -58,7 +58,12 @@ def workspace_llm_cost_context(
         _workspace_cost_scope.reset(token)
 
 
-def _record_workspace_response(response: Any, payload: dict) -> None:
+def _usage_field(value: Any, field: str) -> Any:
+    # Older SDKs leave newer nested usage fields as dictionaries.
+    return value.get(field) if isinstance(value, Mapping) else getattr(value, field, None)
+
+
+def _record_workspace_response(response: Any, payload: dict, input_details: Any) -> None:
     scope = _workspace_cost_scope.get()
     if scope is None:
         return
@@ -68,6 +73,7 @@ def _record_workspace_response(response: Any, payload: dict) -> None:
     try:
         from app.workspace_llm_costs import record_openai_response
 
+        cache_write_details = _usage_field(input_details, "cache_write_tokens_details")
         record_openai_response(
             project_id,
             {
@@ -75,6 +81,9 @@ def _record_workspace_response(response: Any, payload: dict) -> None:
                 "response_model": getattr(response, "model", None),
                 "service_tier": getattr(response, "service_tier", None),
                 "provider_created_at": getattr(response, "created_at", None),
+                "cache_write_tokens": _usage_field(input_details, "cache_write_tokens"),
+                "cache_write_30m_tokens": _usage_field(cache_write_details, "ttl_30m_tokens"),
+                "cache_write_12h_tokens": _usage_field(cache_write_details, "ttl_12h_tokens"),
                 # This pilot prices text and hosted web search. Other hosted tool
                 # charges cannot safely be folded into the token subtotal.
                 "unsupported_usage": any(
@@ -218,7 +227,7 @@ def log_openai_usage(
         if collector is not None:
             collector.append(dict(payload))
         _logger.info(json.dumps(payload))
-        _record_workspace_response(response, payload)
+        _record_workspace_response(response, payload, input_details)
     except Exception as exc:
         # JsonFormatter drops tracebacks, so keep the error itself in the message.
         _logger.exception(
