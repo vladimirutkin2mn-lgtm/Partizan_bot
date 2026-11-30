@@ -318,6 +318,84 @@ test('Results distinguishes absent measurement from zero and does not revive sta
   assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
 });
 
+const llmCostUrl = '/customer/workspace/project-1/llm-costs';
+const llmCostReport = () => {
+  const row = (day, request_count, priced_request_count, estimated_cost_usd, by_task = []) => ({
+    day, request_count, priced_request_count, estimated_cost_usd, by_task,
+  });
+  const daily = [
+    row('2026-11-25', 0, 0, null),
+    row('2026-11-26', 1, 1, 0.000134, [{ task: 'AUDIENCE', ...row(null, 1, 1, 0.000134) }]),
+    row('2026-11-27', 4, 1, 0.123456, [
+      { task: 'DISCOVERY', ...row(null, 1, 1, 0.123456) },
+      { task: 'DRAFTING', ...row(null, 3, 0, null) },
+    ]),
+  ];
+  const range = (days, start, rows, request_count, priced_request_count, estimated_cost_usd) => ({
+    days, start, end: '2026-11-27', daily: rows, request_count, priced_request_count, estimated_cost_usd,
+  });
+  return { timezone: 'UTC', periods: {
+    '7': range(7, '2026-11-21', daily, 5, 2, 0.12359),
+    '30': range(30, '2026-10-29', [row('2026-11-10', 2, 2, 0.2), ...daily], 7, 4, 0.32359),
+  } };
+};
+const openResults = ui => ui.d.querySelector('.ws-nav [data-tab="activity"]').click();
+const llmCostsFixture = () => ({ ...performanceFixture(), llm_costs_available: true });
+
+test('LLM costs only load on Results for an enabled session, reflecting the selected period and cost coverage', async t => {
+  const ui = await open('/workspace', { fixture: llmCostsFixture(), respond: call => call.url === llmCostUrl ? llmCostReport() : undefined }); t.after(ui.close);
+  const card = ui.d.getElementById('results-llm-costs');
+  assert.equal(card.hidden, true);
+  assert.equal(ui.calls.filter(call => call.url === llmCostUrl).length, 0);
+  openResults(ui); await flush();
+  assert.equal(card.hidden, false);
+  assert.match(card.textContent, /\$0\.12359 \(partial\)/);
+  assert.match(card.textContent, /Cost is available for 2 of 5 recorded requests/);
+  assert.match(card.textContent, /25 Nov—No data/);
+  assert.match(card.textContent, /Draft preparation3Cost unavailable/);
+  assert.match(card.textContent, /separate from Growth Balance/);
+  assert.equal(ui.d.getElementById('results-chart-total').textContent, '8 customers');
+  const picker = ui.d.getElementById('results-llm-day');
+  picker.value = '2026-11-26'; picker.dispatchEvent(new ui.w.Event('change', { bubbles: true }));
+  assert.match(ui.d.getElementById('results-llm-tasks').textContent, /Audience analysis1\$0\.000134/);
+  const period = ui.d.getElementById('results-period'); period.value = '30';
+  period.dispatchEvent(new ui.w.Event('change', { bubbles: true }));
+  assert.match(card.textContent, /\$0\.32359 \(partial\)/);
+  assert.equal(ui.d.getElementById('results-llm-day').value, '2026-11-26');
+  assert.equal(ui.calls.filter(call => call.url === llmCostUrl).length, 1);
+  assert.equal(ui.calls.find(call => call.url === llmCostUrl).credentials, 'same-origin');
+  assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
+});
+
+test('LLM costs are not requested for normal customer sessions and denied internal reads reveal nothing', async t => {
+  const regular = await open('/workspace', { fixture: performanceFixture() }); t.after(regular.close);
+  openResults(regular); await flush();
+  assert.equal(regular.d.getElementById('results-llm-costs').hidden, true);
+  assert.equal(regular.calls.filter(call => call.url === llmCostUrl).length, 0);
+  const denied = await open('/workspace', { fixture: llmCostsFixture(), fail: { [llmCostUrl]: 403 } }); t.after(denied.close);
+  openResults(denied); await flush();
+  assert.equal(denied.d.getElementById('results-llm-costs').hidden, true);
+  assert.equal(denied.d.getElementById('results-llm-costs-content').textContent, '');
+  assert.equal(denied.calls.filter(call => call.url === llmCostUrl).length, 1);
+  assert.deepEqual(denied.errors, []);
+});
+
+test('LLM costs from a previous project are discarded even if the late response succeeds', async t => {
+  let release;
+  const ui = await open('/workspace', { fixture: llmCostsFixture(), respond: async call => {
+    if (call.url !== llmCostUrl) return;
+    await new Promise(resolve => { release = resolve; });
+    return llmCostReport();
+  } }); t.after(ui.close);
+  openResults(ui); await flush();
+  assert.match(ui.d.getElementById('results-llm-costs-content').textContent, /Reading daily LLM costs/);
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-loading', { detail: { projectId: 'other' } }));
+  release(); await flush();
+  assert.equal(ui.d.getElementById('results-llm-costs').hidden, true);
+  assert.equal(ui.d.getElementById('results-llm-costs-content').textContent, '');
+  assert.deepEqual(ui.errors, []);
+});
+
 test('workspace explains reserved campaign budget separately from actual spend', async t => {
   const data = structuredClone(fixture);
   data.autopilot.growth_balance = { ...balance, available_usd: 9.8, reserved_usd: 44 };

@@ -30,6 +30,7 @@ from app.growth_autoresearch_loop import (
 )
 from app.logging import configure_logging
 from app.worker_health import AUTONOMOUS_GROWTH_WORKER, WorkerHeartbeatService
+from app.workspace_llm_attribution import scheduled_workspace_llm_work
 
 AUTONOMOUS_SWEEP_CONTENTION_RETRY_SECONDS = 5.0
 
@@ -90,20 +91,21 @@ class AutonomousGrowthWorker:
                 # five-minute execution loop. Refresh them on a slower cadence, rebuild
                 # Distribution Plays, then let the existing mandate/governance stack decide
                 # whether any concrete action is allowed. This step never publishes or joins.
-                asyncio.run(
-                    self._opportunity_refresh_service.run_once(
-                        product_id=product_id,
-                        interval_seconds=discovery_interval_seconds,
+                with scheduled_workspace_llm_work(not once and product_id is None):
+                    asyncio.run(
+                        self._opportunity_refresh_service.run_once(
+                            product_id=product_id,
+                            interval_seconds=discovery_interval_seconds,
+                        )
                     )
-                )
 
-                # Give an existing READY AutoResearch challenger first access to its exact,
-                # permissioned non-paid DistributionPlay. The bridge still delegates every
-                # mutation to the existing mandate, drafting, approval and adapter control plane.
-                asyncio.run(
-                    self._autoresearch_execution_service.run_once(product_id=product_id)
-                )
-                result = asyncio.run(self._sweep_service.run_once(product_id=product_id))
+                    # Give an existing READY AutoResearch challenger first access to its exact,
+                    # permissioned non-paid DistributionPlay. The bridge still delegates every
+                    # mutation to the existing mandate, drafting, approval and adapter control plane.
+                    asyncio.run(
+                        self._autoresearch_execution_service.run_once(product_id=product_id)
+                    )
+                    result = asyncio.run(self._sweep_service.run_once(product_id=product_id))
                 asyncio.run(self._autoresearch_loop_service.run_once(product_id=product_id))
             except AutonomousGrowthSweepAlreadyRunning as exc:
                 emit(json.dumps({"status": "skipped", "reason": str(exc)}))

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.config import get_settings
 from app.customer_account import (
     CUSTOMER_ACCOUNT_EMAIL_NAMESPACE,
     CUSTOMER_ACCOUNT_PROJECT_CLAIM_NAMESPACE,
@@ -82,6 +84,39 @@ def test_registration_claims_project_rotates_browser_token_and_sets_http_only_se
     assert workspace.json()["preview_directions"]
     assert workspace.json()["preview_directions"][0]["name"] == preview.directions[0].name
     assert workspace.json()["preview_directions"][0]["rationale"] == preview.directions[0].rationale
+    assert workspace.json()["llm_costs_available"] is False
+    assert client.get(f"/customer/workspace/{preview.project_id}/llm-costs").status_code == 404
+
+
+def test_llm_cost_report_requires_session_and_both_allowlisted_ids(monkeypatch) -> None:
+    owner = TestClient(app)
+    stranger = TestClient(app)
+    preview, created = _register(owner)
+    other, other_created = _register(stranger, email="other@example.com")
+    assert created.status_code == other_created.status_code == 200
+    account_id = UUID(created.json()["account_id"])
+    url = f"/customer/workspace/{preview.project_id}/llm-costs"
+    base = get_settings()
+    settings = base.model_copy(update={
+        "workspace_llm_cost_project_id": preview.project_id,
+        "workspace_llm_cost_operator_account_id": uuid4(),
+    })
+    monkeypatch.setitem(app.dependency_overrides, get_settings, lambda: settings)
+
+    assert owner.get(url).status_code == 404
+    assert owner.get(f"/customer/workspace/{preview.project_id}").json()["llm_costs_available"] is False
+    settings.workspace_llm_cost_operator_account_id = account_id
+    assert TestClient(app).get(url).status_code == 401
+    assert stranger.get(url).status_code == 403
+    assert stranger.get(f"/customer/workspace/{other.project_id}/llm-costs").status_code == 404
+
+    workspace = owner.get(f"/customer/workspace/{preview.project_id}").json()
+    assert workspace["llm_costs_available"] is True
+    assert workspace["performance"]["all_time_spent_usd"] == 0
+    report = owner.get(url)
+    assert report.status_code == 200
+    assert report.headers["cache-control"] == "private, no-store"
+    assert report.json()["periods"]["7"]["estimated_cost_usd"] is None
 
 
 def test_legacy_workspace_preview_research_migrates_project_without_product_id(

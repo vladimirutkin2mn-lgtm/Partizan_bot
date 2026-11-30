@@ -32,6 +32,7 @@ from app.telegram_opportunity_preflight import (
     telegram_opportunity_preflight_service,
 )
 from app.telegram_participation_target import TelegramParticipationMode
+from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 
 AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE = "autonomous_opportunity_refresh"
 DISTRIBUTION_LEARNING_NAMESPACE = "distribution_learning_entry"
@@ -123,7 +124,8 @@ class AutonomousOpportunityRefreshService:
             try:
                 product = product_intake_service.get_product(candidate.product_id)
                 icps = icp_service.get(candidate.product_id)
-                distribution = await self._audience_service.discover(product, icps)
+                with scheduled_workspace_llm_cost_context(self._store, product.id):
+                    distribution = await self._audience_service.discover(product, icps)
 
                 project_id = self._project_id_for_product(candidate.product_id)
                 preflight_by_url: dict[str, TelegramOpportunityPreflightResult] = {}
@@ -168,12 +170,13 @@ class AutonomousOpportunityRefreshService:
                         adaptive_hints_used.update(
                             self._normalized_hint(hint) for hint in selected_hints
                         )
-                        distribution = await discover_with_hints(
-                            product,
-                            icps,
-                            telegram_hints=selected_hints,
-                            merge_existing=True,
-                        )
+                        with scheduled_workspace_llm_cost_context(self._store, product.id):
+                            distribution = await discover_with_hints(
+                                product,
+                                icps,
+                                telegram_hints=selected_hints,
+                                merge_existing=True,
+                            )
                         adaptive_rounds = next_round
 
                         round_preflight = await self._preflight_live_comment_targets(project_id)

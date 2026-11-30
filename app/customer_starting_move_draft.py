@@ -16,7 +16,7 @@ from app.customer_channel_schemas import (
 )
 from app.customer_starting_move import customer_starting_move_service
 from app.llm import LLMMessage, LLMProvider, get_llm_provider
-from app.openai_usage import openai_usage_context
+from app.openai_usage import openai_usage_context, workspace_llm_cost_context
 from app.product_intake import product_intake_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import ProductProfileView
@@ -151,7 +151,8 @@ class CustomerStartingMoveDraftService:
             context_text=self._context(move),
             source=f"customer_starting_move:{move.source.lower()}",
         )
-        content = await self._composer.compose(product=product, move=move, target=target)
+        with workspace_llm_cost_context(project["id"], product_id):
+            content = await self._composer.compose(product=product, move=move, target=target)
         now = datetime.now(UTC)
         draft = CustomerStartingMoveDraftView(
             project_id=UUID(str(project["id"])),

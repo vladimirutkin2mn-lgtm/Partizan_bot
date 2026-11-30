@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from enum import StrEnum
 from threading import Lock
@@ -40,6 +41,7 @@ from app.telegram_autonomous_execution import (
     customer_telegram_autonomous_execution_service,
 )
 from app.telegram_review_policy import customer_telegram_review_required
+from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 
 AUTONOMOUS_GROWTH_RUN_NAMESPACE = "autonomous_growth_run"
 AUTONOMOUS_GROWTH_DECISION_NAMESPACE = "autonomous_growth_decision"
@@ -302,10 +304,16 @@ class AutonomousGrowthSweepService:
                 ]
 
             try:
-                plan = await self._drafting_service.auto_prepare(
-                    product=product,
-                    play=play,
+                cost_scope = (
+                    scheduled_workspace_llm_cost_context(self._store, product.id)
+                    if play.platform == DistributionPlatform.TELEGRAM
+                    else nullcontext()
                 )
+                with cost_scope:
+                    plan = await self._drafting_service.auto_prepare(
+                        product=product,
+                        play=play,
+                    )
             except (KeyError, RuntimeError, ValueError) as exc:
                 decisions.append(
                     self._record(

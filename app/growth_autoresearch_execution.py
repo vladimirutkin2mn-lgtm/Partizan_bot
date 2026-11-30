@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -34,6 +35,7 @@ from app.growth_autoresearch_execution_schemas import (
 from app.growth_autoresearch_schemas import GrowthResearchTrialStatus, GrowthResearchTrialView
 from app.product_intake import product_intake_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 
 GROWTH_AUTORESEARCH_EXECUTION_NAMESPACE = "growth_autoresearch_execution"
 GROWTH_AUTORESEARCH_EXECUTION_TRIAL_NAMESPACE = "growth_autoresearch_execution_trial"
@@ -206,12 +208,18 @@ class GrowthAutoResearchExecutionService:
             voice_kwargs = {}
             if trial.challenger.voice_profile_version_id is not None:
                 voice_kwargs["voice_version_id"] = trial.challenger.voice_profile_version_id
-            plan = await self._drafting_service.auto_prepare(
-                product=product,
-                play=trial_play,
-                destination_url=trial.challenger.destination_url,
-                **voice_kwargs,
+            cost_scope = (
+                scheduled_workspace_llm_cost_context(self._store, product.id)
+                if trial_play.platform == DistributionPlatform.TELEGRAM
+                else nullcontext()
             )
+            with cost_scope:
+                plan = await self._drafting_service.auto_prepare(
+                    product=product,
+                    play=trial_play,
+                    destination_url=trial.challenger.destination_url,
+                    **voice_kwargs,
+                )
             existing = self._record(
                 trial=trial,
                 play=play,
