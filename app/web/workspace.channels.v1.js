@@ -855,7 +855,19 @@
     const { projectId, data } = event.detail || {};
     if (projectId === currentProjectId() && data?.project?.project_id === projectId) {
       workspaceData = { projectId, data };
-      if (focusedPlatform === 'TELEGRAM') render(latestChannels);
+      if (data.channels_state && data.channels_state !== 'READY') {
+        ++channelReadGeneration;
+        latestChannels = []; overviewSignature = null;
+        if (data.channels_state === 'UNAVAILABLE') {
+          focusedPlatform = null; telegramModeDraft = null; telegramModeBase = null;
+          tableBody.replaceChildren(); applyManageView();
+        } else {
+          tableBody.innerHTML = focusedPlatform
+            ? '<tr><td colspan="7"><p role="status">Reading channel controls…</p></td></tr>' : '';
+        }
+        return;
+      }
+      if (focusedPlatform === 'TELEGRAM' && latestChannels.length) render(latestChannels);
       scheduleRefresh();
     }
   };

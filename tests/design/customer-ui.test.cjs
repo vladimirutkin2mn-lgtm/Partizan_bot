@@ -1512,3 +1512,16 @@ test('late channel adapter reuses the saved project snapshot before showing Tele
   assert.equal(ui.calls.filter(c=>c.url==='/customer/workspace/project-1').length,1);
   assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
 });
+
+test('a failed channel refresh removes previously editable Telegram settings until a fresh read succeeds',async t=>{
+  const failures={};const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture(),respond:manageRespond(manageChannels()),fail:failures});t.after(ui.close);await enterTelegram(ui);
+  assert.notEqual(ui.d.querySelector('[data-telegram-channel-mode]'),null);
+  failures['/customer/workspace/project-1/channels']=503;
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:community-action-updated',{detail:{projectId:'project-1'}}));
+  await flush();await flush();
+  assert.equal(ui.d.querySelector('[data-telegram-channel-mode]'),null);
+  assert.match(ui.d.getElementById('channel-snapshot').textContent,/could not be read/);
+  delete failures['/customer/workspace/project-1/channels'];ui.d.querySelector('[data-retry-channel-controls]').click();await flush();await flush();
+  await enterTelegram(ui);assert.notEqual(ui.d.querySelector('[data-telegram-channel-mode]'),null);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});

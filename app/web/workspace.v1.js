@@ -654,6 +654,10 @@
       && workspace === data && generation === channelLoadGeneration;
     $('workspace').dataset.channelsBootPending = 'true';
     $('channel-snapshot').innerHTML = '<p role="status">Reading channel controls…</p>';
+    if (data.channels_state !== 'LOADING') {
+      data.channels = []; data.channels_state = 'LOADING';
+      window.dispatchEvent(new CustomEvent('partizan:workspace-snapshot', {detail:{projectId:requestedProject,data}}));
+    }
     let channels;
     try {
       try {

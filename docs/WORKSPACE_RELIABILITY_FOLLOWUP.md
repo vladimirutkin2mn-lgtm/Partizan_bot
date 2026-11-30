@@ -34,7 +34,8 @@ changed during review. No raw customer identifiers or report dumps are committed
 
 - The workspace renders its core results before channel controls finish. Channels
   remain explicitly loading/unavailable, with one bounded timed-out-GET retry and
-  a read-only recovery button. A late response cannot populate a different project.
+  a read-only recovery button. A failed refresh removes old editable channel controls;
+  a fresh successful read restores them. A late response cannot populate a different project.
   Response-body reads share the timeout. Known workspace/channel snapshots are
   reused by the bootstrap adapters; presentation-only DOM changes do not trigger
   repeated settings reads. Each channel request calculates product analytics once,
@@ -73,7 +74,7 @@ ownership, limit boundaries and expiry, and immutable placement evidence. Previe
 and visual CI use synthetic data and intercepted transport. Exact final checks,
 candidate SHA and full PostgreSQL/build CI are recorded in the PR.
 
-Local validation: 195 targeted Python checks and 87 DOM interaction checks pass;
+Local validation: 195 targeted Python checks and 88 DOM interaction checks pass;
 Ruff, all browser JavaScript syntax checks, the frozen 10-post/30-variant benchmark
 and byte-for-byte pipeline diagram parity pass. Manual browser review used the
 actual application assets with synthetic intercepted reads at desktop and 320/390px:

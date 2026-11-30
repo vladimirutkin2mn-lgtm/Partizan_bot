@@ -556,7 +556,7 @@ with sync_playwright() as p:
     ).inner_text()
     page.screenshot(path=str(OUT / "48-v3-fractional-balance.png"), full_page=True)
     page.locator('[data-v3-close]').click()
-    page.locator('.ws-nav [data-tab="activity"]').click()
+    page.locator('[data-workspace-section="activity"]').click()
     page.locator('[data-design-result="progress"]').click()
     assert 'Total spent · all time$0.001' in page.locator('#customer-economics').text_content()
     page.screenshot(path=str(OUT / "49-v3-canonical-spending.png"), full_page=True)
