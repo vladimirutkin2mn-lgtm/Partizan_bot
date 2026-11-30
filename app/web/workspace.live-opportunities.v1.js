@@ -144,6 +144,8 @@
         value.state = 'DELAYED'; value.overdue_at = value.started_at; value.started_at = null;
       }
       if (['PAUSED', 'OFF', 'RESEARCH_ONLY', 'NOT_SCHEDULED'].includes(value.state)) value.next_at = null;
+      if (value.publishing?.state === 'WAITING_LIMIT' && new Date(value.publishing.next_allowed_at).getTime() <= now)
+        value.publishing = {...value.publishing, state:'READY_FOR_CHECK', next_allowed_at:null, message:'The saved limit window has elapsed. A new publishing check is needed.'};
     }
     const channel = known?.channels?.find(item => item.platform === 'TELEGRAM');
     // Canonical workspace refresh immediately reflects a pause/channel switch,
@@ -200,6 +202,13 @@
         : searchOutcome ? 'The publication outcome of this search is not available in this status.' : '';
       outcome.textContent = [searchOutcome, executionOutcome].filter(Boolean).join(' ');
       outcome.hidden=!outcome.textContent;
+      let publishing = root.querySelector('.telegram-publishing-status');
+      if (!publishing) {publishing=document.createElement('p');publishing.className='telegram-publishing-status';publishing.setAttribute('role','status');outcome.after(publishing);}
+      const limits = value?.publishing;
+      publishing.textContent = ['PAUSED','OFF','RESEARCH_ONLY'].includes(state)
+        ? (state==='PAUSED'?'Automatic publication is paused.':'Automatic publication is not enabled for this channel.')
+        : limits ? `${limits.message}${limits.state==='WAITING_LIMIT' ? ' Up to '+limits.max_publishes_per_day+' confirmed publication(s) per rolling 24 hours. Next publication check allowed after '+scheduleLabel(limits.next_allowed_at)+'. This is not a scheduled send.' : ''}` : '';
+      publishing.hidden=!publishing.textContent;
     }
     window.PartizanWorkspaceV3?.compactStatus();
   };
@@ -318,13 +327,15 @@
     return `<div class="research-audience-evidence"><b>Observed audience</b> · ${escapeHtml(details.join(' · '))}${checked ? ` · checked ${escapeHtml(checked)}` : ''}</div>`;
   };
 
+  const publicRationale = value => /observed audience evidence|confidence=|fit=|intent_hits=/i.test(value || '')
+    ? 'A readable audience-fit explanation is not available in this saved record. Review the saved community assessment before choosing a publication target.' : value;
   const card = (item, stale = false) => {
     const expires = formatDate(item.expires_at);
     const checked = formatDate(item.last_checked_at);
     return `<article class="live-opportunity${stale ? ' live-opportunity-stale' : ''}">
       <div class="live-opportunity-top"><strong>${escapeHtml(item.title)}</strong><div class="live-opportunity-badges"><span class="live-opportunity-badge">${escapeHtml(freshnessLabel(item.freshness))}</span><span class="live-opportunity-badge ${badgeClass(item.publishability)}">${escapeHtml(publishabilityLabel(item.publishability))}</span>${item.status === 'PUBLISHED' ? '<span class="live-opportunity-badge ready">Published</span>' : ''}</div></div>
       <div class="live-opportunity-meta">${escapeHtml(item.platform)} · ${escapeHtml(item.kind)}${expires ? ` · useful until ${escapeHtml(expires)}` : ''}${checked ? ` · checked ${escapeHtml(checked)}` : ''}</div>
-      <p>${escapeHtml(item.rationale)}</p>
+      <p>${escapeHtml(publicRationale(item.rationale))}</p>
       <div class="live-opportunity-action"><b>Partizan recommends</b><p>${escapeHtml(item.recommended_action)}</p></div>
       ${item.publishability_detail ? `<p>${escapeHtml(item.publishability_detail)}</p>` : ''}
       <div class="live-opportunity-links"><a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">Open target ↗</a></div>
@@ -346,9 +357,9 @@
     return `<article class="live-opportunity">
       <div class="live-opportunity-top"><strong>${escapeHtml(item.title)}</strong><div class="live-opportunity-badges"><span class="live-opportunity-badge">Research only</span>${item.exploration_candidate ? '<span class="live-opportunity-badge ready">Adjacent exploration</span>' : ''}${blocked ? '<span class="live-opportunity-badge warn">No write access</span>' : ''}</div></div>
       <div class="live-opportunity-meta">TELEGRAM${members ? ` · ${escapeHtml(members)} members` : ''}${checked ? ` · checked ${escapeHtml(checked)}` : ''}</div>
-      ${scores ? `<div class="research-score-row">${scores}</div>` : ''}
+      ${scores && !document.body.classList.contains('workspace-v3') ? `<div class="research-score-row">${scores}</div>` : ''}
       ${participants}
-      ${item.rationale ? `<p>${escapeHtml(item.rationale)}</p>` : ''}
+      ${item.rationale ? `<p>${escapeHtml(publicRationale(item.rationale))}</p>` : ''}
       ${item.write_access_detail ? `<div class="research-community-note">${escapeHtml(item.write_access_detail)}</div>` : ''}
       <div class="live-opportunity-links"><a href="${escapeHtml(item.community_url)}" target="_blank" rel="noopener noreferrer">Open community ↗</a></div>
     </article>`;

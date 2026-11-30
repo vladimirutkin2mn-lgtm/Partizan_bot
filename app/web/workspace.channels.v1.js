@@ -31,6 +31,7 @@
   let channelReadProject = null;
   let channelReadGeneration = 0;
   let workspaceData = null;
+  let seededWorkspace = null;
   let telegramModeDraft = null;
   let telegramModeBase = null;
   let telegramModeSaving = false;
@@ -729,7 +730,11 @@
     }
   };
 
-  const dataObserver = new MutationObserver(() => scheduleRefresh());
+  const dataObserver = new MutationObserver(() => {
+    if (workspaceData?.projectId === currentProjectId() && workspaceData.data.channels_state === 'READY'
+        && !workspace.dataset.channelsBootPending) render(latestChannels);
+    else scheduleRefresh();
+  });
   const connectDataObserver = () => {
     dataObserver.observe(snapshot, { childList: true });
     dataObserver.observe(tableBody, { childList: true });
@@ -756,7 +761,7 @@
   };
 
   const refresh = async () => {
-    if (syncing || workspace.classList.contains('hidden')) return;
+    if (syncing || workspace.classList.contains('hidden') || workspace.dataset.channelsBootPending) return;
     const projectId = currentProjectId();
     if (!projectId) return;
     const generation = ++channelReadGeneration;
@@ -768,7 +773,10 @@
       connectionState.clear(); connectionReadErrors.clear();
     }
     try {
-      const channels = await api(`/customer/workspace/${encodeURIComponent(projectId)}/channels`);
+      const seed = workspaceData?.projectId === projectId && workspaceData.data.channels_state === 'READY'
+        && Array.isArray(workspaceData.data.channels) && seededWorkspace !== workspaceData.data;
+      const channels = seed ? workspaceData.data.channels : await api(`/customer/workspace/${encodeURIComponent(projectId)}/channels`);
+      if (seed) seededWorkspace = workspaceData.data;
       const state = await fetchConnectionStates(channels || [], projectId);
       if (generation !== channelReadGeneration || projectId !== currentProjectId() || workspace.classList.contains('hidden')) return false;
       connectionState.clear(); state.connections.forEach((value, key) => connectionState.set(key, value));
@@ -843,13 +851,16 @@
     if (event.detail?.platform === 'TELEGRAM') focusChannel('TELEGRAM');
   });
 
-  window.addEventListener('partizan:workspace-ready', event => {
+  const receiveWorkspace = event => {
     const { projectId, data } = event.detail || {};
     if (projectId === currentProjectId() && data?.project?.project_id === projectId) {
       workspaceData = { projectId, data };
       if (focusedPlatform === 'TELEGRAM') render(latestChannels);
+      scheduleRefresh();
     }
-  });
+  };
+  window.addEventListener('partizan:workspace-ready', receiveWorkspace);
+  window.addEventListener('partizan:workspace-snapshot', receiveWorkspace);
 
   const platformFromOpportunity = (opportunity) => {
     if (!opportunity || opportunity.surface !== 'COMMUNITY') return null;
@@ -1148,9 +1159,12 @@
     document.querySelector('.tab-button[data-tab="channels"]')?.click();
   };
 
+  let workspaceWasVisible = !workspace.classList.contains('hidden');
   const workspaceObserver = new MutationObserver(() => {
-    if (!workspace.classList.contains('hidden')) scheduleRefresh();
-    else clearChannelProject();
+    const visible = !workspace.classList.contains('hidden');
+    if (visible && !workspaceWasVisible) scheduleRefresh();
+    else if (!visible) clearChannelProject();
+    workspaceWasVisible = visible;
   });
   const clearChannelProject = () => {
     ++projectEpoch;
@@ -1168,5 +1182,6 @@
   connectDataObserver();
   polishDetailsCopy();
   handleRedditCallback();
+  window.dispatchEvent(new CustomEvent('partizan:workspace-snapshot-request'));
   scheduleRefresh();
 })();

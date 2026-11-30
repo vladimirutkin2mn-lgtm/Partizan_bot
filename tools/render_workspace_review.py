@@ -142,6 +142,8 @@ def route(req):
         payload = None
     elif path.endswith("/managed-delivery"):
         payload = []
+    elif path.endswith("/telegram/profile-packs"):
+        payload = []
     elif path.endswith("/distribution-learning"):
         payload = {"entries": []}
     elif path.endswith("/publish"):
@@ -511,6 +513,72 @@ with sync_playwright() as p:
     page.locator('[data-workspace-section="strategy"]').click()
     assert 'evaluation failed' not in page.locator('#workspace-strategy-summary').inner_text()
     page.screenshot(path=str(OUT / "46-v3-strategy-320.png"), full_page=True)
+    # Follow-up reliability review: precision, saved limits, retained evidence and
+    # profile return navigation. Transport remains the same synthetic-only fixture.
+    telegram_connection_error = False
+    telegram_connection.update(status="ACTIVE")
+    channels[0].update(connected=True, execution_ready=True, execution_blocker=None)
+    data["autopilot"]["growth_balance"].update(
+        funded_usd=10, used_usd=.001, reserved_usd=0, available_usd=9.999,
+        acquisition_spend_usd=0, management_fee_usd=0, execution_fee_usd=.001,
+    )
+    data["performance"].update(all_time_spent_usd=.001, spending_history_reconciled=True,
+                               spending_records=[dict(kind="SERVICE_FEE", amount_usd=.001,
+                                                      occurred_at=clock.isoformat(),
+                                                      description="Telegram execution fee",
+                                                      platform="TELEGRAM")])
+    for period in data["performance"]["periods"].values():
+        period.update(spent_usd=.001, spend_state="OBSERVED")
+        period["channels"][0].update(spent_usd=.001)
+        period["publications"][0]["preparation_basis"] = dict(
+            prepared_at=clock.isoformat(), product_revision_id="synthetic-revision",
+            product_facts=dict(description="Saved product facts"),
+            placement_reason="TELEGRAM observed audience evidence: confidence=LOW; fit=0.00",
+            approach=dict(hypothesis="Participate in the original conversation"),
+        )
+    activity.update(
+        as_of=clock.isoformat(),
+        execution=dict(state="NOT_RECORDED", message="No publishing check recorded after this search."),
+        publishing=dict(state="WAITING_LIMIT", max_publishes_per_day=1,
+                        next_allowed_at=(clock + timedelta(hours=8)).isoformat(),
+                        message="Waiting for the rolling 24-hour publication limit."),
+    )
+    page.set_viewport_size({"width": 1365, "height": 950})
+    page.goto("https://partizan.test/workspace?project=project-1")
+    page.locator('#growth-spend').filter(has_text='$0.001').wait_for()
+    page.locator('#growth-dashboard .telegram-publishing-status').filter(
+        has_text='Next publication check allowed after',
+    ).wait_for()
+    page.screenshot(path=str(OUT / "47-v3-saved-publication-limit.png"), full_page=True)
+    page.locator('#growth-balance-details').click()
+    assert '$10.00 added = $0.001 spent + $0.00 reserved + $9.999 available' in page.locator(
+        '#workspace-evidence-dialog',
+    ).inner_text()
+    page.screenshot(path=str(OUT / "48-v3-fractional-balance.png"), full_page=True)
+    page.locator('[data-v3-close]').click()
+    page.locator('.ws-nav [data-tab="activity"]').click()
+    page.locator('[data-design-result="progress"]').click()
+    assert 'Total spent · all time$0.001' in page.locator('#customer-economics').text_content()
+    page.screenshot(path=str(OUT / "49-v3-canonical-spending.png"), full_page=True)
+    page.locator('.ws-nav [data-tab="activity"]').click()
+    page.locator('[data-v3-publication="demo-action"]').first.click()
+    assert 'not retained at preparation' in page.locator('#workspace-evidence-dialog').inner_text()
+    assert 'fit=0.00' not in page.locator('#workspace-evidence-dialog').inner_text()
+    page.screenshot(path=str(OUT / "50-v3-readable-placement.png"), full_page=True)
+    page.locator('[data-v3-close]').click()
+    page.locator('.ws-nav [data-tab="channels"]').click()
+    page.locator('[data-design-manage="TELEGRAM"]').click()
+    page.locator('[data-v3-profile]').click()
+    page.locator('#workspace-evidence-dialog').filter(has_text='No saved profile pack').wait_for()
+    page.locator('[data-v3-close]').click()
+    assert page.url.split('#')[-1].startswith('/channels?')
+    assert page.locator('.channel-manage-telegram').is_visible()
+    page.screenshot(path=str(OUT / "51-v3-profile-return.png"), full_page=True)
+    for width, number in [(390, 52), (320, 53)]:
+        page.set_viewport_size({"width": width, "height": 844})
+        page.locator('.ws-nav [data-tab="overview"]').click()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Home overflow"
+        page.screenshot(path=str(OUT / f"{number}-v3-publication-limit-{width}.png"), full_page=True)
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors
     print(

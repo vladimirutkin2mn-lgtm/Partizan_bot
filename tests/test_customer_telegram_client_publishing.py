@@ -926,3 +926,30 @@ def test_disconnect_deletes_authorised_session_reference() -> None:
     assert disconnected.status_code == 200
     assert disconnected.json()["status"] == "DISCONNECTED"
     assert get_runtime_store().get(PROVIDER_SECRET_NAMESPACE, reference) is None
+
+
+def test_previous_plan_history_reads_the_settled_execution_fee_without_writes(monkeypatch):
+    client, preview = _registered_client()
+    product_id, action_id = _product_and_action()
+    _bind_project_to_product(preview.project_id, product_id)
+    store = get_runtime_store()
+    action = distribution_execution_service.get_action(UUID(action_id))
+    store.put("customer_growth_balance_service_charges", "scoped-test-charge", {
+        "project_id": str(preview.project_id), "charge_key": f"telegram-execution:{action_id}",
+        "category": "TELEGRAM_EXECUTION_FEE", "amount_micros": 1000,
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "metadata": {"action_id": action_id, "experiment_id": str(action.experiment_id),
+                     "platform": "TELEGRAM"},
+    })
+    store.delete(DISTRIBUTION_PLAY_NAMESPACE, product_id)
+
+    def no_writes(*args, **kwargs):
+        raise AssertionError("History must not change charges, actions or permissions")
+
+    with monkeypatch.context() as read_only:
+        read_only.setattr(store, "put", no_writes)
+        response = client.get(f"/customer/workspace/{preview.project_id}/community-actions")
+    assert response.status_code == 200, response.text
+    [saved] = response.json()
+    assert saved["execution_fee_usd"] == 0.001
+    assert saved["review_publish_allowed"] is False

@@ -18,6 +18,7 @@
 
   const WORKSPACE_BOOT_TIMEOUT_MS = 15000;
   const CHANNEL_BOOT_TIMEOUT_MS = 10000;
+  let workspaceLoadGeneration = 0, channelLoadGeneration = 0;
 
   const api = async (path, options = {}) => {
     const { timeoutMs = 0, ...requestOptions } = options;
@@ -27,7 +28,7 @@
     const timeout = controller
       ? window.setTimeout(() => controller.abort(), timeoutMs)
       : null;
-    let response;
+    let response, payload = {};
     try {
       response = await fetch(path, {
         ...requestOptions,
@@ -35,6 +36,9 @@
         credentials: 'same-origin',
         signal: controller ? controller.signal : requestOptions.signal,
       });
+      try {payload = await response.json();} catch (error) {
+        if (error?.name === 'AbortError') throw error;
+      }
     } catch (error) {
       if (error && error.name === 'AbortError') {
         const timeoutError = new Error('Partizan took too long to load this workspace. Please try again.');
@@ -45,8 +49,6 @@
     } finally {
       if (timeout != null) window.clearTimeout(timeout);
     }
-    let payload = {};
-    try { payload = await response.json(); } catch (_) { payload = {}; }
     if (!response.ok) {
       const error = new Error(payload.detail || `Request failed (${response.status})`);
       error.status = response.status;
@@ -559,7 +561,8 @@
     $('project-market').textContent = project.market;
     $('project-goal').textContent = project.goal;
 
-    $('metric-balance').textContent = money(balance.available_usd);
+    $('metric-balance').textContent = typeof balance.available_usd === 'number' && Number.isFinite(balance.available_usd)
+      ? balance.available_usd.toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:6}) : '—';
     $('metric-spend').textContent = money(balance.acquisition_spend_usd);
     $('metric-customers').textContent = String(overview.paid_customers);
     $('metric-cac').textContent = overview.cac_usd == null ? '—' : money(overview.cac_usd);
@@ -644,37 +647,62 @@
     setActiveTab(activeTab);
   };
 
+  const loadChannelControls = async data => {
+    const requestedProject = data.project.project_id, generation = ++channelLoadGeneration;
+    const current = () => account && projectId === requestedProject
+      && new URLSearchParams(location.search).get('project') === requestedProject
+      && workspace === data && generation === channelLoadGeneration;
+    $('workspace').dataset.channelsBootPending = 'true';
+    $('channel-snapshot').innerHTML = '<p role="status">Reading channel controls…</p>';
+    let channels;
+    try {
+      try {
+        channels = await api(`/customer/workspace/${requestedProject}/channels`, {timeoutMs: CHANNEL_BOOT_TIMEOUT_MS});
+      } catch (error) {
+        if (!current() || error.status !== 408) throw error;
+        $('channel-snapshot').innerHTML = '<p role="status">Channel controls are taking longer. Retrying once…</p>';
+        channels = await api(`/customer/workspace/${requestedProject}/channels`, {timeoutMs: CHANNEL_BOOT_TIMEOUT_MS});
+      }
+      if (!current()) return;
+      if (!Array.isArray(channels)) throw new Error('Invalid channel response');
+      data.channels = channels; data.channels_state = 'READY';
+      delete $('workspace').dataset.channelsBootPending;
+      renderChannels(channels); renderActivity(data.autopilot);
+    } catch (_) {
+      if (!current()) return;
+      data.channels = []; data.channels_state = 'UNAVAILABLE';
+      $('channels-table-body').replaceChildren();
+      $('channel-snapshot').innerHTML = '<p role="alert">Channel controls could not be read. Your results remain available.</p><button type="button" class="text-button" data-retry-channel-controls>Retry channel controls</button>';
+    }
+    if (!current()) return;
+    window.dispatchEvent(new CustomEvent('partizan:workspace-ready', {detail:{projectId:requestedProject,data}}));
+  };
+  document.addEventListener('click', event => {
+    if (event.target.closest('[data-retry-channel-controls]') && workspace && account)
+      loadChannelControls(workspace);
+  });
+
   const loadWorkspace = async ({ recoverTimeout = false } = {}) => {
+    const generation = ++workspaceLoadGeneration;
+    ++channelLoadGeneration;
     workspaceSnapshotReady = false;
+    $('workspace').dataset.channelsBootPending = 'true';
     window.dispatchEvent(new CustomEvent('partizan:workspace-loading', { detail: { projectId } }));
     const requestedProject = projectId;
     let data;
     try {
       data = await api(`/customer/workspace/${requestedProject}`, { timeoutMs: WORKSPACE_BOOT_TIMEOUT_MS });
     } catch (error) {
-      if (!recoverTimeout || error.status !== 408 || !account || projectId !== requestedProject) throw error;
+      if (!recoverTimeout || error.status !== 408 || !account || projectId !== requestedProject || generation !== workspaceLoadGeneration) throw error;
       $('workspace-loading-copy').textContent = 'This project is taking longer to open. Retrying once…';
       data = await api(`/customer/workspace/${requestedProject}`, { timeoutMs: WORKSPACE_BOOT_TIMEOUT_MS });
     }
-    if (!account || projectId !== requestedProject) return data;
-    let channels = workspace?.channels || [];
-    try {
-      channels = await api(
-        `/customer/workspace/${projectId}/channels`,
-        { timeoutMs: CHANNEL_BOOT_TIMEOUT_MS },
-      );
-    } catch (error) {
-      showNotice(
-        `Workspace opened, but channel controls are temporarily unavailable. ${error.message}`,
-        true,
-      );
-    }
-    data.channels = channels;
+    if (!account || projectId !== requestedProject || generation !== workspaceLoadGeneration) return data;
+    data.channels = []; data.channels_state = 'LOADING';
     renderWorkspace(data);
     workspaceSnapshotReady = true;
-    window.dispatchEvent(new CustomEvent('partizan:workspace-ready', {
-      detail: { projectId, data },
-    }));
+    window.dispatchEvent(new CustomEvent('partizan:workspace-snapshot', {detail:{projectId:requestedProject,data}}));
+    await loadChannelControls(data);
     return data;
   };
 

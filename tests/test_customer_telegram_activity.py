@@ -9,6 +9,51 @@ from app.runtime_store import MemoryRuntimeStateStore
 NOW = datetime(2026, 11, 28, 0, 15, tzinfo=UTC)
 
 
+@pytest.mark.parametrize("maximum,hours,remaining", [(1, [1], 23), (2, [3, 2, 1], 22), (1, [24], 0)])
+def test_publishing_window_uses_the_actual_project_guard_without_scheduling(maximum, hours, remaining):
+    data = fixture()
+    store, project_id, *_ = data
+    store.put("customer_telegram_automation_authorization", str(project_id), {
+        "status": "ENABLED", "max_publishes_per_day": maximum,
+    })
+    store.put("customer_telegram_publish_guard", str(project_id), {
+        "history": [{"published_at": (NOW - timedelta(hours=h)).isoformat()} for h in hours],
+    })
+    result = view(data)
+    assert result.state == "SCHEDULED" and result.execution.state == "NOT_RECORDED"
+    assert result.publishing.state == "WAITING_LIMIT"
+    assert result.publishing.next_allowed_at == NOW + timedelta(hours=remaining, microseconds=1)
+    assert result.publishing.confirmed_publishes_in_window == len(hours)
+
+
+@pytest.mark.parametrize("kind,state", [
+    ("expired", "READY_FOR_CHECK"), ("empty", "READY_FOR_CHECK"),
+    ("missing", "UNKNOWN"), ("foreign", "UNKNOWN"), ("future", "UNKNOWN"),
+    ("paused", "PAUSED"), ("off", "OFF"), ("disconnected", "SETUP_REQUIRED"),
+])
+def test_publishing_availability_is_scoped_and_never_grants_permission(kind, state):
+    data = fixture()
+    store, project_id, *_ = data
+    history = [{"published_at": (NOW - timedelta(hours=25)).isoformat()}]
+    if kind == "future":
+        history = [{"published_at": (NOW + timedelta(hours=1)).isoformat()}]
+    if kind not in {"missing", "foreign"}:
+        store.put("customer_telegram_publish_guard", str(project_id),
+                  {"history": [] if kind == "empty" else history})
+    if kind == "foreign":
+        store.put("customer_telegram_publish_guard", str(uuid4()), {"history": history})
+    if kind == "paused":
+        store.put("customer_telegram_automation_authorization", str(project_id), {"status": "PAUSED"})
+    if kind == "off":
+        data[3]["channel_preferences"]["TELEGRAM"] = "OFF"
+    if kind == "disconnected":
+        store.delete("customer_telegram_connection", str(project_id))
+    result = view(data)
+    assert result.publishing.state == state
+    assert result.publishing.next_allowed_at is None
+    assert result.execution.state == "NOT_RECORDED"
+
+
 class ReadOnlyStore(MemoryRuntimeStateStore):
     locked = False
 

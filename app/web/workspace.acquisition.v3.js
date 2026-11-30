@@ -3,8 +3,9 @@
   const $ = id => document.getElementById(id);
   if (!$('workspace')) return;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const money = value => typeof value === 'number' && value > 0 && value < .001 ? '<$0.001' : typeof value === 'number' && Number.isFinite(value)
-    ? `$${value.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: value > 0 && value < .01 ? 3 : 2})}` : '—';
+  const money = value => typeof value === 'number' && value > 0 && value < .000001 ? '<$0.000001' : typeof value === 'number' && Number.isFinite(value)
+    ? `$${value.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 6})}` : '—';
+  const isDetailRoute = path => /^(publication|channel|balance|measurement|profile)(?:\/|\?|$)/.test(path.replace(/^#\//,''));
   const text = (id, value) => { if ($(id) && $(id).textContent !== String(value)) $(id).textContent = value; };
   const name = platform => ({TELEGRAM:'Telegram', INSTAGRAM:'Meta', REDDIT:'Reddit', TIKTOK:'TikTok', UNASSIGNED:'Unassigned'}[platform] || platform);
   const date = value => {
@@ -27,8 +28,8 @@
     if (!enabled() || applyingRoute) return;
     const next = `#/${path}?period=${period}`;
     if (location.hash !== next) {
-      if (/^(publication|channel|balance|measurement|profile)/.test(path) && !dialog.open)
-        detailOrigin = /^#\/(publication|channel|balance|measurement|profile)/.test(location.hash) ? '#/overview' : location.hash || '#/overview';
+      if (isDetailRoute(path) && !dialog.open)
+        detailOrigin = isDetailRoute(location.hash) ? '#/overview' : location.hash || '#/overview';
       internalNavigation = true; location.hash = next;
     }
   };
@@ -57,7 +58,7 @@
       <section class="v3-published-content"><h3>Published content</h3><blockquote>${esc(p.content_text || 'No saved text')}</blockquote>
       ${target ? `<a href="${esc(target)}" target="_blank" rel="noopener noreferrer">Original discussion or destination ↗</a>` : '<p>No original destination link was saved.</p>'}</section>
       <h3>Why this placement</h3><dl class="v3-facts">${definition('Original context', p.context_text)}
-      ${definition('Placement reason', basis?.placement_reason)}${definition('Prepared approach', basis?.approach?.hypothesis)}</dl>
+      ${definition('Placement reason', basis?.placement_explanation || (/observed audience evidence|confidence=|fit=/i.test(basis?.placement_reason || '') ? 'A readable audience-fit explanation was not retained at preparation.' : basis?.placement_reason))}${definition('Prepared approach', basis?.approach?.hypothesis)}</dl>
       <h3>Historical product and approach</h3>${basis ? `<p class="v3-meta">Captured at preparation · ${esc(date(basis.prepared_at))} · revision ${esc(String(basis.product_revision_id || '').slice(0, 12))}</p>
       <details><summary>Preserved product understanding</summary><dl class="v3-facts">${Object.entries(basis.product_facts || {}).filter(([,v]) => v != null && v !== '' && (!Array.isArray(v) || v.length)).map(([k,v]) => definition(k.replaceAll('_',' '), Array.isArray(v) ? v.join('; ') : v)).join('')}</dl></details>
       <details><summary>Preserved approach</summary><dl class="v3-facts">${definition('Hypothesis', basis.approach?.hypothesis)}${definition('Method', basis.approach?.tactic)}${definition('Steps', (basis.approach?.execution_steps || []).join('; '))}${definition('Success measure', basis.approach?.success_metric)}</dl></details><p class="v3-meta">Later product edits do not rewrite these snapshots.</p>`
@@ -222,6 +223,8 @@
     $('growth-publication-details').hidden = !published.length;
     $('growth-publication-list').innerHTML = published.slice(0,3).map(row=>`<button class="v3-record" data-v3-publication="${esc(row.action_id)}"><strong>${esc(row.title)}</strong><span>${esc(date(row.published_at))} →</span></button>`).join('');
     $('growth-channels').innerHTML = (data.channels || []).map(c=>`<div class="growth-channel"><div><strong>${esc(name(c.platform))} · ${c.mode==='OFF'?'Off':c.mode==='RESEARCH_ONLY'?'Research only':'Enabled'}</strong><small>${esc(c.mode==='OFF'?'New work stopped; history remains':data.autopilot.autopilot_status==='PAUSED'?'New work paused':c.execution_blocker||'See the actual task status above; enabled does not mean running now.')}</small></div><button class="text-button" data-v3-manage="${esc(c.platform)}">Details →</button></div>`).join('');
+    if (data.channels_state === 'LOADING') $('growth-channels').innerHTML='<p role="status">Reading channel controls…</p>';
+    if (data.channels_state === 'UNAVAILABLE') $('growth-channels').innerHTML='<p role="alert">Channel controls are unavailable. Your results remain available.</p><button class="text-button" data-retry-channel-controls>Retry channel controls</button>';
     let learning=$('workspace-v3-learning');
     if(!learning){learning=document.createElement('section');learning.id='workspace-v3-learning';learning.className='v3-learning';$('growth-channels').after(learning);}
     learning.replaceChildren();
@@ -340,7 +343,7 @@
   }
   document.addEventListener('click',event=>{
     const el=event.target.closest('button');if(!el||!enabled())return;
-    if(el.matches('[data-v3-close]')){if(/^#\/(publication|channel|balance|measurement|profile)/.test(location.hash)){closeRoute();}else close();return;}
+    if(el.matches('[data-v3-close]')){if(isDetailRoute(location.hash)){closeRoute();}else close();return;}
     if(el.matches('[data-v3-back]')){history.back();return;}
     if(el.matches('[data-v3-product]')){close();navigate('project');setHash('project/product');return;}
     if(el.matches('[data-v3-tests]')){navigate('strategy',{view:'tests'});setHash('strategy/tests');return;}
@@ -369,7 +372,7 @@
       const hash=location.hash.split('?')[0]||'#/overview';history.replaceState({},'',location.pathname+location.search+hash+'?period='+period);
     }
   });
-  dialog.addEventListener('cancel',event=>{event.preventDefault();if(/^#\/(publication|channel|balance|measurement|profile)/.test(location.hash))closeRoute();else close();});
+  dialog.addEventListener('cancel',event=>{event.preventDefault();if(isDetailRoute(location.hash))closeRoute();else close();});
   window.addEventListener('hashchange',applyRoute);
   window.addEventListener('partizan:workspace-loading',clear);
   $('project-switcher')?.addEventListener('change',clear,true);

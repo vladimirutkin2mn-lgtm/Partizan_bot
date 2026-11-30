@@ -360,6 +360,7 @@
     );
   };
 
+  let cachedWorkspace = null;
   const load = async () => {
     if (!syncProjectId(projectId)) return;
     const node = $('autoresearch-loading');
@@ -367,7 +368,8 @@
     $('autoresearch-error').classList.add('hidden');
     $('autoresearch-error').classList.remove('ar-prelaunch');
     try {
-      const workspaceData = await api(`/customer/workspace/${encodeURIComponent(projectId)}`);
+      const workspaceData = cachedWorkspace?.project?.project_id === projectId
+        ? cachedWorkspace : await api(`/customer/workspace/${encodeURIComponent(projectId)}`);
       if (workspaceData.project.research_state !== 'READY') {
         overview = null;
         $('autoresearch-content').classList.add('hidden');
@@ -472,14 +474,21 @@
     const settingsPanel = workspaceNode.querySelector('[data-tab-panel="settings"]');
     workspaceNode.insertBefore(panel, settingsPanel || null);
 
+    window.addEventListener('partizan:workspace-loading', () => {cachedWorkspace=null;});
     window.addEventListener('partizan:workspace-ready', (event) => {
       const nextProjectId = event.detail && event.detail.projectId;
+      cachedWorkspace = event.detail?.data || null;
       if (!nextProjectId) return;
       syncProjectId(nextProjectId);
       load().catch(() => {});
     });
 
-    if (syncProjectId()) load().catch(() => {});
+    window.addEventListener('partizan:workspace-snapshot', event => {
+      if (event.detail?.projectId === projectId && event.detail?.data?.project?.project_id === projectId)
+        cachedWorkspace = event.detail.data;
+    });
+    window.dispatchEvent(new CustomEvent('partizan:workspace-snapshot-request'));
+    if (syncProjectId() && !workspaceNode.classList.contains('hidden')) load().catch(() => {});
 
     $('autoresearch-control').addEventListener('click', async () => {
       const control = $('autoresearch-control');

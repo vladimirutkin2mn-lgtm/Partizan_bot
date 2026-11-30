@@ -13,6 +13,7 @@ def content_fingerprint(content):
 
 def record_action_basis(store, product, play, opportunity, action):
     facts = product.model_dump(mode="json")
+    metadata = getattr(opportunity, "metadata", None) or {}
     store.put_if_absent(
         ACTION_BASIS_NAMESPACE,
         str(action.id),
@@ -32,5 +33,10 @@ def record_action_basis(store, product, play, opportunity, action):
                 "success_metric": play.success_metric,
             },
             "placement_reason": opportunity.rationale,
+            "placement_evidence": {
+                key: metadata[key]
+                for key in ("audience_decision", "community_fit_reason", "source_type")
+                if metadata.get(key) is not None
+            },
         },
     )

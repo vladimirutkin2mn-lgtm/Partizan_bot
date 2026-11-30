@@ -100,7 +100,13 @@ class CustomerChannelService:
         preferences = self._preferences(project)
         publisher_modes = self._publisher_modes(project)
         selected_platform = self._selected_platform(project)
-        metrics = self._metrics_by_platform(project)
+        analytics = None
+        if project.get("product_id"):
+            try:
+                analytics = distribution_analytics_service.product_analytics(UUID(str(project["product_id"])))
+            except (KeyError, ValueError):
+                pass
+        metrics = self._metrics_by_platform(project, analytics=analytics, read=False)
         meta_connected = self._meta_connected(project)
         managed_meta = self._managed_meta_setup(project_id)
         meta_placement = read_meta_placement(project) if managed_meta else None
@@ -115,7 +121,7 @@ class CustomerChannelService:
         )
         telegram_balance_available_usd = self._balance.summary(
             project_id,
-            self._provider_distribution_spend(project),
+            self._provider_spend_from_analytics(analytics),
         ).available_usd
 
         rows: list[CustomerChannelView] = []
@@ -592,6 +598,10 @@ class CustomerChannelService:
             )
         except (KeyError, ValueError):
             return 0.0
+        return self._provider_spend_from_analytics(analytics)
+
+    @staticmethod
+    def _provider_spend_from_analytics(analytics) -> float:
         costs = getattr(analytics, "total_costs", None)
         if costs is not None and hasattr(costs, "distribution_spend"):
             return float(costs.distribution_spend)
@@ -603,13 +613,18 @@ class CustomerChannelService:
             self._provider_distribution_spend(project),
         ).available_usd
 
-    def _metrics_by_platform(self, project: dict) -> dict[DistributionPlatform, object]:
+    def _metrics_by_platform(
+        self, project: dict, *, analytics=None, read=True,
+    ) -> dict[DistributionPlatform, object]:
         product_id_raw = project.get("product_id")
         if not product_id_raw:
             return {}
-        try:
-            analytics = distribution_analytics_service.product_analytics(UUID(str(product_id_raw)))
-        except (KeyError, ValueError):
+        if read:
+            try:
+                analytics = distribution_analytics_service.product_analytics(UUID(str(product_id_raw)))
+            except (KeyError, ValueError):
+                return {}
+        if analytics is None:
             return {}
         rows: dict[DistributionPlatform, object] = {}
         for item in analytics.breakdowns:

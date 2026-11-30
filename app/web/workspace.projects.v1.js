@@ -3,6 +3,7 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;',
   })[char]);
 
+  let workspaceSnapshot = null;
   const projectTypeLabels = {
     WEBSITE_PRODUCT: 'Website / product',
     TELEGRAM_COMMUNITY: 'Telegram channel / group',
@@ -208,10 +209,17 @@
     let data;
     let channels;
     try {
-      [data, channels] = await Promise.all([
-        api(`/customer/workspace/${encodeURIComponent(projectId)}`),
-        api(`/customer/workspace/${encodeURIComponent(projectId)}/channels`),
-      ]);
+      if (workspaceSnapshot?.projectId === projectId) {
+        data = workspaceSnapshot.data;
+        if (data.channels_state && data.channels_state !== 'READY') return;
+        channels = data.channels || [];
+      } else {
+        [data, channels] = await Promise.all([
+          api(`/customer/workspace/${encodeURIComponent(projectId)}`),
+          api(`/customer/workspace/${encodeURIComponent(projectId)}/channels`),
+        ]);
+      }
+      if (projectId !== currentProjectId()) return;
     } catch (_) {
       return;
     }
@@ -897,9 +905,17 @@
     });
   };
 
-  window.addEventListener('partizan:workspace-ready', () => {
-    void renderDistributionJourney();
+  const receiveWorkspace = event => {
+    const {projectId,data} = event.detail || {};
+    if (projectId === currentProjectId() && data?.project?.project_id === projectId)
+      workspaceSnapshot = {projectId,data};
+  };
+  window.addEventListener('partizan:workspace-snapshot', receiveWorkspace);
+  window.addEventListener('partizan:workspace-loading', () => {workspaceSnapshot=null;});
+  window.addEventListener('partizan:workspace-ready', event => {
+    receiveWorkspace(event); void renderDistributionJourney();
   });
+  window.dispatchEvent(new CustomEvent('partizan:workspace-snapshot-request'));
 
   install();
 })();

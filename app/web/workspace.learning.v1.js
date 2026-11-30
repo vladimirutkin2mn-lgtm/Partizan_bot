@@ -541,6 +541,7 @@
     $('starting-move-setup-controls')?.addEventListener('click', openChannelControls);
   };
 
+  let cachedWorkspace = null;
   const loadChoice = async (force = false) => {
     if (!syncProjectId(projectId)) return;
     ensureChoiceCard();
@@ -551,8 +552,8 @@
     loading = true;
     try {
       [workspaceSnapshot, channelSnapshot, startingMove, startingMoveDraft, startingMoveSetup] = await Promise.all([
-        requestJson(`/customer/workspace/${encodeURIComponent(projectId)}`),
-        requestJson(`/customer/workspace/${encodeURIComponent(projectId)}/channels`),
+        cachedWorkspace?.project?.project_id === projectId ? Promise.resolve(cachedWorkspace) : requestJson(`/customer/workspace/${encodeURIComponent(projectId)}`),
+        cachedWorkspace?.project?.project_id === projectId ? Promise.resolve(cachedWorkspace.channels || []) : requestJson(`/customer/workspace/${encodeURIComponent(projectId)}/channels`),
         requestJson(`/customer/workspace/${encodeURIComponent(projectId)}/starting-move`),
         requestJson(`/customer/workspace/${encodeURIComponent(projectId)}/starting-move/draft`),
         requestJson(`/customer/workspace/${encodeURIComponent(projectId)}/starting-move/setup`),
@@ -574,6 +575,8 @@
 
   window.addEventListener('partizan:workspace-ready', (event) => {
     const nextProjectId = event.detail && event.detail.projectId;
+    cachedWorkspace = event.detail?.data || null;
+    if (cachedWorkspace?.channels_state === 'UNAVAILABLE') {ensureChoiceCard()?.classList.add('hidden');return;}
     if (nextProjectId) syncProjectId(nextProjectId);
     else syncProjectId();
     loadChoice(true).catch(() => {});
