@@ -373,3 +373,24 @@ def test_customer_cannot_enable_auto_until_connection_and_payment_path_are_ready
     assert instagram["mode"] == "AUTO"
     assert instagram["execution_ready"] is True
     assert instagram["execution_blocker"] is None
+
+
+def test_channel_controls_read_analytics_once_per_request(monkeypatch):
+    client, preview = _registered_client()
+    store = get_runtime_store()
+    project = store.get(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id))
+    product_id = uuid4()
+    project["product_id"] = str(product_id)
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id), project)
+    reads = []
+
+    def analytics(checked_id):
+        reads.append(checked_id)
+        return SimpleNamespace(breakdowns=[], total_costs=SimpleNamespace(distribution_spend=0))
+
+    monkeypatch.setattr(
+        customer_channels_module.distribution_analytics_service, "product_analytics", analytics)
+    result = client.get(f"/customer/workspace/{preview.project_id}/channels")
+    assert result.status_code == 200, result.text
+    assert len(result.json()) == 4
+    assert reads == [product_id]

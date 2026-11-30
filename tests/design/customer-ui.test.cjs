@@ -82,6 +82,7 @@ async function open(route, options = {}) {
   scripts.filter(s => !s.src).forEach(s => w.eval(s.textContent));
   for (const s of scripts.filter(s => s.src)) {
     const filename = path.basename(new URL(s.src).pathname);
+    if(options.lateChannelAdapter && filename==='workspace.channels.v1.js') await flush();
     if(options.lateAdapters && filename==='workspace.design.v1.js') await flush();
     w.eval(fs.readFileSync(path.join(root, 'app/web', filename), 'utf8'));
   }
@@ -558,7 +559,7 @@ test('simple workspace keeps live metrics, result sections and all server channe
   assert.equal(d.getElementById('workspace').classList.contains('hidden'), false, `${d.getElementById('notice').textContent} ${ui.errors.map(e => e.stack)}`);
   assert.deepEqual([...d.querySelectorAll('.ws-nav button')].map(n => n.textContent), ['Overview', 'Results', 'Activity', 'Strategy', 'Channels']);
   assert.deepEqual([...d.querySelectorAll('.ws-summary strong')].map(n => n.textContent), ['—', '$46.20', '—']);
-  assert.equal(d.querySelector('.growth-budget strong').textContent, '$53.8');
+  assert.equal(d.querySelector('.growth-budget strong').textContent, '$53.80');
   assert.equal(d.getElementById('design-project-name').textContent, project.name);
   assert.ok(d.getElementById('new-project-button'));
   d.querySelector('.ws-nav [data-tab=activity]').click(); await flush();
@@ -1414,5 +1415,113 @@ for(const persistent of [false,true])test(`workspace timeout recovery is bounded
   assert.equal(timed,2);
   assert.equal(ui.d.getElementById('workspace').classList.contains('hidden'),persistent);
   if(persistent)assert.equal(ui.d.getElementById('workspace-loading-actions').classList.contains('hidden'),false);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+for(const method of ['close','escape'])test(`profile ${method} returns to Telegram settings rather than Overview`,async t=>{
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture(),respond:manageRespond(manageChannels())});t.after(ui.close);await enterTelegram(ui);
+  ui.d.querySelector('[data-v3-profile]').click();await flush();await flush();
+  const modal=ui.d.getElementById('workspace-evidence-dialog');assert.equal(modal.open,true);
+  if(method==='close')modal.querySelector('[data-v3-close]').click();else modal.dispatchEvent(new ui.w.Event('cancel',{cancelable:true}));
+  await flush();assert.match(ui.w.location.hash,/^#\/channels\?/);assert.equal(modal.open,false);
+  assert.equal(ui.d.querySelector('[data-tab-panel=channels]').classList.contains('hidden'),false);
+  assert.equal(ui.d.querySelector('.channel-manage-telegram').hidden,false);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('subcent spending is consistent in Home, Results, Activity and the balance equation',async t=>{
+  const data=acquisitionFixture();Object.assign(data.autopilot.growth_balance,{funded_usd:10,used_usd:.001,reserved_usd:0,available_usd:9.999,acquisition_spend_usd:0,management_fee_usd:0,execution_fee_usd:.001});
+  for(const p of Object.values(data.performance.periods))p.spent_usd=.001;
+  data.performance.all_time_spent_usd=.001;
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:data});t.after(ui.close);
+  assert.equal(ui.d.getElementById('growth-spend').textContent,'$0.001');
+  assert.equal(ui.d.querySelector('.growth-budget [data-mirror="metric-balance"]').textContent,'$9.999');
+  assert.match(ui.d.getElementById('workspace-balance-entry').textContent,/\$9\.999/);
+  assert.match(ui.d.getElementById('customer-economics').textContent,/Total spent · all time\$0\.001/);
+  assert.match(ui.d.getElementById('customer-economics').textContent,/Channel execution fees\$0\.001/);
+  assert.equal(ui.calls.some(c=>c.url.endsWith('/distribution-economics')),false);
+  ui.d.getElementById('growth-balance-details').click();await flush();
+  assert.match(ui.d.getElementById('workspace-evidence-dialog').textContent,/\$10\.00 added = \$0\.001 spent \+ \$0\.00 reserved \+ \$9\.999 available/);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('rolling publication limit remains separate from search schedule and worker outcome',async t=>{
+  const data=acquisitionFixture();data.autopilot.autopilot_status='ACTIVE';const status=activityExample();
+  status.execution={state:'NOT_RECORDED',message:'No publishing check recorded.'};
+  status.publishing={state:'WAITING_LIMIT',max_publishes_per_day:1,next_allowed_at:new Date(Date.now()+3600000).toISOString(),message:'Waiting for the rolling 24-hour publication limit.'};
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:data,respond:c=>c.url.endsWith('/telegram-discovery')?{activity:status,stages:[]}:undefined});t.after(ui.close);
+  assert.match(ui.d.querySelector('#growth-dashboard .telegram-publishing-status').textContent,/rolling 24-hour.*Next publication check allowed after/);
+  assert.match(ui.d.getElementById('growth-run-title').textContent,/Next search/);
+  assert.match(ui.d.querySelector('#growth-dashboard .telegram-activity-outcome').textContent,/No publishing check/);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+for(const persistent of [false,true])test(`channel timeout recovers separately while the workspace stays open (${persistent})`,async t=>{
+  let reads=0, retry=false;
+  const ui=await open('/workspace',{query:'?project=project-1',respond(c){
+    if(c.url.endsWith('/channels')){reads++;if(!retry&&(persistent||reads===1))throw Object.assign(new Error('timeout'),{name:'AbortError'});return channels;}
+  }});t.after(ui.close);await flush();
+  assert.equal(ui.d.getElementById('workspace').classList.contains('hidden'),false);
+  assert.equal(reads,2);
+  if(persistent){
+    assert.match(ui.d.getElementById('channel-snapshot').textContent,/could not be read/);
+    retry=true;ui.d.querySelector('[data-retry-channel-controls]').click();await flush();await flush();
+    assert.equal(reads,3);assert.equal(ui.d.querySelector('[data-retry-channel-controls]'),null);
+  }
+  assert.equal(ui.calls.filter(c=>c.url==='/customer/workspace/project-1').length,1);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('pending channels do not hide results and a late response cannot restore another project',async t=>{
+  let finish;
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture(),respond(c){if(c.url==='/customer/workspace/project-1/channels')return new Promise(resolve=>{finish=resolve;});if(c.url.endsWith('/channels'))return [];if(c.url==='/customer/workspace/other'){const d=acquisitionFixture();d.project={...d.project,project_id:'other'};return d;}}});t.after(ui.close);
+  assert.equal(ui.d.getElementById('workspace').classList.contains('hidden'),false);
+  assert.match(ui.d.getElementById('channel-snapshot').textContent,/Reading channel controls/);
+  assert.equal(ui.d.getElementById('growth-customers').textContent,'12');
+  ui.w.history.replaceState({},'', '/workspace?project=other');ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-loading',{detail:{projectId:'other'}}));
+  finish(channels);await flush();await flush();
+  assert.equal(ui.d.getElementById('channel-snapshot').textContent.includes('TELEGRAM'),false);
+  assert.equal(mutations(ui).length,0);
+});
+
+for(const kind of ['elapsed','paused'])test(`publishing limit ${kind} does not remain a future promise`,async t=>{
+  const data=acquisitionFixture();data.autopilot.autopilot_status=kind==='paused'?'PAUSED':'ACTIVE';const status=activityExample();
+  status.publishing={state:'WAITING_LIMIT',max_publishes_per_day:1,next_allowed_at:new Date(Date.now()-1000).toISOString(),message:'Waiting for the rolling limit.'};
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:data,respond:c=>c.url.endsWith('/telegram-discovery')?{activity:status,stages:[]}:undefined});t.after(ui.close);
+  const text=ui.d.querySelector('#growth-dashboard .telegram-publishing-status').textContent;
+  assert.match(text,kind==='paused'?/publication is paused/:/window has elapsed.*new publishing check/);
+  assert.doesNotMatch(text,/allowed after/);assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('v3 placement explanations stay readable without turning a technical score into approval',async t=>{
+  const data=acquisitionFixture();data.performance.periods['7'].publications[0].preparation_basis.placement_reason='TELEGRAM observed audience evidence: confidence=LOW; fit=0.00';
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:data,respond:c=>c.url.endsWith('/research-communities')?[{title:'Saved lead',community_url:'https://t.me/example',rationale:'TELEGRAM observed audience evidence: fit=0.00',audience_fit:0,confidence_score:30}]:undefined});t.after(ui.close);
+  ui.d.querySelector('[data-workspace-section=activity]').click();await flush();ui.d.querySelector('[data-design-result=progress]').click();await flush();
+  const research=ui.d.getElementById('research-communities-panel');
+  assert.match(research.textContent,/readable audience-fit explanation/);assert.doesNotMatch(research.textContent,/fit=|Confidence 30/);
+  ui.d.querySelector('.ws-nav [data-tab=activity]').click();await flush();ui.d.querySelector('[data-v3-publication="published-0"]').click();await flush();
+  const modal=ui.d.getElementById('workspace-evidence-dialog');assert.match(modal.textContent,/not retained at preparation/);assert.doesNotMatch(modal.textContent,/fit=|confidence=LOW/);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('late channel adapter reuses the saved project snapshot before showing Telegram settings',async t=>{
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture(),lateChannelAdapter:true,respond:manageRespond(manageChannels())});t.after(ui.close);
+  await enterTelegram(ui);
+  assert.doesNotMatch(ui.d.querySelector('.channel-manage-telegram').textContent,/Project status unavailable/);
+  assert.match(ui.d.querySelector('.channel-manage-telegram').textContent,/Partizan is paused/);
+  assert.equal(ui.calls.filter(c=>c.url==='/customer/workspace/project-1').length,1);
+  assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('a failed channel refresh removes previously editable Telegram settings until a fresh read succeeds',async t=>{
+  const failures={};const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture(),respond:manageRespond(manageChannels()),fail:failures});t.after(ui.close);await enterTelegram(ui);
+  assert.notEqual(ui.d.querySelector('[data-telegram-channel-mode]'),null);
+  failures['/customer/workspace/project-1/channels']=503;
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:community-action-updated',{detail:{projectId:'project-1'}}));
+  await flush();await flush();
+  assert.equal(ui.d.querySelector('[data-telegram-channel-mode]'),null);
+  assert.match(ui.d.getElementById('channel-snapshot').textContent,/could not be read/);
+  delete failures['/customer/workspace/project-1/channels'];ui.d.querySelector('[data-retry-channel-controls]').click();await flush();await flush();
+  await enterTelegram(ui);assert.notEqual(ui.d.querySelector('[data-telegram-channel-mode]'),null);
   assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
 });

@@ -224,6 +224,14 @@
   window.addEventListener('partizan:workspace-ready', (event) => {
     const nextProjectId = event.detail && event.detail.projectId;
     if (!nextProjectId) return;
+    // The product-review card owns the next step until its saved facts are confirmed.
+    // Shared bootstrap reads must not let a later recommendation overwrite it.
+    if (event.detail?.data?.project?.understanding_confirmed === false) {
+      recommendationGeneration += 1;
+      activeProjectId = nextProjectId;
+      resetRecommendation();
+      return;
+    }
     if (activeProjectId && activeProjectId !== nextProjectId) recommendationGeneration += 1;
     loadRecommendation(nextProjectId).catch(() => {
       if (nextProjectId !== projectId()) return;

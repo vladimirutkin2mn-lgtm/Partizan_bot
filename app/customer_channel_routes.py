@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -18,6 +18,7 @@ from app.customer_channel_schemas import (
     CustomerChannelView,
 )
 from app.customer_channels import customer_channel_service
+from app.customer_execution_fees import settled_telegram_fees
 from app.customer_funnel import (
     CustomerProjectAccessError,
     CustomerProjectNotFoundError,
@@ -25,6 +26,7 @@ from app.customer_funnel import (
 )
 from app.distribution_analytics_service import distribution_analytics_service
 from app.distribution_execution_service import distribution_execution_service
+from app.runtime_store import get_runtime_store
 from app.telegram_client_governance import (
     TelegramAutomationAuthorizationRequest,
     TelegramAutomationView,
@@ -204,6 +206,7 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
             continue
         entries.append((action, experiment, None))
 
+    fees = settled_telegram_fees(get_runtime_store(), project_id, datetime.now(UTC))
     result: list[CustomerCommunityActionView] = []
     for action, experiment, item in entries:
         platform = action.platform.value
@@ -284,7 +287,10 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 observation_checked_at=observation_checked_at,
                 profile_pack_id=profile_pack_id,
                 profile_pack_status=profile_pack_status,
-                execution_fee_usd=float(item.costs.execution_fee) if item else None,
+                execution_fee_usd=fees.get(
+                    (str(action.id), str(experiment.id)),
+                    float(item.costs.execution_fee) if item else None,
+                ),
                 review_publish_allowed=platform == "TELEGRAM" and review_blocker is None,
                 review_publish_blocker=review_blocker,
             )

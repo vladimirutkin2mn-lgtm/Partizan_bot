@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from app.action_preparation_basis import content_fingerprint
 from app.audience_intelligence_service import AUDIENCE_OPPORTUNITY_NAMESPACE
 from app.customer_growth_results import CustomerGrowthResultsService
+from app.customer_placement_explanation import placement_explanation
 from app.customer_telegram_activity import timestamp
 from app.distribution_reporting import reporting_experiments
 from app.runtime_store import RuntimeStateStore, get_runtime_store
@@ -251,9 +252,11 @@ class CustomerPerformanceService:
                 or basis.get("content_fingerprint") != content_fingerprint(action.get("content_text"))
                 or basis.get("target_fingerprint") != content_fingerprint(action.get("target_url"))):
             return None
-        return {key: basis.get(key) for key in (
+        result = {key: basis.get(key) for key in (
             "prepared_at", "product_revision_id", "product_facts", "approach", "placement_reason",
         )}
+        result["placement_explanation"] = placement_explanation(basis)
+        return result
 
     def _costs(self, project_id, experiments, by_action, balance, now):
         """Date only actual entries; cumulative provider snapshots are not daily spend.

@@ -27,6 +27,14 @@ class CustomerTelegramExecutionView(BaseModel):
     recorded_at: datetime | None = None
 
 
+class CustomerTelegramPublishingView(BaseModel):
+    state: Literal["WAITING_LIMIT", "READY_FOR_CHECK", "PAUSED", "OFF", "SETUP_REQUIRED", "UNKNOWN"]
+    message: str
+    max_publishes_per_day: int | None = None
+    confirmed_publishes_in_window: int | None = None
+    next_allowed_at: datetime | None = None
+
+
 class CustomerTelegramActivityView(BaseModel):
     state: Literal[
         "SCHEDULED", "SEARCHING", "PAUSED", "ACTION_REQUIRED", "DELAYED",
@@ -43,6 +51,7 @@ class CustomerTelegramActivityView(BaseModel):
     connection_state: Literal["CONNECTED", "NOT_CONNECTED"] = "NOT_CONNECTED"
     publication_permission: Literal["ENABLED", "PAUSED", "REVOKED", "NOT_CONFIGURED"] = "NOT_CONFIGURED"
     execution: CustomerTelegramExecutionView | None = None
+    publishing: CustomerTelegramPublishingView | None = None
     as_of: datetime
 
 
@@ -129,7 +138,50 @@ class CustomerTelegramActivityService:
             if (isinstance(publishers, dict) and publishers.get("TELEGRAM") == "CLIENT_OWNED"
                     and view.connection_state == "NOT_CONNECTED"):
                 view.state = "ACTION_REQUIRED"
+        view.publishing = self._publishing(project_id, project, authorization, mandate, view, current)
         return view
+
+    def _publishing(self, project_id, project, authorization, mandate, view, now):
+        def status(state, message, **fields):
+            return CustomerTelegramPublishingView(state=state, message=message, **fields)
+
+        if view.channel_mode in {"OFF", "RESEARCH_ONLY"}:
+            return status("OFF", "Automatic publication is not enabled for this channel.")
+        if mandate.get("status") == "PAUSED" or view.publication_permission == "PAUSED":
+            return status("PAUSED", "Automatic publication is paused.")
+        publishers = project.get("channel_publisher_modes") or {}
+        publishers = publishers if isinstance(publishers, dict) else {}
+        if (view.publication_permission != "ENABLED" or view.connection_state != "CONNECTED"
+                or publishers.get("TELEGRAM") != "CLIENT_OWNED"
+                or mandate.get("status") != "ACTIVE"
+                or "TELEGRAM" not in (mandate.get("allowed_platforms") or [])):
+            return status(
+                "SETUP_REQUIRED", "Review the Telegram connection and publishing settings in Channels.")
+        maximum = authorization.get("max_publishes_per_day", 1)
+        if not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 1:
+            return status("UNKNOWN", "The saved publishing limit could not be read. Check Telegram settings.")
+        guard = self._store.get("customer_telegram_publish_guard", str(project_id)) or {}
+        history = guard.get("history")
+        if not isinstance(history, list):
+            return status("UNKNOWN",
+                          "Publishing-limit history is unavailable. A new execution check is needed.",
+                          max_publishes_per_day=maximum)
+        if any(timestamp(row.get("published_at")) and timestamp(row.get("published_at")) > now
+               for row in history if isinstance(row, dict)):
+            return status("UNKNOWN", "Publishing-limit history needs a new check.",
+                          max_publishes_per_day=maximum)
+        recent = sorted(at for row in history if isinstance(row, dict)
+                        and (at := timestamp(row.get("published_at")))
+                        and now - timedelta(hours=24) <= at <= now)
+        if len(recent) >= maximum:
+            # Same rolling window as the governance gate. This is saved-limit
+            # evidence, not a new worker check, reservation or promised send time.
+            return status("WAITING_LIMIT", "Waiting for the rolling 24-hour publication limit.",
+                          max_publishes_per_day=maximum, confirmed_publishes_in_window=len(recent),
+                          next_allowed_at=recent[len(recent) - maximum] + timedelta(hours=24, microseconds=1))
+        return status("READY_FOR_CHECK",
+                      "The saved limit allows another check. Normal execution checks still apply.",
+                      max_publishes_per_day=maximum, confirmed_publishes_in_window=len(recent))
 
     def _execution(self, product_id, now, last_search) -> CustomerTelegramExecutionView:
         # This is the latest recorded worker check after discovery, not proof that
