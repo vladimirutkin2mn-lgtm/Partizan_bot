@@ -826,7 +826,9 @@
       syncing = false;
       connectDataObserver();
     }
-    if (focusedPlatform) {
+    // Telegram has its own view with a back link at the top. Only the inline
+    // controls of the other channels need to be scrolled into view.
+    if (focusedPlatform && focusedPlatform !== 'TELEGRAM') {
       const panel = tableBody.querySelector(`[data-execution-platform="${CSS.escape(focusedPlatform)}"] .channel-execution-panel`);
       if (panel) window.setTimeout(() => panel.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
     }
@@ -909,15 +911,26 @@
     }
   };
 
+  const scrollToChannelStart = () => {
+    document.scrollingElement?.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  };
+
   const focusChannel = async (platform) => {
     if (telegramModeSaving) return;
-    if (channelReadProject !== currentProjectId()) await refresh();
+    const projectId = currentProjectId();
+    const tab = document.querySelector('[data-tab-panel="channels"]');
+    document.querySelector('.tab-button[data-tab="channels"]')?.click();
+    if (platform === 'TELEGRAM') scrollToChannelStart();
+    if (channelReadProject !== projectId) await refresh();
+    if (projectId !== currentProjectId() || tab.classList.contains('hidden')) return;
     focusedPlatform = platform;
     telegramModeDraft = null; telegramModeBase = null; telegramModeMessage = '';
-    document.querySelector('.tab-button[data-tab="channels"]')?.click();
     if (latestChannels.length) render(latestChannels);
+    if (platform === 'TELEGRAM') scrollToChannelStart();
     await refresh();
-    if (platform === 'TELEGRAM') $('channel-manage-title')?.focus({ preventScroll: true });
+    if (platform === 'TELEGRAM' && projectId === currentProjectId()
+        && !tab.classList.contains('hidden') && focusedPlatform === platform)
+      $('channel-manage-title')?.focus({ preventScroll: true });
   };
 
   window.addEventListener('partizan:manage-channel', event => {
@@ -1151,7 +1164,8 @@
       focusedPlatform = null; telegramModeDraft = null; telegramModeBase = null; telegramModeMessage = '';
       render(latestChannels);
       if ($('design-channel-details')) $('design-channel-details').open = false;
-      document.querySelector('[data-design-manage="TELEGRAM"]')?.focus();
+      scrollToChannelStart();
+      document.querySelector('[data-design-manage="TELEGRAM"]')?.focus({ preventScroll: true });
       return;
     }
     const connect = event.target.closest('[data-connect-channel]');

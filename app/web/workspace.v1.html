@@ -24,7 +24,7 @@
     @media(max-width:700px){.auth-login{min-height:calc(100vh - 88px);padding:28px 0 56px}.auth-card{padding:26px 22px;border-radius:20px}.auth-card h1{font-size:34px}.auth-card .lede{margin-bottom:22px}.customer-results-grid{grid-template-columns:1fr}.customer-economics-grid{grid-template-columns:1fr 1fr}}
   </style>
 <link rel="stylesheet" href="/workspace/assets/design.v1.css"><link rel="stylesheet" href="/workspace/assets/design.native.v1.css"><link rel="stylesheet" href="/workspace/assets/workspace.tasks.v1.css"></head>
-<body class="rd-surface ws-simple">
+<body class="rd-surface ws-simple workspace-task-layout">
 
   <header class="ws-header"><div class="ws-header-inner"><a class="brand" href="/" aria-label="Partizan home"><span class="brandmark">p</span><span>partizan<span class="brand-dot">.</span></span></a><nav class="workspace-tabs ws-nav hidden" aria-label="Workspace sections">
         <button class="tab-button active" type="button" data-tab="overview">Home</button><button class="tab-button" type="button" data-tab="activity">Results</button>
@@ -89,7 +89,7 @@
           <section id="workspace-next-review" class="task-next" aria-label="Needs your review" hidden><div><span>Needs your review</span><strong id="workspace-next-review-title"></strong><small id="workspace-next-review-context"></small></div><button id="workspace-next-review-open" class="button button-primary" type="button">Review draft</button></section>
           <div class="task-heading"><h2>Performance</h2><button class="ws-text-link" type="button" data-workspace-section="results">Results →</button></div>
 
-          <div class="growth-period">All-time results · Recorded payments</div>
+          <div class="growth-period"><span id="growth-period-label">All-time results · Recorded payments</span><label id="growth-period-control" hidden>Period<select id="growth-period-select" aria-label="Overview reporting period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></label></div>
           <div class="ws-summary growth-summary" aria-label="Project results">
             <div><span>Paying customers</span><strong id="growth-customers">—</strong><small id="growth-customers-note">No data yet</small></div>
             <div><span>Total spent</span><strong id="growth-spend">—</strong><small>Including Partizan fees</small></div>

@@ -128,13 +128,8 @@
     if (times && details && times.parentElement !== details) details.querySelector('summary').after(times);
   };
   const homePeriod = () => {
-    let control = $('growth-period-select');
-    if (!control) {
-      const holder = document.querySelector('.growth-period');
-      holder.innerHTML = '<span id="growth-period-label"></span><label>Period<select id="growth-period-select" aria-label="Overview reporting period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></label>';
-      control = $('growth-period-select');
-    }
-    control.value = period;
+    $('growth-period-control').hidden = false;
+    $('growth-period-select').value = period;
   };
   function renderStrategy() {
     if (!enabled()) return;
@@ -187,7 +182,11 @@
   window.addEventListener('partizan:communities-rendered',renderStrategy);
   function renderHome(data) {
     const id = data?.project?.project_id;
-    if (!id || id !== project() || !data?.performance?.periods?.[period]?.acquisition) return false;
+    if (!id || id !== project()) return false;
+    if (!data?.performance?.periods?.[period]?.acquisition) {
+      if (current()) clear();
+      return false;
+    }
     if (lastProject && lastProject !== id) {period='7'; close(); history.replaceState({},'',location.pathname+location.search+'#/overview?period=7');}
     lastProject=id; latest={projectId:id,data};
     const p = selected(), a = p.acquisition, b = data.autopilot?.growth_balance || {};
@@ -223,19 +222,20 @@
     $('growth-publication-details').hidden = !published.length;
     $('growth-publication-list').innerHTML = published.slice(0,3).map(row=>`<button class="v3-record" data-v3-publication="${esc(row.action_id)}"><strong>${esc(row.title)}</strong><span>${esc(date(row.published_at))} →</span></button>`).join('');
     const markers = {TELEGRAM:'↗', INSTAGRAM:'∞', REDDIT:'r', TIKTOK:'♪'};
-    const channelCards = (data.channels || []).map(c => {
+    const channelCards = (data.overview_channels ?? data.channels ?? []).map(c => {
       const mode = c.mode === 'OFF' ? 'Off' : data.autopilot?.autopilot_status === 'PAUSED' ? 'Project paused'
         : c.mode === 'RESEARCH_ONLY' ? 'Research only' : c.platform === 'TELEGRAM' && data.project?.telegram_review_policy === 'REQUIRE_APPROVAL'
           ? 'Manual approval' : 'Enabled';
       return `<button class="growth-channel task-channel" type="button" aria-label="Manage ${esc(name(c.platform))}" data-v3-manage="${esc(c.platform)}"><span class="task-channel-icon" aria-hidden="true">${esc(markers[c.platform] || '•')}</span><span><strong>${esc(name(c.platform))}</strong><small>${mode}</small></span><i aria-hidden="true">›</i></button>`;
     }).join('');
-    if ($('growth-channels').dataset.channelCards !== channelCards) {
-      $('growth-channels').dataset.channelCards = channelCards;
-      $('growth-channels').innerHTML = channelCards || '<p>No channel controls are available.</p>';
+    const channelHtml = data.channels_state === 'UNAVAILABLE'
+      ? '<p role="alert">Channel controls are unavailable. Your results remain available. <button class="text-button" data-retry-channel-controls>Retry channel controls</button></p>'
+      : channelCards || (data.channels_state === 'LOADING'
+        ? '<p role="status">Reading channel controls…</p>' : '<p>No channel controls are available.</p>');
+    const channelGrid = $('growth-channels');
+    if (channelGrid.dataset.channelCards !== channelHtml) {
+      channelGrid.innerHTML = channelHtml; channelGrid.dataset.channelCards = channelHtml;
     }
-    if (data.channels_state !== 'READY') delete $('growth-channels').dataset.channelCards;
-    if (data.channels_state === 'LOADING') $('growth-channels').innerHTML='<p role="status">Reading channel controls…</p>';
-    if (data.channels_state === 'UNAVAILABLE') $('growth-channels').innerHTML='<p role="alert">Channel controls are unavailable. Your results remain available.</p><button class="text-button" data-retry-channel-controls>Retry channel controls</button>';
     $('workspace-balance-entry').hidden=false; text('workspace-balance-entry',`${money(b.available_usd)} available ↗`);
     document.body.classList.add('workspace-v3');
     compactStatus();
@@ -340,7 +340,7 @@
   entry.addEventListener('click', () => {
     if (!enabled()) $('growth-balance-details').click();
   });
-  function clear(){latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();delete $('growth-channels').dataset.channelCards;historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('results-acquisition-summary')?.remove();$('results-day-inspector')?.remove();}
+  function clear(){latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();delete $('growth-channels').dataset.channelCards;historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('growth-period-control').hidden=true;text('growth-period-label','All-time results · Recorded payments');$('results-acquisition-summary')?.remove();$('results-day-inspector')?.remove();}
   window.PartizanWorkspaceV3={renderHome,renderResults,clear,compactStatus};
   function applyRoute(){
     if(!enabled())return;
@@ -396,7 +396,9 @@
   });
   dialog.addEventListener('cancel',event=>{event.preventDefault();if(isDetailRoute(location.hash))closeRoute();else close();});
   window.addEventListener('hashchange',applyRoute);
-  window.addEventListener('partizan:workspace-loading',clear);
+  window.addEventListener('partizan:workspace-loading', event => {
+    if (!current() || latest.projectId !== event.detail?.projectId) clear();
+  });
   $('project-switcher')?.addEventListener('change',clear,true);
   new MutationObserver(()=>{if($('workspace').classList.contains('hidden'))clear();}).observe($('workspace'),{attributes:true,attributeFilter:['class']});
   const receiveWorkspace =event=>{

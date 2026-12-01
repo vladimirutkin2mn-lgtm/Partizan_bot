@@ -17,7 +17,10 @@
   const routeButtons = [];
   const more = document.createElement('button');
   more.type = 'button'; more.className = 'ws-section-button task-more'; more.textContent = 'More';
-  more.setAttribute('aria-expanded', 'false'); more.setAttribute('aria-controls', 'workspace-navigation');
+  const morePanel = document.createElement('div');
+  morePanel.id = 'workspace-more-panel'; morePanel.className = 'task-more-panel';
+  morePanel.setAttribute('role', 'group'); morePanel.setAttribute('aria-label', 'More workspace sections');
+  more.setAttribute('aria-expanded', 'false'); more.setAttribute('aria-controls', morePanel.id);
   nav.id = 'workspace-navigation';
   const toggleMore = open => {
     nav.classList.toggle('task-menu-open', open);
@@ -89,12 +92,24 @@
 
   // Move the existing, already bound buttons; never create a second tab controller.
   const settings = document.querySelector('.tab-button[data-tab="settings"]');
-  settings.classList.add('ws-icon-button');
+  settings.removeAttribute('aria-label'); settings.textContent = 'Project settings';
+  projectEntry.textContent = 'Product brief';
   const primary = document.createElement('span'); primary.className = 'task-nav-label task-nav-primary'; primary.textContent = 'Workspace';
   const homeTab = nav.querySelector('[data-tab="overview"]'), resultsTab = nav.querySelector('[data-tab="activity"]');
   const channelsTab = nav.querySelector('[data-tab="channels"]');
-  nav.append(primary, homeTab, routeButtons[0], routeButtons[1], resultsTab, manage,
-    routeButtons[2], channelsTab, projectEntry, settings, mobileBalance, more);
+  const mobileNav = window.matchMedia?.('(max-width:760px)');
+  const arrangeNavigation = () => {
+    toggleMore(false);
+    if (mobileNav?.matches) {
+      nav.append(primary, homeTab, routeButtons[0], resultsTab, more, morePanel);
+      morePanel.append(routeButtons[1], manage, routeButtons[2], channelsTab, projectEntry, settings, mobileBalance);
+    } else {
+      nav.append(primary, homeTab, routeButtons[0], routeButtons[1], resultsTab, manage,
+        routeButtons[2], channelsTab, projectEntry, settings, mobileBalance, more, morePanel);
+    }
+  };
+  mobileNav?.addEventListener('change', arrangeNavigation);
+  arrangeNavigation();
   const navIcons = [
     [homeTab, 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z'],
     [routeButtons[0], 'm3 13 3-8h12l3 8v6H3z M3 13h5l2 3h4l2-3h5'],
@@ -113,8 +128,6 @@
     const line = document.createElementNS('http://www.w3.org/2000/svg', 'path'); line.setAttribute('d',path);
     svg.append(line); button.prepend(svg);
   });
-  settings.classList.remove('ws-icon-button');
-  settings.textContent = 'Project settings'; projectEntry.textContent = 'Product brief';
   document.querySelector('.ws-account').prepend($('project-menu'));
   const tests = $('autoresearch-tab');
   if (tests) {
@@ -191,8 +204,13 @@
     resultsNav.classList.toggle('hidden', !onResults || ['results', 'review'].includes(workspaceSection));
     projectEntry.hidden = !signedIn;
     const projectName = growthData?.project?.name || $('project-details-name')?.textContent || 'Project';
-    document.body.classList.toggle('workspace-task-layout', signedIn);
     nav.dataset.section = workspaceSection;
+    const currentMore = onResults
+      ? ({ activity: 'Activity', strategy: 'Strategy' })[workspaceSection]
+      : tab === 'channels' ? 'Channels' : tab === 'settings' ? (workspaceSection === 'project' ? 'Product brief' : 'Project settings') : null;
+    more.classList.toggle('task-more-current', Boolean(currentMore));
+    if (currentMore) more.setAttribute('aria-label', `More · Current section: ${currentMore}`);
+    else more.removeAttribute('aria-label');
     if (tab === 'settings' && workspaceSection === 'project') projectEntry.setAttribute('aria-current', 'page');
     else projectEntry.removeAttribute('aria-current');
     routeButtons.forEach(button => {
@@ -348,13 +366,20 @@
     setText($('growth-tracking-note'), observed ? 'Recorded payment events · First payment per identified customer · UTC'
       : 'Customer results need attributed payment events from your product. Missing measurement is not zero customers.');
     const names = { TELEGRAM: 'Telegram', REDDIT: 'Reddit', INSTAGRAM: 'Instagram & Facebook', TIKTOK: 'TikTok' };
-    const channelHtml = (growthData.channels || []).map(channel => {
+    const channelRows = (growthData.overview_channels ?? growthData.channels ?? []).map(channel => {
       const state = channel.mode === 'OFF' ? 'Off' : paused ? 'Project paused'
         : channel.mode === 'RESEARCH_ONLY' ? 'Research only' : 'Enabled';
       const label = names[channel.platform] || channel.label || channel.platform;
       return `<button type="button" class="growth-channel task-channel" data-task-channel="${escapeHtml(channel.platform)}" aria-label="Manage ${escapeHtml(label)}"><span><strong>${escapeHtml(label)}</strong><small>${escapeHtml(state)}</small></span><i aria-hidden="true">›</i></button>`;
-    }).join('') || '<p class="growth-no-data">Channel controls are not available.</p>';
-    if ($('growth-channels').innerHTML !== channelHtml) $('growth-channels').innerHTML = channelHtml;
+    }).join('');
+    const channelHtml = growthData.channels_state === 'UNAVAILABLE'
+      ? '<p role="alert">Channel controls are unavailable. <button class="text-button" data-retry-channel-controls>Retry channel controls</button></p>'
+      : channelRows || (growthData.channels_state === 'LOADING'
+        ? '<p role="status">Reading channel controls…</p>' : '<p class="growth-no-data">Channel controls are not available.</p>');
+    const channelGrid = $('growth-channels');
+    if (channelGrid.dataset.channelCards !== channelHtml) {
+      channelGrid.innerHTML = channelHtml; channelGrid.dataset.channelCards = channelHtml;
+    }
     const publications = [...document.querySelectorAll('#community-action-inbox .community-action-card[data-action-status="EXECUTED"]')].sort((a, b) => (b.dataset.executedAt || '').localeCompare(a.dataset.executedAt || '')).slice(0, 3);
     $('growth-publication-details').hidden = !publications.length;
     const publicationHtml = publications.map(card => `<article><strong>${escapeHtml(card.querySelector('strong').textContent)}</strong><p>${escapeHtml(card.querySelector('.community-action-copy').textContent)}</p><small>${escapeHtml(card.querySelector('summary span')?.textContent || 'Date not recorded')}</small></article>`).join('');
@@ -457,6 +482,7 @@
     })));
   });
   document.addEventListener('click', e => {
+    if (!nav.contains(e.target) && nav.classList.contains('task-menu-open')) toggleMore(false);
     const channel = e.target.closest('[data-task-channel]');
     if (channel) {
       nav.querySelector('[data-tab="channels"]').click();
