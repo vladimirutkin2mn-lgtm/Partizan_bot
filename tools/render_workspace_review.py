@@ -169,8 +169,10 @@ with sync_playwright() as p:
     page.locator("#growth-customers").wait_for()
     page.wait_for_function("document.getElementById('design-review').textContent.includes('Review comment')")
     page.screenshot(path=str(OUT / "01-home-ready.png"), full_page=True)
-    page.locator("#home-review-tools > summary").click()
-    page.locator("#design-review").click()
+    page.locator('[data-workspace-section="review"]').click()
+    page.locator("#workspace-review-queue button[data-review-community-action]").wait_for()
+    page.screenshot(path=str(OUT / "59-review-queue.png"))
+    page.locator("#workspace-review-queue button[data-review-community-action]").click()
     page.locator("#community-action-title").filter(has_text="Review comment").wait_for()
     page.screenshot(path=str(OUT / "02-comment-review.png"))
     page.set_viewport_size({"width": 390, "height": 844})
@@ -184,6 +186,7 @@ with sync_playwright() as p:
     page.locator("#community-action-title").filter(has_text="Comment published").wait_for()
     page.screenshot(path=str(OUT / "04-comment-published.png"))
     page.locator("#community-action-done").click()
+    page.locator('.ws-nav [data-tab="overview"]').click()
     page.locator("#growth-run-title").filter(has_text="Partizan is paused").wait_for()
     page.screenshot(path=str(OUT / "05-home-published.png"), full_page=True)
     # History uses several distinct saved actions, including legacy missing dates.
@@ -513,6 +516,8 @@ with sync_playwright() as p:
     page.set_viewport_size({"width": 320, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.screenshot(path=str(OUT / "45-v3-history-320.png"), full_page=True)
+    page.locator('.task-more').click()
+    assert page.locator('.task-more').get_attribute('aria-expanded') == 'true'
     page.locator('[data-workspace-section="strategy"]').click()
     assert 'evaluation failed' not in page.locator('#workspace-strategy-summary').inner_text()
     page.screenshot(path=str(OUT / "46-v3-strategy-320.png"), full_page=True)
@@ -553,7 +558,7 @@ with sync_playwright() as p:
         has_text='Next publication check allowed after',
     ).wait_for()
     page.screenshot(path=str(OUT / "47-v3-saved-publication-limit.png"), full_page=True)
-    page.locator('#growth-balance-details').click()
+    page.locator('#workspace-balance-entry').click()
     assert '$10.00 added = $0.001 spent + $0.00 reserved + $9.999 available' in page.locator(
         '#workspace-evidence-dialog',
     ).inner_text()
@@ -635,6 +640,7 @@ with sync_playwright() as p:
     page.reload()
     page.locator('.ws-nav [data-tab="activity"]').click()
     costs = page.locator('#results-llm-costs')
+    page.locator('[data-task-llm]').click()
     costs.get_by_text('$0.017082 (partial)', exact=True).first.wait_for()
     assert 'No data' in costs.inner_text()
     assert 'Cost unavailable' in costs.inner_text()

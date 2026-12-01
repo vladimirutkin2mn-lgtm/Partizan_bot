@@ -257,8 +257,7 @@ class InMemoryDistributionExecutionService:
                 "content_payload": content_payload,
             }
         )
-        self._actions[action_id] = updated
-        self._persist_action(updated)
+        self._replace_unchanged_action(action, updated)
         experiment = self.get_experiment(updated.experiment_id)
         return DistributionExecutionPlanView(action=updated, experiment=experiment)
 
@@ -278,8 +277,18 @@ class InMemoryDistributionExecutionService:
         self._persist_action(updated)
         return updated
 
-    def approve(self, action_id: UUID) -> DistributionExecutionPlanView:
+    def approve(
+        self,
+        action_id: UUID,
+        *,
+        expected_target_url: str | None = None,
+        expected_content_text: str | None = None,
+    ) -> DistributionExecutionPlanView:
         action = self.get_action(action_id)
+        if expected_target_url is not None and str(action.target_url or "") != expected_target_url:
+            raise ValueError("Reviewed destination changed; open the draft again")
+        if expected_content_text is not None and str(action.content_text or "") != expected_content_text:
+            raise ValueError("Reviewed text changed; open the draft again")
         require_customer_bound_mutation_scope(action, "approval")
         if action.status != DistributionActionStatus.PREPARED:
             raise ValueError("Only PREPARED DistributionAction objects can be approved")
@@ -353,14 +362,66 @@ class InMemoryDistributionExecutionService:
         approved_experiment = experiment.model_copy(
             update={"status": DistributionExperimentStatus.APPROVED}
         )
-        self._actions[action.id] = approved_action
+        self._replace_unchanged_action(action, approved_action)
         self._experiments[experiment.id] = approved_experiment
-        self._persist_action(approved_action)
         self._persist_experiment(approved_experiment)
         return DistributionExecutionPlanView(
             action=approved_action,
             experiment=approved_experiment,
         )
+
+    def _replace_unchanged_action(
+        self, action: DistributionActionView, replacement: DistributionActionView
+    ) -> None:
+        key = str(action.id)
+        saved = self._store.get(DISTRIBUTION_ACTION_NAMESPACE, key)
+        if (
+            saved is None
+            or DistributionActionView.model_validate(saved) != action
+            or not self._store.compare_and_swap(
+                DISTRIBUTION_ACTION_NAMESPACE, key, saved, replacement.model_dump(mode="json")
+            )
+        ):
+            raise ValueError("This draft changed; open it again before making a decision")
+        self._actions[action.id] = replacement
+
+    def update_customer_telegram_draft(
+        self,
+        action_id: UUID,
+        *,
+        expected_target_url: str,
+        expected_content_text: str,
+        edited_text: str | None,
+    ) -> DistributionActionView:
+        """Only change an unapproved standalone customer draft, never its target."""
+        action = self.get_action(action_id)
+        if (
+            action.platform != DistributionPlatform.TELEGRAM
+            or action.status != DistributionActionStatus.PREPARED
+            or not action.target_url
+            or str(action.target_url) != expected_target_url
+            or str(action.content_text or "") != expected_content_text
+            or action.operational_metadata.get("customer_exact_content_locked") is True
+        ):
+            raise ValueError("This draft is no longer editable; open it again")
+        require_customer_bound_mutation_scope(action, "manual draft review")
+        if edited_text is None:
+            experiment = self.get_experiment(action.experiment_id)
+            if experiment.status != DistributionExperimentStatus.DRAFT:
+                raise ValueError("Only a draft experiment can be skipped from review")
+            updated = action.model_copy(update={"status": DistributionActionStatus.SKIPPED})
+            self._replace_unchanged_action(action, updated)
+            cancelled = experiment.model_copy(
+                update={"status": DistributionExperimentStatus.CANCELLED}
+            )
+            self._persist_experiment(cancelled)
+            self._experiments[cancelled.id] = cancelled
+        else:
+            if not edited_text.strip() or len(edited_text) > 4000:
+                raise ValueError("Enter Telegram text of 1–4000 characters")
+            updated = action.model_copy(update={"content_text": edited_text.strip()})
+            self._replace_unchanged_action(action, updated)
+        return updated
 
     def skip(self, action_id: UUID) -> DistributionExecutionPlanView:
         action = self.get_action(action_id)
@@ -375,9 +436,8 @@ class InMemoryDistributionExecutionService:
         cancelled_experiment = experiment.model_copy(
             update={"status": DistributionExperimentStatus.CANCELLED}
         )
-        self._actions[action.id] = skipped_action
+        self._replace_unchanged_action(action, skipped_action)
         self._experiments[experiment.id] = cancelled_experiment
-        self._persist_action(skipped_action)
         self._persist_experiment(cancelled_experiment)
         return DistributionExecutionPlanView(
             action=skipped_action,

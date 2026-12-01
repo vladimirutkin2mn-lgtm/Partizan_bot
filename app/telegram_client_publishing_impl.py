@@ -128,6 +128,7 @@ class TelegramLoginConfirmRequest(BaseModel):
 
 class TelegramPublishRequest(BaseModel):
     retry: bool = False
+    expected_telegram_user_id: int | None = None
 
 
 class TelegramLoginChallengeView(BaseModel):
@@ -1351,6 +1352,13 @@ class CustomerTelegramClientPublishService:
         connection = self._store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(project_id))
         if connection is None or connection.get("status") != TelegramConnectionStatus.ACTIVE.value:
             raise CustomerTelegramClientPublishError("Connect an authorised Telegram account first")
+        if (
+            payload.expected_telegram_user_id is not None
+            and connection.get("telegram_user_id") != payload.expected_telegram_user_id
+        ):
+            raise CustomerTelegramClientPublishError(
+                "The connected Telegram account changed; review the message again"
+            )
         session_reference = str(connection.get("secret_reference") or "")
         session = self._secret_store.get(session_reference) if session_reference else None
         if session is None:

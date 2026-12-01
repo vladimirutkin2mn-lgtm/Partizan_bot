@@ -21,7 +21,7 @@
   let syncing = false;
   let latestChannels = [];
   let communityActions = [];
-  let communityActionsProjectId = null;
+  let communityActionsProjectId = null, communityReadGeneration = 0;
   let selectedCommunityAction = null;
   let communityPublishInFlight = false;
   let communityReviewOpener = null;
@@ -499,7 +499,7 @@
 
   const actionStatusLabel = (action) => ({
     PREPARED: 'Draft ready', APPROVED: 'Ready to publish', EXECUTED: 'Published',
-    FAILED: 'Needs attention', CANCELLED: 'Cancelled', REJECTED: 'Not approved',
+    FAILED: 'Needs attention', SKIPPED: 'Skipped', CANCELLED: 'Cancelled', REJECTED: 'Not approved',
   })[action.action_status] || 'Check status';
   const actionTypeLabel = (action) => ({ COMMENT: 'Comment', REPLY: 'Reply', STANDALONE_POST: 'Group message' })[action.action_type] || 'Community action';
   const actionDate = (action) => {
@@ -535,7 +535,7 @@
     if (extras) extras.hidden = ![...$('experiments').children].some(row => !row.hidden);
   };
 
-  const renderCommunityActions = (actions) => {
+  const renderCommunityActions = (actions, state='ready') => {
     const history = document.querySelector('.experiments-card');
     if (!history) return;
     let inbox = $('community-action-inbox');
@@ -563,7 +563,7 @@
       }).join('')}</section>`).join('') + '</div>';
     }
     syncCommunityExperimentRows();
-    window.dispatchEvent(new CustomEvent('partizan:community-actions-rendered'));
+    window.dispatchEvent(new CustomEvent('partizan:community-actions-rendered', {detail:{projectId:communityActionsProjectId, state, actions}}));
   };
 
   window.addEventListener('partizan:workspace-ready', () => {
@@ -571,24 +571,29 @@
     syncCommunityExperimentRows();
   });
 
+  document.addEventListener('click', event => {
+    if (event.target.closest('[data-task-retry-drafts]')) refreshCommunityActions();
+  });
+
   const refreshCommunityActions = async () => {
     const projectId = currentProjectId();
     if (!projectId) return;
+    const generation = ++communityReadGeneration;
     if (communityActionsProjectId !== projectId) {
       communityActionsProjectId = projectId;
       communityActions = [];
       closeCommunityActionModal();
-      renderCommunityActions([]);
+      renderCommunityActions([], 'loading');
     }
     try {
       const actions = await api(`/customer/workspace/${encodeURIComponent(projectId)}/community-actions`);
-      if (currentProjectId() !== projectId) return;
+      if (generation !== communityReadGeneration || currentProjectId() !== projectId) return;
       communityActions = actions;
       renderCommunityActions(communityActions || []);
     } catch (error) {
-      if (currentProjectId() !== projectId) return;
+      if (generation !== communityReadGeneration || currentProjectId() !== projectId) return;
       communityActions = [];
-      renderCommunityActions([]);
+      renderCommunityActions([], 'unavailable');
       showNotice(error.message, true);
     }
   };
@@ -599,7 +604,7 @@
     modal = document.createElement('div');
     modal.id = 'community-action-modal';
     modal.className = 'community-action-modal hidden';
-    modal.innerHTML = '<div class="community-action-dialog" role="dialog" aria-modal="true" aria-labelledby="community-action-title"><header><div><span id="community-action-review-label" class="eyebrow">Telegram comment</span><h3 id="community-action-title">Review comment</h3></div><button id="community-action-close" class="community-action-close" type="button" data-close-community-action aria-label="Close comment review">×</button></header><div id="community-action-review" class="community-action-review"></div><p id="community-action-policy-note"></p><p id="community-action-result" role="status" aria-live="polite"></p><label id="community-action-confirm-label" class="community-action-confirm"><input id="community-action-confirm" type="checkbox"> <span>I confirm sending this exact comment from my connected account.</span></label><div class="community-action-modal-actions"><button id="community-action-done" class="button button-secondary" type="button" data-close-community-action hidden>Done</button><button id="community-action-setup" class="button button-secondary" type="button" data-focus-channel="TELEGRAM" hidden>Telegram settings</button><button id="community-action-publish" class="button button-primary" type="button" disabled>Publish comment</button></div></div>';
+    modal.innerHTML = '<div class="community-action-dialog" role="dialog" aria-modal="true" aria-labelledby="community-action-title"><header><div><span id="community-action-review-label" class="eyebrow">Telegram comment</span><h3 id="community-action-title">Review comment</h3></div><button id="community-action-close" class="community-action-close" type="button" data-close-community-action aria-label="Close comment review">×</button></header><div id="community-action-review" class="community-action-review"></div><p id="community-action-policy-note"></p><p id="community-action-result" role="status" aria-live="polite"></p><label id="community-action-confirm-label" class="community-action-confirm"><input id="community-action-confirm" type="checkbox"> <span>I confirm sending this exact comment from my connected account.</span></label><div class="community-action-modal-actions"><button id="community-action-done" class="button button-secondary" type="button" data-close-community-action hidden>Done</button><button id="community-action-setup" class="button button-secondary" type="button" data-focus-channel="TELEGRAM" hidden>Telegram settings</button><button id="community-action-save" class="button button-secondary" type="button" hidden>Save draft</button><button id="community-action-skip" class="text-button" type="button" hidden>Skip this opportunity</button><button id="community-action-publish" class="button button-primary" type="button" disabled>Publish comment</button></div></div>';
     document.body.append(modal);
     modal.addEventListener('click', (event) => {
       if (event.target === modal || event.target.closest('[data-close-community-action]')) closeCommunityActionModal();
@@ -607,15 +612,17 @@
     modal.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') { event.preventDefault(); closeCommunityActionModal(); }
       if (event.key !== 'Tab') return;
-      const controls = [...modal.querySelectorAll('button:not([hidden]):not(:disabled), a[href], input:not(:disabled)')].filter((node) => !node.closest('[hidden]'));
+      const controls = [...modal.querySelectorAll('button:not([hidden]):not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled)')].filter((node) => !node.closest('[hidden]'));
       const first = controls[0], last = controls[controls.length - 1];
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     });
     $('community-action-confirm').addEventListener('change', (event) => {
-      $('community-action-publish').disabled = communityPublishInFlight || !canConfirmCommunityPublish(selectedCommunityAction) || !event.target.checked;
+      $('community-action-publish').disabled = communityPublishInFlight || !canConfirmCommunityPublish(selectedCommunityAction) || !event.target.checked || draftTextChanged();
     });
     $('community-action-publish').addEventListener('click', publishSelectedCommunityAction);
+    $('community-action-save').addEventListener('click', () => updateReviewedDraft(false));
+    $('community-action-skip').addEventListener('click', () => updateReviewedDraft(true));
     return modal;
   };
 
@@ -631,31 +638,53 @@
     if (communityPublishInFlight) return;
     communityReviewOpener = document.activeElement;
     selectedCommunityAction = action;
+    selectedReviewAccountId = connectionState.get(action.platform)?.telegram_user_id ?? null;
     const modal = ensureCommunityActionModal();
     const canPublish = canConfirmCommunityPublish(action);
     $('community-action-review-label').textContent = `${action.platform === 'TELEGRAM' ? 'Telegram' : action.platform} · ${publisherModeLabel(selectedModeFor(action.platform))}`;
     $('community-action-done').hidden = true;
     $('community-action-close').hidden = false;
     $('community-action-policy-note').hidden = false;
-    $('community-action-title').textContent = action.action_status === 'PREPARED' ? 'Review comment' : 'Review publication';
+    const standalone = action.action_type === 'STANDALONE_POST';
+    const comment = action.action_type === 'COMMENT';
+    $('community-action-title').textContent = comment ? 'Review comment' : 'Review message';
     const target = action.target_url
       ? `<a href="${escapeHtml(action.target_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(action.target_url)}</a>`
       : '<em>No target URL stored</em>';
-    $('community-action-review').innerHTML = `<div class="community-action-destination"><span>Posting to</span><strong>${escapeHtml(action.opportunity_title || 'Community')}</strong><code>${target}</code></div><div class="community-action-message"><span>Your comment</span><pre>${escapeHtml(action.content_text || 'No content text stored')}</pre></div>`;
+    const connected = connectionState.get(action.platform);
+    const account = connected?.account_label || (connected?.username ? '@' + connected.username : connected?.display_name);
+    const editable = action.review_edit_allowed === true;
+    const source = standalone ? '<p>Standalone message to the whole group. It is not a reply to a post.</p>'
+      : action.context_text ? `<pre>${escapeHtml(action.context_text)}</pre>` : '<p>No source text was saved. Open the destination to check the context.</p>';
+    $('community-action-review').innerHTML = `<div class="community-action-destination"><span>${standalone?'Group destination':'Saved discussion context'}</span><strong>${escapeHtml(action.opportunity_title || 'Community')}</strong><code>${target}</code>${source}<p>Sending as: <strong>${escapeHtml(account || publisherModeLabel(selectedModeFor(action.platform)))}</strong></p></div><div class="community-action-message"><span>${comment?'Your comment':'Your message'}</span>${editable ? `<textarea id="community-action-edit" maxlength="4000" rows="5" aria-label="Message text">${escapeHtml(action.content_text || '')}</textarea><small id="community-action-edit-tip"></small>` : `<pre>${escapeHtml(action.content_text || 'No content text stored')}</pre>`}</div>`;
+    $('community-action-confirm-label').querySelector('span').textContent = `I confirm sending this exact ${comment?'comment':'message'} from ${account || 'my connected account'}.`;
     $('community-action-result').textContent = '';
     $('community-action-result').classList.remove('community-action-success');
     $('community-action-policy-note').textContent = !canPublish
       ? (action.review_publish_blocker || 'Choose Use my account in channel settings to publish. Viewing this draft does not approve or send it.')
       : action.platform === 'REDDIT'
       ? 'Reddit policy stays fail-closed. This confirmation does not resolve ambiguous or stale community policy; the backend will still block the publish if policy clearance is missing.'
-      : 'Only this comment will be sent. Automatic activity stays as configured, including any pause.';
+      : 'Only this message will be sent. Automatic activity stays as configured, including any pause.';
     $('community-action-setup').hidden = canPublish || action.platform !== 'TELEGRAM';
-    $('community-action-publish').textContent = action.action_type === 'COMMENT' ? 'Publish comment' : 'Publish action';
+    $('community-action-publish').textContent = comment ? 'Publish comment' : standalone ? 'Send to group' : 'Publish reply';
     $('community-action-confirm').checked = false;
     $('community-action-confirm').disabled = !canPublish;
     $('community-action-confirm-label').hidden = !canPublish;
     $('community-action-publish').hidden = !canPublish;
     $('community-action-publish').disabled = true;
+    $('community-action-save').hidden = !editable;
+    $('community-action-skip').hidden = !editable;
+    $('community-action-save').disabled = true;
+    $('community-action-skip').disabled = false;
+    const editor = $('community-action-edit');
+    if (editor) editor.addEventListener('input', () => {
+      $('community-action-confirm').checked = false;
+      $('community-action-confirm').disabled = !canPublish || draftTextChanged();
+      $('community-action-publish').disabled = true;
+      $('community-action-save').disabled = !draftTextChanged() || !editor.value.trim();
+      $('community-action-edit-tip').textContent = draftTextChanged()
+        ? 'Save the new text before confirming publication.' : '';
+    });
     modal.classList.remove('hidden');
     if (action.action_status === 'EXECUTED') {
       renderCommunityPublication({ outcome: action.execution_outcome || 'EXECUTED', executed_url: action.executed_url });
@@ -674,22 +703,57 @@
     $('community-action-done').hidden = false;
     $('community-action-setup').hidden = true;
     result.classList.toggle('community-action-success', published);
-    result.textContent = published ? 'Your comment is live. ' : 'Publication was not confirmed. Check the result before trying again. ';
+    result.textContent = published ? 'Publication confirmed. ' : 'Publication was not confirmed. Check the result before trying again. ';
     if (receipt?.outcome === 'EXECUTED' && /^https:\/\/t\.me\//.test(receipt.executed_url || '')) {
       const link = document.createElement('a');
-      link.href = receipt.executed_url; link.textContent = 'Open published comment ↗';
+      link.href = receipt.executed_url; link.textContent = 'Open publication ↗';
       link.target = '_blank'; link.rel = 'noopener noreferrer'; result.append(link);
     }
     $('community-action-confirm-label').hidden = true;
     button.hidden = true;
+    $('community-action-save').hidden = true;
+    $('community-action-skip').hidden = true;
     $('community-action-done').focus();
   };
+
+  let selectedReviewAccountId = null;
+  const draftTextChanged = () => {
+    const editor = $('community-action-edit');
+    return Boolean(editor && editor.value.trim() !== String(selectedCommunityAction?.content_text || '').trim());
+  };
+  async function updateReviewedDraft(skip) {
+    const action = selectedCommunityAction, projectId = currentProjectId(), editor = $('community-action-edit');
+    if (communityPublishInFlight || !action?.review_edit_allowed || !editor || !projectId
+      || (!skip && (!draftTextChanged() || !editor.value.trim()))) return;
+    communityPublishInFlight = true;
+    editor.disabled = true;
+    for (const id of ['save', 'skip', 'publish', 'confirm']) $('community-action-' + id).disabled = true;
+    try {
+      await api(`/customer/workspace/${encodeURIComponent(projectId)}/telegram/actions/${encodeURIComponent(action.action_id)}/draft`, {
+        method: 'PATCH',
+        body: JSON.stringify({expected_target_url: action.target_url, expected_content_text: action.content_text ?? '', edited_text: skip ? null : editor.value.trim()}),
+      });
+      if (projectId !== currentProjectId()) return;
+      await refreshCommunityActions();
+      if (projectId !== currentProjectId()) return;
+      communityPublishInFlight = false;
+      closeCommunityActionModal();
+      showNotice(skip ? 'Opportunity skipped. The community remains eligible.' : 'Draft saved. Nothing was sent.');
+    } catch (error) {
+      if (projectId === currentProjectId() && selectedCommunityAction === action) {
+        $('community-action-result').textContent = error.message;
+        editor.disabled = false;
+        $('community-action-skip').disabled = false;
+        editor.dispatchEvent(new Event('input'));
+      }
+    } finally { communityPublishInFlight = false; }
+  }
 
   async function publishSelectedCommunityAction() {
     const action = selectedCommunityAction;
     const projectId = currentProjectId();
     const button = $('community-action-publish');
-    if (communityPublishInFlight || !action || !canConfirmCommunityPublish(action) || !projectId || !button || !$('community-action-confirm').checked) return;
+    if (communityPublishInFlight || !action || !canConfirmCommunityPublish(action) || !projectId || !button || !$('community-action-confirm').checked || draftTextChanged()) return;
     communityPublishInFlight = true;
     button.disabled = true;
     try {
@@ -699,6 +763,7 @@
             confirm_publish: true,
             expected_target_url: action.target_url,
             expected_content_text: action.content_text,
+            ...(selectedReviewAccountId != null ? {expected_telegram_user_id:selectedReviewAccountId} : {}),
             ...(action.action_status === 'PREPARED' ? { confirm_approval: true } : {}),
           }
         : {
@@ -795,6 +860,7 @@
     } catch (error) {
       if (generation !== channelReadGeneration || projectId !== currentProjectId()) return false;
       showNotice(error.message, true);
+      refreshCommunityActions();
       if (focusedPlatform === 'TELEGRAM') {
         tableBody.innerHTML = '<tr><td colspan="7"><button type="button" class="text-button" data-telegram-manage-back>← All channels</button><p role="alert">Telegram settings could not be read. Reopen Telegram to retry.</p></td></tr>';
         telegramModeDraft = null;

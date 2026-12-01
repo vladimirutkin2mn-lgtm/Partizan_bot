@@ -752,7 +752,7 @@ def test_reviewed_draft_rejects_before_approval_or_send(failure, monkeypatch) ->
         distribution_execution_service._persist_action(locked)
     elif failure == "policy_denied":
 
-        def deny(_action_id):
+        def deny(_action_id, **_expected):
             raise ValueError("Current community policy blocks approval")
 
         monkeypatch.setattr(distribution_execution_service, "approve", deny)
@@ -953,3 +953,46 @@ def test_previous_plan_history_reads_the_settled_execution_fee_without_writes(mo
     [saved] = response.json()
     assert saved["execution_fee_usd"] == 0.001
     assert saved["review_publish_allowed"] is False
+
+
+def test_workspace_draft_edit_and_skip_are_separate_from_publishing() -> None:
+    transport = FakeTelegramClientTransport()
+    _enable_client_publish(transport)
+    client, preview = _registered_client()
+    _connect(client, preview.project_id)
+    product_id, action_id = _product_and_action(approve=False)
+    _bind_project_to_product(preview.project_id, product_id)
+    _select_client_owned(client, preview.project_id)
+    base = f"/customer/workspace/{preview.project_id}"
+    url = f"{base}/telegram/actions/{action_id}/draft"
+    original = client.get(f"{base}/community-actions").json()[0]
+    assert original["review_queue_eligible"] and original["review_edit_allowed"]
+    assert original["context_text"] is None  # The fixture has no saved original post.
+    store = get_runtime_store()
+    before = store.get(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id))
+    update = {
+        "expected_target_url": APPROVED_TARGET,
+        "expected_content_text": APPROVED_CONTENT,
+        "edited_text": "An edited contribution for this discussion.",
+    }
+    assert client.patch(url, json=update).json() == {"status": "PREPARED"}
+    assert client.patch(url, json=update).status_code == 409
+    draft = client.get(f"{base}/community-actions").json()[0]
+    assert draft["content_text"] == update["edited_text"]
+    publish_url = f"{base}/telegram/actions/{action_id}/publish"
+    assert client.post(publish_url, json={
+        **_confirmed_publish_payload(), "confirm_approval": True,
+    }).status_code == 409
+    assert client.post(publish_url, json={
+        **_confirmed_publish_payload(), "confirm_approval": True,
+        "expected_content_text": draft["content_text"],
+        "expected_telegram_user_id": 987654321,
+    }).status_code == 409
+    assert client.patch(url, json={
+        **update, "edited_text": None, "expected_content_text": draft["content_text"],
+    }).json() == {"status": "SKIPPED"}
+    skipped = client.get(f"{base}/community-actions").json()[0]
+    assert not skipped["review_queue_eligible"] and not skipped["review_edit_allowed"]
+    assert skipped["content_text"] == draft["content_text"]
+    assert transport.publish_calls == []
+    assert store.get(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id)) == before
