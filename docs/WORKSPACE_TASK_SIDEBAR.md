@@ -30,3 +30,21 @@ or the generation and publishing policies.
 
 Verification uses intercepted or fake transports, never a real Telegram account.
 Record browser and test results on the PR; a candidate is not a production release.
+
+## Mobile follow-up — 2 December 2026 (MSK)
+
+The owner's 1 December iPhone recording of the live #651 workspace showed
+Overview changing geometry after it was already visible (including vanishing
+channel cards), the privacy links midway down the empty Review queue, More
+inserting rows above and below the main tabs, and Telegram opening partway
+down its settings. This follow-up keeps the workspace shell and period control
+stable, reserves room for channel cards on first load, and retains the last
+cards only while refreshing the same project; an unsuccessful read still has
+a distinct retry state. Mobile More opens a separate panel, short pages place
+legal links above the tab bar, and entering Telegram returns to the top of
+Channels and marks it as current in More.
+
+Synthetic mobile browser checks cover both delayed reads, empty queue footer
+placement, More at 320 and 390 px, and Telegram entry from a scrolled Overview.
+Telegram settings and sending behavior are unchanged. Production verification
+of these fixes is pending.

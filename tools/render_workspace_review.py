@@ -653,6 +653,105 @@ with sync_playwright() as p:
     assert costs.locator('.results-llm-daily tbody tr').count() == 30
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'LLM costs overflow'
     costs.screenshot(path=str(OUT / "58-v3-llm-costs-320.png"))
+
+    # iPhone recording regression: delay the channel response on a cold open
+    # and again during a refresh of the same project.
+    history_actions = []
+    activity.update(state="SCHEDULED", next_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat())
+    mobile = browser.new_page(viewport={"width": 390, "height": 740}, is_mobile=True, has_touch=True)
+    mobile.on("pageerror", lambda error: errors.append(str(error)))
+    mobile.route("**/*", route)
+    delayed = []
+    gate = {"hold_next": True}
+
+    def gate_channel_read(req):
+        if gate["hold_next"]:
+            gate["hold_next"] = False
+            delayed.append(req)
+        else:
+            route(req)
+
+    mobile.route("**/customer/workspace/project-1/channels", gate_channel_read)
+    mobile.goto("https://partizan.test/workspace?project=project-1")
+    mobile.locator("#growth-channels [role=status]").wait_for()
+    mobile.locator("#growth-run-title").filter(has_text="Next search").wait_for()
+    period_control = mobile.locator("#growth-period-select")
+    recent = mobile.locator(".growth-latest")
+    nav = mobile.locator("#workspace-navigation")
+    summary = mobile.locator("#growth-dashboard .growth-summary")
+    control_x = period_control.bounding_box()["x"]
+    summary_top = summary.bounding_box()["y"]
+    recent_top = recent.bounding_box()["y"]
+    mobile.screenshot(path=str(OUT / "60-mobile-awaiting-channels.png"))
+
+    telegram = mobile.locator('#growth-channels [data-v3-manage="TELEGRAM"]')
+    assert delayed, "Expected an independent channel request"
+    delayed.pop().fulfill(json=channels)
+    telegram.wait_for()
+    mobile.screenshot(path=str(OUT / "60b-mobile-channels-ready.png"))
+    assert abs(period_control.bounding_box()["x"] - control_x) <= 1, "Period changed position"
+    assert abs(summary.bounding_box()["y"] - summary_top) <= 1, "Summary moved at channel completion"
+    assert abs(recent.bounding_box()["y"] - recent_top) <= 1, (
+        f"Channel slots moved the next card: {recent_top} -> {recent.bounding_box()['y']}"
+    )
+
+    gate["hold_next"] = True
+    with mobile.expect_request("**/customer/workspace/project-1/channels"):
+        mobile.evaluate("""window.dispatchEvent(new CustomEvent('partizan:community-action-updated',
+          {detail:{projectId:'project-1',actionId:'demo-action'}}))""")
+    mobile.wait_for_function("document.getElementById('workspace').dataset.channelsBootPending === 'true'")
+    assert telegram.is_visible(), "Same-project refresh removed the last confirmed cards"
+    assert abs(period_control.bounding_box()["x"] - control_x) <= 1
+    assert abs(recent.bounding_box()["y"] - recent_top) <= 1
+    assert delayed, "Expected the refreshed channel request"
+    delayed.pop().fulfill(json=channels)
+    mobile.wait_for_function("!document.getElementById('workspace').dataset.channelsBootPending")
+
+    mobile.locator('[data-workspace-section="review"]').click()
+    mobile.get_by_text("No drafts waiting", exact=True).wait_for()
+    legal = mobile.locator('.rd-legal-footer [aria-label="Legal links"]')
+    footer_gap = nav.bounding_box()["y"] - (legal.bounding_box()["y"] + legal.bounding_box()["height"])
+    assert 0 <= footer_gap <= 36, "Legal links should sit just above the tabs on a short screen"
+    mobile.screenshot(path=str(OUT / "61-mobile-empty-review.png"))
+
+    results_tab = nav.locator('[data-tab="activity"]')
+    results_tab.click()
+    more = nav.locator(".task-more")
+    panel = mobile.locator("#workspace-more-panel")
+    for width in (320, 390):
+        mobile.set_viewport_size({"width": width, "height": 740})
+        bar = nav.bounding_box()
+        more.click()
+        panel.wait_for()
+        assert nav.bounding_box() == bar, "More moved the primary navigation"
+        box = panel.bounding_box()
+        assert box["y"] + box["height"] < bar["y"], "More items extend into the primary navigation"
+        assert results_tab.get_attribute("aria-current") == "page"
+        assert panel.get_by_role("button", name="Project settings").is_visible()
+        assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        mobile.screenshot(path=str(OUT / f"62-mobile-more-{width}.png"))
+        more.press("Escape")
+        assert not panel.is_visible()
+
+    nav.locator('[data-tab="overview"]').click()
+    mobile.set_viewport_size({"width": 390, "height": 620})
+    telegram.scroll_into_view_if_needed()
+    assert mobile.evaluate("scrollY") > 0, "Expected a scrolled Overview before entering Telegram"
+    telegram.click()
+    back = mobile.get_by_role("button", name="← All channels")
+    back.wait_for()
+    mobile.wait_for_function("scrollY === 0", timeout=3000)
+    assert back.bounding_box()["y"] < 240, "Telegram's back link is not near the top"
+    assert more.get_attribute("aria-label") == "More · Current section: Channels"
+    more.click()
+    assert panel.locator('[data-tab="channels"]').get_attribute("aria-current") == "page"
+    more.click()
+    mobile.screenshot(path=str(OUT / "63-mobile-telegram-entry.png"))
+    back.click()
+    assert not back.is_visible()
+    assert mobile.evaluate("scrollY") == 0
+    mobile.close()
+
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors
     print(

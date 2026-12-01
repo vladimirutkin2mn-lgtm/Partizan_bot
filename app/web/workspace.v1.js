@@ -367,6 +367,7 @@
 
   const showLoginGate = (message = '') => {
     setWorkspaceLoadingState();
+    document.body.classList.remove('workspace-task-layout');
     $('loading').classList.add('hidden');
     $('workspace').classList.add('hidden');
     $('account-nav').classList.add('hidden');
@@ -376,6 +377,7 @@
 
   const hideLoginGate = () => {
     setWorkspaceLoadingState();
+    document.body.classList.add('workspace-task-layout');
     $('login-gate').classList.add('hidden');
     $('loading').classList.remove('hidden');
   };
@@ -670,11 +672,13 @@
       if (!current()) return;
       if (!Array.isArray(channels)) throw new Error('Invalid channel response');
       data.channels = channels; data.channels_state = 'READY';
+      delete data.overview_channels;
       delete $('workspace').dataset.channelsBootPending;
       renderChannels(channels); renderActivity(data.autopilot);
     } catch (_) {
       if (!current()) return;
       data.channels = []; data.channels_state = 'UNAVAILABLE';
+      delete data.overview_channels;
       $('channels-table-body').replaceChildren();
       $('channel-snapshot').innerHTML = '<p role="alert">Channel controls could not be read. Your results remain available.</p><button type="button" class="text-button" data-retry-channel-controls>Retry channel controls</button>';
     }
@@ -702,6 +706,11 @@
       data = await api(`/customer/workspace/${requestedProject}`, { timeoutMs: WORKSPACE_BOOT_TIMEOUT_MS });
     }
     if (!account || projectId !== requestedProject || generation !== workspaceLoadGeneration) return data;
+    // Keep the last confirmed cards visible during a same-project refresh.
+    // The management controls still wait for the fresh, authoritative read.
+    if (workspace?.project?.project_id === requestedProject) {
+      data.overview_channels = workspace.channels_state === 'READY' ? workspace.channels : workspace.overview_channels;
+    }
     data.channels = []; data.channels_state = 'LOADING';
     renderWorkspace(data);
     workspaceSnapshotReady = true;
