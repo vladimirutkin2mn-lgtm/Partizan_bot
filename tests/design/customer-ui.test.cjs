@@ -1438,7 +1438,7 @@ test('v3 strategy uses retained product and voice, folds diagnostics and does no
   assert.match(summary.textContent,/A specific saved voice/);
   assert.match(summary.textContent,/Audience <script>bad\(\)<\/script>/);
   assert.equal(summary.querySelector('script'),null);
-  assert.doesNotMatch(ui.d.getElementById('workspace-v3-learning').textContent,/4 saved audience hypotheses/);
+  assert.equal(ui.d.getElementById('workspace-v3-learning'), null, 'Strategy stays out of Overview');
   assert.equal(ui.d.querySelector('.research-card').closest('.v3-strategy-archive').open,false);
   ui.d.getElementById('autoresearch-tab').click();await flush();assert.match(ui.w.location.hash,/strategy\/tests/);
   assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);

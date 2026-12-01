@@ -554,10 +554,12 @@ with sync_playwright() as p:
     page.set_viewport_size({"width": 1365, "height": 950})
     page.goto("https://partizan.test/workspace?project=project-1")
     page.locator('#growth-spend').filter(has_text='$0.001').wait_for()
-    page.locator('#growth-dashboard .telegram-publishing-status').filter(
+    page.locator('[data-task-search-details]').click()
+    page.locator('#discovery-activity-status .telegram-publishing-status').filter(
         has_text='Next publication check allowed after',
     ).wait_for()
     page.screenshot(path=str(OUT / "47-v3-saved-publication-limit.png"), full_page=True)
+    page.locator('.ws-nav [data-tab="overview"]').click()
     page.locator('#workspace-balance-entry').click()
     assert '$10.00 added = $0.001 spent + $0.00 reserved + $9.999 available' in page.locator(
         '#workspace-evidence-dialog',

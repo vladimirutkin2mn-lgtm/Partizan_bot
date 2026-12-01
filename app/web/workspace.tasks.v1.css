@@ -139,3 +139,13 @@
   .workspace-task-layout .ws-header .ws-nav button[aria-current]>svg{stroke:#256343}
   .workspace-task-layout #task-review-badge{margin:0;min-width:13px;font-size:9px}
 }
+.workspace-task-layout .growth-summary>div{display:block}
+.workspace-task-layout .growth-summary>div>span:first-child{display:block;min-height:0;max-width:none}
+.workspace-task-layout .growth-summary>div>strong,.workspace-task-layout .growth-summary>div>small{display:block}
+.workspace-task-layout #growth-dashboard :is(.telegram-activity-outcome,.telegram-publishing-status){display:none}
+.workspace-task-layout .task-channel strong{overflow-wrap:anywhere}
+@media(max-width:760px){.workspace-task-layout #task-review-badge{position:absolute;top:3px;right:4px}}
+@media(max-width:485px){
+ .workspace-task-layout .task-next strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+ .workspace-task-layout .growth-summary>div>strong{font-size:21px}
+}

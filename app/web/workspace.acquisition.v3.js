@@ -179,8 +179,6 @@
       node.before(wrapper); wrapper.append(title,node);
       wrapper.toggleAttribute('data-design-hidden', !/^#\/strategy(?:\?|$)/.test(location.hash));
     }
-    const learning = $('workspace-v3-learning');
-    if (learning) learning.innerHTML = `<h2>What we know</h2><p>${hypotheses.length ? `${hypotheses.length} saved audience hypotheses${reviewed ? '' : ' await product review'}.` : 'The product and audience basis needs review.'} Customer response is ${selected().acquisition.kind === 'WORK' ? 'not measured' : 'shown in Results'}.</p><button class="text-button" data-v3-strategy>See approach & evidence →</button>`;
   }
   window.addEventListener('partizan:product-evidence-ready',event=>{
     if(event.detail?.projectId !== project())return;
@@ -238,9 +236,6 @@
     if (data.channels_state !== 'READY') delete $('growth-channels').dataset.channelCards;
     if (data.channels_state === 'LOADING') $('growth-channels').innerHTML='<p role="status">Reading channel controls…</p>';
     if (data.channels_state === 'UNAVAILABLE') $('growth-channels').innerHTML='<p role="alert">Channel controls are unavailable. Your results remain available.</p><button class="text-button" data-retry-channel-controls>Retry channel controls</button>';
-    let learning=$('workspace-v3-learning');
-    if(!learning){learning=document.createElement('section');learning.id='workspace-v3-learning';learning.className='v3-learning';$('growth-channels').after(learning);}
-    learning.replaceChildren();
     $('workspace-balance-entry').hidden=false; text('workspace-balance-entry',`${money(b.available_usd)} available ↗`);
     document.body.classList.add('workspace-v3');
     compactStatus();
@@ -345,7 +340,7 @@
   entry.addEventListener('click', () => {
     if (!enabled()) $('growth-balance-details').click();
   });
-  function clear(){latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();delete $('growth-channels').dataset.channelCards;historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('results-acquisition-summary')?.remove();$('results-day-inspector')?.remove();$('workspace-v3-learning')?.remove();}
+  function clear(){latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();delete $('growth-channels').dataset.channelCards;historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('results-acquisition-summary')?.remove();$('results-day-inspector')?.remove();}
   window.PartizanWorkspaceV3={renderHome,renderResults,clear,compactStatus};
   function applyRoute(){
     if(!enabled())return;
