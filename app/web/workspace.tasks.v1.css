@@ -149,3 +149,19 @@
  .workspace-task-layout .task-next strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
  .workspace-task-layout .growth-summary>div>strong{font-size:21px}
 }
+.workspace-task-layout #growth-dashboard .growth-summary>div{display:block;padding:11px 13px;border:0}
+.workspace-task-layout #growth-dashboard .growth-summary>div+div{border-left:1px solid var(--task-border)}
+.workspace-task-layout #growth-dashboard .task-latest-search{font-size:11px;color:var(--task-muted)}
+.workspace-task-layout #growth-dashboard .telegram-activity-controls{gap:4px;padding:0}
+.workspace-task-layout #growth-dashboard .task-search-details{white-space:nowrap;margin:0;padding:1px 0}
+.workspace-task-layout #growth-dashboard .task-channel small{text-align:left}
+@media(max-width:760px){
+ .workspace-task-layout .ws-header .ws-nav button{flex-direction:column;flex-wrap:nowrap}
+ .workspace-task-layout #growth-dashboard .telegram-activity-heading{gap:6px}
+ .workspace-task-layout #growth-dashboard .telegram-activity-controls{display:flex;flex-flow:row wrap;align-items:center;justify-content:space-between}
+}
+@media(max-width:485px){
+ .workspace-task-layout #growth-dashboard .growth-summary>div{padding:9px}
+ .workspace-task-layout #growth-dashboard .growth-summary:has(#growth-measurement-summary:not([hidden]))>div:nth-child(3){border-left:0}
+ .workspace-task-layout #growth-dashboard .growth-summary:has(#growth-measurement-summary:not([hidden]))>div:nth-child(n+3){border-top:1px solid var(--task-border)}
+}

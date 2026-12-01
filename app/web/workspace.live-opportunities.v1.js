@@ -125,6 +125,9 @@
       link.type = 'button'; link.className = 'ws-text-link task-search-details'; link.dataset.taskSearchDetails = '';
       link.textContent = 'View search details →';
       root.querySelector('[data-activity-actions]').after(link);
+      const last = document.createElement('p');
+      last.className = 'task-latest-search'; last.hidden = true;
+      root.querySelector('[data-activity-field="copy"]').after(last);
     }
   };
 
@@ -183,6 +186,12 @@
       if (state === 'SEARCHING') next = value.started_at ? `Started ${scheduleLabel(value.started_at)}` : 'Start time not available';
       put('badge', labels[0]); put('title', labels[1]); put('copy', labels[2]);
       put('last', scheduleLabel(value?.last_success_at) || 'Not available');
+      const latestSearch = root.querySelector('.task-latest-search');
+      if (latestSearch) {
+        const last = scheduleLabel(value?.last_success_at);
+        latestSearch.hidden = !last;
+        latestSearch.textContent = last ? `Last completed search · ${last} MSK` : '';
+      }
       put('publication', scheduleLabel(value?.last_publication_at) || 'Not available');
       put('nextLabel', state === 'SEARCHING' ? 'Current search' : state === 'RETRY_SCHEDULED' ? 'Next attempt' : 'Next search');
       put('next', next);
