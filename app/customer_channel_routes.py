@@ -5,7 +5,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.customer_account import (
     CUSTOMER_ACCOUNT_SESSION_COOKIE,
@@ -108,6 +108,7 @@ class CustomerCommunityActionView(BaseModel):
     opportunity_title: str
     target_url: str | None = None
     content_text: str | None = None
+    context_text: str | None = None
     replies: int | None = 0
     removals: int | None = 0
     execution_outcome: str | None = None
@@ -120,6 +121,8 @@ class CustomerCommunityActionView(BaseModel):
     profile_pack_id: UUID | None = None
     profile_pack_status: str | None = None
     execution_fee_usd: float | None = 0.0
+    review_queue_eligible: bool = False
+    review_edit_allowed: bool = False
     review_publish_allowed: bool = False
     review_publish_blocker: str | None = None
 
@@ -130,6 +133,14 @@ class TelegramCustomerPublishRequest(BaseModel):
     retry: bool = False
     expected_target_url: str | None = None
     expected_content_text: str | None = None
+    expected_telegram_user_id: int | None = None
+
+
+class TelegramCustomerDraftUpdate(BaseModel):
+    expected_target_url: str = Field(min_length=1, max_length=4096)
+    expected_content_text: str = Field(max_length=12000)
+    # null skips this draft. It does not change the community or channel preferences.
+    edited_text: str | None = Field(max_length=4000)
 
 
 def _telegram_review_blocker(project_id: UUID, project: dict, action) -> str | None:
@@ -259,6 +270,13 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 if profile_pack.status != TelegramProfilePackStatus.APPLIED:
                     review_blocker = "Apply the reviewed Telegram profile before publishing."
 
+        metadata = getattr(action, "operational_metadata", {})
+        pending = action.status.value in {"PREPARED", "APPROVED"}
+        eligible = (
+            pending and item is not None
+            and not metadata.get("customer_execution_request_id")
+            and not metadata.get("customer_publish_confirmation_required")
+        )
         result.append(
             CustomerCommunityActionView(
                 action_id=action.id,
@@ -276,6 +294,7 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 ),
                 target_url=(str(action.target_url) if action.target_url else None),
                 content_text=action.content_text,
+                context_text=(getattr(action, "content_payload", {}) or {}).get("context_text"),
                 replies=item.replies if item else None,
                 removals=item.removals if item else None,
                 execution_outcome=execution_outcome,
@@ -290,6 +309,13 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 execution_fee_usd=fees.get(
                     (str(action.id), str(experiment.id)),
                     float(item.costs.execution_fee) if item else None,
+                ),
+                review_queue_eligible=eligible,
+                review_edit_allowed=(
+                    eligible and platform == "TELEGRAM"
+                    and action.status.value == "PREPARED"
+                    and metadata.get("customer_exact_content_locked") is not True
+                    and profile_pack_id is None and bool(action.target_url)
                 ),
                 review_publish_allowed=platform == "TELEGRAM" and review_blocker is None,
                 review_publish_blocker=review_blocker,
@@ -1040,6 +1066,34 @@ def revoke_customer_telegram_automation(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@router.patch(
+    "/customer/workspace/{project_id}/telegram/actions/{action_id}/draft",
+)
+def update_customer_telegram_draft(
+    project_id: UUID,
+    action_id: UUID,
+    payload: TelegramCustomerDraftUpdate,
+    session_token: Annotated[str | None, Depends(_session_cookie)] = None,
+) -> dict[str, str]:
+    customer_token = _project_token(session_token, project_id)
+    reviewed = next(
+        (item for item in _community_actions(project_id, customer_token) if item.action_id == action_id),
+        None,
+    )
+    if reviewed is None or not reviewed.review_edit_allowed:
+        raise HTTPException(status_code=409, detail="This draft is no longer editable")
+    try:
+        updated = distribution_execution_service.update_customer_telegram_draft(
+            action_id,
+            expected_target_url=payload.expected_target_url,
+            expected_content_text=payload.expected_content_text,
+            edited_text=payload.edited_text,
+        )
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"status": updated.status.value}
+
+
 @router.post(
     "/customer/workspace/{project_id}/telegram/actions/{action_id}/publish",
     response_model=TelegramClientPublishReceipt,
@@ -1081,6 +1135,15 @@ async def publish_customer_telegram_action(
             status_code=409,
             detail="Reviewed Telegram action changed; refresh and review it again",
         )
+    if payload.expected_telegram_user_id is not None:
+        try:
+            connected = customer_telegram_client_publish_service.connection(project_id, customer_token)
+        except CustomerTelegramClientPublishError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if connected.telegram_user_id != payload.expected_telegram_user_id:
+            raise HTTPException(
+                status_code=409, detail="The connected Telegram account changed; review the message again"
+            )
     try:
         if reviewed.action_status == "APPROVED" and not reviewed.review_publish_allowed:
             raise CustomerTelegramClientPublishError(
@@ -1097,12 +1160,19 @@ async def publish_customer_telegram_action(
                 )
             # A single explicit customer send authorizes normal policy-checked approval.
             # Never rewrite publisher provenance or enter the operator-request scope.
-            distribution_execution_service.approve(action_id)
+            distribution_execution_service.approve(
+                action_id,
+                expected_target_url=payload.expected_target_url,
+                expected_content_text=payload.expected_content_text,
+            )
         return await customer_telegram_client_publish_service.publish(
             project_id,
             customer_token,
             action_id,
-            TelegramPublishRequest(retry=payload.retry),
+            TelegramPublishRequest(
+                retry=payload.retry,
+                expected_telegram_user_id=payload.expected_telegram_user_id,
+            ),
         )
     except (CustomerTelegramClientPublishError, ValueError, KeyError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

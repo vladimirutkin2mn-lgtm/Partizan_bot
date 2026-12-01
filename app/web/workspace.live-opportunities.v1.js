@@ -119,7 +119,16 @@
     root.dataset.activityInitialized = 'true';
     root.setAttribute('aria-labelledby', `${prefix}-title`);
     root.innerHTML = `<div class="telegram-activity-top"><span>PARTIZAN ACTIVITY · TELEGRAM</span><span class="telegram-activity-badge" data-activity-field="badge"></span></div><div class="telegram-activity-heading"><div aria-live="polite"><h2 id="${prefix}-title" data-activity-field="title">Reading activity status…</h2><p id="${prefix}-copy" data-activity-field="copy">The next search time has not been confirmed yet.</p></div><div class="telegram-activity-controls"><div data-native-controls></div><div data-activity-actions></div></div></div><dl class="telegram-activity-times"><div><dt>Last successful search</dt><dd data-activity-field="last">Not available</dd></div><div><dt data-activity-field="nextLabel">Next search</dt><dd data-activity-field="next">Not confirmed</dd></div><div><dt>Last publication</dt><dd data-activity-field="publication">Not available</dd></div></dl><details class="telegram-activity-details"><summary>Activity details</summary><dl><div><dt>Telegram</dt><dd data-activity-field="channel">Not available</dd></div><div><dt>Account connection</dt><dd data-activity-field="connection">Not available</dd></div><div><dt>Latest search attempt</dt><dd data-activity-field="attempt">Not available</dd></div><div><dt>Saved publication permission</dt><dd data-activity-field="permission">Not available</dd></div><div data-overdue-row hidden><dt>Previous planned time</dt><dd data-activity-field="overdue">Not available</dd></div></dl></details><p class="telegram-activity-zone">All times in Moscow · UTC+3</p>`;
-    if (controls) root.querySelector('[data-native-controls]').replaceWith(controls);
+    if (controls) {
+      root.querySelector('[data-native-controls]').replaceWith(controls);
+      const link = document.createElement('button');
+      link.type = 'button'; link.className = 'ws-text-link task-search-details'; link.dataset.taskSearchDetails = '';
+      link.textContent = 'View search details →';
+      root.querySelector('[data-activity-actions]').after(link);
+      const last = document.createElement('p');
+      last.className = 'task-latest-search'; last.hidden = true;
+      root.querySelector('[data-activity-field="copy"]').after(last);
+    }
   };
 
   const renderActivityStatus = () => {
@@ -177,6 +186,12 @@
       if (state === 'SEARCHING') next = value.started_at ? `Started ${scheduleLabel(value.started_at)}` : 'Start time not available';
       put('badge', labels[0]); put('title', labels[1]); put('copy', labels[2]);
       put('last', scheduleLabel(value?.last_success_at) || 'Not available');
+      const latestSearch = root.querySelector('.task-latest-search');
+      if (latestSearch) {
+        const last = scheduleLabel(value?.last_success_at);
+        latestSearch.hidden = !last;
+        latestSearch.textContent = last ? `Last completed search · ${last} MSK` : '';
+      }
       put('publication', scheduleLabel(value?.last_publication_at) || 'Not available');
       put('nextLabel', state === 'SEARCHING' ? 'Current search' : state === 'RETRY_SCHEDULED' ? 'Next attempt' : 'Next search');
       put('next', next);

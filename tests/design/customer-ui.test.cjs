@@ -635,7 +635,7 @@ test('simple workspace keeps live metrics, result sections and all server channe
   const ui = await open('/workspace'); t.after(ui.close);
   const { d } = ui;
   assert.equal(d.getElementById('workspace').classList.contains('hidden'), false, `${d.getElementById('notice').textContent} ${ui.errors.map(e => e.stack)}`);
-  assert.deepEqual([...d.querySelectorAll('.ws-nav button')].map(n => n.textContent), ['Overview', 'Results', 'Activity', 'Strategy', 'Channels']);
+  assert.deepEqual([...d.querySelectorAll('.ws-nav button')].map(n => n.textContent), ['Overview', 'Review queue', 'Activity', 'Results', 'Strategy', 'Channels', 'Product brief', 'Project settings', 'Growth balance', 'More']);
   assert.deepEqual([...d.querySelectorAll('.ws-summary strong')].map(n => n.textContent), ['—', '$46.20', '—']);
   assert.equal(d.querySelector('.growth-budget strong').textContent, '$53.80');
   assert.equal(d.getElementById('design-project-name').textContent, project.name);
@@ -1058,7 +1058,7 @@ test('restored previous-plan text opens from history without approval or publish
   assert.deepEqual(ui.errors, []);
 });
 
-test('outcome-first Home shows unknown measurement instead of legacy zeroes and preserves review as a secondary tool', async t => {
+test('outcome-first Home shows unknown measurement instead of legacy zeroes and prioritizes live review without exposing draft copy', async t => {
   const data = structuredClone(fixture);
   data.autopilot.paid_customers = 0;
   data.autopilot.autopilot_status = 'ACTIVE';
@@ -1075,12 +1075,12 @@ test('outcome-first Home shows unknown measurement instead of legacy zeroes and 
   assert.equal(d.querySelectorAll('.growth-bar').length, 0);
   assert.doesNotMatch(d.getElementById('growth-dashboard').textContent, /PRIVATE SAVED DRAFT/);
   assert.equal(d.getElementById('home-review-tools').open, false);
-  assert.equal(d.getElementById('home-review-tools').hidden, false);
-  assert.match(d.getElementById('home-review-count').textContent, /1 saved draft/);
+  assert.equal(d.getElementById('home-review-tools').hidden, true);
+  assert.equal(d.getElementById('workspace-next-review').hidden, false);
+  assert.equal(d.getElementById('task-review-badge').textContent, '1');
   assert.match(d.getElementById('growth-run-copy').textContent, /not confirmed/);
   assert.doesNotMatch(d.getElementById('growth-channels').textContent, /automatically|execution ready/);
-  d.getElementById('home-review-tools').open = true;
-  d.getElementById('design-review').click();
+  d.getElementById('workspace-next-review-open').click();
   assert.match(d.getElementById('community-action-review').textContent, /PRIVATE SAVED DRAFT/);
   assert.equal(mutations(ui).length, 0);
   assert.deepEqual(ui.errors, []);
@@ -1099,9 +1099,11 @@ test('Home renders recorded daily customers and uses the same total-cost numerat
   assert.equal(d.querySelectorAll('.growth-bar').length, 7);
   assert.match(d.querySelector('.growth-bars').getAttribute('aria-label'), /2026-11-27: 2/);
   assert.match(d.getElementById('growth-run-title').textContent, /paused/);
-  assert.match(d.getElementById('growth-channels').textContent, /Paused.*2 recorded customers/s);
+  const telegram = d.querySelector('#growth-channels [data-task-channel="TELEGRAM"]');
+  assert.match(telegram.textContent, /Project paused/);
+  assert.doesNotMatch(telegram.textContent, /recorded customers/);
   d.querySelector('.ws-nav [data-tab="channels"]').click();
-  d.getElementById('growth-balance-details').click(); await flush();
+  d.getElementById('workspace-balance-entry').click(); await flush();
   assert.equal(d.querySelector('[data-tab-panel="settings"]').classList.contains('hidden'), false);
   assert.equal(d.getElementById('design-budget').open, true);
   d.querySelector('.ws-nav [data-tab="activity"]').click(); await flush();
@@ -1307,7 +1309,7 @@ test('v3 falls back to confirmed work and shares the selected period with Result
   assert.equal(ui.d.getElementById('growth-spend').textContent,'$38.40');
   assert.match(ui.d.getElementById('growth-tracking-note').textContent,/not a measure of acquired customers/);
   const brief=ui.d.getElementById('workspace-project-entry');
-  assert.equal(brief.parentElement.id,'account-nav');
+  assert.equal(brief.parentElement.id,'workspace-navigation');
   const status=ui.d.getElementById('growth-run-title').closest('.telegram-activity-card');
   assert.equal(status.querySelector('.telegram-activity-times').parentElement.tagName,'DETAILS');
   assert.equal(status.querySelector('.telegram-activity-details').open,false);
@@ -1436,7 +1438,7 @@ test('v3 strategy uses retained product and voice, folds diagnostics and does no
   assert.match(summary.textContent,/A specific saved voice/);
   assert.match(summary.textContent,/Audience <script>bad\(\)<\/script>/);
   assert.equal(summary.querySelector('script'),null);
-  assert.doesNotMatch(ui.d.getElementById('workspace-v3-learning').textContent,/4 saved audience hypotheses/);
+  assert.equal(ui.d.getElementById('workspace-v3-learning'), null, 'Strategy stays out of Overview');
   assert.equal(ui.d.querySelector('.research-card').closest('.v3-strategy-archive').open,false);
   ui.d.getElementById('autoresearch-tab').click();await flush();assert.match(ui.w.location.hash,/strategy\/tests/);
   assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
@@ -1671,4 +1673,35 @@ test('Strategy disclosure reveals late saved communities after moving their rout
   ui.d.querySelector('[data-workspace-section=strategy]').click();await flush();
   assert.equal(panel.closest('[data-design-hidden], [hidden]'),null);
   assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('sidebar review queue only surfaces current drafts; editing clears confirmation and only saves the draft', async t => {
+  const draft = { action_id:'ready', platform:'TELEGRAM', action_type:'STANDALONE_POST', action_status:'PREPARED',
+    review_queue_eligible:true, review_edit_allowed:true, review_publish_allowed:true, opportunity_title:'Telegram group',
+    target_url:'https://t.me/example_group', content_text:'Saved text.' };
+  const old = {...draft, action_id:'old', review_queue_eligible:false, review_edit_allowed:false, review_publish_allowed:false, opportunity_title:'Older plan'};
+  const ui = await open('/workspace', { fixture:acquisitionFixture(), respond: call => {
+    if (call.url.endsWith('/channels')) return activityChannels();
+    if (call.url.endsWith('/community-actions')) return [draft, old];
+    if (call.url.endsWith('/ready/draft')) { draft.content_text = call.body.edited_text; return {status:'PREPARED'}; }
+  } }); t.after(ui.close);
+  const {d,w}=ui;
+  assert.equal(d.getElementById('task-review-badge').textContent, '1');
+  d.querySelector('.ws-nav [data-workspace-section=review]').click(); await flush();
+  assert.match(w.location.hash, /#\/review/);
+  const queue=d.getElementById('workspace-review-queue');
+  assert.match(queue.textContent, /Telegram group/); assert.doesNotMatch(queue.textContent,/Older plan/);
+  queue.querySelector('button').click();
+  assert.match(d.getElementById('community-action-review').textContent, /not a reply/);
+  assert.equal(d.getElementById('community-action-publish').textContent, 'Send to group');
+  d.getElementById('community-action-confirm').click();
+  const field=d.getElementById('community-action-edit');
+  field.value='Updated exact text.'; field.dispatchEvent(new w.Event('input'));
+  assert.equal(d.getElementById('community-action-confirm').checked, false);
+  assert.equal(d.getElementById('community-action-publish').disabled, true);
+  d.getElementById('community-action-save').click(); await flush(); await flush();
+  assert.deepEqual(mutations(ui).map(call => [call.method, call.url, call.body]), [
+    ['PATCH','/customer/workspace/project-1/telegram/actions/ready/draft',{expected_target_url:draft.target_url,expected_content_text:'Saved text.',edited_text:'Updated exact text.'}],
+  ]);
+  assert.deepEqual(ui.errors, []);
 });

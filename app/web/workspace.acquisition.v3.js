@@ -121,18 +121,6 @@
       <p>Optional tracking is not required to begin promotion. A publication count, a visit event, a bot start and a customer are different measures. No revenue or business-quality conclusion is drawn.</p>`);
   };
   function metric(label, value, note = '') {return `<div><span>${esc(label)}</span><strong>${esc(value)}</strong>${note?`<small>${esc(note)}</small>`:''}</div>`;}
-  const arrangeHeader = active => {
-    const account = document.querySelector('.ws-account'), menu = $('account-nav');
-    const brief = $('workspace-project-entry'), settings = document.querySelector('.tab-button[data-tab="settings"]');
-    if (active) {
-      if (brief.parentElement !== menu) menu.prepend(brief);
-      if (settings.parentElement !== menu) menu.append(settings);
-      if (!$('workspace-settings-label')) {
-        const label = document.createElement('span'); label.id = 'workspace-settings-label'; label.textContent = 'Settings'; settings.append(label);
-      }
-      text('workspace-project-entry','Product brief & sources');
-    } else if (brief.parentElement === menu) account.append(brief,settings);
-  };
   const compactStatus = () => {
     if (!enabled()) return;
     const root = $('growth-run-title')?.closest('.telegram-activity-card');
@@ -191,8 +179,6 @@
       node.before(wrapper); wrapper.append(title,node);
       wrapper.toggleAttribute('data-design-hidden', !/^#\/strategy(?:\?|$)/.test(location.hash));
     }
-    const learning = $('workspace-v3-learning');
-    if (learning) learning.innerHTML = `<h2>What we know</h2><p>${hypotheses.length ? `${hypotheses.length} saved audience hypotheses${reviewed ? '' : ' await product review'}.` : 'The product and audience basis needs review.'} Customer response is ${selected().acquisition.kind === 'WORK' ? 'not measured' : 'shown in Results'}.</p><button class="text-button" data-v3-strategy>See approach & evidence →</button>`;
   }
   window.addEventListener('partizan:product-evidence-ready',event=>{
     if(event.detail?.projectId !== project())return;
@@ -216,6 +202,16 @@
     text('growth-tracking-note',measurementText(a));
     text('growth-balance-note',b.reserved_usd > 0 ? `${money(b.reserved_usd)} reserved; not yet spent.` : 'Unused funds remain available.');
     text('growth-trend-title',a.label);
+    let measured = $('growth-measurement-summary');
+    if (!measured) {
+      measured = document.createElement('div'); measured.id = 'growth-measurement-summary';
+      measured.innerHTML = '<span>Customers acquired</span><strong>—</strong><small>Customers and CAC not measured</small>';
+      document.querySelector('.growth-summary').append(measured);
+    }
+    const lacksCustomerResults = a.kind === 'WORK';
+    measured.querySelector('span').textContent = lacksCustomerResults ? 'Customers acquired' : 'Confirmed publications';
+    measured.querySelector('strong').textContent = lacksCustomerResults ? '—' : String(p.publication_count ?? '—');
+    measured.querySelector('small').textContent = lacksCustomerResults ? 'Customers and CAC not measured' : 'Delivered';
     const bars = a.daily || [], peak=Math.max(1,...bars.map(x=>x.count));
     $('growth-daily').dataset.days=String(bars.length);
     const trendPeriod=document.querySelector('.growth-trend .growth-section-head > span');if(trendPeriod)trendPeriod.textContent=`Last ${period} days · UTC`;
@@ -226,15 +222,23 @@
     text('design-recent-copy',published[0] ? date(published[0].published_at) : 'A draft or queued task is not a completed publication.');
     $('growth-publication-details').hidden = !published.length;
     $('growth-publication-list').innerHTML = published.slice(0,3).map(row=>`<button class="v3-record" data-v3-publication="${esc(row.action_id)}"><strong>${esc(row.title)}</strong><span>${esc(date(row.published_at))} →</span></button>`).join('');
-    $('growth-channels').innerHTML = (data.channels || []).map(c=>`<div class="growth-channel"><div><strong>${esc(name(c.platform))} · ${c.mode==='OFF'?'Off':c.mode==='RESEARCH_ONLY'?'Research only':'Enabled'}</strong><small>${esc(c.mode==='OFF'?'New work stopped; history remains':data.autopilot.autopilot_status==='PAUSED'?'New work paused':c.execution_blocker||'See the actual task status above; enabled does not mean running now.')}</small></div><button class="text-button" data-v3-manage="${esc(c.platform)}">Details →</button></div>`).join('');
+    const markers = {TELEGRAM:'↗', INSTAGRAM:'∞', REDDIT:'r', TIKTOK:'♪'};
+    const channelCards = (data.channels || []).map(c => {
+      const mode = c.mode === 'OFF' ? 'Off' : data.autopilot?.autopilot_status === 'PAUSED' ? 'Project paused'
+        : c.mode === 'RESEARCH_ONLY' ? 'Research only' : c.platform === 'TELEGRAM' && data.project?.telegram_review_policy === 'REQUIRE_APPROVAL'
+          ? 'Manual approval' : 'Enabled';
+      return `<button class="growth-channel task-channel" type="button" aria-label="Manage ${esc(name(c.platform))}" data-v3-manage="${esc(c.platform)}"><span class="task-channel-icon" aria-hidden="true">${esc(markers[c.platform] || '•')}</span><span><strong>${esc(name(c.platform))}</strong><small>${mode}</small></span><i aria-hidden="true">›</i></button>`;
+    }).join('');
+    if ($('growth-channels').dataset.channelCards !== channelCards) {
+      $('growth-channels').dataset.channelCards = channelCards;
+      $('growth-channels').innerHTML = channelCards || '<p>No channel controls are available.</p>';
+    }
+    if (data.channels_state !== 'READY') delete $('growth-channels').dataset.channelCards;
     if (data.channels_state === 'LOADING') $('growth-channels').innerHTML='<p role="status">Reading channel controls…</p>';
     if (data.channels_state === 'UNAVAILABLE') $('growth-channels').innerHTML='<p role="alert">Channel controls are unavailable. Your results remain available.</p><button class="text-button" data-retry-channel-controls>Retry channel controls</button>';
-    let learning=$('workspace-v3-learning');
-    if(!learning){learning=document.createElement('section');learning.id='workspace-v3-learning';learning.className='v3-learning';$('growth-channels').after(learning);}
-    learning.replaceChildren();
     $('workspace-balance-entry').hidden=false; text('workspace-balance-entry',`${money(b.available_usd)} available ↗`);
     document.body.classList.add('workspace-v3');
-    arrangeHeader(true); compactStatus();
+    compactStatus();
     const savedWork=document.querySelector('.current-card');
     if(savedWork&&!savedWork.closest('.v3-progress-archive')){const archive=document.createElement('details');archive.className='v3-progress-archive design-disclosure';const label=document.createElement('summary');label.textContent='Saved actions & reviews';savedWork.before(archive);archive.append(label,savedWork);}
     renderStrategy();
@@ -288,6 +292,15 @@
     return true;
   }
 
+  const costs = $('results-llm-costs');
+  if (costs) {
+    const link = document.createElement('button');
+    link.type = 'button'; link.className = 'ws-text-link task-llm'; link.textContent = 'LLM costs ↓';
+    link.dataset.taskLlm = ''; link.hidden = true;
+    $('results-performance').querySelector('.results-performance-head').append(link);
+    new MutationObserver(() => { link.hidden = costs.hidden; if (costs.hidden) costs.open = false; })
+      .observe(costs, {attributes:true, attributeFilter:['hidden']});
+  }
 
   const historyFilters={status:'ALL',days:'ALL',platform:'ALL'};
   const filterHistory=()=>{
@@ -296,7 +309,7 @@
     const inbox=$('community-action-inbox');if(!inbox)return;
     if(!controls){
       controls=document.createElement('div');controls.id='workspace-history-filters';controls.className='v3-history-filters';controls.dataset.designGroup='history';
-      controls.innerHTML='<label>Status<select data-history-filter="status"><option value="ALL">All states</option><option value="EXECUTED">Confirmed published</option><option value="PREPARED">Prepared</option><option value="APPROVED">Approved</option><option value="FAILED">Failed</option><option value="SKIPPED">Skipped</option></select></label><label>Period<select data-history-filter="days"><option value="ALL">All retained history</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="UNKNOWN">Date not recorded</option></select></label><label>Channel<select data-history-filter="platform"><option value="ALL">All channels</option><option value="TELEGRAM">Telegram</option><option value="REDDIT">Reddit</option><option value="INSTAGRAM">Meta</option></select></label><span id="workspace-history-coverage" role="status"></span>';
+      controls.innerHTML='<label>Status<select data-history-filter="status"><option value="ALL">All states</option><option value="EXECUTED">Confirmed published</option><option value="PREPARED">Prepared</option><option value="APPROVED">Approved</option><option value="FAILED">Failed</option><option value="SKIPPED">Skipped</option></select></label><label>Period<select data-history-filter="days"><option value="ALL">All retained history</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="UNKNOWN">Date not recorded</option></select></label><label>Channel<select data-history-filter="platform"><option value="ALL">All channels</option><option value="TELEGRAM">Telegram</option><option value="REDDIT">Reddit</option><option value="INSTAGRAM">Meta</option><option value="TIKTOK">TikTok</option></select></label><span id="workspace-history-coverage" role="status"></span>';
       inbox.before(controls);
     }
     controls.querySelectorAll('[data-history-filter]').forEach(n=>n.value=historyFilters[n.dataset.historyFilter]);
@@ -323,8 +336,11 @@
   document.addEventListener('change',e=>{if(e.target.dataset.historyFilter){historyFilters[e.target.dataset.historyFilter]=e.target.value;filterHistory();}});
   window.addEventListener('partizan:community-actions-rendered',filterHistory);
 
-  const entry=document.createElement('button');entry.type='button';entry.id='workspace-balance-entry';entry.className='ws-section-button';entry.hidden=true;entry.dataset.v3Balance='';document.querySelector('.ws-account').prepend(entry);
-  function clear(){latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;arrangeHeader(false);document.body.classList.remove('workspace-v3');$('results-acquisition-summary')?.remove();$('results-day-inspector')?.remove();$('workspace-v3-learning')?.remove();}
+  const entry=document.createElement('button');entry.type='button';entry.id='workspace-balance-entry';entry.className='ws-section-button';entry.hidden=true;entry.dataset.v3Balance='';document.querySelector('.ws-account').append(entry);
+  entry.addEventListener('click', () => {
+    if (!enabled()) $('growth-balance-details').click();
+  });
+  function clear(){latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();delete $('growth-channels').dataset.channelCards;historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('results-acquisition-summary')?.remove();$('results-day-inspector')?.remove();}
   window.PartizanWorkspaceV3={renderHome,renderResults,clear,compactStatus};
   function applyRoute(){
     if(!enabled())return;
@@ -332,7 +348,7 @@
     const requested=new URLSearchParams(query||'').get('period');
     if(['7','30'].includes(requested))period=requested;
     applyingRoute=true;
-    if(['overview','results','activity','strategy','channels','project','settings'].includes(parts[0])){
+    if(['overview','review','results','activity','strategy','channels','project','settings'].includes(parts[0])){
       close();navigate(parts[0],{view:parts[1]});
       if(parts[0]==='project'&&parts[1])document.querySelectorAll('.project-evidence-nav button').forEach(b=>{if(b.textContent.toLowerCase()===parts[1])b.click();});
     }
@@ -347,6 +363,8 @@
   }
   document.addEventListener('click',event=>{
     const el=event.target.closest('button');if(!el||!enabled())return;
+    if(el.matches('[data-task-search-details]')){navigate('activity',{view:'progress'});setHash('activity/progress');return;}
+    if(el.matches('[data-task-llm]')){const costs=$('results-llm-costs');costs.open=true;costs.querySelector('summary').focus();return;}
     if(el.matches('[data-v3-close]')){if(isDetailRoute(location.hash)){closeRoute();}else close();return;}
     if(el.matches('[data-v3-back]')){history.back();return;}
     if(el.matches('[data-v3-product]')){close();navigate('project');setHash('project/product');return;}
