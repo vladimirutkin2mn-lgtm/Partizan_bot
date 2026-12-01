@@ -1099,9 +1099,11 @@ test('Home renders recorded daily customers and uses the same total-cost numerat
   assert.equal(d.querySelectorAll('.growth-bar').length, 7);
   assert.match(d.querySelector('.growth-bars').getAttribute('aria-label'), /2026-11-27: 2/);
   assert.match(d.getElementById('growth-run-title').textContent, /paused/);
-  assert.match(d.getElementById('growth-channels').textContent, /Paused.*2 recorded customers/s);
+  const telegram = d.querySelector('#growth-channels [data-task-channel="TELEGRAM"]');
+  assert.match(telegram.textContent, /Project paused/);
+  assert.doesNotMatch(telegram.textContent, /recorded customers/);
   d.querySelector('.ws-nav [data-tab="channels"]').click();
-  d.getElementById('growth-balance-details').click(); await flush();
+  d.getElementById('workspace-balance-entry').click(); await flush();
   assert.equal(d.querySelector('[data-tab-panel="settings"]').classList.contains('hidden'), false);
   assert.equal(d.getElementById('design-budget').open, true);
   d.querySelector('.ws-nav [data-tab="activity"]').click(); await flush();
