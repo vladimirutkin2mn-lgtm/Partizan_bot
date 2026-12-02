@@ -1,9 +1,11 @@
+from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 
 from app.config import Settings, get_settings
+from app.customer_results_connection import live_delivery_fields
 from app.distribution_analytics_schemas import (
     DistributionAnalyticsEventCreate,
     DistributionAnalyticsEventReceipt,
@@ -35,13 +37,15 @@ from app.product_integration_status import (
 router = APIRouter(tags=["distribution-event-integration"])
 
 
-def _require_event_key(product_id: UUID, event_key: str | None) -> None:
-    if not distribution_event_key_service.verify(product_id, event_key):
+def _require_event_key(product_id: UUID, event_key: str | None) -> datetime:
+    issued_at = distribution_event_key_service.authenticated_at(product_id, event_key)
+    if issued_at is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Distribution event authentication required",
             headers={"WWW-Authenticate": "PartizanEventKey"},
         )
+    return issued_at
 
 
 @router.post(
@@ -148,7 +152,7 @@ async def ingest_product_distribution_event(
     payload: DistributionAnalyticsEventCreate,
     event_key: Annotated[str | None, Header(alias=DISTRIBUTION_EVENT_KEY_HEADER)] = None,
 ) -> DistributionAnalyticsEventReceipt:
-    _require_event_key(product_id, event_key)
+    issued_at = _require_event_key(product_id, event_key)
 
     try:
         product_intake_service.get_product(product_id)
@@ -169,7 +173,8 @@ async def ingest_product_distribution_event(
         )
 
     try:
-        return distribution_analytics_service.ingest_event(payload)
+        delivery = live_delivery_fields(product_id, experiment.action_id, payload.event_type, issued_at)
+        return distribution_analytics_service.ingest_event(payload, results_delivery=delivery)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="DistributionExperiment not found") from exc
     except ValueError as exc:

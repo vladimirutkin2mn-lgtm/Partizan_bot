@@ -1,12 +1,13 @@
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.audience_intelligence_service import audience_intelligence_service
 from app.config import get_settings
+from app.customer_results_connection import ResultsSelection, configure_results
 from app.distribution_analytics_service import (
     DISTRIBUTION_ANALYTICS_EVENT_NAMESPACE,
     distribution_analytics_service,
@@ -19,6 +20,7 @@ from app.icp_service import icp_service
 from app.main import app
 from app.product_intake import product_intake_service
 from app.runtime_store import get_runtime_store
+from app.telegram_results_links import telegram_tracking_bot_username
 from app.tracking_routes import TRACKING_VISITOR_COOKIE
 
 client = TestClient(app)
@@ -69,12 +71,12 @@ def _product() -> str:
     return product_id
 
 
-def _prepare(product_id: str) -> dict:
+def _prepare(product_id: str, destination_url: str = "https://product.example/start?existing=1") -> dict:
     plays = client.get(f"/v1/products/{product_id}/distribution-plays")
     play = next(item for item in plays.json()["plays"] if item["tactic_id"] == "instagram_ads")
     prepared = client.post(
         f"/v1/products/{product_id}/distribution-plays/{play['id']}/actions/prepare",
-        json={"destination_url": "https://product.example/start?existing=1"},
+        json={"destination_url": destination_url},
     )
     assert prepared.status_code == 200
     return prepared.json()
@@ -94,6 +96,14 @@ def _run(plan: dict) -> dict:
 def _enable_redirect(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("PARTIZAN_PUBLIC_BASE_URL", "https://partizan.example")
     get_settings.cache_clear()
+
+
+def _connect_bot(product_id: str) -> None:
+    configure_results(
+        UUID(product_id),
+        ResultsSelection(asset_type="bot", event_type="BOT_START", bot_url="https://t.me/ExampleBot"),
+        fallback_link=None,
+    )
 
 
 def test_direct_tracking_url_is_unchanged_when_public_base_is_not_configured() -> None:
@@ -125,6 +135,86 @@ def test_configured_public_base_generates_redirect_tracking_url(
         f"https://partizan.example/r/{experiment['referral_token']}"
     )
     assert plan["action"]["tracking_url"] == experiment["tracking_url"]
+
+
+def test_direct_links_only_tag_the_connected_bot() -> None:
+    product_id = _product()
+    _connect_bot(product_id)
+    for destination in ("https://t.me/AnotherBot", "https://t.me/ExampleBot/app", "https://t.me/mychannel"):
+        unchanged = _prepare(product_id, destination)
+        assert "start" not in parse_qs(urlsplit(unchanged["experiment"]["tracking_url"]).query)
+    tagged = _prepare(product_id, "https://t.me/ExampleBot?utm_term=demo")
+    experiment = tagged["experiment"]
+    query = parse_qs(urlsplit(experiment["tracking_url"]).query)
+    assert query["start"] == [experiment["referral_token"]]
+    assert query["utm_term"] == ["demo"]
+
+
+def test_membership_tracking_uses_verified_project_chat_and_placement_source(monkeypatch) -> None:
+    from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
+    from app.results_telegram_membership import BINDINGS
+
+    product_id = _product()
+    project_id = uuid4()
+    store = get_runtime_store()
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project_id), {"id": str(project_id), "product_id": product_id})
+    selection = ResultsSelection(asset_type="channel", event_type="JOIN")
+    configure_results(UUID(product_id), selection, None, project_id=project_id)
+    store.put(BINDINGS, str(project_id), {"id": -100234, "type": "channel", "username": "OurChannel"})
+    links = f"results_tg_links_{project_id}"
+    store.put(links, "telegram", {"source": "telegram", "invite_url": "https://t.me/+FromTelegram"})
+    destination = "https://t.me/OurChannel?utm_term=example"
+    assert urlsplit(_prepare(product_id, destination)["experiment"]["tracking_url"]).path == "/OurChannel"
+    store.put(links, "meta", {"source": "meta", "invite_url": "https://t.me/+FromMeta"})
+    direct = urlsplit(_prepare(product_id, destination)["experiment"]["tracking_url"])
+    assert direct.path == "/+FromMeta" and parse_qs(direct.query)["utm_term"] == ["example"]
+    for entry in ("OtherChat", "OurChannel/123", "OurChannel?startapp=custom", "+Private"):
+        url = _prepare(product_id, "https://t.me/" + entry)["experiment"]["tracking_url"]
+        assert urlsplit(url).path == urlsplit("https://t.me/" + entry).path
+    _enable_redirect(monkeypatch)
+    plan = _prepare(product_id, destination)
+    redirect = urlsplit(plan["experiment"]["tracking_url"]).path
+    assert urlsplit(client.get(redirect, follow_redirects=False).headers["location"]).path == "/+FromMeta"
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project_id), {"product_id": str(uuid4())})
+    unchanged = client.get(redirect, follow_redirects=False).headers["location"]
+    assert urlsplit(unchanged).path == "/OurChannel"
+
+
+def test_existing_published_redirect_picks_up_the_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_redirect(monkeypatch)
+    product_id = _product()
+    experiment = _run(_prepare(product_id, "https://t.me/ExampleBot"))["experiment"]
+    path = urlsplit(experiment["tracking_url"]).path
+    before = client.get(path, follow_redirects=False)
+    assert before.status_code == 302
+    assert "start" not in parse_qs(urlsplit(before.headers["location"]).query)
+
+    _connect_bot(product_id)
+    after = client.get(path, follow_redirects=False)
+    assert after.status_code == 302
+    query = parse_qs(urlsplit(after.headers["location"]).query)
+    assert query["start"] == [experiment["referral_token"]]
+    assert query["ptz_action"] == [experiment["action_id"]]
+
+
+@pytest.mark.parametrize("parameter", ["start", "startapp", "startgroup"])
+def test_custom_telegram_payload_keeps_working_and_surfaces_conflict(
+    monkeypatch: pytest.MonkeyPatch, parameter: str
+) -> None:
+    _enable_redirect(monkeypatch)
+    product_id = _product()
+    _connect_bot(product_id)
+    url = f"https://t.me/ExampleBot?{parameter}=customers_flow"
+    with pytest.raises(ValueError, match="уже есть параметры"):
+        telegram_tracking_bot_username(url)
+    plan = _prepare(product_id, url)
+    assert "уже есть параметры" in plan["action"]["operational_metadata"]["telegram_start_tracking_warning"]
+    response = client.get(urlsplit(plan["experiment"]["tracking_url"]).path, follow_redirects=False)
+    assert response.status_code == 302
+    query = parse_qs(urlsplit(response.headers["location"]).query)
+    assert query[parameter] == ["customers_flow"]
+    if parameter != "start":
+        assert "start" not in query
 
 
 def test_running_redirect_records_visit_and_preserves_destination_attribution(

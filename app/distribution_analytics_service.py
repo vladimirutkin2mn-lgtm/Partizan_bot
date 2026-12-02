@@ -67,6 +67,8 @@ class InMemoryDistributionAnalyticsService:
     def ingest_event(
         self,
         payload: DistributionAnalyticsEventCreate,
+        *,
+        results_delivery: dict | None = None,
     ) -> DistributionAnalyticsEventReceipt:
         experiment, attributed_by = distribution_execution_service.resolve_experiment(
             experiment_id=payload.experiment_id,
@@ -93,7 +95,7 @@ class InMemoryDistributionAnalyticsService:
         inserted = self._store.put_if_absent(
             DISTRIBUTION_ANALYTICS_EVENT_NAMESPACE,
             str(event.event_id),
-            self._event_payload(event),
+            {**(results_delivery or {}), **self._event_payload(event)},
         )
         if not inserted:
             existing = self._get_event(event.event_id)
@@ -706,6 +708,18 @@ class InMemoryDistributionAnalyticsService:
 
     def _removal_count(self, events: list[DistributionAttributedEvent]) -> int:
         return 1 if any(event.event_type == "REMOVED" for event in events) else 0
+
+    def result_counts_by_source(self, deliveries: list[dict], event_type: str) -> dict[str, int]:
+        by_campaign: dict[tuple[str, UUID], list[DistributionAttributedEvent]] = {}
+        for delivery in deliveries:
+            event = self._event_from_payload(delivery)
+            by_campaign.setdefault((delivery["results_source"], event.experiment_id), []).append(event)
+        # Match the campaign dashboard's treatment of unique actors and cumulative observations.
+        count = self._count_metric if event_type in {"JOIN", "BOT_START"} else self._unique_conversions
+        by_source: dict[str, int] = {}
+        for (source, _), events in by_campaign.items():
+            by_source[source] = by_source.get(source, 0) + count(events, event_type)
+        return by_source
 
     def _count_metric(
         self,

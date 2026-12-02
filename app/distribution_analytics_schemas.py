@@ -26,6 +26,9 @@ class DistributionEvidenceKind(StrEnum):
     SYNTHETIC = "SYNTHETIC"
 
 
+RESULTS_TEST_TOKEN_PREFIX = "ptz_test_"
+
+
 DistributionEventType = Literal[
     "VISIT",
     "JOIN",
@@ -52,6 +55,8 @@ class DistributionAnalyticsEventCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_event(self) -> "DistributionAnalyticsEventCreate":
+        if self.referral_token and self.referral_token.startswith(RESULTS_TEST_TOKEN_PREFIX):
+            raise ValueError("A results connection test token cannot identify a live campaign")
         if not any((self.experiment_id, self.referral_token, self.action_id)):
             raise ValueError("At least one distribution attribution identifier is required")
         if self.event_type != "PAID" and self.revenue != 0:

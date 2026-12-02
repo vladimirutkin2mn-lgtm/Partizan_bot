@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.audience_intelligence_service import audience_intelligence_service
 from app.config import Settings, get_settings
+from app.customer_results_connection import ResultsSelection, configure_results, results_connection
 from app.distribution_analytics_service import distribution_analytics_service
 from app.distribution_control_plane_service import distribution_control_plane_service
 from app.distribution_event_ingestion import (
@@ -207,6 +208,58 @@ def test_valid_product_key_accepts_idempotent_paid_event() -> None:
     assert analytics.status_code == 200
     assert analytics.json()["metrics"]["paid_users"] == 1
     assert analytics.json()["metrics"]["revenue"] == 19.9
+
+
+def test_customer_results_count_only_real_chosen_events_once_per_delivery() -> None:
+    raw_id = _product("Telegram Results")
+    product_id = uuid4_from(raw_id)
+    experiment = _running_experiment(raw_id)
+    event_key = _event_key(raw_id)
+    selection = ResultsSelection(asset_type="bot", event_type="BOT_START", bot_url="https://t.me/PilotBot")
+    configure_results(product_id, selection, None)
+    view = results_connection(product_id, None)
+    assert view.live_count == 0
+    tagged_test = {
+        "event_id": str(uuid4()), "event_type": "BOT_START", "referral_token": view.test_referral_token
+    }
+    assert client.post(
+        view.test_url, json=tagged_test, headers={DISTRIBUTION_EVENT_KEY_HEADER: event_key}
+    ).status_code == 200
+    assert _ingest(raw_id, event_key, dict(tagged_test, experiment_id=experiment["id"])).status_code == 422
+    assert results_connection(product_id, None).live_count == 0
+    payload = {
+        "event_id": str(uuid4()), "event_type": "BOT_START", "referral_token": experiment["referral_token"]
+    }
+    other_goal = dict(payload, event_id=str(uuid4()), event_type="SIGNUP")
+    assert _ingest(raw_id, event_key, other_goal).status_code == 201
+    assert results_connection(product_id, None).status == "verified"
+    assert _ingest(raw_id, event_key, payload).json()["duplicate"] is False
+    first = results_connection(product_id, None)
+    assert first.status == "receiving" and first.last_live_at and first.live_count == 1
+    assert first.counts_by_source == {"INSTAGRAM": 1}
+    assert _ingest(raw_id, event_key, payload).json()["duplicate"] is True
+    assert results_connection(product_id, None) == first
+    rotated = _event_key(raw_id)
+    assert _ingest(raw_id, rotated, payload).json()["duplicate"] is True
+    view = results_connection(product_id, None)
+    assert view.status == "awaiting_test" and view.last_live_at is None and view.live_count == 1
+    configure_results(product_id, ResultsSelection(asset_type="website", event_type="SIGNUP"), None)
+    assert results_connection(product_id, None).live_count == 0
+
+
+def test_live_join_counts_use_campaign_cumulative_observations() -> None:
+    raw_id = _product("Membership Observations")
+    product_id = uuid4_from(raw_id)
+    experiment = _running_experiment(raw_id)
+    key = _event_key(raw_id)
+    configure_results(product_id, ResultsSelection(asset_type="channel", event_type="JOIN"), None)
+    for count, expected in ((0, 0), (12, 12), (9, 12), (14, 14)):
+        response = _ingest(raw_id, key, {
+            "event_type": "JOIN", "experiment_id": experiment["id"], "properties": {"count": count}
+        })
+        assert response.status_code == 201
+        view = results_connection(product_id, None)
+        assert view.live_count == expected and view.counts_by_source == {"INSTAGRAM": expected}
 
 
 def test_product_key_cannot_write_to_another_products_experiment() -> None:

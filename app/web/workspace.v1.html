@@ -23,7 +23,7 @@
     .customer-results-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;margin-top:18px}.customer-results-block{padding:15px;border:1px solid var(--line);border-radius:14px;background:rgba(255,255,255,.018)}.customer-results-block h3{margin:0 0 5px;font-size:13px}.customer-results-block>p{margin:0 0 12px;color:var(--muted);font-size:10px;line-height:1.55}.customer-economics-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.customer-economics-grid div,.managed-assignment{padding:10px;border:1px solid var(--line);border-radius:10px;background:rgba(0,0,0,.12)}.customer-economics-grid span,.managed-assignment span{display:block;color:var(--muted);font-size:9px}.customer-economics-grid strong{display:block;margin-top:3px;font-size:13px}.managed-assignment-list{display:grid;gap:8px}.managed-assignment-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}.managed-assignment strong{font-size:11px}.managed-assignment-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}.managed-assignment-meta span{padding:3px 6px;border:1px solid var(--line);border-radius:999px}.managed-assignment-costs{display:flex;gap:12px;margin-top:9px}.managed-assignment-costs b{font-size:10px}.managed-assignment a{display:inline-block;margin-top:9px;font-size:10px;color:var(--accent);text-decoration:none}.execution-log-block{grid-column:1/-1}.execution-log-list{display:grid;gap:9px}.execution-log-item{padding:12px;border:1px solid var(--line);border-radius:11px;background:rgba(0,0,0,.12)}.execution-log-head{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}.execution-log-head strong{font-size:11px}.execution-log-status{font-size:9px;font-weight:700}.execution-log-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:7px}.execution-log-meta span,.execution-log-meta a{padding:3px 6px;border:1px solid var(--line);border-radius:999px;font-size:9px;color:var(--muted);text-decoration:none}.execution-log-meta a{color:var(--accent)}.execution-log-content{margin:9px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--soft);font-size:10px;line-height:1.5}.execution-log-result{margin-top:9px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}.execution-log-result span{font-size:9px;color:var(--muted)}.execution-log-result a{font-size:10px;color:var(--accent);text-decoration:none}.customer-results-empty{color:var(--muted);font-size:10px;line-height:1.55}.customer-results-error{color:var(--warn);font-size:10px;line-height:1.55}
     @media(max-width:700px){.auth-login{min-height:calc(100vh - 88px);padding:28px 0 56px}.auth-card{padding:26px 22px;border-radius:20px}.auth-card h1{font-size:34px}.auth-card .lede{margin-bottom:22px}.customer-results-grid{grid-template-columns:1fr}.customer-economics-grid{grid-template-columns:1fr 1fr}}
   </style>
-<link rel="stylesheet" href="/workspace/assets/design.v1.css"><link rel="stylesheet" href="/workspace/assets/design.native.v1.css"><link rel="stylesheet" href="/workspace/assets/workspace.tasks.v1.css"></head>
+<link rel="stylesheet" href="/workspace/assets/design.v1.css"><link rel="stylesheet" href="/workspace/assets/design.native.v1.css"><link rel="stylesheet" href="/workspace/assets/workspace.tasks.v1.css"><link rel="stylesheet" href="/workspace/assets/workspace.results-connection.v1.css"></head>
 <body class="rd-surface ws-simple workspace-task-layout">
 
   <header class="ws-header"><div class="ws-header-inner"><a class="brand" href="/" aria-label="Partizan home"><span class="brandmark">p</span><span>partizan<span class="brand-dot">.</span></span></a><nav class="workspace-tabs ws-nav hidden" aria-label="Workspace sections">
@@ -193,6 +193,38 @@
       <section class="tab-panel hidden" data-tab-panel="activity"><div class="project-line" data-design-group="progress"><span id="project-market">—</span><i></i><span id="project-goal">—</span></div>
         <section id="workspace-review-queue" data-design-group="review" aria-label="Drafts waiting for review"><p role="status">Reading drafts…</p></section>
         <section id="results-performance" data-design-group="performance" aria-label="Acquisition performance">
+          <details id="results-connection" class="rc-card">
+            <summary><span><strong>Connect results</strong><small id="rc-summary">See what people do after they follow a campaign link.</small></span></summary>
+            <div class="rc-body">
+              <p id="rc-notice" role="status" aria-live="polite"></p>
+              <button type="button" class="text-button" id="rc-retry" hidden>Retry connection</button>
+              <button type="button" class="text-button" id="rc-project" data-workspace-section="project" hidden>Open product brief</button>
+              <form id="rc-form" hidden>
+                <div class="rc-fields">
+                  <label>Product destination<select id="rc-asset" required><option value="" disabled>Choose destination</option><option value="website">Website</option><option value="bot">Telegram bot</option><option value="group">Telegram group</option><option value="channel">Telegram channel</option></select></label>
+                  <label>Result to measure<select id="rc-goal" required></select></label>
+                  <label id="rc-bot-label" hidden>Bot address<input id="rc-bot-url" type="url" autocomplete="off" placeholder="https://t.me/YourProductBot"></label>
+                </div>
+                <button type="submit" class="button button-secondary" id="rc-save">Save goal</button>
+              </form>
+              <div id="rc-setup" hidden>
+                <p id="rc-count" hidden></p>
+                <div id="rc-connectors"></div>
+                <details id="rc-server">
+                  <summary id="rc-server-heading">Connect from your server</summary>
+                  <div class="rc-server-body">
+                    <p id="rc-instructions"></p>
+                    <div class="rc-actions"><button class="button button-secondary" type="button" id="rc-copy">Copy developer instructions</button><button class="text-button" type="button" id="rc-key">Create event key</button></div>
+                    <div id="rc-replace" hidden><p>Replacing this key stops events sent with the current key. Update every sender that uses it.</p><div class="rc-actions"><button type="button" class="button button-secondary" id="rc-confirm-key">Replace key</button><button type="button" class="text-button" id="rc-cancel-key">Cancel</button></div></div>
+                    <div id="rc-secret" hidden><label>New event key · save in your server secrets<input id="rc-key-value" type="text" readonly autocomplete="off" spellcheck="false"></label><button class="text-button" type="button" id="rc-hide-key">I’ve saved the key</button></div>
+                    <details id="rc-examples"><summary>View developer instructions</summary><pre id="rc-guide"></pre></details>
+                  </div>
+                </details>
+                <div id="rc-bot-test" hidden><p>After your bot’s event handler is ready, open this link and press Start. Complete your selected action, then refresh the status here.</p><a id="rc-test-link" class="ws-text-link" target="_blank" rel="noopener noreferrer">Open test in Telegram</a></div>
+                <div class="rc-actions"><button type="button" class="text-button" id="rc-check">Refresh connection status</button><span id="rc-status"></span></div>
+              </div>
+            </div>
+          </details>
           <div class="results-performance-head">
             <div class="results-performance-period">
               <h2 id="results-chart-title">Acquisition over time</h2>
@@ -538,4 +570,4 @@
     })();
   </script>
 
-<script src="/workspace/assets/workspace.design.v1.js" defer=""></script><script src="/workspace/assets/workspace.performance.v1.js" defer></script><script src="/workspace/assets/workspace.acquisition.v3.js" defer></script><dialog id="design-next-dialog" class="design-dialog" aria-labelledby="design-dialog-title"><div class="design-dialog-head"><h2 id="design-dialog-title">Your next move</h2><button id="design-close-review" type="button" aria-label="Close next move">×</button></div><div id="design-next-content"></div></dialog></body></html>
+<script src="/workspace/assets/workspace.design.v1.js" defer=""></script><script src="/workspace/assets/workspace.performance.v1.js" defer></script><script src="/workspace/assets/workspace.acquisition.v3.js" defer></script><script src="/workspace/assets/workspace.results-connectors.v1.js" defer></script><script src="/workspace/assets/workspace.results-connection.v1.js" defer></script><dialog id="design-next-dialog" class="design-dialog" aria-labelledby="design-dialog-title"><div class="design-dialog-head"><h2 id="design-dialog-title">Your next move</h2><button id="design-close-review" type="button" aria-label="Close next move">×</button></div><div id="design-next-content"></div></dialog></body></html>
