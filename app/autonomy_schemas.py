@@ -6,6 +6,25 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.distribution_types import DistributionActionType, DistributionPlatform
 
+_EMPTY_PORTFOLIO = "No eligible non-paid READY portfolio item is available inside the current Growth Mandate"
+_PENDING_PORTFOLIO = (
+    "An existing DRAFT/APPROVED experiment requires resolution for the "
+    "available opportunities; no other eligible Telegram opportunity is available"
+)
+_BLOCKED_PLAYS_PREFIX = _EMPTY_PORTFOLIO + ". Current plays are blocked: "
+
+
+def recorded_empty_portfolio_blockers(reasons: object) -> str | None:
+    """Return the retained blocker summary, or an empty string for a known skip without details."""
+    if not isinstance(reasons, list) or len(reasons) != 1 or not isinstance(reasons[0], str):
+        return None
+    reason = reasons[0]
+    if reason in {_EMPTY_PORTFOLIO, _PENDING_PORTFOLIO}:
+        return ""
+    if reason.startswith(_BLOCKED_PLAYS_PREFIX):
+        return reason[len(_BLOCKED_PLAYS_PREFIX):]
+    return None
+
 
 class GrowthMandateStatus(StrEnum):
     ACTIVE = "ACTIVE"

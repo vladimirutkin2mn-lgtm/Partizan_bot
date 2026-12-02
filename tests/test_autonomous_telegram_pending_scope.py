@@ -213,6 +213,7 @@ async def test_another_telegram_opportunity_prepares_once_and_waits_for_its_own_
     second = await env.service.run_once(product_id=env.product_id)
     assert second.executed_count == 0
     assert second.decisions[0].outcome == growth.AutonomousGrowthOutcome.SKIPPED
+    assert second.decisions[0].platform == "TELEGRAM"
     assert env.prepared == [env.fresh.id]
     assert len(env.execution.list_experiments(env.product_id)) == initial_count + 1
 
@@ -248,8 +249,37 @@ async def test_pending_human_work_still_blocks_other_channels(env):
     )
     result = await env.service._run_product(uuid4(), mandate)
     assert result[0].outcome == growth.AutonomousGrowthOutcome.SKIPPED
+    assert result[0].platform is None
     assert "requires resolution" in result[0].reasons[0]
     assert env.prepared == []
+
+
+def test_only_single_channel_portfolio_skips_gain_telegram_platform(env):
+    mandate = env.mandates.get(env.product_id)
+    reason = (
+        "No eligible non-paid READY portfolio item is available inside the current Growth Mandate"
+        ". Current plays are blocked: A Partizan Distribution Identity is required (2)"
+    )
+    for outcome, reasons, expected in [
+        (growth.AutonomousGrowthOutcome.SKIPPED, [reason], "TELEGRAM"),
+        (growth.AutonomousGrowthOutcome.SKIPPED, ["Some other skip"], None),
+        (growth.AutonomousGrowthOutcome.ERROR, [reason], None),
+    ]:
+        decision = env.service._record(run_id=uuid4(), mandate=mandate, outcome=outcome, reasons=reasons)
+        assert decision.platform == expected
+        saved = env.store.get(growth.AUTONOMOUS_GROWTH_DECISION_NAMESPACE, str(decision.id))
+        assert saved["platform"] == expected
+
+
+@pytest.mark.asyncio
+async def test_empty_check_with_multi_channel_mandate_has_no_single_platform(env):
+    env.plays[:] = []
+    mandate = env.mandates.get(env.product_id).model_copy(update={
+        "allowed_platforms": [DistributionPlatform.TELEGRAM, DistributionPlatform.TIKTOK],
+    })
+    result = await env.service._run_product(uuid4(), mandate)
+    assert result[0].outcome == growth.AutonomousGrowthOutcome.SKIPPED
+    assert result[0].platform is None
 
 
 @pytest.mark.asyncio

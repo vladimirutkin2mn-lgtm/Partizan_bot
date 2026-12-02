@@ -129,6 +129,87 @@ def test_foreign_old_or_future_execution_is_not_presented_as_current_search_outc
     assert result.execution.recorded_at is None
 
 
+LEGACY_PENDING = (
+    "An existing DRAFT/APPROVED experiment requires resolution for the "
+    "available opportunities; no other eligible Telegram opportunity is available"
+)
+LEGACY_EMPTY = "No eligible non-paid READY portfolio item is available inside the current Growth Mandate"
+
+
+@pytest.mark.parametrize("reason,platforms,recognized", [
+    (LEGACY_PENDING, ["TELEGRAM"], True),
+    (LEGACY_PENDING, ["TIKTOK", "TELEGRAM"], False),
+    (LEGACY_PENDING, ["TIKTOK"], False),
+    (LEGACY_EMPTY, ["TELEGRAM"], True),
+    (LEGACY_EMPTY, ["TELEGRAM", "TIKTOK"], False),
+    ("An unrelated skip mentioning Telegram", ["TELEGRAM"], False),
+])
+def test_platformless_decision_uses_legacy_reason_and_recorded_mandate_scope(reason, platforms, recognized):
+    data = fixture()
+    product_id, mandate_id = str(data[2]), str(uuid4())
+    data[0].put("growth_mandate", product_id, {
+        "id": mandate_id, "version": 3, "product_id": product_id, "allowed_platforms": platforms,
+    })
+    decision(
+        data, platform=None, outcome="SKIPPED", mandate_id=mandate_id, mandate_version=3, reasons=[reason],
+    )
+    result = view(data).execution
+    if recognized:
+        assert result.state == "NOT_SENT" and result.reason_code == "NO_ELIGIBLE_TELEGRAM_OPPORTUNITY"
+        assert result.message == "No Telegram opportunity qualified for a new draft in this check."
+        assert result.recorded_at == NOW - timedelta(minutes=5)
+    else:
+        assert result.state == "NOT_RECORDED"
+
+
+@pytest.mark.parametrize("changes", [
+    {"mandate_version": 2}, {"mandate_id": str(uuid4())}, {"outcome": "ERROR"},
+    {"platform": "TIKTOK"}, {"product_id": str(uuid4())},
+    {"recorded_at": (NOW - timedelta(days=1)).isoformat()},
+])
+def test_legacy_empty_check_rejects_mismatched_mandates_channels_and_search_windows(changes):
+    data = fixture()
+    product_id, mandate_id = str(data[2]), str(uuid4())
+    data[0].put("growth_mandate", product_id, {
+        "id": mandate_id, "version": 3, "product_id": product_id, "allowed_platforms": ["TELEGRAM"],
+    })
+    payload = dict(platform=None, outcome="SKIPPED", mandate_id=mandate_id, mandate_version=3,
+                   reasons=[LEGACY_PENDING])
+    decision(data, **(payload | changes))
+    assert view(data).execution.state == "NOT_RECORDED"
+
+
+def test_explicit_telegram_draft_check_is_still_identifiable_after_mandate_changes():
+    data = fixture()
+    data[0].put("growth_mandate", str(data[2]), {"version": 7, "allowed_platforms": ["TIKTOK"]})
+    decision(data, outcome="SKIPPED", mandate_version=2,
+             reasons=[LEGACY_EMPTY])
+    result = view(data).execution
+    assert result.reason_code == "NO_ELIGIBLE_TELEGRAM_OPPORTUNITY"
+
+
+@pytest.mark.parametrize("platform", [None, "TELEGRAM"])
+def test_draft_check_translates_only_known_stored_play_blockers(platform):
+    data = fixture()
+    product_id, mandate_id = str(data[2]), str(uuid4())
+    data[0].put("growth_mandate", product_id, {
+        "id": mandate_id, "version": 3, "product_id": product_id, "allowed_platforms": ["TELEGRAM"],
+    })
+    reason = (
+        LEGACY_EMPTY + ". Current plays are blocked: A Partizan Distribution Identity is required (2); "
+        "Telegram comment surface is not verified AVAILABLE (1); PRIVATE PROVIDER TEXT (4)"
+    )
+    decision(data, platform=platform, outcome="SKIPPED", mandate_id=mandate_id, mandate_version=3,
+             reasons=[reason])
+    result = view(data).execution
+    assert result.reason_code == "NO_ELIGIBLE_TELEGRAM_OPPORTUNITY"
+    assert result.message == (
+        "No Telegram opportunity qualified for a new draft in this check. "
+        "Some planned actions had no eligible Telegram account. "
+        "Comments were unverified for some channel posts."
+    )
+
+
 @pytest.mark.parametrize("outcome,state", [("WAITING_APPROVAL", "WAITING_APPROVAL"),
                                           ("FAILED", "FAILED"), ("ERROR", "FAILED"),
                                           ("SKIPPED", "NOT_SENT")])

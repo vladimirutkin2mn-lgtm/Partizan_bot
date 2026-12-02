@@ -18,6 +18,7 @@ from app.autonomy_schemas import (
     AutonomyEvaluationView,
     GrowthMandateStatus,
     GrowthMandateView,
+    recorded_empty_portfolio_blockers,
 )
 from app.autonomy_service import (
     GROWTH_MANDATE_NAMESPACE,
@@ -606,6 +607,12 @@ class AutonomousGrowthSweepService:
         proposed_budget: float = 0,
         adapter_outcome: str | None = None,
     ) -> AutonomousGrowthDecisionView:
+        if (
+            platform is None and outcome == AutonomousGrowthOutcome.SKIPPED
+            and set(mandate.allowed_platforms) == {DistributionPlatform.TELEGRAM}
+            and recorded_empty_portfolio_blockers(reasons) is not None
+        ):
+            platform = DistributionPlatform.TELEGRAM.value
         decision = AutonomousGrowthDecisionView(
             id=uuid4(),
             run_id=run_id,
