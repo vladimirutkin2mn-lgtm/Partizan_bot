@@ -37,6 +37,7 @@ def test_global_control_plane_guard_is_installed() -> None:
     assert PUBLIC_API_ROUTE_TEMPLATES == {
         ("POST", "/v1/products/{product_id}/distribution-events"),
         ("POST", "/v1/products/{product_id}/distribution-events/verify"),
+        ("POST", "/v1/products/{product_id}/results-connection/test"),
         ("GET", "/v1/public/creative-blobs/{blob_id}"),
         ("POST", "/v1/customer-projects/preview"),
         ("POST", "/v1/customer-projects/{project_id}/product-clarification"),

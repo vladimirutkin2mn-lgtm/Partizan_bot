@@ -1,3 +1,8 @@
+from unittest.mock import MagicMock
+
+from sqlalchemy.dialects import postgresql
+
+from app import runtime_store
 from app.runtime_store import MemoryRuntimeStateStore
 
 
@@ -21,3 +26,15 @@ def test_memory_runtime_store_returns_copy() -> None:
     assert payload is not None
     payload["value"] = 2
     assert store.get("test", "one") == {"value": 1}
+
+
+def test_database_namespace_filter_applies_bound_jsonb_match(monkeypatch) -> None:
+    session = MagicMock()
+    factory = MagicMock()
+    factory.return_value.__enter__.return_value = session
+    monkeypatch.setattr(runtime_store, "get_sync_session_factory", lambda: factory)
+    runtime_store.DatabaseRuntimeStateStore().list_namespace("events", match={"results_revision": "example"})
+    statement = session.scalars.call_args.args[0].compile(dialect=postgresql.dialect())
+    assert "runtime_snapshots.payload @>" in str(statement)
+    assert set(statement.params) == {"namespace_1", "payload_1"}
+    assert statement.params == {"namespace_1": "events", "payload_1": {"results_revision": "example"}}

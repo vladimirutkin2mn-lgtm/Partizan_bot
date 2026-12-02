@@ -30,20 +30,31 @@ class DistributionEventKeyService:
     def __init__(self, store: RuntimeStateStore | None = None) -> None:
         self._store = store or get_runtime_store()
 
+    def create(self, product_id: UUID) -> DistributionEventKeyCreateView:
+        return self._issue(product_id, replace=False)
+
     def rotate(self, product_id: UUID) -> DistributionEventKeyCreateView:
+        return self._issue(product_id, replace=True)
+
+    def _issue(self, product_id: UUID, *, replace: bool) -> DistributionEventKeyCreateView:
         event_key = f"{DISTRIBUTION_EVENT_KEY_PREFIX}{secrets.token_urlsafe(32)}"
         now = datetime.now(UTC)
         hint = self._hint(event_key)
-        self._store.put(
-            DISTRIBUTION_EVENT_KEY_NAMESPACE,
-            str(product_id),
-            {
-                "product_id": str(product_id),
-                "key_digest": self._digest(event_key),
-                "key_hint": hint,
-                "created_at": now.isoformat(),
-            },
-        )
+        record = {
+            "product_id": str(product_id),
+            "key_digest": self._digest(event_key),
+            "key_hint": hint,
+            "created_at": now.isoformat(),
+        }
+        key = str(product_id)
+        while not self._store.put_if_absent(DISTRIBUTION_EVENT_KEY_NAMESPACE, key, record):
+            if not replace:
+                raise ValueError("An event key already exists. Confirm replacement to rotate it.")
+            previous = self._store.get(DISTRIBUTION_EVENT_KEY_NAMESPACE, key)
+            if previous and self._store.compare_and_swap(
+                DISTRIBUTION_EVENT_KEY_NAMESPACE, key, previous, record
+            ):
+                break
         return DistributionEventKeyCreateView(
             product_id=product_id,
             configured=True,
@@ -64,15 +75,18 @@ class DistributionEventKeyService:
         )
 
     def verify(self, product_id: UUID, event_key: str | None) -> bool:
+        return self.authenticated_at(product_id, event_key) is not None
+
+    def authenticated_at(self, product_id: UUID, event_key: str | None) -> datetime | None:
+        """Return the issuance time of the credential that actually authenticated this request."""
         if not event_key or not event_key.startswith(DISTRIBUTION_EVENT_KEY_PREFIX):
-            return False
+            return None
         payload = self._store.get(DISTRIBUTION_EVENT_KEY_NAMESPACE, str(product_id))
-        if payload is None:
-            return False
-        expected = str(payload.get("key_digest") or "")
-        if not expected:
-            return False
-        return hmac.compare_digest(self._digest(event_key), expected)
+        if not payload or not hmac.compare_digest(
+            self._digest(event_key), str(payload.get("key_digest") or "")
+        ):
+            return None
+        return datetime.fromisoformat(payload["created_at"])
 
     def revoke(self, product_id: UUID) -> DistributionEventKeyStatusView:
         self._store.delete(DISTRIBUTION_EVENT_KEY_NAMESPACE, str(product_id))

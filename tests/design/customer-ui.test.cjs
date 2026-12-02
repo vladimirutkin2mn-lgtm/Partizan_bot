@@ -1905,3 +1905,134 @@ test('sidebar review queue only surfaces current drafts; editing clears confirma
   ]);
   assert.deepEqual(ui.errors, []);
 });
+
+const rcUrl = '/customer/workspace/project-1/results-connection';
+const rcInitial = {
+  product_id:'product-1', asset_type:null, event_type:null, status:'not_connected', key_configured:false,
+  test_url:'/v1/products/product-1/results-connection/test', live_url:'/v1/products/product-1/distribution-events',
+};
+async function expandResultSetup(ui) {
+  openResults(ui); await flush();
+  ui.d.getElementById('results-connection').open = true; await flush();
+}
+test('Connect results is optional, suggests the project bot and distinguishes a test, zero and live results', async t => {
+  const data = acquisitionFixture();
+  data.project.product_link = 'https://t.me/ExampleProductBot';
+  let saved = {...rcInitial};
+  const ui = await open('/workspace', {fixture:data, respond(call) {
+    if (call.url === rcUrl) {
+      if (call.method === 'PUT') saved = {...saved,...call.body,status:'awaiting_test',live_count:0,
+        bot_test_link:'https://t.me/ExampleProductBot?start=ptz_test_A'};
+      return saved;
+    }
+    if (call.url === rcUrl + '/key') return {event_key:'server-test-key'};
+  }});
+  t.after(ui.close);
+  const el = id => ui.d.getElementById(id);
+  assert.deepEqual(mutations(ui), []);
+  assert.ok(!ui.calls.some(call => call.url === rcUrl));
+  await expandResultSetup(ui);
+  assert.equal(el('rc-asset').value, 'bot');
+  assert.equal(el('rc-goal').value, 'BOT_START');
+  assert.equal(el('rc-bot-url').value, data.project.product_link);
+  assert.equal(el('rc-setup').hidden, true);
+  assert.deepEqual(mutations(ui), []);
+  submit(ui, 'rc-form'); await flush();
+  assert.deepEqual(mutations(ui).map(c => [c.method,c.body]), [['PUT',{asset_type:'bot',event_type:'BOT_START',bot_url:data.project.product_link}]]);
+  assert.match(el('rc-summary').textContent, /Waiting for the first test/);
+  assert.equal(el('rc-count').hidden, true);
+  assert.match(el('rc-guide').textContent, /ptz_test_/);
+  assert.equal(el('rc-test-link').href, saved.bot_test_link);
+  assert.equal(el('rc-key-value').value, '');
+  el('rc-key').click(); await flush();
+  assert.equal(el('rc-key-value').value, 'server-test-key');
+  assert.ok(!el('rc-guide').textContent.includes('server-test-key'));
+  el('results-connection').open = false; await flush();
+  assert.equal(el('rc-key-value').value, '');
+  el('results-connection').open = true; await flush();
+  el('rc-key').click(); await flush();
+  assert.equal(el('rc-replace').hidden, false);
+  assert.equal(ui.calls.filter(call => call.url.endsWith('/results-connection/key')).length, 1);
+  el('rc-cancel-key').click();
+  saved = {...saved, status:'verified', key_configured:true, verified_at:'2026-03-16T10:01:00Z'};
+  el('rc-check').click(); await flush();
+  assert.match(el('rc-summary').textContent, /Test received/);
+  assert.match(el('rc-status').textContent, /Last test/);
+  assert.equal(el('rc-count').hidden, false);
+  assert.match(el('rc-count').textContent, /: 0$/);
+  saved = {...saved, status:'receiving', last_live_at:'2026-03-16T12:01:00Z',live_count:2,counts_by_source:{TELEGRAM:2}};
+  el('rc-check').click(); await flush();
+  assert.match(el('rc-count').textContent, /Telegram 2/);
+  assert.match(el('rc-status').textContent, /Last live event/);
+  assert.ok(!ui.calls.some(call => call.url.includes('/distribution-events') || call.url.includes('/results-connection/test')));
+  assert.deepEqual(ui.errors, []);
+});
+
+test('A pending event key cannot reappear after workspace access is lost', async t => {
+  let finish;
+  const ui = await open('/workspace', {fixture:acquisitionFixture(), respond(call) {
+    if (call.url === rcUrl) return {...rcInitial,asset_type:'bot',event_type:'BOT_START',bot_url:'https://t.me/ExampleBot',status:'awaiting_test'};
+    if (call.url === rcUrl + '/key') return new Promise(resolve => {finish = resolve;});
+  }});
+  t.after(ui.close);
+  await expandResultSetup(ui);
+  ui.d.getElementById('rc-key').click(); await flush();
+  assert.equal(typeof finish, 'function');
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-refresh-failed', {detail:{projectId:'project-1',accessLost:true}}));
+  finish({event_key:'previous-project-key'}); await flush();
+  assert.equal(ui.d.getElementById('rc-key-value').value, '');
+  assert.equal(ui.d.getElementById('results-connection').open, false);
+});
+
+test('Website OAuth returns to the expanded owner results panel and a failure can be retried', async t => {
+  const fail = {[rcUrl]:503};
+  const ui = await open('/workspace', {query:'?project=project-1#/results/connect',fixture:acquisitionFixture(),fail,respond(call) {
+    if (call.url === rcUrl) return {...rcInitial,asset_type:'website',event_type:'SIGNUP',status:'awaiting_test'};
+    if (call.url === rcUrl + '/analytics') return {available_providers:['ga4'],authorized:false};
+  }});
+  t.after(ui.close);
+  const el = id => ui.d.getElementById(id);
+  assert.equal(el('results-connection').open, true);
+  assert.equal(el('rc-retry').hidden, false);
+  delete fail[rcUrl];
+  el('rc-retry').click(); await flush();
+  assert.equal(el('rc-asset').value, 'website');
+  assert.match(el('rc-connectors').textContent, /Google Analytics/);
+  el('rc-asset').value = 'channel'; el('rc-asset').dispatchEvent(new ui.w.Event('change'));
+  assert.equal(el('rc-goal').value, 'JOIN');
+  assert.equal(el('rc-bot-label').hidden, true);
+  assert.equal(el('rc-setup').hidden, true);
+  assert.deepEqual(mutations(ui), []);
+});
+
+test('Projects without a product can still use Results and have a route to complete the product brief', async t => {
+  const ui = await open('/workspace', {fixture:acquisitionFixture(),respond:call => call.url === rcUrl ? {...rcInitial, product_id:null} : undefined});
+  t.after(ui.close);
+  await expandResultSetup(ui);
+  assert.equal(ui.d.getElementById('rc-form').hidden, true);
+  assert.equal(ui.d.getElementById('rc-project').hidden, false);
+  assert.match(ui.d.getElementById('rc-summary').textContent, /product brief/);
+  ui.d.getElementById('rc-project').click(); await flush();
+  assert.ok(!ui.calls.some(call => call.url === rcUrl && call.method !== 'GET'));
+});
+
+test('A collapsed connection keeps website and native Telegram results unknown until their provider is read', async t => {
+  for (const [asset, goal, suffix, response, received] of [
+    ['website','SIGNUP','/analytics',{provider:'ga4',authorized:true,available_providers:['ga4'],goal:'sign_up',property_id:'12',report:{start_date:'2026-03-01',end_date:'2026-03-30',received_at:'2026-03-30T12:00:00Z',total:7,by_source:[]}},/report received/],
+    ['channel','JOIN','/telegram-membership',{available:true,chat_title:'Demo channel',chat_type:'channel',links:[],last_join_at:'2026-03-30T12:00:00Z'},/Latest confirmed join/],
+  ]) {
+    const ui = await open('/workspace', {fixture:acquisitionFixture(),respond(call) {
+      if (call.url === rcUrl) return {...rcInitial,asset_type:asset,event_type:goal,status:'awaiting_test'};
+      if (call.url === rcUrl + suffix) return response;
+    }});
+    t.after(ui.close);
+    openResults(ui); await flush();
+    const card = ui.d.getElementById('results-connection'), summary = ui.d.getElementById('rc-summary');
+    assert.equal(card.open, false);
+    assert.match(summary.textContent, /View connected sources/);
+    assert.doesNotMatch(summary.textContent, /Waiting|No (events|results)|0 results/i);
+    assert.ok(!ui.calls.some(call => call.url === rcUrl + suffix));
+    card.open = true; await flush();
+    assert.match(summary.textContent, received);
+  }
+});

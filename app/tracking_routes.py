@@ -20,6 +20,7 @@ from app.distribution_execution_service import (
 )
 from app.distribution_play_service import distribution_play_service
 from app.self_dogfood import SELF_DOGFOOD_ATTRIBUTION_COOKIE, self_dogfood_service
+from app.telegram_results_links import telegram_results_tracking_destination
 
 TRACKING_VISITOR_COOKIE = "ptz_vid"
 _VISITOR_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
@@ -151,6 +152,9 @@ def _tracking_destination(experiment: DistributionExperimentView) -> str:
         if slot is not None and slot.attribution_route:
             tracking_base = slot.attribution_route
 
+    tracking_base, _ = telegram_results_tracking_destination(
+        tracking_base, experiment.product_id, experiment.referral_token, play.platform.value
+    )
     destination = _tracking_builder.build_destination(
         tracking_base,
         product_id=experiment.product_id,

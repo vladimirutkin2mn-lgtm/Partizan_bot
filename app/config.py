@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     # operator separately configures BOTH USD ceilings.
     telegram_paid_discovery_monthly_budget_usd: Decimal | None = None
     telegram_paid_discovery_query_reservation_usd: Decimal | None = None
+    results_telegram_bot_token: SecretStr | None = None
+    results_telegram_bot_username: str = ""
+    results_telegram_webhook_secret: SecretStr | None = None
     telegram_research_provider: str = "unavailable"
     telegram_research_public_ready: bool = False
     telegram_research_api_id: int | None = None
@@ -93,6 +96,10 @@ class Settings(BaseSettings):
     stripe_issuing_events_webhook_secret: SecretStr | None = None
     stripe_issuing_webhook_api_version: str = "2025-03-31.basil"
     provider_secret_encryption_key: SecretStr | None = None
+    results_ga4_client_id: str | None = None
+    results_ga4_client_secret: SecretStr | None = None
+    results_metrica_client_id: str | None = None
+    results_metrica_client_secret: SecretStr | None = None
     meta_oauth_app_id: str | None = None
     meta_oauth_app_secret: SecretStr | None = None
     meta_oauth_api_version: str | None = None
@@ -115,6 +122,10 @@ class Settings(BaseSettings):
         "stripe_issuing_events_webhook_secret",
         "provider_secret_encryption_key",
         "meta_oauth_app_secret",
+        "results_ga4_client_secret",
+        "results_metrica_client_secret",
+        "results_telegram_bot_token",
+        "results_telegram_webhook_secret",
         "telegram_research_api_hash",
         "telegram_research_session",
         "telegram_client_publish_api_hash",
@@ -162,6 +173,8 @@ class Settings(BaseSettings):
         "stripe_issuing_cardholder_id",
         "stripe_issuing_webhook_api_version",
         "meta_oauth_app_id",
+        "results_ga4_client_id",
+        "results_metrica_client_id",
         "meta_oauth_api_version",
         "reddit_client_publish_client_id",
         "reddit_client_publish_user_agent",

@@ -27,7 +27,7 @@ class RuntimeStateStore(Protocol):
 
     def clear_namespace(self, namespace: str) -> None: ...
 
-    def list_namespace(self, namespace: str) -> list[dict]: ...
+    def list_namespace(self, namespace: str, *, match: dict[str, str] | None = None) -> list[dict]: ...
 
 
 class MemoryRuntimeStateStore:
@@ -70,11 +70,11 @@ class MemoryRuntimeStateStore:
         for key in keys:
             self._payloads.pop(key, None)
 
-    def list_namespace(self, namespace: str) -> list[dict]:
+    def list_namespace(self, namespace: str, *, match: dict[str, str] | None = None) -> list[dict]:
         rows = [
             (entity_key, payload)
             for (row_namespace, entity_key), payload in self._payloads.items()
-            if row_namespace == namespace
+            if row_namespace == namespace and all(payload.get(k) == v for k, v in (match or {}).items())
         ]
         rows.sort(key=lambda item: item[0])
         return [dict(payload) for _, payload in rows]
@@ -156,14 +156,13 @@ class DatabaseRuntimeStateStore:
                 delete(RuntimeSnapshot).where(RuntimeSnapshot.namespace == namespace)
             )
 
-    def list_namespace(self, namespace: str) -> list[dict]:
+    def list_namespace(self, namespace: str, *, match: dict[str, str] | None = None) -> list[dict]:
         session_factory = get_sync_session_factory()
         with session_factory() as session:
-            rows = session.scalars(
-                select(RuntimeSnapshot)
-                .where(RuntimeSnapshot.namespace == namespace)
-                .order_by(RuntimeSnapshot.entity_key)
-            ).all()
+            query = select(RuntimeSnapshot).where(RuntimeSnapshot.namespace == namespace)
+            if match:
+                query = query.where(RuntimeSnapshot.payload.contains(match))
+            rows = session.scalars(query.order_by(RuntimeSnapshot.entity_key)).all()
             return [dict(row.payload) for row in rows]
 
 

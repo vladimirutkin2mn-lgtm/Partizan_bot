@@ -30,6 +30,7 @@ from app.distribution_types import (
 )
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import ProductProfileView
+from app.telegram_results_links import telegram_results_tracking_destination
 
 DISTRIBUTION_ACTION_NAMESPACE = "distribution_action"
 DISTRIBUTION_EXPERIMENT_NAMESPACE = "distribution_experiment"
@@ -125,6 +126,9 @@ class InMemoryDistributionExecutionService:
         referral_token = experiment_id.hex[:16]
         slot_route = slot.attribution_route if slot else None
         tracking_base = self._tracking_base(destination_url, play, slot_route)
+        tracking_base, bot_tracking_warning = telegram_results_tracking_destination(
+            tracking_base, product.id, referral_token, play.platform.value
+        )
         tracking_url = self._tracking_builder.build(
             tracking_base,
             product_id=product.id,
@@ -170,6 +174,8 @@ class InMemoryDistributionExecutionService:
             "referral_token": referral_token,
             "operator_confirmation_required": True,
         }
+        if bot_tracking_warning:
+            operational_metadata["telegram_start_tracking_warning"] = bot_tracking_warning
         if customer_execution_request_id is not None:
             operational_metadata.update(
                 {

@@ -17,6 +17,7 @@ from app.customer_meta_guided_routes import router as customer_meta_guided_route
 from app.customer_meta_guided_setup import install_guided_meta_oauth_completion
 from app.customer_project_routes import router as customer_project_router
 from app.customer_reddit_routes import router as customer_reddit_router
+from app.customer_results_routes import router as customer_results_router
 from app.customer_routes import router as customer_router
 from app.db import get_sync_engine
 from app.distribution_play_routes import router as distribution_play_router
@@ -33,6 +34,8 @@ from app.logging import configure_logging
 from app.managed_distribution_routes import customer_router as customer_managed_distribution_router
 from app.operator_auth import require_control_plane_operator
 from app.product_intake import product_intake_service
+from app.results_telegram_membership import router as results_telegram_membership_router
+from app.results_website_analytics import router as results_website_analytics_router
 from app.schemas import (
     ClarificationAnswerRequest,
     ICPGenerationResponse,
@@ -63,6 +66,9 @@ app = FastAPI(
 app.include_router(web_router)
 app.include_router(customer_router)
 app.include_router(customer_account_router)
+app.include_router(customer_results_router)
+app.include_router(results_telegram_membership_router)
+app.include_router(results_website_analytics_router)
 app.include_router(customer_live_opportunity_router)
 app.include_router(customer_meta_guided_router)
 app.include_router(growth_balance_jit_router)

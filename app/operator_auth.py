@@ -18,6 +18,7 @@ PUBLIC_API_ROUTE_TEMPLATES = frozenset(
     {
         ("POST", "/v1/products/{product_id}/distribution-events"),
         ("POST", "/v1/products/{product_id}/distribution-events/verify"),
+        ("POST", "/v1/products/{product_id}/results-connection/test"),
         ("GET", "/v1/public/creative-blobs/{blob_id}"),
         ("POST", "/v1/customer-projects/preview"),
         ("POST", "/v1/customer-projects/{project_id}/product-clarification"),
@@ -45,6 +46,7 @@ PUBLIC_API_ROUTE_TEMPLATES = frozenset(
 _PUBLIC_API_PATHS = (
     ("POST", re.compile(r"^/v1/products/[^/]+/distribution-events$")),
     ("POST", re.compile(r"^/v1/products/[^/]+/distribution-events/verify$")),
+    ("POST", re.compile(r"^/v1/products/[^/]+/results-connection/test$")),
     ("GET", re.compile(r"^/v1/public/creative-blobs/[^/]+$")),
     ("POST", re.compile(r"^/v1/customer-projects/preview$")),
     ("POST", re.compile(r"^/v1/customer-projects/[^/]+/product-clarification$")),

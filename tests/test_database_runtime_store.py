@@ -19,6 +19,8 @@ def test_database_runtime_store_round_trip() -> None:
         assert store.get(namespace, first_key) == {"name": "Oracle", "count": 1}
         rows = store.list_namespace(namespace)
         assert {row["name"] for row in rows} == {"Oracle", "Partizan"}
+        assert store.list_namespace(namespace, match={"name": "Oracle"}) == [{"name": "Oracle", "count": 1}]
+        assert store.list_namespace(namespace, match={"absent": "value"}) == []
 
         store.delete(namespace, first_key)
         assert store.get(namespace, first_key) is None
