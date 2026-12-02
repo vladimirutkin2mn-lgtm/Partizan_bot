@@ -59,6 +59,7 @@
     show(p.title, `<p class="v3-meta">${esc(name(p.platform))} · Confirmed publication · ${esc(resultDate(p.published_at))}</p>
       <section class="v3-published-content"><h3>Published content</h3><blockquote>${esc(p.content_text || 'No saved text')}</blockquote>
       ${target ? `<a href="${esc(target)}" target="_blank" rel="noopener noreferrer">Original discussion or destination ↗</a>` : '<p>No original destination link was saved.</p>'}</section>
+      ${p.content_text?.trim() ? `<button class="text-button" type="button" data-rate-publication="${esc(p.action_id)}" data-rating-project="${esc(project())}">Rate publication</button>` : ''}
       <h3>Why this placement</h3><dl class="v3-facts">${definition('Original context', p.context_text)}
       ${definition('Placement reason', basis?.placement_explanation || (/observed audience evidence|confidence=|fit=/i.test(basis?.placement_reason || '') ? 'A readable audience-fit explanation was not retained at preparation.' : basis?.placement_reason))}${definition('Prepared approach', basis?.approach?.hypothesis)}</dl>
       <h3>Historical product and approach</h3>${basis ? `<p class="v3-meta">Captured at preparation · ${esc(resultDate(basis.prepared_at))} · revision ${esc(String(basis.product_revision_id || '').slice(0, 12))}</p>

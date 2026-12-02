@@ -2060,3 +2060,107 @@ test('A collapsed connection keeps website and native Telegram results unknown u
     assert.match(summary.textContent, received);
   }
 });
+
+test('publication rating loads exact text and saves or revises from Activity and Results', async t => {
+  const action = {
+    action_id: 'published-0', platform: 'TELEGRAM', action_type: 'COMMENT', action_status: 'EXECUTED',
+    content_text: 'List preview', publication_rating_available: true, execution_at: '2026-11-26T12:00:00Z',
+  };
+  const path = '/customer/workspace/project-1/publications/published-0/rating';
+  const review = {action_id: action.action_id, content_version: 'version-1', content_text: '<script>Exact published words</script>', rating: null};
+  const ui = await open('/workspace', {
+    query: '?project=project-1', fixture: acquisitionFixture(), respond(call) {
+      if (call.url.endsWith('/community-actions')) return [action,
+        {...action, action_id: 'draft', action_status: 'PREPARED', publication_rating_available: false}];
+      if (call.url !== path) return;
+      if (call.method === 'PUT') review.rating = {...call.body, revision: review.rating ? 'r2' : 'r1'};
+      return review;
+    },
+  });
+  t.after(ui.close);
+  const rating = ui.d.getElementById('publication-rating');
+  const form = ui.d.getElementById('publication-rating-form');
+  const state = ui.d.getElementById('publication-rating-status');
+  assert.equal(ui.d.querySelector('[data-rate-publication="draft"]'), null);
+  const fromHistory = ui.d.querySelector('[data-rate-publication="published-0"]');
+  assert.ok(fromHistory);
+  assert.equal(ui.calls.filter(call => call.url === path).length, 0);
+  fromHistory.click(); await flush();
+  assert.equal(ui.d.getElementById('publication-rating-text').textContent, review.content_text);
+  assert.equal(ui.d.querySelector('#publication-rating-text script'), null);
+  submit(ui, form.id); await flush();
+  assert.equal(mutations(ui).length, 0);
+  form.elements.comment.value = '  Too broad ';
+  form.querySelector('input[value=down]').click();
+  assert.equal(form.elements.suggested_text.disabled, false);
+  form.elements.suggested_text.value = 'Be specific.';
+  form.elements.suggested_text.dispatchEvent(new ui.w.Event('input', {bubbles:true}));
+  await flush();
+  assert.deepEqual(mutations(ui).map(call => call.body), [{
+    verdict: 'down', comment: '', suggested_text: '', content_version: 'version-1', expected_revision: null,
+  }]);
+  assert.match(state.textContent, /Rating saved.*unsaved/);
+  assert.equal(form.elements.comment.value, '  Too broad ');
+  assert.equal(form.elements.suggested_text.value, 'Be specific.');
+  submit(ui, form.id); await flush();
+  assert.deepEqual(mutations(ui)[1].body, {
+    verdict: 'down', comment: 'Too broad', suggested_text: 'Be specific.',
+    content_version: 'version-1', expected_revision: 'r1',
+  });
+  assert.equal(state.textContent, 'Notes saved.');
+  rating.querySelector('[data-rating-close]').click();
+  ui.d.querySelector('[data-v3-publication="published-0"]').click(); await flush();
+  ui.d.querySelector('#workspace-evidence-dialog [data-rate-publication="published-0"]').click(); await flush();
+  assert.equal(form.elements.verdict.value, 'down');
+  assert.equal(form.elements.comment.value, 'Too broad');
+  form.querySelector('input[value=up]').click(); await flush();
+  assert.equal(state.textContent, 'Rating saved.');
+  assert.deepEqual(mutations(ui)[2].body, {
+    verdict: 'up', comment: 'Too broad', suggested_text: 'Be specific.',
+    content_version: 'version-1', expected_revision: 'r2',
+  });
+  assert.deepEqual(mutations(ui).map(call => [call.method, call.url]), Array(3).fill(['PUT', path]));
+  assert.deepEqual(ui.errors, []);
+});
+
+test('publication rating keeps conflicts explicit and ignores late replies after losing project access', async t => {
+  const path = '/customer/workspace/project-1/publications/published-0/rating';
+  const review = {action_id: 'published-0', content_version: 'v1', content_text: 'Exact', rating: null};
+  const fail = {};
+  let release;
+  let delay = false;
+  const ui = await open('/workspace', {query: '?project=project-1', fixture: acquisitionFixture(), fail,
+    async respond(call) {
+      if (call.url !== path) return;
+      if (delay) await new Promise(resolve => { release = resolve; });
+      return review;
+    }});
+  t.after(ui.close);
+  ui.d.querySelector('[data-v3-publication="published-0"]').click(); await flush();
+  ui.d.querySelector('#workspace-evidence-dialog [data-rate-publication]').click(); await flush();
+  const dialog = ui.d.getElementById('publication-rating'), form = ui.d.getElementById('publication-rating-form');
+  const retry = dialog.querySelector('[data-rating-reload]');
+  form.elements.comment.value = 'My draft';
+  fail[path] = 409;
+  form.querySelector('input[value=down]').click(); await flush();
+  assert.equal(retry.hidden, false);
+  assert.equal(form.elements.comment.value, 'My draft');
+  assert.equal(form.querySelector('[type=submit]').disabled, true);
+  assert.match(dialog.textContent, /Load the latest version/);
+  delete fail[path];
+  review.rating = {verdict: 'up', comment: '', suggested_text: 'A new version', revision: 'r2'};
+  retry.click(); await flush();
+  assert.equal(form.elements.comment.value, 'My draft');
+  assert.equal(form.elements.suggested_text.value, 'A new version');
+  assert.equal(form.elements.verdict.value, 'up');
+  delay = true;
+  form.querySelector('input[value=down]').click(); await flush();
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-refresh-failed',
+    {detail: {projectId: 'project-1', accessLost: true}}));
+  release(); await flush();
+  assert.equal(dialog.open, false);
+  assert.equal(ui.d.getElementById('publication-rating-text').textContent, '');
+  assert.equal(form.elements.comment.value, '');
+  assert.equal(mutations(ui).length, 2);
+  assert.deepEqual(ui.errors, []);
+});

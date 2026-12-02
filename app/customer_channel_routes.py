@@ -31,6 +31,7 @@ from app.customer_funnel import (
 )
 from app.distribution_analytics_service import distribution_analytics_service
 from app.distribution_execution_service import distribution_execution_service
+from app.distribution_reporting import confirmed_publication_at
 from app.runtime_store import get_runtime_store
 from app.telegram_client_governance import (
     TelegramAutomationAuthorizationRequest,
@@ -132,6 +133,7 @@ class CustomerCommunityActionView(BaseModel):
     review_edit_allowed: bool = False
     review_publish_allowed: bool = False
     review_publish_blocker: str | None = None
+    publication_rating_available: bool = False
 
 
 class TelegramCustomerPublishRequest(BaseModel):
@@ -281,6 +283,10 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 if profile_pack.status != TelegramProfilePackStatus.APPLIED and not review_only:
                     review_blocker = "Apply the reviewed Telegram profile before publishing."
 
+        published = confirmed_publication_at(
+            get_runtime_store(), action.id, platform, action.status.value,
+            getattr(action, "executed_at", None),
+        )
         pending = action.status.value in {"PREPARED", "APPROVED"}
         eligible = (
             pending and (item is not None or review_only)
@@ -333,6 +339,9 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 ),
                 review_publish_allowed=platform == "TELEGRAM" and review_blocker is None,
                 review_publish_blocker=review_blocker,
+                publication_rating_available=bool(
+                    published and published <= datetime.now(UTC) and (action.content_text or "").strip()
+                ),
             )
         )
     return result

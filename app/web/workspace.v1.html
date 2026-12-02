@@ -318,6 +318,30 @@
     <div id="notice" class="notice hidden" role="status"></div>
   </main>
   <footer class="rd-legal-footer"><span>© 2026 Partizan Labs</span><nav aria-label="Legal links"><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/security">Security</a><a href="/contact">Contact</a></nav></footer>
+  <dialog id="publication-rating" class="design-dialog" aria-labelledby="publication-rating-title">
+    <div class="design-dialog-head">
+      <h2 id="publication-rating-title">Rate publication</h2>
+      <button type="button" data-rating-close aria-label="Close publication rating">×</button>
+    </div>
+    <p id="publication-rating-status" role="status" aria-live="polite"></p>
+    <button type="button" class="text-button" data-rating-reload hidden>Load latest rating</button>
+    <form id="publication-rating-form" hidden>
+      <blockquote id="publication-rating-text" aria-label="Published text"></blockquote>
+      <fieldset>
+        <legend>How should Partizan write future publications?</legend>
+        <label><input type="radio" name="verdict" value="up" required> More like this</label>
+        <label><input type="radio" name="verdict" value="down" required> Change approach</label>
+      </fieldset>
+      <label>What worked or could improve? <small>(optional)</small>
+        <textarea name="comment" rows="2" maxlength="500"></textarea>
+      </label>
+      <label>Suggested wording <small>(optional)</small>
+        <textarea name="suggested_text" rows="3" maxlength="1000"></textarea>
+      </label>
+      <button type="submit" class="button button-primary" disabled>Save notes</button>
+    </form>
+  </dialog>
+  <script src="/workspace/assets/workspace.publication-rating.v1.js" defer></script>
   <script src="/workspace/assets/workspace.v1.js" defer></script>
   <script>
     (() => {
