@@ -475,13 +475,30 @@
   };
 
   const selectedModeFor = (platform) => latestChannels.find((item) => item.platform === platform)?.publisher_mode || 'MANUAL';
+  const isPendingDraft = (action) => ['PREPARED', 'APPROVED'].includes(action?.action_status);
+  const hasPreviousPlanBlocker = (action) =>
+    /^This saved action belongs to a previous plan\./.test(action.review_publish_blocker ?? '');
+  // Older payloads only identify a previous plan in the blocker text.
+  const isPreviousPlanDraft = (action) => isPendingDraft(action)
+    && (action.saved_from_previous_plan === true
+      || (action.saved_from_previous_plan == null && hasPreviousPlanBlocker(action)));
+  const isSavedOnlyDraft = (action) => isPendingDraft(action)
+    && (action.review_queue_eligible === false || isPreviousPlanDraft(action));
   const canConfirmCommunityPublish = (action) => selectedModeFor(action?.platform) === 'CLIENT_OWNED'
+    && !isSavedOnlyDraft(action)
     && (action?.platform === 'TELEGRAM'
       ? ['PREPARED', 'APPROVED'].includes(action.action_status) && action.review_publish_allowed === true
       : action?.action_status === 'APPROVED');
+  const usesHistoryDraftPreview = (action) => isSavedOnlyDraft(action)
+    || (action.platform === 'TELEGRAM' && action.action_status === 'APPROVED' && !canConfirmCommunityPublish(action))
+    || (action.platform === 'TELEGRAM' && action.action_status === 'PREPARED'
+      && action.review_publish_allowed === false && action.review_edit_allowed !== true);
 
   const communityActionButton = (action) => {
     const mode = selectedModeFor(action.platform);
+    if (usesHistoryDraftPreview(action)) {
+      return `<button class="button button-secondary" type="button" data-review-community-action="${escapeHtml(action.action_id)}">View draft</button>`;
+    }
     if (action.action_status === 'PREPARED') {
       return `<button class="button button-secondary" type="button" data-review-community-action="${escapeHtml(action.action_id)}">${action.action_type === 'COMMENT' ? 'Review comment' : 'Review message'}</button>`;
     }
@@ -497,10 +514,14 @@
     return '';
   };
 
-  const actionStatusLabel = (action) => ({
-    PREPARED: 'Draft ready', APPROVED: 'Ready to publish', EXECUTED: 'Published',
-    FAILED: 'Needs attention', SKIPPED: 'Skipped', CANCELLED: 'Cancelled', REJECTED: 'Not approved',
-  })[action.action_status] || 'Check status';
+  const actionStatusLabel = (action) => {
+    if (isPreviousPlanDraft(action)) return 'Saved draft · Previous plan';
+    if (usesHistoryDraftPreview(action)) return 'Saved draft';
+    return ({
+      PREPARED: 'Draft ready', APPROVED: canConfirmCommunityPublish(action) ? 'Ready to publish' : 'Approved draft', EXECUTED: 'Published',
+      FAILED: 'Needs attention', SKIPPED: 'Skipped', CANCELLED: 'Cancelled', REJECTED: 'Not approved',
+    })[action.action_status] || 'Check status';
+  };
   const actionTypeLabel = (action) => ({ COMMENT: 'Comment', REPLY: 'Reply', STANDALONE_POST: 'Group message' })[action.action_type] || 'Community action';
   const actionDate = (action) => {
     const raw = action.action_status === 'EXECUTED' ? action.execution_at : action.prepared_at;
@@ -529,7 +550,8 @@
       const action = byExperiment.get(row.dataset.experimentId);
       row.hidden = Boolean(action && row.parentElement.id === 'experiments');
       if (!action || row.hidden) return;
-      row.innerHTML = `<strong>${escapeHtml(action.opportunity_title || action.platform)}</strong><span>${escapeHtml(actionTypeLabel(action))} · ${escapeHtml(actionStatusLabel(action))}</span><div class="community-progress-target">${actionTarget(action) || 'Target not recorded'}</div><p class="community-action-copy">${escapeHtml(action.content_text || 'No saved text')}</p><small>${escapeHtml(actionStamp(action))}</small><div class="community-progress-review"><button type="button" class="text-button" data-review-community-action="${escapeHtml(action.action_id)}">${action.action_status === 'EXECUTED' ? 'View publication' : 'View action'} →</button></div>`;
+      const reviewLabel = action.action_status === 'EXECUTED' ? 'View publication' : usesHistoryDraftPreview(action) ? 'View draft' : 'View action';
+      row.innerHTML = `<strong>${escapeHtml(action.opportunity_title || action.platform)}</strong><span>${escapeHtml(actionTypeLabel(action))} · ${escapeHtml(actionStatusLabel(action))}</span><div class="community-progress-target">${actionTarget(action) || 'Target not recorded'}</div><p class="community-action-copy">${escapeHtml(action.content_text || 'No saved text')}</p><small>${escapeHtml(actionStamp(action))}</small><div class="community-progress-review"><button type="button" class="text-button" data-review-community-action="${escapeHtml(action.action_id)}">${reviewLabel} →</button></div>`;
     });
     const extras = $('other-experiments');
     if (extras) extras.hidden = ![...$('experiments').children].some(row => !row.hidden);
@@ -559,7 +581,12 @@
           ? (action.replies == null ? '<p>Observation available.</p>' : `<p>${Number(action.replies || 0)} replies · ${Number(action.removals || 0) > 0 ? 'Removal reported' : 'Observation available'}</p>`)
           : '<p>Results are being collected.</p>') : ['PREPARED', 'APPROVED'].includes(action.action_status)
             ? '<p>This message has not been sent.</p>' : '<p>No confirmed publication is recorded.</p>';
-        return `<article class="community-action-card" data-action-id="${escapeHtml(action.action_id)}" data-display-at="${escapeHtml(actionDate(action)?.toISOString() || '')}" data-prepared-at="${escapeHtml(action.prepared_at || '')}" data-platform="${escapeHtml(action.platform)}" data-action-status="${escapeHtml(action.action_status)}" data-executed-at="${escapeHtml(action.execution_at || '')}" data-action-type="${escapeHtml(action.action_type)}"><div class="community-action-heading"><strong>${escapeHtml(action.opportunity_title || action.platform)}</strong><span class="community-action-status${published ? ' is-published' : ''}">${escapeHtml(actionStatusLabel(action))}</span></div><div class="community-action-context">${escapeHtml(action.platform === 'TELEGRAM' ? 'Telegram' : action.platform === 'REDDIT' ? 'Reddit' : action.platform)} · ${escapeHtml(actionTypeLabel(action))} · ${actionTarget(action) || 'Target not recorded'}</div><p class="community-action-copy">${escapeHtml(action.content_text || 'No saved text')}</p><details class="community-action-details" data-action-details="${escapeHtml(action.action_id)}"${expanded.has(String(action.action_id)) ? ' open' : ''}><summary><span>${escapeHtml(actionStamp(action))}</span><span>${published ? 'View publication' : 'View draft'}</span></summary><div class="community-action-expanded"><pre>${escapeHtml(action.content_text || 'No saved text')}</pre><p>Account mode · ${escapeHtml(publisherModeLabel(action.publisher_mode))}</p>${observations}<div class="community-action-actions">${communityActionButton(action) || '<span>Review this action in activity details.</span>'}</div></div></details></article>`;
+        const stamp = escapeHtml(actionStamp(action));
+        const button = communityActionButton(action);
+        const details = usesHistoryDraftPreview(action)
+          ? `<div class="community-action-details"><div class="community-action-actions"><small>${stamp}</small>${button}</div></div>`
+          : `<details class="community-action-details" data-action-details="${escapeHtml(action.action_id)}"${expanded.has(String(action.action_id)) ? ' open' : ''}><summary><span>${stamp}</span><span>${published ? 'View publication' : 'View draft'}</span></summary><div class="community-action-expanded"><pre>${escapeHtml(action.content_text || 'No saved text')}</pre><p>Account mode · ${escapeHtml(publisherModeLabel(action.publisher_mode))}</p>${observations}<div class="community-action-actions">${button || '<span>Review this action in activity details.</span>'}</div></div></details>`;
+        return `<article class="community-action-card" data-action-id="${escapeHtml(action.action_id)}" data-display-at="${escapeHtml(actionDate(action)?.toISOString() || '')}" data-prepared-at="${escapeHtml(action.prepared_at || '')}" data-platform="${escapeHtml(action.platform)}" data-action-status="${escapeHtml(action.action_status)}" data-executed-at="${escapeHtml(action.execution_at || '')}" data-action-type="${escapeHtml(action.action_type)}"><div class="community-action-heading"><strong>${escapeHtml(action.opportunity_title || action.platform)}</strong><span class="community-action-status${published ? ' is-published' : ''}">${escapeHtml(actionStatusLabel(action))}</span></div><div class="community-action-context">${escapeHtml(action.platform === 'TELEGRAM' ? 'Telegram' : action.platform === 'REDDIT' ? 'Reddit' : action.platform)} · ${escapeHtml(actionTypeLabel(action))} · ${actionTarget(action) || 'Target not recorded'}</div><p class="community-action-copy">${escapeHtml(action.content_text || 'No saved text')}</p>${details}</article>`;
       }).join('')}</section>`).join('') + '</div>';
     }
     syncCommunityExperimentRows();
@@ -641,31 +668,38 @@
     selectedReviewAccountId = connectionState.get(action.platform)?.telegram_user_id ?? null;
     const modal = ensureCommunityActionModal();
     const canPublish = canConfirmCommunityPublish(action);
-    $('community-action-review-label').textContent = `${action.platform === 'TELEGRAM' ? 'Telegram' : action.platform} · ${publisherModeLabel(selectedModeFor(action.platform))}`;
+    const savedOnly = isSavedOnlyDraft(action);
+    const previousPlan = isPreviousPlanDraft(action);
+    $('community-action-review-label').textContent = `${action.platform === 'TELEGRAM' ? 'Telegram' : action.platform} · ${savedOnly ? actionStatusLabel(action) : publisherModeLabel(selectedModeFor(action.platform))}`;
     $('community-action-done').hidden = true;
     $('community-action-close').hidden = false;
     $('community-action-policy-note').hidden = false;
     const standalone = action.action_type === 'STANDALONE_POST';
     const comment = action.action_type === 'COMMENT';
-    $('community-action-title').textContent = comment ? 'Review comment' : 'Review message';
+    $('community-action-title').textContent = savedOnly ? 'View draft' : comment ? 'Review comment' : 'Review message';
     const target = action.target_url
       ? `<a href="${escapeHtml(action.target_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(action.target_url)}</a>`
       : '<em>No target URL stored</em>';
     const connected = connectionState.get(action.platform);
     const account = connected?.account_label || (connected?.username ? '@' + connected.username : connected?.display_name);
-    const editable = action.review_edit_allowed === true;
+    const editable = !savedOnly && action.review_edit_allowed === true;
     const source = standalone ? '<p>Standalone message to the whole group. It is not a reply to a post.</p>'
       : action.context_text ? `<pre>${escapeHtml(action.context_text)}</pre>` : '<p>No source text was saved. Open the destination to check the context.</p>';
-    $('community-action-review').innerHTML = `<div class="community-action-destination"><span>${standalone?'Group destination':'Saved discussion context'}</span><strong>${escapeHtml(action.opportunity_title || 'Community')}</strong><code>${target}</code>${source}<p>Sending as: <strong>${escapeHtml(account || publisherModeLabel(selectedModeFor(action.platform)))}</strong></p></div><div class="community-action-message"><span>${comment?'Your comment':'Your message'}</span>${editable ? `<textarea id="community-action-edit" maxlength="4000" rows="5" aria-label="Message text">${escapeHtml(action.content_text || '')}</textarea><small id="community-action-edit-tip"></small>` : `<pre>${escapeHtml(action.content_text || 'No content text stored')}</pre>`}</div>`;
+    const sendingAs = canPublish ? `<p>Sending as: <strong>${escapeHtml(account || publisherModeLabel(selectedModeFor(action.platform)))}</strong></p>` : '';
+    $('community-action-review').innerHTML = `<div class="community-action-destination"><span>${standalone?'Group destination':'Saved discussion context'}</span><strong>${escapeHtml(action.opportunity_title || 'Community')}</strong><code>${target}</code>${source}${sendingAs}</div><div class="community-action-message"><span>${comment?'Your comment':'Your message'}</span>${editable ? `<textarea id="community-action-edit" maxlength="4000" rows="5" aria-label="Message text">${escapeHtml(action.content_text || '')}</textarea><small id="community-action-edit-tip"></small>` : `<pre>${escapeHtml(action.content_text || 'No content text stored')}</pre>`}</div>`;
     $('community-action-confirm-label').querySelector('span').textContent = `I confirm sending this exact ${comment?'comment':'message'} from ${account || 'my connected account'}.`;
     $('community-action-result').textContent = '';
     $('community-action-result').classList.remove('community-action-success');
+    const savedPolicy = previousPlan
+      ? (hasPreviousPlanBlocker(action) ? action.review_publish_blocker : 'This saved action belongs to a previous plan. Its text is available for review; prepare a new message for the current opportunity before sending.')
+      : /^This action needs the separate execution-request review\./.test(action.review_publish_blocker ?? '')
+        ? action.review_publish_blocker : 'This saved draft cannot be sent from Activity.';
     $('community-action-policy-note').textContent = !canPublish
-      ? (action.review_publish_blocker || 'Choose Use my account in channel settings to publish. Viewing this draft does not approve or send it.')
+      ? (savedOnly ? savedPolicy : action.review_publish_blocker || 'Choose Use my account in channel settings to publish. Viewing this draft does not approve or send it.')
       : action.platform === 'REDDIT'
       ? 'Reddit policy stays fail-closed. This confirmation does not resolve ambiguous or stale community policy; the backend will still block the publish if policy clearance is missing.'
       : 'Only this message will be sent. Automatic activity stays as configured, including any pause.';
-    $('community-action-setup').hidden = canPublish || action.platform !== 'TELEGRAM';
+    $('community-action-setup').hidden = canPublish || savedOnly || action.platform !== 'TELEGRAM';
     $('community-action-publish').textContent = comment ? 'Publish comment' : standalone ? 'Send to group' : 'Publish reply';
     $('community-action-confirm').checked = false;
     $('community-action-confirm').disabled = !canPublish;

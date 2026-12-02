@@ -8,10 +8,12 @@
   const isDetailRoute = path => /^(publication|channel|balance|measurement|profile)(?:\/|\?|$)/.test(path.replace(/^#\//,''));
   const text = (id, value) => { if ($(id) && $(id).textContent !== String(value)) $(id).textContent = value; };
   const name = platform => ({TELEGRAM:'Telegram', INSTAGRAM:'Meta', REDDIT:'Reddit', TIKTOK:'TikTok', UNASSIGNED:'Unassigned'}[platform] || platform);
-  const date = value => {
+  const date = (value, {utc = false} = {}) => {
     const d = new Date(value);
-    return value && Number.isFinite(d.getTime()) ? d.toLocaleString('en-GB', {dateStyle:'medium', timeStyle:'short', timeZone:'Europe/Moscow'}) + ' MSK' : 'Date not recorded';
+    const timeZone = utc ? 'UTC' : 'Europe/Moscow';
+    return value && Number.isFinite(d.getTime()) ? d.toLocaleString('en-GB', {dateStyle:'medium', timeStyle:'short', timeZone}) + (utc ? ' UTC' : ' MSK') : 'Date not recorded';
   };
+  const resultDate = value => date(value, {utc: true});
   const day = value => value ? String(value).slice(0, 10) : 'Unknown date';
   const url = value => { try {const u = new URL(value); return ['http:','https:'].includes(u.protocol) ? u.href : '';} catch (_) {return '';} };
   const project = () => $('project-switcher')?.value || new URLSearchParams(location.search).get('project');
@@ -54,12 +56,12 @@
     if (!p) {show('Record unavailable', '<p>This publication is not in the retained results for this period. Open Activity for the saved action history.</p>'); return;}
     activePublication = id;
     const basis = p.preparation_basis, target = url(p.target_url), a = selected().acquisition;
-    show(p.title, `<p class="v3-meta">${esc(name(p.platform))} · Confirmed publication · ${esc(date(p.published_at))}</p>
+    show(p.title, `<p class="v3-meta">${esc(name(p.platform))} · Confirmed publication · ${esc(resultDate(p.published_at))}</p>
       <section class="v3-published-content"><h3>Published content</h3><blockquote>${esc(p.content_text || 'No saved text')}</blockquote>
       ${target ? `<a href="${esc(target)}" target="_blank" rel="noopener noreferrer">Original discussion or destination ↗</a>` : '<p>No original destination link was saved.</p>'}</section>
       <h3>Why this placement</h3><dl class="v3-facts">${definition('Original context', p.context_text)}
       ${definition('Placement reason', basis?.placement_explanation || (/observed audience evidence|confidence=|fit=/i.test(basis?.placement_reason || '') ? 'A readable audience-fit explanation was not retained at preparation.' : basis?.placement_reason))}${definition('Prepared approach', basis?.approach?.hypothesis)}</dl>
-      <h3>Historical product and approach</h3>${basis ? `<p class="v3-meta">Captured at preparation · ${esc(date(basis.prepared_at))} · revision ${esc(String(basis.product_revision_id || '').slice(0, 12))}</p>
+      <h3>Historical product and approach</h3>${basis ? `<p class="v3-meta">Captured at preparation · ${esc(resultDate(basis.prepared_at))} · revision ${esc(String(basis.product_revision_id || '').slice(0, 12))}</p>
       <details><summary>Preserved product understanding</summary><dl class="v3-facts">${Object.entries(basis.product_facts || {}).filter(([,v]) => v != null && v !== '' && (!Array.isArray(v) || v.length)).map(([k,v]) => definition(k.replaceAll('_',' '), Array.isArray(v) ? v.join('; ') : v)).join('')}</dl></details>
       <details><summary>Preserved approach</summary><dl class="v3-facts">${definition('Hypothesis', basis.approach?.hypothesis)}${definition('Method', basis.approach?.tactic)}${definition('Steps', (basis.approach?.execution_steps || []).join('; '))}${definition('Success measure', basis.approach?.success_metric)}</dl></details><p class="v3-meta">Later product edits do not rewrite these snapshots.</p>`
       : '<p class="v3-unknown">A historical preparation snapshot was not recorded for this action. Today’s product or strategy is not substituted.</p>'}
@@ -76,7 +78,7 @@
     const channelCost = a.kind !== 'WORK' && count > 0 && financial?.spent_usd != null ? financial.spent_usd / count : null;
     const pubs = p.publications.filter(row => row.platform === platform);
     show(`${name(platform)} results`, `<p class="v3-meta">${esc(p.start)}–${esc(p.end)} · UTC</p><div class="v3-metrics">${metric(a.label, count == null ? 'Not measured' : count)}${metric('Spent', money(financial?.spent_usd))}${metric(a.kind === 'WORK' ? 'Cost per customer' : costLabel(a), a.kind === 'WORK' ? 'Not measured' : money(channelCost))}</div>
-      <p>${esc(measurementText(a))}</p><h3>Confirmed publications</h3>${pubs.length ? pubs.map(row => `<button class="v3-record" data-v3-publication="${esc(row.action_id)}"><strong>${esc(row.title)}</strong><span>${esc(date(row.published_at))} →</span></button>`).join('') : '<p>No confirmed publication in this period.</p>'}
+      <p>${esc(measurementText(a))}</p><h3>Confirmed publications</h3>${pubs.length ? pubs.map(row => `<button class="v3-record" data-v3-publication="${esc(row.action_id)}"><strong>${esc(row.title)}</strong><span>${esc(resultDate(row.published_at))} →</span></button>`).join('') : '<p>No confirmed publication in this period.</p>'}
       <div class="v3-actions"><button class="text-button" data-v3-manage="${esc(platform)}">Channel settings →</button><button class="text-button" data-v3-balance>Spending history →</button></div>`);
   };
   const balance = () => {
@@ -245,14 +247,120 @@
     filterHistory();
     return true;
   }
+
+  const resultsPlot = $('results-chart-bars');
+  const resultsDaySelection = $('results-day-selection');
+  const resultsDayFormat = new Intl.DateTimeFormat('en-GB', {day:'numeric', month:'short', timeZone:'UTC'});
+  const resultsMeasures = {
+    WORK: {title:'Publications over time', unit:'publication'},
+    PAID: {title:'Attributed paying customers over time', unit:'paying customer'},
+    SIGNUP: {title:'Attributed signups over time', unit:'signup'},
+    BOT_START: {title:'Attributed bot starts over time', unit:'bot start'},
+    VISIT: {title:'Recorded visits over time', unit:'visit event'},
+  };
+  let selectedResultsDay = null;
+  const plotDays = () => [...resultsPlot.querySelectorAll('button[data-results-day]')];
+  const revealPlotDay = button => {
+    if (!button || !resultsPlot.clientWidth) return;
+    const visible = resultsPlot.getBoundingClientRect(), selected = button.getBoundingClientRect();
+    if (selected.left < visible.left) resultsPlot.scrollLeft += selected.left - visible.left;
+    else if (selected.right > visible.right) resultsPlot.scrollLeft += selected.right - visible.right;
+  };
+  const selectPlotDay = (button, {focus = false, reveal = true} = {}) => {
+    if (!button) return;
+    selectedResultsDay = button.dataset.resultsDay;
+    plotDays().forEach(choice => {
+      choice.tabIndex = choice === button ? 0 : -1;
+      choice.setAttribute('aria-checked', String(choice === button));
+    });
+    text('results-day-readout', button.getAttribute('aria-label'));
+    if (focus) button.focus({preventScroll:true});
+    if (reveal) revealPlotDay(button);
+  };
+  resultsPlot.addEventListener('click', event => {
+    const button = event.target.closest('button[data-results-day]');
+    if (button) selectPlotDay(button);
+  });
+  resultsPlot.addEventListener('keydown', event => {
+    const days = plotDays();
+    const index = days.indexOf(event.target);
+    if (index < 0) return;
+    let next;
+    switch (event.key) {
+      case 'ArrowLeft': case 'ArrowUp': next = (index + days.length - 1) % days.length; break;
+      case 'ArrowRight': case 'ArrowDown': next = (index + 1) % days.length; break;
+      case 'Home': next = 0; break;
+      case 'End': next = days.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    selectPlotDay(days[next], {focus:true});
+  });
+  const resetResultsPlot = () => {
+    resultsPlot.classList.remove('results-chart-interactive','results-chart-dense');
+    resultsPlot.setAttribute('role','img');
+    resultsPlot.removeAttribute('aria-label');
+    resultsPlot.removeAttribute('aria-describedby');
+    resultsPlot.replaceChildren();
+    resultsDaySelection.hidden = true;
+    text('results-day-readout','');
+  };
+  const clearResultsPlot = () => {
+    selectedResultsDay = null;
+    if (resultsPlot.classList.contains('results-chart-interactive')) resetResultsPlot();
+    text('results-chart-title','Acquisition over time');
+  };
+  const renderResultsPlot = (rows, measure, label, emptyMessage) => {
+    const values = rows.flatMap(row => {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(row?.day)) return [];
+      const date = new Date(`${row.day}T00:00:00Z`);
+      if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== row.day) return [];
+      return [{day:row.day, date, count:Number.isFinite(row.count) ? row.count : null}];
+    });
+    const restoreFocus = resultsPlot.contains(document.activeElement);
+    const oldScroll = resultsPlot.scrollLeft;
+    const plot = values.length > 0;
+    resultsPlot.hidden = !plot;
+    resultsDaySelection.hidden = !plot;
+    $('results-chart-empty').hidden = plot;
+    if (!plot) {
+      text('results-chart-empty',emptyMessage);
+      resetResultsPlot();
+      return;
+    }
+    const dense = values.length > 7;
+    resultsPlot.classList.add('results-chart-interactive');
+    resultsPlot.classList.toggle('results-chart-dense',dense);
+    resultsPlot.setAttribute('role','radiogroup');
+    resultsPlot.setAttribute('aria-label',`${label} by day, UTC`);
+    resultsPlot.setAttribute('aria-describedby','results-day-hint');
+    const max = Math.max(.000001, ...values.map(row => row.count || 0));
+    resultsPlot.innerHTML = values.map(row => {
+      const {day, date, count} = row;
+      const dateLabel = resultsDayFormat.format(date);
+      const value = count === null ? 'No data' : measure
+        ? `${count} ${measure.unit}${count === 1 ? '' : 's'}`
+        : money(count);
+      const visibleValue = dense ? '' : `<b>${esc(measure ? count ?? '—' : value)}</b>`;
+      const bar = count === null ? '' : `<i style="height:${Math.max(0, count / max * 120)}px"></i>`;
+      return `<button type="button" class="results-chart-day" role="radio" data-results-day="${esc(day)}" aria-label="${esc(`${dateLabel} · ${value}`)}" aria-checked="false" tabindex="-1"><span class="results-day-plot" aria-hidden="true">${visibleValue}${bar}</span><span class="results-chart-tick" aria-hidden="true">${esc(day.slice(5))}</span></button>`;
+    }).join('');
+    resultsPlot.scrollLeft = oldScroll;
+    const choices = plotDays();
+    const selected = choices.find(button => button.dataset.resultsDay === selectedResultsDay);
+    selectPlotDay(selected || choices.at(-1), {focus:restoreFocus});
+  };
+
   function renderResults(payload, metricName, visible) {
     const p=payload?.periods?.[$('results-period').value], a=p?.acquisition;
-    if(!a)return false;
+    if (!a) { clearResultsPlot(); return false; }
     period=$('results-period').value;
     if(current())renderHome(current());
     const spent=p.spend_state==='OBSERVED', count=a.count, primary=metricName==='customers';
+    const measure=resultsMeasures[a.kind] || {title:`${a.label} over time`, unit:'result'};
     $('results-period').disabled=false;
     text('results-period-dates',`${p.start}–${p.end} · UTC`);
+    text('results-chart-title',primary?measure.title:'Spend over time');
     text('results-chart-customers',a.kind==='WORK'?'Publications':a.label);
     $('results-chart-customers').setAttribute('aria-pressed',String(primary));
     $('results-chart-spend').setAttribute('aria-pressed',String(!primary));
@@ -261,19 +369,10 @@
     let totals=$('results-acquisition-summary');
     if(!totals){totals=document.createElement('div');totals.id='results-acquisition-summary';totals.className='v3-metrics';$('results-performance').querySelector('.results-performance-head').after(totals);}
     totals.innerHTML=metric(a.label,count)+metric('Spent',money(p.spent_usd))+metric(a.kind==='WORK'?'Communities with publications':costLabel(a),a.kind==='WORK'?a.community_count??'—':money(a.cost_per_result_usd));
-    const values=primary?a.daily.map(x=>({day:x.day,count:x.count})):p.daily.map(x=>({day:x.day,count:x.spent_usd}));
-    const plot=primary||spent, max=Math.max(.000001,...values.map(x=>x.count||0));
-    $('results-chart-empty').hidden=plot;
-    text('results-chart-empty','Daily costs are unavailable because the dated records do not reconcile to the canonical total.');
-    const chart=$('results-chart-bars');chart.hidden=!plot;chart.classList.toggle('results-chart-dense',values.length>7);
-    chart.setAttribute('aria-label',`${primary?a.label:'Spend, USD'} by day, UTC`);
-    chart.innerHTML=plot?values.map((row,i)=>`<div class="results-chart-day"><b>${values.length<=7?esc(primary?row.count:money(row.count)):''}</b><i style="height:${Math.max(0,row.count/max*120)}px" aria-hidden="true"></i><span class="results-chart-a11y">${esc(row.day)}: ${esc(primary?row.count:money(row.count))}</span>${values.length<=7||[0,10,20,values.length-1].includes(i)?`<span class="results-chart-tick">${esc(day(row.day).slice(5))}</span>`:''}</div>`).join(''):'';
-    let inspector=$('results-day-inspector');
-    if(!inspector){inspector=document.createElement('div');inspector.id='results-day-inspector';inspector.className='v3-chart-inspector';chart.after(inspector);}
-    inspector.hidden=!plot;
-    const index=values.length-1;
-    inspector.innerHTML=`<label for="results-inspect-day">Inspect day</label><input type="range" id="results-inspect-day" min="0" max="${index}" value="${index}"><output id="results-day-readout" for="results-inspect-day">${esc(values[index]?.day)} · ${esc(primary?values[index]?.count:money(values[index]?.count))}</output>`;
-    inspector.querySelector('input').addEventListener('input',event=>{const i=Number(event.target.value);text('results-day-readout',`${values[i].day} · ${primary?values[i].count:money(values[i].count)}`);});
+    const values=primary?(a.daily||[]):(spent?(p.daily||[]).map(row=>({day:row.day,count:row.spent_usd})):[]);
+    const emptyMessage=spent||primary?'No daily results were recorded in this period.'
+      :'Daily costs are unavailable because the dated records do not reconcile to the canonical total.';
+    renderResultsPlot(values,primary?measure:null,primary?a.label:'Spend, USD',emptyMessage);
     text('results-chart-note',primary?measurementText(a):'Dated used funds, including management fees allocated to provider costs.');
     const headers=$('results-channel-rows').closest('table').querySelectorAll('thead th');headers[2].textContent=a.label;headers[3].textContent=a.kind==='WORK'?'Acquisition cost':'Cost per result';
     $('results-channel-rows').innerHTML=p.channels.map(c=>{
@@ -282,8 +381,8 @@
       return `<tr><th scope="row"><button class="text-button" data-v3-channel="${esc(c.platform)}">${esc(name(c.platform))} →</button></th><td>${esc(money(c.spent_usd))}</td><td>${n??'Not measured'}</td><td>${a.kind==='WORK'?'Not measured':esc(money(cost))}</td></tr>`;
     }).join('')+(p.unassigned_spend_usd>0?`<tr><th scope="row">Unassigned spend</th><td>${esc(money(p.unassigned_spend_usd))}</td><td>Not assigned</td><td>—</td></tr>`:'');
     text('results-spend-note',spent?'Period costs include fees. Acquisition costs are withheld where measurement and spending coverage differ.':`Dated period costs are unavailable. Canonical all-time spend: ${money(payload.all_time_spent_usd)}.`);
-    const pubTable=$('results-publication-rows').closest('.results-performance-section');pubTable.querySelector('h2').textContent='Confirmed publications';pubTable.querySelector('p').textContent='Open an item for its content, original context and historical preparation basis.';
-    $('results-publication-rows').innerHTML=p.publications.slice(0,visible).map(row=>`<tr><td><strong>${esc(row.title)}</strong><small>${esc(name(row.platform))}</small></td><td>${esc(date(row.published_at))}</td><td>${a.kind==='PAID'&&row.customers!=null?row.customers:'Not measured'}</td><td><button class="text-button" data-v3-publication="${esc(row.action_id)}">Details →</button></td></tr>`).join('');
+    const pubTable=$('results-publication-rows').closest('.results-performance-section');pubTable.querySelector('h2').textContent='Confirmed publications';pubTable.querySelector('p').textContent='Open an item for its content, original context and historical preparation basis. Times are shown in UTC.';
+    $('results-publication-rows').innerHTML=p.publications.slice(0,visible).map(row=>`<tr><td><strong>${esc(row.title)}</strong><small>${esc(name(row.platform))}</small></td><td>${esc(resultDate(row.published_at))}</td><td>${a.kind==='PAID'&&row.customers!=null?row.customers:'Not measured'}</td><td><button class="text-button" data-v3-publication="${esc(row.action_id)}">Details →</button></td></tr>`).join('');
     $('results-publications-empty').hidden=p.publications.length>0;
     text('results-publications-empty','No confirmed publications in this period. Drafts and attempts are not counted.');
     text('results-publication-coverage',`${Math.min(visible,p.publications.length)} of ${p.publication_count} confirmed publications · Publication date and acquisition-event date are separate.`);
@@ -340,7 +439,7 @@
   entry.addEventListener('click', () => {
     if (!enabled()) $('growth-balance-details').click();
   });
-  function clear(){latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();delete $('growth-channels').dataset.channelCards;historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('growth-period-control').hidden=true;text('growth-period-label','All-time results · Recorded payments');$('results-acquisition-summary')?.remove();$('results-day-inspector')?.remove();}
+  function clear(){latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();delete $('growth-channels').dataset.channelCards;historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('growth-period-control').hidden=true;text('growth-period-label','All-time results · Recorded payments');$('results-acquisition-summary')?.remove();clearResultsPlot();}
   window.PartizanWorkspaceV3={renderHome,renderResults,clear,compactStatus};
   function applyRoute(){
     if(!enabled())return;
@@ -358,6 +457,7 @@
     if(parts[0]==='measurement')measurement();
     if(parts[0]==='profile')profile();
     if($('results-period').value!==period){$('results-period').value=period;$('results-period').dispatchEvent(new Event('change'));}
+    if(parts[0]==='results')revealPlotDay(resultsPlot.querySelector('button[aria-checked=true]'));
     if(current())renderHome(current());
     applyingRoute=false;
   }

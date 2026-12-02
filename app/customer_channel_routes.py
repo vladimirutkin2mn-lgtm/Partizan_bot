@@ -121,6 +121,7 @@ class CustomerCommunityActionView(BaseModel):
     profile_pack_id: UUID | None = None
     profile_pack_status: str | None = None
     execution_fee_usd: float | None = 0.0
+    saved_from_previous_plan: bool = False
     review_queue_eligible: bool = False
     review_edit_allowed: bool = False
     review_publish_allowed: bool = False
@@ -310,6 +311,7 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                     (str(action.id), str(experiment.id)),
                     float(item.costs.execution_fee) if item else None,
                 ),
+                saved_from_previous_plan=pending and item is None,
                 review_queue_eligible=eligible,
                 review_edit_allowed=(
                     eligible and platform == "TELEGRAM"

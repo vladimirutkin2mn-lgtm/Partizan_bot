@@ -810,11 +810,12 @@ test('Home reviews and explicitly publishes one prepared comment while automatio
 
 test('blocked draft stays readable with an explanation and no publish action', async t => {
   const action = { action_id: 'blocked', platform: 'TELEGRAM', action_status: 'PREPARED',
-    review_publish_allowed: false, review_publish_blocker: 'Connect your Telegram account in channel settings to publish.',
+    review_queue_eligible: true, review_publish_allowed: false,
+    review_publish_blocker: 'Connect your Telegram account in channel settings to publish.',
     opportunity_title: 'Saved draft', target_url: 'https://t.me/example/2148', content_text: 'Exact saved text' };
   const ui = await open('/workspace', { query: '?project=project-1', respond: call =>
     call.url.endsWith('/community-actions') ? [action] : undefined }); t.after(ui.close);
-  ui.d.getElementById('design-review').click();
+  ui.d.getElementById('workspace-next-review-open').click();
   assert.equal(ui.d.getElementById('community-action-policy-note').textContent, action.review_publish_blocker);
   assert.equal(ui.d.getElementById('community-action-publish').hidden, true);
   assert.equal(ui.d.getElementById('community-action-setup').hidden, false);
@@ -1034,24 +1035,39 @@ test('fresh standalone Telegram group messages stay active without requiring a p
 
 test('restored previous-plan text opens from history without approval or publishing', async t => {
   const action = { action_id: 'archived-action', experiment_id: 'old-test', platform: 'TELEGRAM',
-    action_type: 'COMMENT', action_status: 'PREPARED', publisher_mode: 'MANUAL',
+    action_type: 'COMMENT', action_status: 'APPROVED', publisher_mode: 'CLIENT_OWNED',
     opportunity_title: 'Telegram saved action', target_url: 'https://t.me/example/2089',
-    content_text: 'The exact older saved text', prepared_at: null, review_publish_allowed: false,
-    review_publish_blocker: 'This saved action belongs to a previous plan. Its text is available for review; prepare a new comment for the current opportunity before sending.' };
-  const data = structuredClone(fixture);
+    content_text: 'The exact older saved text', prepared_at: null, review_queue_eligible: false, saved_from_previous_plan: true,
+    review_publish_allowed: false,
+    review_publish_blocker: 'Apply the reviewed Telegram profile before publishing.' };
+  const data = acquisitionFixture();
   data.autopilot.waiting_experiments = [{ experiment_id: 'old-test', platform: 'TELEGRAM',
-    action_type: 'COMMENT', action_status: 'PREPARED', status: 'DRAFT' }];
-  const ui = await open('/workspace', { fixture: data, respond: call =>
-    call.url.endsWith('/community-actions') ? [action] : undefined }); t.after(ui.close);
+    action_type: 'COMMENT', action_status: 'APPROVED', status: 'DRAFT' }];
+  const ui = await open('/workspace', { fixture: data, respond: call => {
+    if (call.url.endsWith('/community-actions')) return [action];
+    if (call.url.endsWith('/channels')) return manageChannels();
+  } }); t.after(ui.close);
+  assert.doesNotMatch(ui.d.getElementById('home-review-tools').textContent, /saved drafts?/i);
+  ui.d.querySelector('.ws-nav [data-workspace-section=review]').click(); await flush();
+  const queue = ui.d.getElementById('workspace-review-queue');
+  assert.match(queue.textContent, /No drafts need your review/);
+  queue.querySelector('[data-task-search-details]').click(); await flush();
+  assert.match(ui.w.location.hash, /#\/activity\/progress\?/);
+  ui.d.querySelector('.ws-nav [data-workspace-section=activity]').click(); await flush();
   ui.d.querySelector('[data-design-result="history"]').click(); await flush();
   const card = ui.d.querySelector('#community-action-inbox .community-action-card');
   assert.ok(card);
   assert.match(card.textContent, /The exact older saved text/);
   assert.match(card.textContent, /Date not recorded/);
+  assert.match(card.querySelector('.community-action-status').textContent, /Saved draft.*Previous plan/);
+  assert.doesNotMatch(card.textContent, /Ready to publish|Review & publish/);
   assert.equal(ui.d.querySelector('#experiments [data-experiment-id="old-test"]').hidden, true);
-  card.querySelector('[data-review-community-action]').click();
+  const viewDraft = card.querySelector('[data-review-community-action]');
+  assert.equal(viewDraft.textContent, 'View draft');
+  assert.equal(card.querySelectorAll('button, summary').length, 1);
+  viewDraft.click();
   assert.equal(ui.d.querySelector('#community-action-review pre').textContent, action.content_text);
-  assert.equal(ui.d.getElementById('community-action-policy-note').textContent, action.review_publish_blocker);
+  assert.match(ui.d.getElementById('community-action-policy-note').textContent, /belongs to a previous plan/);
   assert.equal(ui.d.getElementById('community-action-publish').hidden, true);
   assert.equal(ui.d.getElementById('community-action-confirm-label').hidden, true);
   assert.deepEqual(mutations(ui), []);
@@ -1412,11 +1428,53 @@ for(const [kind,label,count] of [['VISIT','Recorded visit events','24'],['BOT_ST
     ui.d.querySelector('.ws-nav [data-tab=activity]').click();await flush();
     assert.match(ui.d.getElementById('results-chart-total').textContent,new RegExp(count));
     assert.equal(ui.d.querySelectorAll('#results-chart-bars .results-chart-day').length,7);
-    const slider=ui.d.getElementById('results-inspect-day');slider.value='0';slider.dispatchEvent(new ui.w.Event('input'));
-    assert.match(ui.d.getElementById('results-day-readout').textContent,/0/);
+    const firstDay=ui.d.querySelector('#results-chart-bars [role=radio]');
+    firstDay.click();
+    assert.equal(firstDay.getAttribute('aria-checked'),'true');
+    assert.match(ui.d.getElementById('results-day-readout').textContent,/· 0/);
     assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
   });
 }
+
+test('Results groups its period, selects a publication day and keeps the dates in UTC', async t => {
+  const data = acquisitionFixture();
+  for (const period of Object.values(data.performance.periods)) {
+    period.publications[0].published_at = '2026-11-27T00:49:00+03:00';
+  }
+  const ui = await open('/workspace', { fixture: data }); t.after(ui.close);
+  openResults(ui); await flush();
+  const {d,w} = ui;
+  assert.equal(d.getElementById('results-chart-title').textContent, 'Publications over time');
+  const period = d.getElementById('results-period');
+  assert.equal(period.closest('.results-period-group'), d.getElementById('results-period-dates').closest('.results-period-group'));
+  const chart = d.getElementById('results-chart-bars');
+  assert.equal(chart.getAttribute('role'), 'radiogroup');
+  assert.equal(d.querySelector('#results-performance input[type=range]'), null);
+  const readout = d.getElementById('results-day-readout');
+  const selected = () => chart.querySelector('[role=radio][aria-checked=true]');
+  assert.equal(selected().dataset.resultsDay,'2026-11-27');
+  const day = chart.querySelector('[data-results-day="2026-11-25"]');
+  day.click();
+  assert.equal(selected(), day);
+  assert.match(readout.textContent, /25 Nov · 0 publications/);
+  day.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  assert.equal(selected().dataset.resultsDay, '2026-11-26');
+  assert.equal(d.activeElement, selected());
+  period.value = '30';
+  period.dispatchEvent(new w.Event('change', {bubbles:true}));
+  assert.equal(chart.querySelectorAll('[role=radio]').length, 30);
+  assert.equal(selected().dataset.resultsDay, '2026-11-26');
+  assert.equal(d.getElementById('growth-period-select').value, '30');
+  const receipt = d.querySelector('#results-publication-rows [data-v3-publication="published-0"]');
+  assert.match(receipt.closest('tr').textContent, /26 Nov 2026.*21:49 UTC/);
+  receipt.click(); await flush();
+  assert.match(d.getElementById('workspace-evidence-dialog').textContent, /26 Nov 2026.*21:49 UTC/);
+  d.querySelector('[data-v3-close]').click();
+  d.getElementById('results-chart-spend').click(); await flush();
+  assert.equal(d.getElementById('results-chart-title').textContent, 'Spend over time');
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
 
 test('v3 publication uses its preserved basis, escapes sources and clears on project change',async t=>{
   const data=acquisitionFixture();const ui=await open('/workspace',{query:'?project=project-1',fixture:data});t.after(ui.close);

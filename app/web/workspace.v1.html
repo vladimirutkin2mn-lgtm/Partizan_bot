@@ -103,7 +103,7 @@
           <div class="task-heading task-channel-heading"><h2>Channels</h2><button class="ws-text-link" type="button" data-workspace-section="channels">Manage channels →</button></div><section id="growth-channels" class="growth-channels" aria-label="Channel activity"></section>
           <section class="growth-latest" aria-label="Recent activity"><div class="growth-section-head"><h2>Recent activity</h2><button type="button" class="ws-text-link" data-design-result="history">View activity →</button></div><div class="ws-recent"><span class="ws-recent-check" aria-hidden="true">✓</span><div><strong id="design-recent-title">No confirmed publications yet</strong><p id="design-recent-copy">Published messages will appear in Activity.</p></div></div><details id="growth-publication-details"><summary>Publication details</summary><div id="growth-publication-list"></div></details></section>
         </div>
-        <details id="home-review-tools" class="home-review-tools"><summary>Review &amp; setup <span id="home-review-count"></span></summary>
+        <details id="home-review-tools" class="home-review-tools"><summary>Review &amp; setup</summary>
 <section class="ws-next"><div class="ws-next-label"><span class="rd-mark" aria-hidden="true">p</span><span id="design-next-label">Your next move</span></div><h2 id="design-next-title">Finding your next move.</h2><p id="design-next-copy">Your latest research and progress will appear here.</p><div class="ws-next-bottom"><button id="design-review" class="rd-btn" type="button">Review next move →</button><button type="button" class="ws-text-link" data-design-result="research">View research</button></div></section>
         </details>
 
@@ -193,9 +193,16 @@
       <section class="tab-panel hidden" data-tab-panel="activity"><div class="project-line" data-design-group="progress"><span id="project-market">—</span><i></i><span id="project-goal">—</span></div>
         <section id="workspace-review-queue" data-design-group="review" aria-label="Drafts waiting for review"><p role="status">Reading drafts…</p></section>
         <section id="results-performance" data-design-group="performance" aria-label="Acquisition performance">
-          <div class="results-performance-head"><div><h2>Acquisition over time</h2><p id="results-period-dates">Results are not available yet</p><p id="results-refresh-status" role="status" hidden></p></div><label>Period<select id="results-period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></label></div>
+          <div class="results-performance-head">
+            <div class="results-performance-period">
+              <h2 id="results-chart-title">Acquisition over time</h2>
+              <div class="results-period-group"><p id="results-period-dates">Results are not available yet</p><select id="results-period" aria-label="Period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></div>
+              <p id="results-refresh-status" role="status" hidden></p>
+            </div>
+          </div>
           <div class="results-chart-controls" role="group" aria-label="Chart measure"><button type="button" id="results-chart-customers" aria-pressed="true">Customers</button><button type="button" id="results-chart-spend" aria-pressed="false">Spend</button></div>
           <div class="results-chart-summary" aria-live="polite"><strong id="results-chart-total">—</strong><span id="results-chart-companion">No payment data yet</span></div>
+          <div id="results-day-selection" class="results-day-selection" hidden><span id="results-day-hint">Select a day on the chart</span><output id="results-day-readout" aria-live="polite" aria-atomic="true"></output></div>
           <div id="results-chart-bars" class="results-chart-bars" role="img" hidden></div><p id="results-chart-empty" class="results-performance-empty">The latest results could not be read.</p>
           <div class="results-chart-footer"><span id="results-chart-note">First recorded payment per identified customer.</span><span>Day · UTC</span></div>
           <section class="results-performance-section"><h2>Performance by channel</h2><p>Recorded results for the selected period.</p><table class="results-performance-table"><thead><tr><th>Channel</th><th>Spent, incl. fees</th><th>Customers</th><th>Cost / customer</th></tr></thead><tbody id="results-channel-rows"></tbody></table><p id="results-spend-note" class="results-performance-note"></p></section>

@@ -298,19 +298,19 @@
     });
     const choice = [$('execution-request-card'), $('channel-choice-card'), $('activation-card')]
       .find((node) => node && !node.classList.contains('hidden'));
-    const draft = document.querySelector('#community-action-inbox .community-action-card[data-action-status="PREPARED"], #community-action-inbox .community-action-card[data-action-status="APPROVED"]');
-    const draftReview = draft?.querySelector('[data-review-community-action]');
+    const activeProject = new URLSearchParams(location.search).get('project');
+    const draftReview = actionProject === activeProject ? actionRead.items[0] : null;
     const current = $('current-work')?.querySelector('div');
     const paused = workspace.dataset.autopilotStatus === 'PAUSED';
     pauseNotice.hidden = !paused || workspace.classList.contains('hidden');
-    const title = draftReview ? draft.querySelector('strong').textContent : choice?.querySelector('h2')?.textContent || (paused ? 'Partizan is paused' : current?.querySelector('strong')?.textContent || 'Your next move will appear here.');
-    const copy = draftReview ? draft.querySelector('.community-action-copy').textContent : choice?.querySelector(':scope > .section-copy')?.textContent || (paused ? 'Your comments and results are saved. Resume Partizan when you want automatic activity to continue.' : current?.querySelector('span')?.textContent || 'Partizan is checking your project for a useful next step.');
+    const title = draftReview ? draftReview.opportunity_title || 'Saved draft' : choice?.querySelector('h2')?.textContent || (paused ? 'Partizan is paused' : current?.querySelector('strong')?.textContent || 'Your next move will appear here.');
+    const copy = draftReview ? draftReview.content_text || 'No saved text' : choice?.querySelector(':scope > .section-copy')?.textContent || (paused ? 'Your comments and results are saved. Resume Partizan when you want automatic activity to continue.' : current?.querySelector('span')?.textContent || 'Partizan is checking your project for a useful next step.');
     setText($('design-next-title'), title); setText($('design-next-copy'), copy);
     const historyLink = !draftReview && !choice;
     $('design-review').disabled = false;
     if (historyLink) $('design-review').dataset.resultTarget = 'history';
     else delete $('design-review').dataset.resultTarget;
-    if (draftReview) $('design-review').dataset.reviewCommunityAction = draftReview.dataset.reviewCommunityAction;
+    if (draftReview) $('design-review').dataset.reviewCommunityAction = draftReview.action_id;
     else delete $('design-review').dataset.reviewCommunityAction;
     setText($('design-review'), draftReview ? 'Review comment →' : historyLink ? 'View activity →' : choice?.id === 'execution-request-card' ? 'Review exact action →' : 'Review next move →');
     setText($('design-next-label'), draftReview ? 'Ready for your review' : paused ? 'You are in control' : 'Your next move');
@@ -320,14 +320,12 @@
     setText($('design-recent-copy'), published ? published.querySelector('strong').textContent : 'Published messages will appear in Activity.');
     document.querySelector('.ws-recent-check').hidden = !published;
     $('home-review-tools').hidden = !choice || Boolean(actionRead.items.length);
-    const draftCount = document.querySelectorAll('#community-action-inbox .community-action-card:is([data-action-status="PREPARED"],[data-action-status="APPROVED"])').length;
-    setText($('home-review-count'), draftCount ? `· ${draftCount} saved ${draftCount === 1 ? 'draft' : 'drafts'}` : '');
-    syncGrowth(draftCount);
+    syncGrowth();
     const select = $('project-switcher');
     const projectName = growthData?.project?.project_id === select.value && growthData.project.name;
     setText($('design-project-name'), projectName || select.options[select.selectedIndex]?.textContent || 'Your projects');
   };
-  const syncGrowth = (draftCount = 0) => {
+  const syncGrowth = () => {
     if (!growthData) return;
     if (window.PartizanWorkspaceV3?.renderHome(growthData)) return;
     const overview = growthData.autopilot || {};
@@ -462,7 +460,7 @@
     const html = rows.length ? rows.map(action => `<article class="task-queue-row"><div><strong>${escapeHtml(action.opportunity_title)}</strong><small>${escapeHtml(context(action))}</small></div><button class="button button-secondary" type="button" data-review-community-action="${escapeHtml(action.action_id)}">Review draft</button></article>`).join('')
       : actionRead.state === 'loading' ? '<p role="status">Reading drafts…</p>'
         : actionRead.state === 'unavailable' ? '<p role="status">Drafts could not be read.</p><button class="ws-text-link" type="button" data-task-retry-drafts>Try again</button>'
-          : '<strong>No drafts waiting</strong><p>New drafts will appear here. Search details and previous decisions are in Activity.</p><button class="ws-text-link" type="button" data-workspace-section="activity">Open Activity →</button>';
+          : '<strong>No drafts need your review</strong><p>New drafts will appear here. Saved drafts and previous decisions stay in Activity history.</p><button class="ws-text-link" type="button" data-task-search-details>View latest search →</button>';
     if (queue.innerHTML !== html) queue.innerHTML = html;
   };
   window.addEventListener('partizan:community-actions-rendered', event => {
@@ -471,6 +469,7 @@
     if (projectId && currentProject === projectId) {
       actionProject = projectId;
       actionRead = {state, items:(actions || []).filter(action => ['PREPARED', 'APPROVED'].includes(action.action_status)
+        && action.saved_from_previous_plan !== true
         && (action.review_queue_eligible === true || (action.review_queue_eligible == null && action.review_publish_allowed === true)))};
       renderReviewQueue();
     }
@@ -497,8 +496,6 @@
     }
     const search = e.target.closest('[data-task-search-details]');
     if (search && !growthData?.performance?.periods?.['7']?.acquisition) showResult('progress');
-    const link = e.target.closest('#workspace-review-queue [data-workspace-section="activity"]');
-    if (link) showResult('history');
   });
   nav.addEventListener('click', e => {
     if (e.target.closest('button') && !e.target.closest('.task-more')) toggleMore(false);

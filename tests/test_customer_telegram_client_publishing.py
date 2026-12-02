@@ -505,6 +505,8 @@ def test_saved_text_survives_replaced_plan_without_becoming_publishable(monkeypa
     assert item["target_url"] == APPROVED_TARGET
     assert item["prepared_at"] == original["prepared_at"]
     assert item["action_status"] == original["status"]
+    assert item["saved_from_previous_plan"] is True
+    assert item["review_queue_eligible"] is False
     assert item["review_publish_allowed"] is False
     assert "previous plan" in item["review_publish_blocker"]
     assert item["execution_fee_usd"] is None
@@ -966,6 +968,7 @@ def test_workspace_draft_edit_and_skip_are_separate_from_publishing() -> None:
     base = f"/customer/workspace/{preview.project_id}"
     url = f"{base}/telegram/actions/{action_id}/draft"
     original = client.get(f"{base}/community-actions").json()[0]
+    assert original["saved_from_previous_plan"] is False
     assert original["review_queue_eligible"] and original["review_edit_allowed"]
     assert original["context_text"] is None  # The fixture has no saved original post.
     store = get_runtime_store()

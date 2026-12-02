@@ -66,4 +66,27 @@ displayed report as the last loaded data. Switching projects, signing out,
 or losing project access discards the previous project's Results data.
 The header prefers the selected project's saved name over temporary account
 list labels. Verify using delayed and failed reads, plus the real browser
-layout with the response held. This follow-up has not been deployed.
+layout with the response held. The production version endpoint confirmed #653
+(`dd8e52428f7322986253da42e0738abe2195b04b`) on 2 December.
+
+## Results controls and saved drafts — 2 December 2026
+
+The desktop walkthrough on #653 confirmed that changing the Inspect day
+slider updated a value at the far side of the report without highlighting
+the corresponding bar. The period selector was separated from its dates.
+The same visit found an old approved draft labelled Ready to publish in
+Activity; its review correctly blocked sending because it belonged to a
+previous plan. The Review queue correctly contained no pending decisions.
+
+Results groups the period selector with its dates. Selecting a day on the
+chart highlights it and shows the date, value and measure; keyboard users
+can move between days. The report names the displayed measure, including
+Publications over time for confirmed work, and uses the existing UTC day
+boundaries in publication timestamps as well as chart labels. No changes
+to result counting, costs or separate internal LLM reporting.
+
+Activity keeps historical drafts viewable without suggesting an action they
+cannot take. Previous-plan entries use Saved draft · Previous plan and
+View draft; the Overview no longer mixes an old saved-draft count into the
+next action. The empty Review queue points to the latest search. The
+backend remains authoritative about approval and publication.
