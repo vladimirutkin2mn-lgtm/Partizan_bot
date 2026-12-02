@@ -166,6 +166,10 @@ def test_membership_tracking_uses_verified_project_chat_and_placement_source(mon
     destination = "https://t.me/OurChannel?utm_term=example"
     assert urlsplit(_prepare(product_id, destination)["experiment"]["tracking_url"]).path == "/OurChannel"
     store.put(links, "meta", {"source": "meta", "invite_url": "https://t.me/+FromMeta"})
+    # Existing invites are used only while the project measurement bot is configured.
+    monkeypatch.setattr("app.results_telegram_membership._username", lambda: None)
+    assert urlsplit(_prepare(product_id, destination)["experiment"]["tracking_url"]).path == "/OurChannel"
+    monkeypatch.setattr("app.results_telegram_membership._username", lambda: "PartizanResultsBot")
     direct = urlsplit(_prepare(product_id, destination)["experiment"]["tracking_url"])
     assert direct.path == "/+FromMeta" and parse_qs(direct.query)["utm_term"] == ["example"]
     for entry in ("OtherChat", "OurChannel/123", "OurChannel?startapp=custom", "+Private"):
