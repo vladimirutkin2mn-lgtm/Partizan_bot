@@ -54,11 +54,7 @@ def _published_action(store, product_id: UUID, action_id: UUID) -> dict:
             raise KeyError(action_id)
     else:
         # Some earlier action records have only the experiment -> action relationship.
-        matches = [
-            row
-            for row in store.list_namespace("distribution_experiment")
-            if str(row.get("action_id")) == str(action_id)
-        ]
+        matches = store.list_namespace("distribution_experiment", match={"action_id": str(action_id)})
         if len(matches) != 1:
             raise KeyError(action_id)
         experiment = matches[0]
@@ -138,8 +134,8 @@ def rating_examples(project_id: UUID | None, product_id: UUID, platform: str, ac
     if project_id is None:
         candidates = [
             row
-            for row in store.list_namespace(CUSTOMER_PROJECT_NAMESPACE)
-            if str(row.get("product_id")) == str(product_id) and not row.get("deleted_at")
+            for row in store.list_namespace(CUSTOMER_PROJECT_NAMESPACE, match={"product_id": str(product_id)})
+            if not row.get("deleted_at")
         ]
         if len(candidates) != 1:
             return []
@@ -154,15 +150,16 @@ def rating_examples(project_id: UUID | None, product_id: UUID, platform: str, ac
         or not project.get("customer_account_id")
     ):
         return []
-    rows = [
-        row
-        for row in store.list_namespace(_namespace(project_id))
-        if row.get("project_id") == str(project_id)
-        and row.get("product_id") == str(product_id)
-        and row.get("owner_id") == str(project["customer_account_id"])
-        and row.get("platform") == platform
-        and row.get("action_type") == action_type
-    ]
+    rows = store.list_namespace(
+        _namespace(project_id),
+        match={
+            "project_id": str(project_id),
+            "product_id": str(product_id),
+            "owner_id": str(project["customer_account_id"]),
+            "platform": platform,
+            "action_type": action_type,
+        },
+    )
     examples = []
     for row in sorted(rows, key=lambda rating: (rating["updated_at"], rating["revision"]), reverse=True):
         try:
