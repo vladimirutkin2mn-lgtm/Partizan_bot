@@ -13,13 +13,12 @@ from app.action_drafting import (
     distribution_action_drafting_service,
 )
 from app.autonomy_schemas import (
-    NO_ELIGIBLE_PORTFOLIO_ITEM,
-    NO_ELIGIBLE_TELEGRAM_DRAFT,
     AutonomyDecision,
     AutonomyEvaluationRequest,
     AutonomyEvaluationView,
     GrowthMandateStatus,
     GrowthMandateView,
+    recorded_empty_portfolio_blockers,
 )
 from app.autonomy_service import (
     GROWTH_MANDATE_NAMESPACE,
@@ -239,22 +238,18 @@ class AutonomousGrowthSweepService:
             )
         ]
         if not eligible:
-            telegram_only = set(mandate.allowed_platforms) == {DistributionPlatform.TELEGRAM}
-            reason = NO_ELIGIBLE_PORTFOLIO_ITEM
-            if telegram_only:
-                reason = NO_ELIGIBLE_TELEGRAM_DRAFT
-            elif pending:
-                reason = (
-                    "An existing DRAFT/APPROVED experiment requires resolution "
-                    "before continuing on other platforms"
-                )
             return [
                 self._record(
                     run_id=run_id,
                     mandate=mandate,
                     outcome=AutonomousGrowthOutcome.SKIPPED,
-                    platform=DistributionPlatform.TELEGRAM.value if telegram_only else None,
-                    reasons=[reason],
+                    reasons=[
+                        "An existing DRAFT/APPROVED experiment requires resolution for the "
+                        "available opportunities; no other eligible Telegram opportunity is available"
+                        if pending else
+                        "No eligible non-paid READY portfolio item is available inside the "
+                        "current Growth Mandate"
+                    ],
                 )
             ]
 
@@ -612,6 +607,12 @@ class AutonomousGrowthSweepService:
         proposed_budget: float = 0,
         adapter_outcome: str | None = None,
     ) -> AutonomousGrowthDecisionView:
+        if (
+            platform is None and outcome == AutonomousGrowthOutcome.SKIPPED
+            and set(mandate.allowed_platforms) == {DistributionPlatform.TELEGRAM}
+            and recorded_empty_portfolio_blockers(reasons) is not None
+        ):
+            platform = DistributionPlatform.TELEGRAM.value
         decision = AutonomousGrowthDecisionView(
             id=uuid4(),
             run_id=run_id,

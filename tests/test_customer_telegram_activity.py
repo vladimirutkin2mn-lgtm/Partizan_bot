@@ -183,9 +183,31 @@ def test_explicit_telegram_draft_check_is_still_identifiable_after_mandate_chang
     data = fixture()
     data[0].put("growth_mandate", str(data[2]), {"version": 7, "allowed_platforms": ["TIKTOK"]})
     decision(data, outcome="SKIPPED", mandate_version=2,
-             reasons=["No Telegram opportunity qualified for a new draft in this check."])
+             reasons=[LEGACY_EMPTY])
     result = view(data).execution
     assert result.reason_code == "NO_ELIGIBLE_TELEGRAM_OPPORTUNITY"
+
+
+@pytest.mark.parametrize("platform", [None, "TELEGRAM"])
+def test_draft_check_translates_only_known_stored_play_blockers(platform):
+    data = fixture()
+    product_id, mandate_id = str(data[2]), str(uuid4())
+    data[0].put("growth_mandate", product_id, {
+        "id": mandate_id, "version": 3, "product_id": product_id, "allowed_platforms": ["TELEGRAM"],
+    })
+    reason = (
+        LEGACY_EMPTY + ". Current plays are blocked: A Partizan Distribution Identity is required (2); "
+        "Telegram comment surface is not verified AVAILABLE (1); PRIVATE PROVIDER TEXT (4)"
+    )
+    decision(data, platform=platform, outcome="SKIPPED", mandate_id=mandate_id, mandate_version=3,
+             reasons=[reason])
+    result = view(data).execution
+    assert result.reason_code == "NO_ELIGIBLE_TELEGRAM_OPPORTUNITY"
+    assert result.message == (
+        "No Telegram opportunity qualified for a new draft in this check. "
+        "Some planned actions had no eligible Telegram account. "
+        "Comments were unverified for some channel posts."
+    )
 
 
 @pytest.mark.parametrize("outcome,state", [("WAITING_APPROVAL", "WAITING_APPROVAL"),

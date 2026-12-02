@@ -1,39 +1,47 @@
 """Read-only activity projection; saved permissions never imply current activity."""
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel
 
-from app.autonomy_schemas import NO_ELIGIBLE_PORTFOLIO_ITEM, NO_ELIGIBLE_TELEGRAM_DRAFT
+from app.autonomy_schemas import recorded_empty_portfolio_blockers
 from app.runtime_store import RuntimeStateStore
 from app.telegram_review_policy import telegram_review_policy
 
 # Presentation freshness only. This does not expire a worker lease or schedule work.
 RUN_DISPLAY_WINDOW = timedelta(minutes=30)
-_LEGACY_PENDING_REASON = (
-    "An existing DRAFT/APPROVED experiment requires resolution for the "
-    "available opportunities; no other eligible Telegram opportunity is available"
-)
+_DRAFT_BLOCKERS = {
+    "A Partizan Distribution Identity is required": "Some planned actions had no eligible Telegram account.",
+    "Telegram comment surface is not verified AVAILABLE": "Comments were unverified for some channel posts.",
+}
 
 
-def _no_telegram_draft(row: dict, mandate: dict) -> bool:
-    if row.get("outcome") != "SKIPPED":
-        return False
-    if row.get("platform") is not None:
-        return row["platform"] == "TELEGRAM" and row.get("reasons") == [NO_ELIGIBLE_TELEGRAM_DRAFT]
-
+def _telegram_draft_skip_message(row: dict, mandate: dict) -> str | None:
+    if row.get("outcome") != "SKIPPED" or row.get("platform") not in {None, "TELEGRAM"}:
+        return None
     # Older sweeps omitted platform on empty portfolios. Even the wording for
     # pending work mentioned Telegram on mandates that did not allow it.
-    if not (
+    if row.get("platform") is None and not (
         mandate.get("id") and row.get("mandate_id") == mandate["id"]
         and mandate.get("version") and row.get("mandate_version") == mandate["version"]
         and row.get("product_id") == mandate.get("product_id")
         and mandate.get("allowed_platforms") == ["TELEGRAM"]
     ):
-        return False
-    return row.get("reasons") in ([_LEGACY_PENDING_REASON], [NO_ELIGIBLE_PORTFOLIO_ITEM])
+        return None
+    summary = recorded_empty_portfolio_blockers(row.get("reasons"))
+    if summary is None:
+        return None
+    message = "No Telegram opportunity qualified for a new draft in this check."
+    # This summary counts plays across the whole portfolio. Only translate known
+    # labels with the saved count format; never expose raw provider or operator text.
+    for entry in summary.split("; "):
+        match = re.fullmatch(r"(.+) \(([1-9][0-9]*)\)", entry)
+        if match and match[1] in _DRAFT_BLOCKERS:
+            message += " " + _DRAFT_BLOCKERS[match[1]]
+    return message
 
 
 def timestamp(value: object) -> datetime | None:
@@ -228,9 +236,9 @@ class CustomerTelegramActivityService:
                     and at <= now
                     and (not last_search or at >= last_search)
                 ):
-                    no_draft = _no_telegram_draft(row, mandate)
-                    if row.get("platform") == "TELEGRAM" or no_draft:
-                        candidates.append((at, str(row.get("id") or ""), row, no_draft))
+                    skip_message = _telegram_draft_skip_message(row, mandate)
+                    if row.get("platform") == "TELEGRAM" or skip_message:
+                        candidates.append((at, str(row.get("id") or ""), row, skip_message))
         if not candidates:
             return CustomerTelegramExecutionView(
                 state="NOT_RECORDED",
@@ -239,12 +247,12 @@ class CustomerTelegramActivityService:
                 if last_search
                 else "No publishing check is recorded yet.",
             )
-        at, _, row, no_draft = max(candidates, key=lambda item: item[:2])
+        at, _, row, skip_message = max(candidates, key=lambda item: item[:2])
         outcome = row.get("outcome")
         reasons = row.get("reasons") or []
         state, code, message = "NOT_SENT", "NO_CONFIRMED_SEND", "No publication was confirmed by this check."
-        if no_draft:
-            code, message = "NO_ELIGIBLE_TELEGRAM_OPPORTUNITY", NO_ELIGIBLE_TELEGRAM_DRAFT
+        if skip_message:
+            code, message = "NO_ELIGIBLE_TELEGRAM_OPPORTUNITY", skip_message
         elif outcome == "BLOCKED":
             state, code, message = (
                 "BLOCKED",
