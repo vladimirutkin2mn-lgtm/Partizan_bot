@@ -6,11 +6,34 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from app.autonomy_schemas import NO_ELIGIBLE_PORTFOLIO_ITEM, NO_ELIGIBLE_TELEGRAM_DRAFT
 from app.runtime_store import RuntimeStateStore
 from app.telegram_review_policy import telegram_review_policy
 
 # Presentation freshness only. This does not expire a worker lease or schedule work.
 RUN_DISPLAY_WINDOW = timedelta(minutes=30)
+_LEGACY_PENDING_REASON = (
+    "An existing DRAFT/APPROVED experiment requires resolution for the "
+    "available opportunities; no other eligible Telegram opportunity is available"
+)
+
+
+def _no_telegram_draft(row: dict, mandate: dict) -> bool:
+    if row.get("outcome") != "SKIPPED":
+        return False
+    if row.get("platform") is not None:
+        return row["platform"] == "TELEGRAM" and row.get("reasons") == [NO_ELIGIBLE_TELEGRAM_DRAFT]
+
+    # Older sweeps omitted platform on empty portfolios. Even the wording for
+    # pending work mentioned Telegram on mandates that did not allow it.
+    if not (
+        mandate.get("id") and row.get("mandate_id") == mandate["id"]
+        and mandate.get("version") and row.get("mandate_version") == mandate["version"]
+        and row.get("product_id") == mandate.get("product_id")
+        and mandate.get("allowed_platforms") == ["TELEGRAM"]
+    ):
+        return False
+    return row.get("reasons") in ([_LEGACY_PENDING_REASON], [NO_ELIGIBLE_PORTFOLIO_ITEM])
 
 
 def timestamp(value: object) -> datetime | None:
@@ -113,7 +136,7 @@ class CustomerTelegramActivityService:
             connection_state="CONNECTED" if connection.get("status") == "ACTIVE" else "NOT_CONNECTED",
             publication_permission=permission, as_of=current,
         )
-        view.execution = self._execution(product_id, current, view.last_success_at)
+        view.execution = self._execution(product_id, current, view.last_success_at, mandate)
         if mandate.get("status") == "PAUSED":
             view.state = "PAUSED"
         elif mode == "OFF":
@@ -192,7 +215,7 @@ class CustomerTelegramActivityService:
                       "The saved limit allows another check. Normal execution checks still apply.",
                       max_publishes_per_day=maximum, confirmed_publishes_in_window=len(recent))
 
-    def _execution(self, product_id, now, last_search) -> CustomerTelegramExecutionView:
+    def _execution(self, product_id, now, last_search, mandate) -> CustomerTelegramExecutionView:
         # This is the latest recorded worker check after discovery, not proof that
         # discovery itself published, and not a fresh publishing permission check.
         candidates = []
@@ -201,12 +224,13 @@ class CustomerTelegramActivityService:
                 at = timestamp(row.get("recorded_at"))
                 if (
                     str(row.get("product_id")) == str(product_id)
-                    and row.get("platform") == "TELEGRAM"
                     and at
                     and at <= now
                     and (not last_search or at >= last_search)
                 ):
-                    candidates.append((at, str(row.get("id") or ""), row))
+                    no_draft = _no_telegram_draft(row, mandate)
+                    if row.get("platform") == "TELEGRAM" or no_draft:
+                        candidates.append((at, str(row.get("id") or ""), row, no_draft))
         if not candidates:
             return CustomerTelegramExecutionView(
                 state="NOT_RECORDED",
@@ -215,11 +239,13 @@ class CustomerTelegramActivityService:
                 if last_search
                 else "No publishing check is recorded yet.",
             )
-        at, _, row = max(candidates, key=lambda item: item[:2])
+        at, _, row, no_draft = max(candidates, key=lambda item: item[:2])
         outcome = row.get("outcome")
         reasons = row.get("reasons") or []
         state, code, message = "NOT_SENT", "NO_CONFIRMED_SEND", "No publication was confirmed by this check."
-        if outcome == "BLOCKED":
+        if no_draft:
+            code, message = "NO_ELIGIBLE_TELEGRAM_OPPORTUNITY", NO_ELIGIBLE_TELEGRAM_DRAFT
+        elif outcome == "BLOCKED":
             state, code, message = (
                 "BLOCKED",
                 "EXECUTION_BLOCKED",

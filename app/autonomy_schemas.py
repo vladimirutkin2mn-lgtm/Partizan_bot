@@ -6,6 +6,11 @@ from pydantic import BaseModel, Field, model_validator
 
 from app.distribution_types import DistributionActionType, DistributionPlatform
 
+NO_ELIGIBLE_TELEGRAM_DRAFT = "No Telegram opportunity qualified for a new draft in this check."
+NO_ELIGIBLE_PORTFOLIO_ITEM = (
+    "No eligible non-paid READY portfolio item is available inside the current Growth Mandate"
+)
+
 
 class GrowthMandateStatus(StrEnum):
     ACTIVE = "ACTIVE"

@@ -508,6 +508,74 @@ def test_production_query_is_select_only_and_filters_tenant_before_transfer():
     assert "project_id" in str(session.statements[1].compile().params.values())
     assert "decisions" in str(session.statements[3].compile().params.values())
 
+    store.list_namespace("campaign_slot")
+    store.get("distribution_identity", "own-account")
+    for query in session.statements[-2:]:
+        params = query.compile(dialect=postgresql.dialect()).params.values()
+        assert all(value in params for value in (PRODUCT, PROJECT, "TELEGRAM", "customer_project_id"))
+    assert "own-account" in session.statements[-1].compile().params.values()
+
+
+def test_telegram_plans_only_export_scoped_decisions(saved):
+    play = {
+        "product_id": PRODUCT, "opportunity_id": "group", "platform": "TELEGRAM",
+        "tactic_id": "telegram_group_standalone", "status": "BLOCKED", "action_type": "STANDALONE_POST",
+        "blockers": ["A Partizan Distribution Identity is required"], "selected_identity_id": None,
+        "content_text": "PRIVATE", "rationale": ["PRIVATE"],
+    }
+    saved.rows["distribution_play_generation"] = {PRODUCT: {
+        "product_id": PRODUCT, "play_count": 5, "plays": [
+            play, {**play, "opportunity_id": "channel", "selected_identity_id": "PRIVATE",
+                   "status": "READY", "blockers": []},
+            {**play, "product_id": OTHER}, {**play, "project_id": OTHER}, {**play, "platform": "REDDIT"},
+        ],
+    }}
+    snapshot, = diagnostics.build(saved, PROJECT, now=NOW)["data"]["distribution_play_generation"]
+    details = snapshot["telegram_plays"]
+    assert snapshot["play_count"] == 5
+    assert len(details) == 2
+    assert details[0] == {
+        "opportunity_id": "group", "platform": "TELEGRAM", "tactic_id": "telegram_group_standalone",
+        "action_type": "STANDALONE_POST", "status": "BLOCKED", "identity_selected": False,
+        "blockers": ["A Partizan Distribution Identity is required"],
+    }
+    assert details[1]["identity_selected"] and not details[1]["blockers"]
+    assert "PRIVATE" not in json.dumps(snapshot)
+
+
+def test_only_project_owned_linked_telegram_account_settings_are_exposed(saved):
+    slot = {
+        "product_id": PRODUCT, "platform": "TELEGRAM", "status": "ACTIVE",
+        "metadata": {"customer_project_id": PROJECT}, "distribution_identity_id": "own",
+    }
+    saved.rows["campaign_slot"] = {
+        "own": slot,
+        "other-product": {**slot, "product_id": OTHER, "distribution_identity_id": "unrelated"},
+        "other-project": {**slot, "metadata": {"customer_project_id": OTHER}},
+        "foreign-identity": {**slot, "distribution_identity_id": "foreign"},
+        "malformed": {**slot, "metadata": "invalid"},
+        "no-owner": {**slot, "distribution_identity_id": "no-owner"},
+    }
+    identity = {
+        "id": "own", "platform": "TELEGRAM", "status": "ACTIVE",
+        "profile_config": {
+            "customer_project_id": PROJECT, "publisher_mode": "CLIENT_OWNED", "token": "PRIVATE",
+        },
+        "eligibility": {"allowed_opportunity_kinds": ["CHANNEL"], "allowed_actions": ["COMMENT"]},
+    }
+    saved.rows["distribution_identity"] = {
+        "own": identity,
+        "foreign": {**identity, "id": "foreign", "profile_config": {"customer_project_id": OTHER}},
+        "no-owner": {**identity, "id": "no-owner", "profile_config": "invalid"},
+    }
+    report = diagnostics.build(saved, PROJECT, now=NOW)
+    assert report["data"]["client_telegram_campaign_bindings"] == [{
+        "slot_status": "ACTIVE", "identity_status": "ACTIVE",
+        "allowed_opportunity_kinds": ["CHANNEL"], "allowed_actions": ["COMMENT"],
+    }]
+    assert ("distribution_identity", None) not in saved.reads
+    assert ("distribution_identity", "unrelated") not in saved.reads
+
 
 def test_workflow_is_manual_current_private_release_and_collects_no_raw_artifacts():
     text = Path(".github/workflows/telegram-production-diagnostics.yml").read_text()

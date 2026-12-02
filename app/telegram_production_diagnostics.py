@@ -203,6 +203,81 @@ def owned(row, project_id, product_id):
     return str(row.get("product_id")) == product_id
 
 
+def telegram_play_details(plays, project_id, product_id):
+    details = []
+    for play in plays:
+        if not isinstance(play, dict) or play.get("platform") != "TELEGRAM":
+            continue
+        if not owned(play, project_id, product_id):
+            continue
+        detail = {
+            key: redact(play[key])
+            for key in ("platform", "opportunity_id", "tactic_id", "action_type", "status")
+            if isinstance(play.get(key), str)
+        }
+        if isinstance(play.get("blockers"), list):
+            detail["blockers"] = [redact(reason) for reason in play["blockers"] if isinstance(reason, str)]
+        if "selected_identity_id" in play:
+            detail["identity_selected"] = bool(play["selected_identity_id"])
+        details.append(detail)
+    return details
+
+
+def telegram_account_bindings(store, project_id, product_id):
+    from app.distribution_types import (
+        CampaignSlotStatus,
+        DistributionActionType,
+        DistributionIdentityStatus,
+        OpportunityKind,
+    )
+
+    bindings = []
+    for slot in store.list_namespace("campaign_slot"):
+        if slot.get("product_id") != product_id or not owned(slot, project_id, product_id):
+            continue
+        metadata = slot.get("metadata") or {}
+        if slot.get("platform") != "TELEGRAM" or not isinstance(metadata, dict):
+            continue
+        if metadata.get("customer_project_id") not in (None, project_id):
+            continue
+        identity_id = slot.get("distribution_identity_id")
+        if not identity_id:
+            continue
+        identity = store.get("distribution_identity", identity_id)
+        if not identity or identity.get("id") != identity_id or identity.get("platform") != "TELEGRAM":
+            continue
+        profile = identity.get("profile_config")
+        if (
+            not isinstance(profile, dict)
+            or profile.get("customer_project_id") != project_id
+            or profile.get("publisher_mode") != "CLIENT_OWNED"
+        ):
+            continue
+        if (identity.get("project_id") or identity.get("product_id")) and not owned(
+            identity, project_id, product_id
+        ):
+            continue
+        binding = {
+            "slot_status": slot["status"] if slot.get("status") in CampaignSlotStatus else "UNKNOWN",
+            "identity_status": (
+                identity["status"] if identity.get("status") in DistributionIdentityStatus else "UNKNOWN"
+            ),
+        }
+        eligibility = identity.get("eligibility")
+        eligibility = eligibility if isinstance(eligibility, dict) else {}
+        for key, enum in (
+            ("allowed_opportunity_kinds", OpportunityKind),
+            ("allowed_actions", DistributionActionType),
+        ):
+            if isinstance(eligibility.get(key), list):
+                binding[key] = [
+                    value if isinstance(value, str) and value in enum else "UNKNOWN"
+                    for value in eligibility[key]
+                ]
+        bindings.append(binding)
+    return bindings
+
+
 def worker_view(row, name, now):
     if not row:
         return {"worker_name": name, "status": "MISSING", "healthy": False}
@@ -260,6 +335,9 @@ def build(store, project_id, *, now=None):
         ):
             raise ValueError("Nested product scope conflict")
         data[namespace] = [sanitize(row)] if row else []
+        if namespace == "distribution_play_generation" and row and isinstance(row.get("plays"), list):
+            data[namespace][0]["telegram_plays"] = telegram_play_details(row["plays"], project_id, product_id)
+    data["client_telegram_campaign_bindings"] = telegram_account_bindings(store, project_id, product_id)
     for namespace in SCOPED_COLLECTIONS:
         data[namespace] = [
             sanitize(row) for row in store.list_namespace(namespace) if owned(row, project_id, product_id)
@@ -464,16 +542,28 @@ class ReadOnlySnapshotStore:
         self.icp_ids = set()
 
     def get(self, namespace, entity_key):
-        from sqlalchemy import select
+        from sqlalchemy import or_, select
 
         from app.runtime_models import RuntimeSnapshot
 
-        return self.session.scalar(
-            select(RuntimeSnapshot.payload).where(
-                RuntimeSnapshot.namespace == namespace,
-                RuntimeSnapshot.entity_key == entity_key,
-            )
+        payload = RuntimeSnapshot.payload
+        statement = select(payload).where(
+            RuntimeSnapshot.namespace == namespace,
+            RuntimeSnapshot.entity_key == entity_key,
         )
+        if namespace == "distribution_identity":
+            project_id, product_id = self.scope
+            project = payload["project_id"].astext
+            product = payload["product_id"].astext
+            profile = payload["profile_config"]
+            statement = statement.where(
+                payload["platform"].astext == "TELEGRAM",
+                profile["customer_project_id"].astext == project_id,
+                profile["publisher_mode"].astext == "CLIENT_OWNED",
+                or_(project.is_(None), project == "", project == project_id),
+                or_(product.is_(None), product == "", product == product_id),
+            )
+        return self.session.scalar(statement)
 
     def list_namespace(self, namespace):
         from sqlalchemy import and_, or_, select
@@ -496,6 +586,14 @@ class ReadOnlySnapshotStore:
                 "customer_telegram_publish_observation",
             }:
                 statement = statement.where(explicit_owner)
+            elif namespace == "campaign_slot":
+                slot_project = payload["metadata"]["customer_project_id"].astext
+                statement = statement.where(
+                    explicit_owner,
+                    product == product_id,
+                    payload["platform"].astext == "TELEGRAM",
+                    or_(slot_project.is_(None), slot_project == project_id),
+                )
             elif namespace == "distribution_action":
                 statement = statement.where(
                     or_(

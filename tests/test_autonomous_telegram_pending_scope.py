@@ -213,6 +213,8 @@ async def test_another_telegram_opportunity_prepares_once_and_waits_for_its_own_
     second = await env.service.run_once(product_id=env.product_id)
     assert second.executed_count == 0
     assert second.decisions[0].outcome == growth.AutonomousGrowthOutcome.SKIPPED
+    assert second.decisions[0].platform == "TELEGRAM"
+    assert second.decisions[0].reasons == ["No Telegram opportunity qualified for a new draft in this check."]
     assert env.prepared == [env.fresh.id]
     assert len(env.execution.list_experiments(env.product_id)) == initial_count + 1
 
@@ -248,8 +250,21 @@ async def test_pending_human_work_still_blocks_other_channels(env):
     )
     result = await env.service._run_product(uuid4(), mandate)
     assert result[0].outcome == growth.AutonomousGrowthOutcome.SKIPPED
+    assert result[0].platform is None
     assert "requires resolution" in result[0].reasons[0]
+    assert "Telegram" not in result[0].reasons[0]
     assert env.prepared == []
+
+
+@pytest.mark.asyncio
+async def test_empty_check_with_multi_channel_mandate_has_no_single_platform(env):
+    env.plays[:] = []
+    mandate = env.mandates.get(env.product_id).model_copy(update={
+        "allowed_platforms": [DistributionPlatform.TELEGRAM, DistributionPlatform.TIKTOK],
+    })
+    result = await env.service._run_product(uuid4(), mandate)
+    assert result[0].outcome == growth.AutonomousGrowthOutcome.SKIPPED
+    assert result[0].platform is None
 
 
 @pytest.mark.asyncio
