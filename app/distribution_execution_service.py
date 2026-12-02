@@ -423,7 +423,7 @@ class InMemoryDistributionExecutionService:
             self._replace_unchanged_action(action, updated)
         return updated
 
-    def skip(self, action_id: UUID) -> DistributionExecutionPlanView:
+    def skip(self, action_id: UUID, *, reason: str | None = None) -> DistributionExecutionPlanView:
         action = self.get_action(action_id)
         require_customer_bound_mutation_scope(action, "skip")
         if action.status not in {
@@ -432,7 +432,14 @@ class InMemoryDistributionExecutionService:
         }:
             raise ValueError("Only PREPARED or APPROVED actions can be skipped")
         experiment = self.get_experiment(action.experiment_id)
-        skipped_action = action.model_copy(update={"status": DistributionActionStatus.SKIPPED})
+        update: dict = {"status": DistributionActionStatus.SKIPPED}
+        if reason:
+            update["operational_metadata"] = {
+                **action.operational_metadata,
+                "skip_reason": reason,
+                "skipped_at": datetime.now(UTC).isoformat(),
+            }
+        skipped_action = action.model_copy(update=update)
         cancelled_experiment = experiment.model_copy(
             update={"status": DistributionExperimentStatus.CANCELLED}
         )

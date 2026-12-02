@@ -1042,6 +1042,33 @@ class CustomerTelegramClientPublishService:
             return TelegramConnectionView(status=TelegramConnectionStatus.DISCONNECTED)
         return self._connection_view(record)
 
+    def refresh_identity_labels(
+        self,
+        project_id: UUID,
+        *,
+        telegram_user_id: int | None,
+        username: str | None,
+        display_name: str | None,
+    ) -> bool:
+        """Keep the shown account name current. Never touches the session or status."""
+        key = str(project_id)
+        record = self._store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, key)
+        if (
+            record is None
+            or record.get("status") != TelegramConnectionStatus.ACTIVE.value
+            or telegram_user_id is None
+            or record.get("telegram_user_id") != telegram_user_id
+            or not display_name
+        ):
+            return False
+        updated = {
+            **record,
+            "username": username,
+            "display_name": display_name,
+            "last_verified_at": datetime.now(UTC).isoformat(),
+        }
+        return self._store.compare_and_swap(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, key, record, updated)
+
     def is_connected(self, project_id: UUID) -> bool:
         record = self._store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(project_id))
         return bool(record and record.get("status") == TelegramConnectionStatus.ACTIVE.value)
@@ -1376,6 +1403,12 @@ class CustomerTelegramClientPublishService:
         fingerprint = self._fingerprint(target, text)
 
         async with self._publish_lock:
+            # The owner may have closed this action while the send waited for the lock.
+            current = distribution_execution_service.get_action(action.id)
+            if current.status != DistributionActionStatus.APPROVED:
+                raise CustomerTelegramClientPublishError(
+                    "Telegram action is no longer APPROVED; refresh it before publishing"
+                )
             self._enforce_publish_guard(project_id, fingerprint)
             in_progress = TelegramClientPublishReceipt(
                 action_id=action.id,

@@ -26,6 +26,7 @@ from app.customer_funnel import (
 )
 from app.distribution_analytics_service import distribution_analytics_service
 from app.distribution_execution_service import distribution_execution_service
+from app.distribution_play_service import distribution_play_service
 from app.runtime_store import get_runtime_store
 from app.telegram_client_governance import (
     TelegramAutomationAuthorizationRequest,
@@ -126,6 +127,18 @@ class CustomerCommunityActionView(BaseModel):
     review_edit_allowed: bool = False
     review_publish_allowed: bool = False
     review_publish_blocker: str | None = None
+    # A saved action from a replaced plan can never be sent; the owner may close it.
+    review_close_allowed: bool = False
+
+
+class TelegramCustomerCloseRequest(BaseModel):
+    expected_target_url: str | None = Field(default=None, max_length=4096)
+    expected_content_text: str = Field(max_length=12000)
+
+
+PREVIOUS_PLAN_CLOSE_REASON = (
+    "Closed by the owner: this saved action belongs to a previous plan and cannot be sent"
+)
 
 
 class TelegramCustomerPublishRequest(BaseModel):
@@ -202,6 +215,10 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
         analytics_items = distribution_analytics_service.product_analytics(product_id).experiments
     except (KeyError, ValueError):
         analytics_items = []
+    try:
+        current_play_ids = {play.id for play in distribution_play_service.get(product_id).plays}
+    except (KeyError, ValueError):
+        current_play_ids = None  # Unknown current plan: never offer an irreversible close.
 
     # Analytics requires a current play. Discovery may replace that play without
     # deleting the saved action: history must not silently lose its exact text.
@@ -234,12 +251,13 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
         profile_pack_id = None
         profile_pack_status = None
         review_blocker = None
+        receipt = None
         if platform == "TELEGRAM":
             review_blocker = _telegram_review_blocker(project_id, project, action)
             if item is None:
                 review_blocker = (
-                    "This saved action belongs to a previous plan. Its text is available for "
-                    "review; prepare a new comment for the current opportunity before sending."
+                    "This saved action belongs to a previous plan. It cannot be sent; "
+                    "new drafts come from the current search."
                 )
             receipt = customer_telegram_client_publish_service.get_receipt(action.id)
             if receipt is not None:
@@ -321,6 +339,13 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 ),
                 review_publish_allowed=platform == "TELEGRAM" and review_blocker is None,
                 review_publish_blocker=review_blocker,
+                # No receipt: a started or finished publish must be reconciled, not hidden.
+                review_close_allowed=(
+                    platform == "TELEGRAM" and pending and item is None and receipt is None
+                    and not metadata.get("customer_execution_request_id")
+                    and current_play_ids is not None
+                    and experiment.distribution_play_id not in current_play_ids
+                ),
             )
         )
     return result
@@ -1094,6 +1119,34 @@ def update_customer_telegram_draft(
     except (ValueError, KeyError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"status": updated.status.value}
+
+
+@router.post(
+    "/customer/workspace/{project_id}/telegram/actions/{action_id}/close",
+)
+def close_customer_telegram_saved_action(
+    project_id: UUID,
+    action_id: UUID,
+    payload: TelegramCustomerCloseRequest,
+    session_token: Annotated[str | None, Depends(_session_cookie)] = None,
+) -> dict[str, str]:
+    customer_token = _project_token(session_token, project_id)
+    reviewed = next(
+        (item for item in _community_actions(project_id, customer_token) if item.action_id == action_id),
+        None,
+    )
+    if reviewed is None or not reviewed.review_close_allowed:
+        raise HTTPException(status_code=409, detail="This saved action can no longer be closed")
+    if (
+        payload.expected_target_url != reviewed.target_url
+        or payload.expected_content_text != (reviewed.content_text or "")
+    ):
+        raise HTTPException(status_code=409, detail="This saved action changed; open it again")
+    try:
+        closed = distribution_execution_service.skip(action_id, reason=PREVIOUS_PLAN_CLOSE_REASON)
+    except (ValueError, KeyError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"status": closed.action.status.value}
 
 
 @router.post(

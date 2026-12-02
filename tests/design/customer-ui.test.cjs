@@ -1905,3 +1905,34 @@ test('sidebar review queue only surfaces current drafts; editing clears confirma
   ]);
   assert.deepEqual(ui.errors, []);
 });
+
+test('Review queue shows an unsendable saved action with its reason and closes it without sending', async t => {
+  const blocker = 'This saved action belongs to a previous plan. It cannot be sent; new drafts come from the current search.';
+  const action = { action_id: 'stale-approved', experiment_id: 'stale-test', platform: 'TELEGRAM',
+    action_type: 'COMMENT', action_status: 'APPROVED', publisher_mode: 'CLIENT_OWNED',
+    opportunity_title: 'Telegram saved action', target_url: 'https://t.me/example/2149',
+    content_text: 'The exact stale text', prepared_at: null, review_queue_eligible: false,
+    saved_from_previous_plan: true, review_publish_allowed: false, review_publish_blocker: blocker,
+    review_close_allowed: true };
+  let closed = false;
+  const ui = await open('/workspace', { fixture: acquisitionFixture(), respond: call => {
+    if (call.url.endsWith('/close')) { closed = true; return { status: 'SKIPPED' }; }
+    if (call.url.endsWith('/community-actions')) return closed ? [{ ...action, action_status: 'SKIPPED', review_close_allowed: false }] : [action];
+    if (call.url.endsWith('/channels')) return manageChannels();
+  } }); t.after(ui.close);
+  ui.d.querySelector('.ws-nav [data-workspace-section=review]').click(); await flush();
+  const queue = ui.d.getElementById('workspace-review-queue');
+  assert.doesNotMatch(queue.textContent, /No drafts need your review/);
+  assert.match(queue.textContent, /1 saved draft waits for your decision/);
+  assert.match(queue.textContent, /previous plan and cannot be sent/);
+  queue.querySelector('[data-review-community-action="stale-approved"]').click(); await flush();
+  assert.equal(ui.d.getElementById('community-action-publish').hidden, true);
+  const close = ui.d.getElementById('community-action-close-saved');
+  assert.equal(close.hidden, false);
+  close.click(); await flush(); await flush();
+  assert.deepEqual(mutations(ui).map(call => [call.method, call.url, call.body]), [['POST',
+    '/customer/workspace/project-1/telegram/actions/stale-approved/close',
+    { expected_target_url: action.target_url, expected_content_text: action.content_text }]]);
+  assert.match(queue.textContent, /No drafts need your review/);
+  assert.deepEqual(ui.errors, []);
+});

@@ -31,7 +31,7 @@
     if (e.key === 'Escape' && nav.classList.contains('task-menu-open')) { toggleMore(false); more.focus(); }
   });
   const queue = $('workspace-review-queue'), homeReview = $('workspace-next-review');
-  let actionRead = {state:'loading', items:[]}, actionProject = null;
+  let actionRead = {state:'loading', items:[], closable:[]}, actionProject = null;
   const mobileBalance = document.createElement('button');
   mobileBalance.type = 'button'; mobileBalance.className = 'ws-section-button task-mobile-balance';
   mobileBalance.dataset.v3Balance = ''; mobileBalance.textContent = 'Growth balance';
@@ -451,16 +451,19 @@
     const current = Boolean(projectId && actionProject === projectId);
     const ready = current && actionRead.state === 'ready';
     const count = ready ? actionRead.items.filter(action => action.platform === 'TELEGRAM').length : 0;
+    const waiting = ready ? (actionRead.closable || []).length : 0;
     const message = ready
-      ? count ? `${count} Telegram ${count === 1 ? 'draft needs' : 'drafts need'} review now.` : 'No Telegram drafts need review right now.'
+      ? count ? `${count} Telegram ${count === 1 ? 'draft needs' : 'drafts need'} review now.`
+        : waiting ? `No new Telegram drafts. ${waiting} saved ${waiting === 1 ? 'draft waits' : 'drafts wait'} for your decision.` : 'No Telegram drafts need review right now.'
       : current && actionRead.state === 'unavailable' ? 'The current Review queue could not be read.' : '';
-    const html = message ? `<span>${message}</span>${count ? ' <button type="button" class="ws-text-link" data-task-open-review>Open Review queue →</button>' : ''}` : '';
+    const html = message ? `<span>${message}</span>${count || waiting ? ' <button type="button" class="ws-text-link" data-task-open-review>Open Review queue →</button>' : ''}` : '';
     if (target.innerHTML !== html) target.innerHTML = html;
     target.hidden = !message;
   };
   window.addEventListener('partizan:telegram-search-rendered', syncTelegramReview);
   const renderReviewQueue = () => {
     const rows = [...actionRead.items].sort((a,b) => String(b.prepared_at || '').localeCompare(String(a.prepared_at || '')));
+    const closable = [...(actionRead.closable || [])].sort((a,b) => String(b.prepared_at || '').localeCompare(String(a.prepared_at || '')));
     const badge = $('task-review-badge');
     badge.hidden = !rows.length; setText(badge, rows.length ? String(rows.length) : '');
     homeReview.hidden = !rows.length;
@@ -475,8 +478,12 @@
     const html = rows.length ? rows.map(action => `<article class="task-queue-row"><div><strong>${escapeHtml(action.opportunity_title)}</strong><small>${escapeHtml(context(action))}</small></div><button class="button button-secondary" type="button" data-review-community-action="${escapeHtml(action.action_id)}">Review draft</button></article>`).join('')
       : actionRead.state === 'loading' ? '<p role="status">Reading drafts…</p>'
         : actionRead.state === 'unavailable' ? '<p role="status">Drafts could not be read.</p><button class="ws-text-link" type="button" data-task-retry-drafts>Try again</button>'
-          : '<strong>No drafts need your review</strong><p>New drafts will appear here. Saved drafts and previous decisions stay in Activity history.</p><button class="ws-text-link" type="button" data-task-search-details>View latest search →</button>';
-    if (queue.innerHTML !== html) queue.innerHTML = html;
+          : closable.length ? ''
+            : '<strong>No drafts need your review</strong><p>New drafts will appear here. Saved drafts and previous decisions stay in Activity history.</p><button class="ws-text-link" type="button" data-task-search-details>View latest search →</button>';
+    // Saved actions from a replaced plan cannot be sent but still wait for the owner.
+    const waiting = closable.length ? `<section class="task-queue-waiting" aria-label="Saved drafts waiting for a decision"><strong>${closable.length} saved ${closable.length === 1 ? 'draft waits' : 'drafts wait'} for your decision</strong><p>They belong to a previous plan and cannot be sent; new drafts come from the current search. Closing sends nothing.</p>${closable.map(action => `<article class="task-queue-row"><div><strong>${escapeHtml(action.opportunity_title)}</strong><small>${escapeHtml(context(action).replace(/ · Not sent$/, ' · Previous plan · Not sent'))}</small></div><button class="button button-secondary" type="button" data-review-community-action="${escapeHtml(action.action_id)}">Review &amp; close</button></article>`).join('')}${rows.length ? '' : '<button class="ws-text-link" type="button" data-task-search-details>View latest search →</button>'}</section>` : '';
+    const queueHtml = html + (actionRead.state === 'loading' || actionRead.state === 'unavailable' ? '' : waiting);
+    if (queue.innerHTML !== queueHtml) queue.innerHTML = queueHtml;
     syncTelegramReview();
   };
   window.addEventListener('partizan:community-actions-rendered', event => {
@@ -486,14 +493,15 @@
       actionProject = projectId;
       actionRead = {state, items:(actions || []).filter(action => ['PREPARED', 'APPROVED'].includes(action.action_status)
         && action.saved_from_previous_plan !== true
-        && (action.review_queue_eligible === true || (action.review_queue_eligible == null && action.review_publish_allowed === true)))};
+        && (action.review_queue_eligible === true || (action.review_queue_eligible == null && action.review_publish_allowed === true))),
+        closable:(actions || []).filter(action => action.review_close_allowed === true)};
       renderReviewQueue();
     }
     syncSummary();
   });
   window.addEventListener('partizan:workspace-loading', event => {
     if (actionProject !== event.detail?.projectId || !actionProject) {
-      actionRead = {state:'loading', items:[]}; actionProject = null; renderReviewQueue();
+      actionRead = {state:'loading', items:[], closable:[]}; actionProject = null; renderReviewQueue();
     }
   });
   window.addEventListener('partizan:workspace-navigate', () => toggleMore(false));

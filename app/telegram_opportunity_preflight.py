@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -15,6 +16,8 @@ from app.telegram_client_publishing import customer_telegram_client_publish_serv
 from app.telegram_comment_access import _send_messages_blocked, preflight_comment_access
 from app.telegram_community_restrictions import telegram_community_restriction_memory
 from app.telegram_participation_target import TelegramParticipationMode
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -386,10 +389,30 @@ class TelegramOpportunityPreflightService:
         if not callable(get_me):
             return True  # Injected offline transports have no remote identity API.
         me = await get_me()
-        return bool(
+        matches = bool(
             expected
             and self._restriction_memory.account_key_from_user_id(getattr(me, "id", None)) == expected
         )
+        if matches and getattr(me, "first_name", None) is not None:
+            # Best effort: a renamed account must not keep its old label in review.
+            try:
+                customer_telegram_client_publish_service.refresh_identity_labels(
+                    project_id,
+                    telegram_user_id=getattr(me, "id", None),
+                    username=str(me.username) if getattr(me, "username", None) else None,
+                    display_name=" ".join(
+                        part for part in (
+                            str(me.first_name or "").strip(),
+                            str(getattr(me, "last_name", "") or "").strip(),
+                        ) if part
+                    ) or None,
+                )
+            except Exception:
+                logger.warning(
+                    "Telegram connection label refresh failed for project %s", project_id,
+                    exc_info=True,
+                )
+        return matches
 
     def _client_for_project(
         self,

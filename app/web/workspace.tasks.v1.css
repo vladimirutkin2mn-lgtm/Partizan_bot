@@ -84,6 +84,7 @@
 .workspace-task-layout .task-queue-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0}
 .workspace-task-layout .task-queue-row+.task-queue-row{border-top:1px solid var(--task-border)}
 .workspace-task-layout .task-queue-row strong,.workspace-task-layout .task-queue-row small{display:block}
+.workspace-task-layout .task-queue-waiting{display:block;margin-top:12px}
 .workspace-task-layout .task-queue-row small{color:var(--task-muted)}
 .workspace-task-layout #results-llm-costs>summary{cursor:pointer;font-size:16px;font-weight:650}
 .workspace-task-layout #results-llm-costs>summary small{font-size:11px;font-weight:400;color:var(--task-muted);margin-left:5px}

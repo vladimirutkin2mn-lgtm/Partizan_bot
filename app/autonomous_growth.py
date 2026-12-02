@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections import Counter
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from enum import StrEnum
 from threading import Lock
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
@@ -27,6 +29,8 @@ from app.autonomy_service import (
 from app.distribution_execution_schemas import DistributionExperimentStatus
 from app.distribution_execution_service import distribution_execution_service
 from app.distribution_growth_manager_service import distribution_growth_manager_service
+from app.distribution_play_schemas import DistributionPlayStatus
+from app.distribution_play_service import distribution_play_service
 from app.distribution_types import DistributionActionType, DistributionPlatform
 from app.execution_adapters import (
     AdapterExecutionOutcome,
@@ -237,6 +241,9 @@ class AutonomousGrowthSweepService:
             )
         ]
         if not eligible:
+            # Discovery issues new opportunity and play IDs on every refresh, so a pending
+            # action usually reserves nothing current. Blame it only when it held an item.
+            held = pending and bool(self._mandate_portfolio(mandate).items)
             return [
                 self._record(
                     run_id=run_id,
@@ -245,9 +252,9 @@ class AutonomousGrowthSweepService:
                     reasons=[
                         "An existing DRAFT/APPROVED experiment requires resolution for the "
                         "available opportunities; no other eligible Telegram opportunity is available"
-                        if pending else
+                        if held else
                         "No eligible non-paid READY portfolio item is available inside the "
-                        "current Growth Mandate"
+                        "current Growth Mandate" + self._blocked_play_summary(mandate)
                     ],
                 )
             ]
@@ -521,6 +528,41 @@ class AutonomousGrowthSweepService:
         if product_id is not None:
             mandates = [item for item in mandates if item.product_id == product_id]
         return sorted(mandates, key=lambda item: str(item.product_id))
+
+    def _mandate_portfolio(self, mandate: GrowthMandateView):
+        """The same non-paid portfolio as the sweep, with no pending-review exclusions."""
+        try:
+            return distribution_growth_manager_service.portfolio(
+                mandate.product_id,
+                max_items=AUTONOMOUS_PORTFOLIO_LIMIT,
+                allowed_platforms=mandate.allowed_platforms,
+                allowed_actions=[
+                    action for action in mandate.allowed_actions
+                    if action != DistributionActionType.PAID_CAMPAIGN
+                ],
+            )
+        except (KeyError, ValueError):
+            return SimpleNamespace(items=[])
+
+    @staticmethod
+    def _blocked_play_summary(mandate: GrowthMandateView) -> str:
+        try:
+            plays = distribution_play_service.get(mandate.product_id).plays
+        except (KeyError, ValueError):
+            return ""
+        blockers = Counter(
+            blocker
+            for play in plays
+            if play.status != DistributionPlayStatus.READY
+            and play.platform in mandate.allowed_platforms
+            and play.action_type in mandate.allowed_actions
+            and play.action_type != DistributionActionType.PAID_CAMPAIGN
+            for blocker in (play.blockers or ["Blocked without a recorded reason"])
+        )
+        if not blockers:
+            return ""
+        top = "; ".join(f"{reason} ({count})" for reason, count in blockers.most_common(3))
+        return f". Current plays are blocked: {top}"
 
     def _pending_human_resolution(self, product_id: UUID) -> bool:
         return any(
