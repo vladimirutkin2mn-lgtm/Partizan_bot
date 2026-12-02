@@ -370,6 +370,11 @@
     let totals=$('results-acquisition-summary');
     if(!totals){totals=document.createElement('div');totals.id='results-acquisition-summary';totals.className='v3-metrics';$('results-performance').querySelector('.results-performance-head').after(totals);}
     totals.innerHTML=metric(a.label,count)+metric('Spent',money(p.spent_usd))+metric(a.kind==='WORK'?'Communities with publications':costLabel(a),a.kind==='WORK'?a.community_count??'—':money(a.cost_per_result_usd));
+    if (p.meta_bot) {
+      totals.insertAdjacentHTML('beforeend',
+        metric('Meta link visits', p.meta_bot.link_visits, 'Recorded by Partizan campaign links.')
+        + metric('Bot starts from Meta', p.meta_bot.confirmed_bot_starts ?? 'Not connected', 'Confirmed by the Telegram bot.'));
+    }
     const values=primary?(a.daily||[]):(spent?(p.daily||[]).map(row=>({day:row.day,count:row.spent_usd})):[]);
     const emptyMessage=spent||primary?'No daily results were recorded in this period.'
       :'Daily costs are unavailable because the dated records do not reconcile to the canonical total.';

@@ -11,7 +11,10 @@ COPY app ./app
 COPY alembic ./alembic
 COPY ops ./ops
 
-RUN python -m pip install --no-cache-dir . \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/* \
+    && python -m pip install --no-cache-dir . \
     && useradd --create-home --uid 10001 partizan \
     && chown -R partizan:partizan /app
 

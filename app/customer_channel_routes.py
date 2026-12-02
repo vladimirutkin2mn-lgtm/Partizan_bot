@@ -32,6 +32,8 @@ from app.customer_funnel import (
 from app.distribution_analytics_service import distribution_analytics_service
 from app.distribution_execution_service import distribution_execution_service
 from app.distribution_reporting import confirmed_publication_at
+from app.meta_ad_feedback import MetaAdFeedback, get_meta_ad_feedback, save_meta_ad_feedback
+from app.meta_ad_preview import MetaAdPreview, current_meta_ad_preview, ensure_meta_ad_preview
 from app.runtime_store import get_runtime_store
 from app.telegram_client_governance import (
     TelegramAutomationAuthorizationRequest,
@@ -362,6 +364,63 @@ def get_customer_channel_controls(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+_META_AD_PREVIEW = "/customer/workspace/{project_id}/meta/ad-preview"
+
+
+class CustomerMetaAdPreview(MetaAdPreview):
+    feedback: str | None = None
+
+
+def _preview_project(
+    project_id: UUID, session_token: Annotated[str | None, Depends(_session_cookie)]
+) -> dict:
+    token = _project_token(session_token, project_id)
+    project = customer_funnel_service.get_project_payload(project_id, token)
+    if project.get("deleted_at"):
+        raise HTTPException(status_code=404, detail="Customer project not found")
+    return project
+
+
+def _with_ad_feedback(preview: MetaAdPreview) -> CustomerMetaAdPreview:
+    return CustomerMetaAdPreview(
+        **preview.model_dump(),
+        feedback=get_meta_ad_feedback(preview.project_id, preview.product_id, preview.version),
+    )
+
+
+@router.get(_META_AD_PREVIEW)
+def get_customer_meta_ad_preview(
+    project: Annotated[dict, Depends(_preview_project)],
+) -> CustomerMetaAdPreview | None:
+    preview = current_meta_ad_preview(project)
+    return _with_ad_feedback(preview) if preview else None
+
+
+@router.post(_META_AD_PREVIEW)
+def prepare_customer_meta_ad_preview(
+    project: Annotated[dict, Depends(_preview_project)],
+) -> CustomerMetaAdPreview:
+    try:
+        return _with_ad_feedback(ensure_meta_ad_preview(project))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post(_META_AD_PREVIEW + "/feedback")
+def save_customer_meta_ad_feedback(
+    payload: MetaAdFeedback,
+    project: Annotated[dict, Depends(_preview_project)],
+) -> MetaAdFeedback:
+    preview = current_meta_ad_preview(project)
+    if not preview or preview.version != payload.version:
+        raise HTTPException(status_code=409, detail="The ad draft has changed. Reopen the current preview.")
+    try:
+        save_meta_ad_feedback(preview.project_id, preview.product_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return payload
+
+
 @router.get(
     "/customer/workspace/{project_id}/community-actions",
     response_model=list[CustomerCommunityActionView],
@@ -388,8 +447,18 @@ def update_customer_channel_controls(
         project = customer_funnel_service.get_project_payload(project_id, customer_token)
         manually_paused = project.get("autopilot_pause_reason") == "CUSTOMER"
         channels = customer_channel_service.update(project_id, customer_token, payload)
+        # Preparing a Meta draft cannot authorize an execution mandate. Refresh only
+        # when this change also affects an existing execution policy.
+        previous_meta_mode = (project.get("channel_preferences") or {}).get("INSTAGRAM")
         policy_changed = any(
-            item.mode is not None or item.publisher_mode is not None for item in payload.channels
+            item.publisher_mode is not None
+            or (
+                item.mode is not None
+                and (
+                    item.platform.value != "INSTAGRAM" or item.mode == "AUTO" or previous_meta_mode == "AUTO"
+                )
+            )
+            for item in payload.channels
         )
         if policy_changed and not manually_paused:
             customer_autopilot_service.refresh_channel_policy(project_id, customer_token)

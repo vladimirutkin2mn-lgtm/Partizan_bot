@@ -5,6 +5,7 @@ import os
 import re
 from datetime import UTC, datetime
 from enum import StrEnum
+from ipaddress import ip_address
 from typing import Protocol
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
@@ -12,7 +13,9 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, HttpUrl
 
+from app.config import get_settings
 from app.creative_assets import CreativeReadinessStatus, creative_asset_service
+from app.creative_blob_store import creative_blob_store
 from app.customer_execution_boundary import require_customer_bound_mutation_scope
 from app.distribution_control_plane_service import distribution_control_plane_service
 from app.distribution_execution_schemas import (
@@ -33,6 +36,7 @@ from app.meta_marketing_api import (
     MetaMarketingApiClient,
     MetaMarketingApiError,
 )
+from app.meta_preview_binding import resolve_meta_preview
 from app.paid_campaign import PaidCampaignLaunchMode, PaidCampaignSpecService
 from app.paid_provider_connections import MetaAccountMode, PaidProviderConnectionService
 from app.runtime_store import RuntimeStateStore, get_runtime_store
@@ -422,20 +426,37 @@ class MetaAdsExecutionAdapter:
             if delivery.placement.requires_instagram and not connection.instagram_actor_id:
                 return self._unavailable(action, "The selected placement requires an Instagram identity")
 
-        readiness = creative_asset_service.readiness(action.id)
-        action_image_url = None
-        if (
-            readiness.status == CreativeReadinessStatus.READY
-            and readiness.selected_asset is not None
-            and readiness.selected_asset.public_url is not None
-        ):
-            action_image_url = readiness.selected_asset.public_url
-        image_url = action_image_url or connection.default_image_url
-        if image_url is None:
-            return self._unavailable(
-                action,
-                "Meta staging requires a provider-ready action CreativeAsset with a public image URL",
-            )
+        preview_ref = getattr(spec, "meta_preview", None)
+        preview = None
+        asset_id = None
+        if preview_ref is not None:
+            try:
+                preview = resolve_meta_preview(action, experiment.product_id, preview_ref)
+                image_url = self._preview_image_url(preview.image_blob_id)
+            except (ValueError, KeyError) as exc:
+                return self._unavailable(action, str(exc))
+            if str(spec.destination_url) != str(action.tracking_url):
+                return self._failed(action, "The Meta ad tracking link differs from the prepared action")
+            primary_text, headline = preview.primary_text, preview.headline
+        else:
+            if getattr(action, "operational_metadata", {}).get("meta_preview"):
+                return self._failed(action, "The paid campaign spec is missing its Meta preview version")
+            readiness = creative_asset_service.readiness(action.id)
+            image_url = connection.default_image_url
+            if (
+                readiness.status == CreativeReadinessStatus.READY
+                and readiness.selected_asset is not None
+                and readiness.selected_asset.public_url is not None
+            ):
+                image_url = readiness.selected_asset.public_url
+                asset_id = readiness.selected_asset.id
+            if image_url is None:
+                return self._unavailable(
+                    action,
+                    "Meta staging requires a provider-ready action CreativeAsset with a public image URL",
+                )
+            primary_text = self._primary_text(spec.creative_brief)
+            headline = str(spec.creative_brief.get("product_name") or "Partizan campaign")[:255]
         creative_settings = {"default_image_url": image_url}
         if delivery is not None and not delivery.placement.requires_instagram:
             creative_settings["instagram_actor_id"] = None
@@ -448,8 +469,6 @@ class MetaAdsExecutionAdapter:
                 f"Meta access-token secret {connection.access_token_env} is not available",
             )
 
-        primary_text = self._primary_text(spec.creative_brief)
-        headline = str(spec.creative_brief.get("product_name") or "Partizan campaign")[:255]
         name_prefix = f"Partizan {spec.tactic_id} {action.id.hex[:8]}"
         daily_budget_minor_units = max(
             1,
@@ -516,6 +535,7 @@ class MetaAdsExecutionAdapter:
                 destination_url=str(spec.destination_url),
                 primary_text=primary_text,
                 headline=headline,
+                **({"cta_type": preview.cta_type} if preview is not None else {}),
             )
             provider_ids["ad_id"] = self._client.create_ad(
                 connection=connection,
@@ -545,8 +565,11 @@ class MetaAdsExecutionAdapter:
             "daily_budget_minor_units": daily_budget_minor_units,
             "api_version": connection.api_version,
         }
-        if action_image_url is not None and readiness.selected_asset is not None:
-            metadata["creative_asset_id"] = str(readiness.selected_asset.id)
+        if asset_id is not None:
+            metadata["creative_asset_id"] = str(asset_id)
+        if preview is not None:
+            metadata["meta_preview"] = preview_ref.model_dump(mode="json")
+            metadata["image_blob_id"] = str(preview.image_blob_id)
         if budget is not None:
             metadata.pop("daily_budget_minor_units")
             metadata.update({
@@ -573,6 +596,25 @@ class MetaAdsExecutionAdapter:
             metadata=metadata,
             created_at=datetime.now(UTC),
         )
+
+    @staticmethod
+    def _preview_image_url(blob_id: UUID) -> str:
+        base = get_settings().partizan_public_base_url or ""
+        origin = urlsplit(base)
+        host = (origin.hostname or "").rstrip(".").lower()
+        try:
+            local_host = not ip_address(host).is_global
+        except ValueError:
+            local_host = "." not in host or host.endswith((".localhost", ".local", ".internal"))
+        if origin.scheme != "https" or origin.username is not None or local_host:
+            raise ValueError("Configure the public HTTPS origin for the prepared Meta image before staging")
+        try:
+            blob, _ = creative_blob_store.get(blob_id)
+        except (KeyError, ValueError) as exc:
+            raise ValueError("The prepared Meta image is unavailable") from exc
+        if blob.mime_type != "image/png":
+            raise ValueError("The prepared Meta image has an invalid format")
+        return f"{base}/v1/public/creative-blobs/{blob.id}"
 
     def _primary_text(self, creative_brief: dict) -> str:
         hook = str(creative_brief.get("message_hook") or "").strip()

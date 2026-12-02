@@ -8,7 +8,6 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, Field
 
 from app.customer_telegram_activity import timestamp
-from app.distribution_analytics_service import DISTRIBUTION_ANALYTICS_EVENT_NAMESPACE
 
 
 class AcquisitionDay(BaseModel):
@@ -31,21 +30,30 @@ class AcquisitionSummary(BaseModel):
     coverage_note: str = "Clicks and customer actions are not measured by these records."
 
 
+def observed_acquisition_event(row: dict) -> bool:
+    properties = row.get("properties", {})
+    if not isinstance(properties, dict):
+        return False
+    # Native events have no evidence_kind; imports may store it on the envelope.
+    return all(
+        layer.get("evidence_kind") in (None, "OBSERVED")
+        and layer.get("synthetic") is not True and layer.get("test") is not True
+        for layer in (row, properties)
+    )
+
+
 class MeasurementProjection:
     """Use saved experiment ownership. Never return actor identifiers or invent a feed heartbeat."""
 
-    def __init__(self, store, experiments: dict, payments: list, now: datetime):
+    def __init__(self, events: list[dict], experiments: dict, payments: list, now: datetime):
         self.records = {"PAID": list(payments), "SIGNUP": [], "BOT_START": [], "VISIT": []}
         candidates = []
-        for row in store.list_namespace(DISTRIBUTION_ANALYTICS_EVENT_NAMESPACE):
+        for row in events:
             experiment = experiments.get(str(row.get("experiment_id")))
             kind = row.get("event_type")
             if not experiment or kind not in {"SIGNUP", "BOT_START", "VISIT"}:
                 continue
-            props = row.get("properties") or {}
-            if not isinstance(props, dict) or any(props.get(k) is True for k in ("synthetic", "test")):
-                continue
-            if props.get("evidence_kind") in {"SYNTHETIC", "ESTIMATE"}:
+            if not observed_acquisition_event(row):
                 continue
             occurred = timestamp(row.get("occurred_at"))
             actor = str(row.get("actor_id") or "").strip()

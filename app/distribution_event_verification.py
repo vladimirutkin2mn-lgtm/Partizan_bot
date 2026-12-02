@@ -8,7 +8,6 @@ from app.distribution_analytics_service import DISTRIBUTION_ANALYTICS_EVENT_NAME
 from app.distribution_execution_schemas import DistributionExperimentStatus
 from app.distribution_execution_service import distribution_execution_service
 from app.execution_adapters import EXECUTION_ADAPTER_RECEIPT_NAMESPACE, AdapterExecutionOutcome
-from app.meta_campaign_delivery import META_MEASUREMENT_EVENT
 from app.paid_provider_connections import MetaAccountMode
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 
@@ -37,21 +36,21 @@ class DistributionEventVerificationService:
             raise DistributionEventProductMismatchError(
                 "Distribution event key cannot validate another product"
             )
-        staged_signup = False
+        staged_measurement = False
         if (
             experiment.status == DistributionExperimentStatus.APPROVED
-            and payload.event_type == META_MEASUREMENT_EVENT
+            and payload.event_type in {"SIGNUP", "BOT_START"}
         ):
             receipt = self._store.get(EXECUTION_ADAPTER_RECEIPT_NAMESPACE, str(experiment.action_id)) or {}
             metadata = receipt.get("metadata") or {}
-            staged_signup = (
+            staged_measurement = (
                 receipt.get("provider") == "meta-marketing-api"
                 and receipt.get("outcome") == AdapterExecutionOutcome.STAGED
                 and metadata.get("account_mode") == MetaAccountMode.PARTIZAN_MANAGED
                 and metadata.get("meta_ad_set_verified") is True
                 and (metadata.get("meta_delivery") or {}).get("measurement_event") == payload.event_type
             )
-        if not staged_signup and experiment.status not in {
+        if not staged_measurement and experiment.status not in {
             DistributionExperimentStatus.RUNNING,
             DistributionExperimentStatus.FINISHED,
         }:
@@ -67,6 +66,7 @@ class DistributionEventVerificationService:
         if existing is not None:
             self._assert_same_event(existing, payload, experiment.id)
 
+        event_label = "Signup" if payload.event_type == "SIGNUP" else "Bot start"
         return DistributionAnalyticsEventVerification(
             event_id=payload.event_id,
             experiment_id=experiment.id,
@@ -74,8 +74,8 @@ class DistributionEventVerificationService:
             attributed_by=attributed_by,
             duplicate=duplicate,
             detail=(
-                "Signup verified for a staged Meta experiment"
-                if staged_signup
+                f"{event_label} verified for a staged Meta experiment"
+                if staged_measurement
                 else "Event is valid and was not persisted"
             ),
         )

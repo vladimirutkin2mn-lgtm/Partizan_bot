@@ -80,6 +80,7 @@ class MetaMarketingApiClient(Protocol):
         destination_url: str,
         primary_text: str,
         headline: str,
+        cta_type: str = "LEARN_MORE",
     ) -> str: ...
 
     def create_ad(
@@ -230,9 +231,10 @@ class HttpxMetaMarketingApiClient:
         destination_url: str,
         primary_text: str,
         headline: str,
+        cta_type: str = "LEARN_MORE",
     ) -> str:
         link_data = {
-            "call_to_action": {"type": "LEARN_MORE"},
+            "call_to_action": {"type": cta_type},
             "link": destination_url,
             "message": primary_text,
             "name": headline,

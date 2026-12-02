@@ -49,6 +49,15 @@
   const roas = (value) => value == null ? '—' : `${Number(value).toFixed(2)}×`;
   const currentProjectId = () => new URLSearchParams(window.location.search).get('project');
   const channelEnabled = (channel) => channel.mode !== 'OFF';
+  const partizanMeta = channel => channel.platform === 'INSTAGRAM' && (
+    channel.meta_account_mode === 'PARTIZAN_MANAGED' ||
+    (!channel.meta_account_mode && !channel.connected && channel.publisher_mode !== 'CLIENT_OWNED')
+  );
+  const previewLink = channel => {
+    if (channel.platform !== 'INSTAGRAM' || (!channel.meta_ad_preview_available && !channel.meta_ad_preview_enabled)) return '';
+    const action = channel.meta_ad_preview_enabled ? 'prepare' : 'view';
+    return `<button type="button" class="ws-text-link meta-preview-link" data-meta-ad-preview="${action}" data-preview-project="${escapeHtml(currentProjectId())}">View ad</button>`;
+  };
   const capability = (channel, name) => (channel.capabilities || []).find((item) => item.capability === name) || null;
   const publisherMode = (channel, name) => (channel.publisher_modes || []).find((item) => item.mode === name) || null;
   const clientOwnedMode = (channel) => publisherMode(channel, 'CLIENT_OWNED');
@@ -122,7 +131,8 @@
 
   const detailStatus = (channel) => {
     if (!channelEnabled(channel)) return ['Off', 'off'];
-    if (channel.meta_account_mode === 'PARTIZAN_MANAGED') return ['Preparing ads', 'needs'];
+    if (partizanMeta(channel) && channel.mode !== 'AUTO') return channel.meta_ad_preview_enabled
+      ? ['Ad preparation on', 'enabled'] : ['Off', 'off'];
     if (channel.publisher_mode === 'PARTIZAN_MANAGED') {
       return managedMode(channel)?.available ? ['Partizan managed', 'connected'] : ['Managed unavailable', 'needs'];
     }
@@ -136,8 +146,8 @@
 
   const channelSubline = (channel) => {
     if (!channelEnabled(channel)) return 'Off · history stays visible';
-    if (channel.meta_account_mode === 'PARTIZAN_MANAGED') {
-      return channel.execution_blocker || 'Advertising account managed by Partizan';
+    if (partizanMeta(channel) && channel.mode !== 'AUTO') {
+      return channel.meta_ad_preview_enabled ? 'Ad preparation on' : 'Prepare an ad for Facebook or Instagram';
     }
     if (channel.execution_blocker && channel.publisher_mode !== 'MANUAL') return channel.execution_blocker;
     if (channel.publisher_mode === 'PARTIZAN_MANAGED') {
@@ -156,6 +166,10 @@
     && !(connectionActive(channel.platform) || channel.connected === true);
 
   const overviewControl = (channel) => {
+    if (partizanMeta(channel) && channel.mode !== 'AUTO') {
+      const on = channel.meta_ad_preview_enabled === true;
+      return `<label class="channel-toggle-control"><input class="channel-toggle" type="checkbox" data-platform="INSTAGRAM" data-on-mode="RESEARCH_ONLY" aria-label="Prepare Meta ads"${on ? ' checked' : ''}><span class="channel-toggle-track" aria-hidden="true"></span><span class="channel-toggle-label">${on ? 'On' : 'Off'}</span></label>`;
+    }
     const v3 = Boolean(workspaceData?.data?.performance?.periods?.['7']?.acquisition);
     if (v3) {
       const on = channel.mode === 'AUTO';
@@ -360,8 +374,9 @@
   };
 
   const connectionHtml = (channel) => {
-    if (channel.meta_account_mode === 'PARTIZAN_MANAGED') {
+    if (partizanMeta(channel)) {
       const verified = channel.meta_payment_setup_ready === true;
+      const setupNote = channel.meta_account_mode === 'PARTIZAN_MANAGED' ? channel.execution_blocker : null;
       const placement = channel.meta_delivery?.placement;
       const options = [
         ['FACEBOOK', 'Facebook'],
@@ -379,8 +394,9 @@
             ${options}
           </select>
         </label>
-        <p>Applies to newly prepared campaigns. Meta optimizes for link clicks and Partizan measures signups.</p>
-        <p>${escapeHtml(channel.execution_blocker || 'Partizan is preparing your advertising setup.')}</p>
+        <p>Meta optimizes for link clicks.</p>
+        ${previewLink(channel)}
+        ${setupNote ? `<p>${escapeHtml(setupNote)}</p>` : ''}
       </div>`;
     }
     if (channel.publisher_mode === 'PARTIZAN_MANAGED') {
@@ -405,7 +421,7 @@
     overviewSignature = signature;
     const ordered = [...channels].sort((a, b) => (b.spend_usd - a.spend_usd) || a.label.localeCompare(b.label));
     snapshot.innerHTML = ordered.length
-      ? ordered.map((channel) => `<div class="channel-snapshot-row" data-platform="${escapeHtml(channel.platform)}"><div class="channel-snapshot-name"><strong>${escapeHtml(channel.label)}</strong><small>${escapeHtml(channelSubline(channel))}</small></div><div>${overviewControl(channel)}</div><span>${money(channel.spend_usd)} spent</span><span>${channel.cac_usd == null ? 'CAC —' : `CAC ${money(channel.cac_usd)}`}</span></div>`).join('')
+      ? ordered.map((channel) => `<div class="channel-snapshot-row" data-platform="${escapeHtml(channel.platform)}"><div class="channel-snapshot-name"><strong>${escapeHtml(channel.label)}</strong><small>${escapeHtml(channelSubline(channel))}</small>${previewLink(channel)}</div><div>${overviewControl(channel)}</div><span>${money(channel.spend_usd)} spent</span><span>${channel.cac_usd == null ? 'CAC —' : `CAC ${money(channel.cac_usd)}`}</span></div>`).join('')
       : '<div class="channel-snapshot-empty">No channel data yet.</div>';
     if (snapshot.firstElementChild) snapshot.firstElementChild.dataset.channelOverview = 'true';
   };
@@ -970,7 +986,14 @@
   };
 
   window.addEventListener('partizan:manage-channel', event => {
-    if (event.detail?.platform === 'TELEGRAM') focusChannel('TELEGRAM');
+    const platform = event.detail?.platform;
+    if (platform === 'INSTAGRAM') {
+      const details = $('design-channel-details');
+      if (details) details.open = true;
+      focusChannel('INSTAGRAM');
+    } else if (platform === 'TELEGRAM') {
+      focusChannel('TELEGRAM');
+    }
   });
 
   const receiveWorkspace = event => {
@@ -1059,7 +1082,8 @@
     if (label) label.textContent = toggle.checked ? 'On' : 'Off';
     try {
       await updateChannel(platform, { mode });
-      showNotice(`${platform === 'INSTAGRAM' ? 'Instagram & Facebook' : platform} ${toggle.checked ? 'enabled' : 'turned off'}.`);
+      showNotice(platform === 'INSTAGRAM' && mode === 'RESEARCH_ONLY'
+        ? 'Ad preview prepared.' : `${platform === 'INSTAGRAM' ? 'Instagram & Facebook' : platform} ${toggle.checked ? 'enabled' : 'turned off'}.`);
       await refresh();
     } catch (error) {
       showNotice(error.message, true);

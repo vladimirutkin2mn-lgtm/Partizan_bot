@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 
-from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.runtime_store import RuntimeStateStore, SnapshotRow, get_runtime_store
 
 CREATIVE_BLOB_NAMESPACE = "creative_blob"
 _MAX_BLOB_BYTES = 12 * 1024 * 1024
@@ -27,6 +27,12 @@ class CreativeBlobStore:
         self._store = store or get_runtime_store()
 
     def put(self, *, data: bytes, mime_type: str) -> CreativeBlobView:
+        view, row = self.prepare_snapshot(data=data, mime_type=mime_type)
+        self._store.put(*row)
+        return view
+
+    def prepare_snapshot(self, *, data: bytes, mime_type: str) -> tuple[CreativeBlobView, SnapshotRow]:
+        """Prepare a blob for atomic insertion alongside its owning creative."""
         normalized_mime = mime_type.strip().lower()
         if normalized_mime not in _ALLOWED_MIME_TYPES:
             raise ValueError("Creative blob mime type is not supported")
@@ -44,7 +50,7 @@ class CreativeBlobStore:
             sha256=hashlib.sha256(data).hexdigest(),
             created_at=datetime.now(UTC),
         )
-        self._store.put(
+        return view, (
             CREATIVE_BLOB_NAMESPACE,
             str(blob_id),
             {
@@ -52,7 +58,6 @@ class CreativeBlobStore:
                 "data_b64": base64.b64encode(data).decode("ascii"),
             },
         )
-        return view
 
     def get(self, blob_id: UUID) -> tuple[CreativeBlobView, bytes]:
         payload = self._store.get(CREATIVE_BLOB_NAMESPACE, str(blob_id))

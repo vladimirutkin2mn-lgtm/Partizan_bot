@@ -203,7 +203,7 @@
   const renderDistributionJourney = async () => {
     const projectId = currentProjectId();
     const activationCard = document.getElementById('activation-card');
-    const list = activationCard && activationCard.querySelector('.activation-list');
+    const list = activationCard?.querySelector('.customer-journey-list');
     if (!projectId || !activationCard || !list || activationCard.classList.contains('hidden')) return;
 
     let data;
@@ -224,6 +224,10 @@
       return;
     }
 
+    // The base workspace refreshes its activation steps on every channel update.
+    // Render the customer journey in its own list so those targets stay mounted.
+    activationCard.querySelector('.activation-list:not(.customer-journey-list)').hidden = true;
+    list.hidden = false;
     const project = data.project || {};
     const researchComplete = Boolean(data.preview_opportunity) || project.research_state === 'READY';
     const cards = researchComplete ? distributionChannelCards(data, channels || []) : [];
@@ -258,7 +262,6 @@
     if (progress) progress.textContent = researchComplete ? '2 of 3' : '1 of 3';
     if (actionPanel) actionPanel.classList.toggle('hidden', researchComplete);
 
-    list.classList.add('customer-journey-list');
     list.innerHTML = `
       <li class="complete customer-journey-stage">
         <span class="activation-index">1</span>
