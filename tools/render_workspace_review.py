@@ -708,7 +708,7 @@ with sync_playwright() as p:
     mobile.wait_for_function("!document.getElementById('workspace').dataset.channelsBootPending")
 
     mobile.locator('[data-workspace-section="review"]').click()
-    mobile.get_by_text("No drafts waiting", exact=True).wait_for()
+    mobile.get_by_text("No drafts need your review", exact=True).wait_for()
     legal = mobile.locator('.rd-legal-footer [aria-label="Legal links"]')
     footer_gap = nav.bounding_box()["y"] - (legal.bounding_box()["y"] + legal.bounding_box()["height"])
     assert 0 <= footer_gap <= 36, "Legal links should sit just above the tabs on a short screen"
@@ -733,9 +733,37 @@ with sync_playwright() as p:
         more.press("Escape")
         assert not panel.is_visible()
 
+    # Touch can inspect a day directly, including on the denser 30-day plot.
+    chart = mobile.locator("#results-chart-bars")
+    days = chart.get_by_role("radio")
+    results_period = mobile.locator("#results-period")
+    day_detail = mobile.locator("#results-day-readout")
+    assert results_period.evaluate(
+        "p => p.closest('.results-period-group').contains(document.getElementById('results-period-dates'))"
+    )
+    mobile.get_by_role("heading", name="Publications over time").wait_for()
+    assert days.count() == 7
+    days.first.tap()
+    assert days.first.get_attribute("aria-checked") == "true"
+    assert "publication" in day_detail.inner_text()
+    days.first.press("ArrowRight")
+    assert days.nth(1).get_attribute("aria-checked") == "true"
+    assert mobile.locator("#results-performance input[type=range]").count() == 0
+    mobile.screenshot(path=str(OUT / "65-mobile-results-selected-day.png"))
+    mobile.set_viewport_size({"width": 320, "height": 740})
+    results_period.select_option("30")
+    assert days.count() == 30
+    days.nth(22).tap()
+    assert days.nth(22).get_attribute("aria-checked") == "true"
+    assert mobile.evaluate(
+        "document.documentElement.scrollWidth <= innerWidth"
+    ), "30-day chart overflows the page"
+    mobile.screenshot(path=str(OUT / "66-mobile-results-30-day.png"))
+    results_period.select_option("7")
+    mobile.set_viewport_size({"width": 390, "height": 740})
+
     # Reloading the same workspace in the background must not dismantle Results,
     # hide the LLM entry, or briefly claim a failed read.
-    chart = mobile.locator("#results-chart-bars")
     chart.wait_for()
     chart_top = chart.bounding_box()["y"]
     result_total = mobile.locator("#results-chart-total")
