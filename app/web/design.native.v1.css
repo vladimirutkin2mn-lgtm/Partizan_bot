@@ -185,7 +185,7 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 .ws-simple .channel-toggle-track { width:35px; height:20px; background:#dce4dc; border:0; }
 .ws-simple .channel-toggle-track::after { width:16px; height:16px; top:2px; left:2px; background:white; }
 .ws-simple .channel-toggle:checked + .channel-toggle-track { background:#528364; border:0; }
-.ws-simple .channel-toggle:checked + .channel-toggle-track::after { left:17px; background:white; }
+.ws-simple .channel-toggle:checked + .channel-toggle-track::after { left:17px; transform:none; background:white; }
 .ws-simple .channel-toggle:focus-visible + .channel-toggle-track { outline:2px solid #5aa57a; outline-offset:4px; }
 .ws-simple .channel-table { min-width:700px; }
 .ws-simple .channel-table :is(td,th) { font-size:14px; border-color:var(--rd-line); }

@@ -54,6 +54,14 @@ def test_owner_enables_preview_without_a_provider_and_reviews_exact_version(monk
     assert meta["mode"] == "RESEARCH_ONLY" and not meta["execution_ready"]
     assert meta["meta_delivery"]["measurement_event"] == "BOT_START"
 
+    workspace = client.get(root)
+    assert workspace.status_code == 200, workspace.text
+    snapshot = workspace.json()
+    assert snapshot["project"]["research_state"] == "NOT_STARTED"
+    assert snapshot["autopilot"]["product_id"] is None
+    for period in snapshot["performance"]["periods"].values():
+        assert period["meta_bot"] == {"link_visits": 0, "confirmed_bot_starts": None}
+
     preview = client.get(path).json()
     assert preview["destination_url"] == "https://t.me/example_product_bot"
     assert preview["feedback"] is None

@@ -263,7 +263,7 @@ def get_customer_workspace(
         autopilot=autopilot,
         growth_results=customer_growth_results_service.for_product(autopilot.product_id),
         performance=customer_performance_service.for_project(
-            project_id, autopilot.product_id, autopilot.growth_balance.model_dump(),
+            project_id, project.product_id, autopilot.growth_balance.model_dump(),
         ),
         llm_costs_available=(
             workspace_llm_costs_enabled(project_id, settings)
