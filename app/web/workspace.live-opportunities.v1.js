@@ -44,6 +44,16 @@
       .tg-discovery-row p{margin:5px 0 0;color:var(--soft);font-size:10px;line-height:1.5}.tg-discovery-row small{display:block;margin-top:5px;color:var(--muted);font-size:9px;overflow-wrap:anywhere}
       .tg-discovery-meta{margin:9px 0 0;color:var(--muted);font-size:10px;line-height:1.5}.tg-discovery-meta b{color:var(--soft);font-weight:650}
       .tg-discovery-row .tg-discovery-muted{color:var(--muted)}.tg-discovery-row .tg-discovery-warn{color:var(--warn)}
+      .telegram-search-result{border-top:1px solid var(--rd-line,var(--line));margin-top:16px;padding-top:14px}
+      .telegram-search-result-title{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}
+      .telegram-search-result-title h3{margin:0;font-size:15px;line-height:1.4;font-weight:650}
+      .telegram-search-result-title span,.telegram-search-result p{font-size:13px;line-height:1.45;color:var(--muted)}
+      .telegram-search-result p{margin:6px 0 0;overflow-wrap:anywhere}
+      .telegram-search-counts:not([hidden]){display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0 8px}
+      .telegram-search-counts>div{border:1px solid var(--rd-line,var(--line));border-radius:8px;padding:8px 10px}
+      .telegram-search-counts>div dt{font-size:12px;line-height:1.35;overflow-wrap:anywhere}
+      .telegram-activity-card .telegram-search-counts>div dd{font-size:18px;font-weight:600;line-height:1.35;text-align:left;margin:1px 0 0}
+      @media(max-width:580px){.telegram-search-counts:not([hidden]){grid-template-columns:repeat(2,minmax(0,1fr))}}
             .research-community-note{margin-top:8px;padding:8px 10px;border:1px solid var(--line);border-radius:9px;color:var(--muted);font-size:9px;line-height:1.5}
       .research-score-row{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}.research-score{padding:4px 7px;border:1px solid var(--line);border-radius:9px;color:var(--soft);font-size:8px}.research-score b{color:var(--muted);font-weight:600}
       .research-audience-evidence{margin-top:9px;padding:9px 10px;border:1px solid var(--line);border-radius:10px;background:rgba(255,255,255,.012);color:var(--soft);font-size:9px;line-height:1.5}.research-audience-evidence b{color:var(--muted);font-weight:600}
@@ -62,7 +72,7 @@
     panel = document.createElement('section');
     panel.id = PANEL_ID;
     panel.className = 'live-opportunities-panel';
-    panel.innerHTML = '<div class="live-opportunities-head"><div><span class="eyebrow">Saved discoveries</span><h2>Other opportunities &amp; historical snapshots</h2><p>Active opportunities include standalone Telegram group messages with verified access. Saved Telegram post snapshots are shown in history.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="live-opportunities-list"><div class="live-opportunities-empty">Checking the latest opportunities…</div></div>';
+    panel.innerHTML = '<div class="live-opportunities-head"><div><span class="eyebrow">Saved discoveries</span><h2>Saved opportunities &amp; historical snapshots</h2><p>Saved targets remain here across searches. Active Telegram groups have a saved write-access check. Drafts that need a decision are in Review queue.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="live-opportunities-list"><div class="live-opportunities-empty">Reading saved opportunities…</div></div>';
     activity.insertBefore(panel, activity.firstChild);
     return panel;
   };
@@ -129,12 +139,77 @@
       last.className = 'task-latest-search'; last.hidden = true;
       root.querySelector('[data-activity-field="copy"]').after(last);
     }
+    if (prefix === 'discovery-run') {
+      const result = document.createElement('div');
+      result.className = 'telegram-search-result'; result.dataset.latestSearchResult = '';
+      result.innerHTML = `<div class="telegram-search-result-title"><h3 data-latest-search-heading>Last completed search</h3><span data-latest-search-completed hidden></span></div>
+        <dl class="telegram-search-counts" data-latest-search-counts hidden>
+          <div><dt>Targets checked</dt><dd data-access-count="checked"></dd></div>
+          <div><dt>Write access confirmed</dt><dd data-access-count="ready"></dd></div>
+          <div><dt>Join needed</dt><dd data-access-count="join_required"></dd></div>
+          <div><dt>Excluded at access check</dt><dd data-access-count="excluded"></dd></div>
+        </dl>
+        <p data-latest-search-access-note hidden></p><p data-latest-search-drafts hidden></p>
+        <div data-latest-search-review hidden></div>`;
+      root.querySelector('.telegram-activity-heading').after(result);
+    }
+  };
+
+  const isCount = value => Number.isSafeInteger(value) && value >= 0;
+  const countText = (value, label) => `${value} ${label}${value === 1 ? '' : 's'}`;
+  const accessCounts = access => access && ['checked', 'ready', 'join_required', 'excluded'].every(key => isCount(access[key]))
+    && access.ready + access.join_required + access.excluded === access.checked ? access : null;
+  const accessNote = access => {
+    if (!access) return 'Write-access checks were not recorded for this search.';
+    if (!access.checked) return 'This search did not check write access on any targets.';
+    if (!access.excluded) return '';
+    if (!['blocked', 'check_failed', 'other'].every(key => isCount(access[key]))
+        || access.blocked + access.check_failed + access.other !== access.excluded) {
+      return 'The saved record does not say why these targets were excluded.';
+    }
+    const reasons = [
+      access.blocked ? `${access.blocked} without write access or an available discussion` : '',
+      access.check_failed ? `${countText(access.check_failed, 'check')} could not finish` : '',
+      access.other ? `${access.other} other ${access.other === 1 ? 'exclusion' : 'exclusions'}` : '',
+    ].filter(Boolean);
+    return `Excluded: ${reasons.join(' · ')}.`;
+  };
+
+  const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+  const setOptionalText = (node, text) => { node.hidden = !text; setText(node, text); };
+  const renderSearchResult = (root, cached, value, readState) => {
+    const record = cached?.latestSearch;
+    const recordedCompletion = scheduleLabel(record?.completed_at);
+    const completed = recordedCompletion || scheduleLabel(value?.last_success_at);
+    const access = recordedCompletion ? accessCounts(record.access) : null;
+    const overview = root.querySelector('.task-latest-search');
+    if (overview) {
+      const accessSummary = access ? (access.checked
+        ? `${countText(access.checked, 'target')} checked, ${access.ready} with write access`
+        : 'No targets checked for write access') : 'Result details not recorded';
+      setOptionalText(overview, completed ? `Last completed search · ${completed} MSK · ${accessSummary}` : '');
+    }
+    const result = root.querySelector('[data-latest-search-result]');
+    if (!result) return;
+    const counts = result.querySelector('[data-latest-search-counts]');
+    counts.hidden = !access;
+    counts.querySelectorAll('[data-access-count]').forEach(node => setText(node, access ? String(access[node.dataset.accessCount]) : ''));
+    setOptionalText(result.querySelector('[data-latest-search-completed]'), completed ? `${completed} MSK` : '');
+    setOptionalText(result.querySelector('[data-latest-search-access-note]'), completed ? accessNote(access)
+      : cached ? 'No completed Telegram search is recorded yet.'
+      : readState === 'FAILED' ? 'The last search result could not be read.' : 'Reading the last search result…');
+    const prepared = recordedCompletion ? record.drafts_prepared : null;
+    const drafts = !isCount(prepared) ? "Draft preparation wasn't recorded for this search."
+      : prepared === 0 ? 'No drafts were prepared in this search.'
+      : `${countText(prepared, 'draft')} prepared in this search.`;
+    setOptionalText(result.querySelector('[data-latest-search-drafts]'), completed ? drafts : '');
   };
 
   const renderActivityStatus = () => {
     const projectId = currentProjectId();
     const cached = activitySnapshot?.projectId === projectId ? activitySnapshot : null;
     const known = workspaceSnapshot?.projectId === projectId ? workspaceSnapshot.data : null;
+    const readState = discoveryReadState?.projectId === projectId ? discoveryReadState.status : null;
     let value = cached?.data || null;
     if (value) {
       value = { ...value };
@@ -161,7 +236,7 @@
     // while the fresh read-only discovery response is still in flight.
     if (known?.autopilot?.autopilot_status === 'PAUSED') value = { ...(value || {}), state: 'PAUSED', next_at: null };
     else if (channel?.mode === 'OFF') value = { ...(value || {}), state: 'OFF', channel_mode: 'OFF', next_at: null };
-    const state = value?.state || (discoveryReadState?.projectId === projectId && discoveryReadState.status === 'LOADING' ? 'LOADING' : 'UNAVAILABLE');
+    const state = value?.state || (readState === 'LOADING' ? 'LOADING' : 'UNAVAILABLE');
     const states = {
       SCHEDULED: ['Scheduled', `Next search${statusTime(value?.next_at) ? ` at ${statusTime(value.next_at)}` : ' is scheduled'}`, 'Telegram is enabled. Partizan will check for new opportunities automatically.'],
       SEARCHING: ['In progress', 'Searching for new opportunities', 'A recent search has started. Partizan is checking the available research sources.'],
@@ -186,12 +261,7 @@
       if (state === 'SEARCHING') next = value.started_at ? `Started ${scheduleLabel(value.started_at)}` : 'Start time not available';
       put('badge', labels[0]); put('title', labels[1]); put('copy', labels[2]);
       put('last', scheduleLabel(value?.last_success_at) || 'Not available');
-      const latestSearch = root.querySelector('.task-latest-search');
-      if (latestSearch) {
-        const last = scheduleLabel(value?.last_success_at);
-        latestSearch.hidden = !last;
-        latestSearch.textContent = last ? `Last completed search · ${last} MSK` : '';
-      }
+      renderSearchResult(root, cached, value, readState);
       put('publication', scheduleLabel(value?.last_publication_at) || 'Not available');
       put('nextLabel', state === 'SEARCHING' ? 'Current search' : state === 'RETRY_SCHEDULED' ? 'Next attempt' : 'Next search');
       put('next', next);
@@ -208,15 +278,11 @@
       const markup = action ? `<button type="button" class="telegram-activity-action${['CONNECT', 'RESUME'].includes(action) ? ' is-primary' : ''}" data-activity-action="${action}">${actionLabel}</button>` : '';
       const actions = root.querySelector('[data-activity-actions]'); if (actions.innerHTML !== markup) actions.innerHTML = markup;
       let outcome = root.querySelector('.telegram-activity-outcome');
-      if (!outcome) { outcome=document.createElement('p');outcome.className='telegram-activity-outcome';root.querySelector('.telegram-activity-heading').after(outcome); }
-      const searchOutcome = value?.attempt_state === 'COMPLETED'
-        ? `Last search completed${value.last_attempt_at ? ' · ' + scheduleLabel(value.last_attempt_at) : ''}. Latest confirmed publication: ${scheduleLabel(value.last_publication_at) || 'not recorded'}.`
-        : '';
+      if (!outcome) { outcome=document.createElement('p');outcome.className='telegram-activity-outcome';(root.querySelector('[data-latest-search-result]') || root.querySelector('.telegram-activity-heading')).after(outcome); }
       const executionOutcome = value?.execution
         ? `Publishing check${value.execution.recorded_at ? ' · ' + scheduleLabel(value.execution.recorded_at) : ''}: ${value.execution.message}`
-        : searchOutcome ? 'The publication outcome of this search is not available in this status.' : '';
-      outcome.textContent = [searchOutcome, executionOutcome].filter(Boolean).join(' ');
-      outcome.hidden=!outcome.textContent;
+        : '';
+      setOptionalText(outcome, executionOutcome);
       let publishing = root.querySelector('.telegram-publishing-status');
       if (!publishing) {publishing=document.createElement('p');publishing.className='telegram-publishing-status';publishing.setAttribute('role','status');outcome.after(publishing);}
       const limits = value?.publishing;
@@ -226,6 +292,7 @@
       publishing.hidden=!publishing.textContent;
     }
     window.PartizanWorkspaceV3?.compactStatus();
+    window.dispatchEvent(new CustomEvent('partizan:telegram-search-rendered'));
   };
 
   document.addEventListener('click', event => {
@@ -265,7 +332,7 @@
     const list = panel.querySelector('.tg-discovery-list');
     const meta = panel.querySelector('.tg-discovery-meta');
     const stages = data && Array.isArray(data.stages) ? data.stages : [];
-    activitySnapshot = { projectId: currentProjectId(), data: data?.activity || null, receivedAt: Date.now() };
+    activitySnapshot = { projectId: currentProjectId(), data: data?.activity || null, latestSearch: data?.latest_search || null, receivedAt: Date.now() };
     renderActivityStatus();
     panel.classList.remove('hidden');
     if (!stages.length) {
@@ -291,7 +358,7 @@
   };
 
   const freshnessLabel = (value) => ({
-    NEW: 'New', FRESH: 'Fresh', EXPIRING_SOON: 'Expires soon', STALE: 'Stale',
+    NEW: 'Recently saved', FRESH: 'Fresh', EXPIRING_SOON: 'Expires soon', STALE: 'Stale',
   })[value] || value;
 
   const publishabilityLabel = (value) => ({
@@ -348,12 +415,18 @@
     const expires = formatDate(item.expires_at);
     const checked = formatDate(item.last_checked_at);
     const groupMessage = item.platform === 'TELEGRAM' && item.kind === 'STANDALONE_POST';
+    const savedAccess = item.platform === 'TELEGRAM' && item.publishability === 'READY';
+    const accessLabel = savedAccess ? 'Write access was confirmed' : publishabilityLabel(item.publishability);
+    const skipAccessBoilerplate = savedAccess && /^Preflight this (?:Telegram community before drafting a standalone post|latest unblocked Telegram surface before drafting content)\.$/i.test(item.recommended_action ?? '');
+    const recommendation = skipAccessBoilerplate ? '' : item.recommended_action;
+    const accessDetail = savedAccess && /^Telegram publisher preflight: READY(?:\s*\([^)]*\))?$/i.test(item.publishability_detail ?? '')
+      ? 'This saved check confirms neither a draft nor permission to send.' : item.publishability_detail;
     return `<article class="live-opportunity${stale ? ' live-opportunity-stale' : ''}">
-      <div class="live-opportunity-top"><strong>${escapeHtml(item.title)}</strong><div class="live-opportunity-badges"><span class="live-opportunity-badge">${escapeHtml(freshnessLabel(item.freshness))}</span><span class="live-opportunity-badge ${badgeClass(item.publishability)}">${escapeHtml(publishabilityLabel(item.publishability))}</span>${item.status === 'PUBLISHED' ? '<span class="live-opportunity-badge ready">Published</span>' : ''}</div></div>
+      <div class="live-opportunity-top"><strong>${escapeHtml(item.title)}</strong><div class="live-opportunity-badges"><span class="live-opportunity-badge">${escapeHtml(freshnessLabel(item.freshness))}</span><span class="live-opportunity-badge ${badgeClass(item.publishability)}">${escapeHtml(accessLabel)}</span>${item.status === 'PUBLISHED' ? '<span class="live-opportunity-badge ready">Published</span>' : ''}</div></div>
       <div class="live-opportunity-meta">${escapeHtml(item.platform)} · ${groupMessage ? 'Group message' : escapeHtml(item.kind)}${expires ? ` · useful until ${escapeHtml(expires)}` : ''}${checked ? ` · checked ${escapeHtml(checked)}` : ''}</div>
       <p>${escapeHtml(publicRationale(item.rationale))}</p>
-      <div class="live-opportunity-action"><b>Partizan recommends</b><p>${escapeHtml(item.recommended_action)}</p></div>
-      ${item.publishability_detail ? `<p>${escapeHtml(item.publishability_detail)}</p>` : ''}
+      ${recommendation ? `<div class="live-opportunity-action"><b>Partizan recommends</b><p>${escapeHtml(recommendation)}</p></div>` : ''}
+      ${accessDetail ? `<p>${escapeHtml(accessDetail)}</p>` : ''}
       <div class="live-opportunity-links"><a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${groupMessage ? 'Open group' : 'Open target'} ↗</a></div>
       ${item.suggested_content ? `<details><summary>Draft Partizan would review before publishing</summary><pre>${escapeHtml(item.suggested_content)}</pre></details>` : ''}
     </article>`;

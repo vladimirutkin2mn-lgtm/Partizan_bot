@@ -139,6 +139,9 @@ def test_execution_projection_explains_outcome_without_exposing_internal_errors(
     assert result.execution.state == state
     assert "PRIVATE" not in result.model_dump_json()
     assert "invite" not in result.model_dump_json()
+    if outcome == "WAITING_APPROVAL":
+        assert "This check recorded" in result.execution.message
+        assert "Review queue for current drafts" in result.execution.message
 
 
 @pytest.mark.parametrize("invalid", [None, "foreign_product", "missing_receipt", "wrong_action"])
@@ -284,4 +287,5 @@ def test_legacy_grant_and_expired_limit_do_not_promise_an_automatic_send_under_m
     assert result.publishing.state == 'REVIEW_REQUIRED'
     assert result.publishing.next_allowed_at is None
     assert 'requires your approval' in result.publishing.message
+    assert 'Review queue' in result.publishing.message
     assert result.state == 'SCHEDULED', 'discovery timing remains independent of sending'

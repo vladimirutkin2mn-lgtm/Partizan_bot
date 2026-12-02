@@ -12,9 +12,10 @@ from app.autonomous_opportunity_refresh import AUTONOMOUS_OPPORTUNITY_REFRESH_NA
 from app.customer_account import customer_account_service
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_service
 from app.customer_schemas import CustomerPreviewRequest
+from app.customer_telegram_discovery_diagnostics import CustomerTelegramDiscoveryService
 from app.growth_balance import growth_balance_service
 from app.main import app
-from app.runtime_store import get_runtime_store
+from app.runtime_store import MemoryRuntimeStateStore, get_runtime_store
 from app.telegram_discovery_stage_queue import (
     TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE,
     TELEGRAM_DISCOVERY_RETENTION_NAMESPACE,
@@ -95,13 +96,21 @@ def test_owner_only_read_and_no_cross_account_stage_data():
         "paid", "BLOCKED", reason="NATIVE_SEARCH_NOT_COMPLETED",
         source="OPENAI_WEB", query="site:t.me FemDom",
     )
-    next_check = (datetime.now(UTC) + timedelta(hours=24)).isoformat()
+    now = datetime.now(UTC)
+    next_check = (now + timedelta(hours=24)).isoformat()
     get_runtime_store().put(
         AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
         str(product),
         {
             "status": "REFRESHED", "next_attempt_at": next_check,
             "next_attempt_reason": "NORMAL_DISCOVERY_INTERVAL",
+            "attempted_at": (now - timedelta(minutes=5)).isoformat(),
+            "last_success_at": now.isoformat(),
+            "telegram_preflight_checked": 7,
+            "telegram_preflight_ready": 2,
+            "telegram_preflight_join_required": 3,
+            "telegram_preflight_excluded": 2,
+            "play_count": 8, "ready_play_count": 2,
         },
     )
 
@@ -120,6 +129,11 @@ def test_owner_only_read_and_no_cross_account_stage_data():
     assert by_stage["native"]["search_query"] == "FemDom discussion groups"
     assert by_stage["native"]["candidate_count"] == 2
     assert by_stage["paid"]["status"] == "BLOCKED"
+    assert data["latest_search"]["access"] == {
+        "checked": 7, "ready": 2, "join_required": 3, "excluded": 2,
+        "blocked": None, "check_failed": None, "other": None,
+    }
+    assert data["latest_search"]["drafts_prepared"] is None
     assert "billing" not in str(data).casefold()
     assert "session" not in str(data).casefold()
     assert "publisher" not in str(data).casefold()
@@ -127,6 +141,8 @@ def test_owner_only_read_and_no_cross_account_stage_data():
 
     assert TestClient(app).get(url).status_code == 401
     assert intruder.get(url).status_code == 403
+    own = intruder.get(f"/customer/workspace/{other.project_id}/telegram-discovery")
+    assert own.json()["latest_search"] is None
 
 
 def test_no_run_and_unmapped_project_are_graceful_not_fake_success():
@@ -171,6 +187,80 @@ def test_partial_run_has_pending_stages_and_unknown_reason_is_redacted():
     assert "SecretProviderError" not in str(data)
     assert native["search_query"] == "<script>alert(1)</script>"
     assert any(item["status"] == "PENDING" for item in data["stages"])
+    assert data["latest_search"] is None
+
+
+def test_last_completed_search_is_distinct_from_a_new_attempt_and_source_diagnostics():
+    store = MemoryRuntimeStateStore()
+    project_id, product_id = uuid4(), uuid4()
+    now = datetime.now(UTC)
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project_id), {
+        "id": str(project_id), "product_id": str(product_id),
+    })
+    completed = {
+        "attempted_at": (now - timedelta(hours=7)).isoformat(),
+        "last_success_at": (now - timedelta(hours=6)).isoformat(),
+        "telegram_preflight_project_id": str(project_id),
+        "telegram_preflight_checked": 4,
+        "telegram_preflight_ready": 1,
+        "telegram_preflight_join_required": 1,
+        "telegram_preflight_excluded": 2,
+        "telegram_preflight_blocked": 1,
+        "telegram_preflight_check_failed": 1,
+        "telegram_preflight_other": 0,
+    }
+    refresh = {
+        "status": "FAILED",
+        "attempted_at": (now - timedelta(minutes=2)).isoformat(),
+        "updated_at": (now - timedelta(minutes=1)).isoformat(),
+        "last_success_at": completed["last_success_at"],
+        "last_completed_search": completed,
+    }
+    store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product_id), refresh)
+    service = CustomerTelegramDiscoveryService(store)
+    # The latest completed refresh does not depend on retained source rows.
+    before_new_source_run = service.for_project(project_id, now=now)
+    assert before_new_source_run.stages == []
+    assert before_new_source_run.latest_search.access.model_dump() == {
+        "checked": 4, "ready": 1, "join_required": 1, "excluded": 2,
+        "blocked": 1, "check_failed": 1, "other": 0,
+    }
+    assert before_new_source_run.latest_search.completed_at == now - timedelta(hours=6)
+    assert before_new_source_run.activity.attempt_state == "FAILED"
+    TelegramDiscoveryStageQueue(store, product_id, now=now).start()
+    next_source_run = service.for_project(project_id, now=now)
+    assert next_source_run.status == "IN_PROGRESS"
+    assert next_source_run.latest_search == before_new_source_run.latest_search
+
+
+@pytest.mark.parametrize("overrides", [
+    {"telegram_preflight_ready": "1"},
+    {"telegram_preflight_ready": True},
+    {"telegram_preflight_ready": 2},
+    {"telegram_preflight_project_id": "different project"},
+    {"adaptive_stop_reason": "NO_PUBLISHER_PROJECT"},
+])
+def test_completed_search_does_not_make_up_missing_unscoped_or_invalid_access_totals(overrides):
+    store = MemoryRuntimeStateStore()
+    project_id, product_id = uuid4(), uuid4()
+    now = datetime.now(UTC)
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project_id), {
+        "id": str(project_id), "product_id": str(product_id),
+    })
+    stored = {
+        "status": "REFRESHED",
+        "attempted_at": (now - timedelta(minutes=1)).isoformat(),
+        "last_success_at": now.isoformat(),
+        "telegram_preflight_checked": 1,
+        "telegram_preflight_ready": 1,
+        "telegram_preflight_join_required": 0,
+        "telegram_preflight_excluded": 0,
+    }
+    store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product_id), {**stored, **overrides})
+    outcome = CustomerTelegramDiscoveryService(store).for_project(project_id, now=now).latest_search
+    assert outcome.completed_at == now
+    assert outcome.access is None
+    assert outcome.drafts_prepared is None
 
 
 def test_saved_community_endpoint_uses_registry_and_checks_owner_before_reading():

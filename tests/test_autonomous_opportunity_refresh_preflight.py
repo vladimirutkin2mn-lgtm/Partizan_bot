@@ -193,6 +193,10 @@ async def test_refresh_marks_no_discussion_stale_and_removes_comment_execution_c
     assert result[0]["status"] == "REFRESHED"
     assert result[0]["telegram_preflight_checked"] == 1
     assert result[0]["telegram_preflight_excluded"] == 1
+    assert result[0]["telegram_preflight_project_id"] == str(project_id)
+    assert result[0]["telegram_preflight_blocked"] == 1
+    assert result[0]["telegram_preflight_check_failed"] == 0
+    assert result[0]["telegram_preflight_other"] == 0
 
     rows = store.list_namespace(CUSTOMER_LIVE_OPPORTUNITY_NAMESPACE)
     assert len(rows) == 1

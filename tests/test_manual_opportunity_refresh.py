@@ -15,7 +15,7 @@ class InspectingRefreshService:
         self.store = store
         self.calls: list[dict] = []
 
-    async def run_once(self, *, product_id, interval_seconds):
+    async def run_once(self, *, product_id, interval_seconds, force):
         marker = self.store.get(
             AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
             str(product_id),
@@ -24,6 +24,7 @@ class InspectingRefreshService:
             {
                 "product_id": product_id,
                 "interval_seconds": interval_seconds,
+                "force": force,
                 "marker": marker,
             }
         )
@@ -31,7 +32,7 @@ class InspectingRefreshService:
 
 
 class EmptyRefreshService:
-    async def run_once(self, *, product_id, interval_seconds):
+    async def run_once(self, *, product_id, interval_seconds, force):
         return []
 
 
@@ -50,7 +51,7 @@ class InspectingManualRefreshService(ManualOpportunityRefreshService):
 
 
 @pytest.mark.asyncio
-async def test_force_refresh_clears_only_cadence_marker_before_discovery() -> None:
+async def test_force_refresh_preserves_the_saved_outcome_and_passes_force_to_discovery() -> None:
     store = MemoryRuntimeStateStore()
     product_id = uuid4()
     previous = {
@@ -74,10 +75,8 @@ async def test_force_refresh_clears_only_cadence_marker_before_discovery() -> No
 
     assert result[0]["status"] == "REFRESHED"
     assert len(delegate.calls) == 1
-    marker = delegate.calls[0]["marker"]
-    assert marker["last_success_at"] is None
-    assert marker["opportunity_count"] == 7
-    assert marker["manual_force_requested_at"]
+    assert delegate.calls[0]["force"] is True
+    assert delegate.calls[0]["marker"] == previous
 
 
 @pytest.mark.asyncio
@@ -102,8 +101,8 @@ async def test_non_force_refresh_keeps_existing_cadence_marker() -> None:
 
     await service.run_once(product_id=product_id, force=False)
 
+    assert delegate.calls[0]["force"] is False
     assert delegate.calls[0]["marker"]["last_success_at"] == last_success_at
-    assert "manual_force_requested_at" not in delegate.calls[0]["marker"]
 
 
 @pytest.mark.asyncio

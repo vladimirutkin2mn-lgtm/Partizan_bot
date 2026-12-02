@@ -1004,8 +1004,8 @@ test('a failing Telegram registry read never revives the previous contents as ac
   assert.deepEqual(ui.errors, []);
 });
 
-test('fresh standalone Telegram group messages stay active without requiring a post link', async t => {
-  const group = { platform: 'TELEGRAM', kind: 'STANDALONE_POST', title: 'Ready example group', url: 'https://t.me/example_group', status: 'ACTIVE', freshness: 'FRESH', publishability: 'READY', rationale: 'Matched audience', recommended_action: 'Review' };
+test('fresh standalone Telegram groups show checked access without implying a prepared message', async t => {
+  const group = { platform: 'TELEGRAM', kind: 'STANDALONE_POST', title: 'Ready example group', url: 'https://t.me/example_group', status: 'ACTIVE', freshness: 'FRESH', publishability: 'READY', rationale: 'Matched audience', recommended_action: 'Preflight this Telegram community before drafting a standalone post.', publishability_detail: 'Telegram publisher preflight: READY' };
   const historical = [
     { ...group, title: 'Join needed group', url: 'https://t.me/join_needed', publishability: 'JOIN_REQUIRED' },
     { ...group, title: 'Stale group', url: 'https://t.me/stale_group', status: 'STALE', freshness: 'STALE' },
@@ -1021,6 +1021,8 @@ test('fresh standalone Telegram group messages stay active without requiring a p
   assert.equal(panel.querySelector('.live-opportunities-count').textContent, '1 active');
   const active = panel.querySelector('.live-opportunities-list > .live-opportunity');
   assert.match(active.textContent, /Group message/);
+  assert.match(active.textContent, /Write access was confirmed/);
+  assert.doesNotMatch(active.textContent, /Ready to publish|Preflight this Telegram community|preflight: READY/);
   assert.equal(active.querySelector('a').href, group.url);
   assert.equal(panel.querySelectorAll('.live-opportunities-history .live-opportunity').length, 3);
   assert.doesNotMatch(panel.querySelector('.live-opportunities-history').textContent, /Ready example group/);
@@ -1159,6 +1161,64 @@ const activityWorkspace = () => {
 };
 const activityChannels = () => [{ ...channels[0], mode: 'AUTO', publisher_mode: 'CLIENT_OWNED',
   publisher_modes: [{ mode: 'CLIENT_OWNED', available: true }], connected: true }];
+
+test('latest Telegram search separates access checks, source coverage and the current review queue', async t => {
+  const data = acquisitionFixture(); data.autopilot.autopilot_status = 'ACTIVE';
+  const activity = activityExample();
+  const outcome = {
+    started_at: activity.last_attempt_at, completed_at: activity.last_success_at,
+    access: {checked:5, ready:1, join_required:1, excluded:3, blocked:2, check_failed:1, other:0},
+    drafts_prepared:null,
+  };
+  const current = {action_id:'current-draft', platform:'TELEGRAM', action_type:'COMMENT', action_status:'PREPARED',
+    opportunity_title:'Current draft', review_queue_eligible:true };
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:data, respond: call => {
+    if (call.url.endsWith('/telegram-discovery')) return {
+      activity, latest_search:outcome, last_run_complete:true,
+      stages:[{stage:'registry', label:'Saved communities', status:'COMPLETED', candidate_count:10}],
+    };
+    if (call.url.endsWith('/community-actions')) return [current, {...current, action_id:'previous-draft', saved_from_previous_plan:true}];
+  }}); t.after(ui.close);
+  const {d} = ui;
+  assert.match(d.querySelector('.task-latest-search').textContent, /Last completed search.*5 targets checked.*1 with write access/);
+  assert.doesNotMatch(d.querySelector('.task-latest-search').textContent, /10 community records|2 drafts/);
+  d.querySelector('#growth-dashboard [data-task-search-details]').click(); await flush();
+  const summary = d.querySelector('[data-latest-search-result]');
+  assert.equal(d.getElementById('design-page-title').textContent, 'Activity');
+  assert.match(summary.textContent, /Targets checked.*5.*Write access confirmed.*1.*Join needed.*1.*Excluded at access check.*3/s);
+  assert.match(summary.querySelector('[data-latest-search-drafts]').textContent, /wasn.t recorded/);
+  assert.equal(d.querySelector('.discovery-source-details').open, false);
+  const review = d.querySelector('#discovery-activity-status [data-latest-search-review]');
+  assert.match(review.textContent, /1 Telegram draft needs review now/);
+  review.querySelector('[data-task-open-review]').click(); await flush();
+  assert.equal(d.getElementById('design-page-title').textContent, 'Review queue');
+  assert.equal(d.getElementById('workspace-review-queue').querySelectorAll('[data-review-community-action]').length, 1);
+  assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
+});
+
+test('a completed search without access details and an empty Telegram queue do not imply zero targets', async t => {
+  const data = acquisitionFixture(); data.autopilot.autopilot_status = 'ACTIVE';
+  const activity = activityExample();
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:data, respond: call => {
+    if (call.url.endsWith('/telegram-discovery')) return {
+      activity, latest_search:{started_at:activity.last_attempt_at, completed_at:activity.last_success_at, access:null, drafts_prepared:null},
+    };
+    if (call.url.endsWith('/community-actions')) return [
+      {action_id:'reddit-draft', action_status:'PREPARED', platform:'REDDIT', review_queue_eligible:true},
+      {action_id:'old-telegram', action_status:'APPROVED', platform:'TELEGRAM', saved_from_previous_plan:true},
+    ];
+  }}); t.after(ui.close);
+  const {d} = ui;
+  assert.match(d.querySelector('.task-latest-search').textContent, /Result details not recorded/i);
+  assert.doesNotMatch(d.querySelector('.task-latest-search').textContent, /0 targets|no opportunities/i);
+  d.querySelector('#growth-dashboard [data-task-search-details]').click(); await flush();
+  const summary = d.querySelector('[data-latest-search-result]');
+  assert.doesNotMatch(summary.textContent, /No drafts were prepared|0 targets/i);
+  const review = d.querySelector('#discovery-activity-status [data-latest-search-review]');
+  assert.match(review.textContent, /No Telegram drafts need review right now/);
+  assert.equal(review.querySelector('[data-task-open-review]'), null);
+  assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
+});
 
 for (const [state, expected] of [
   ['SCHEDULED', /Next search at/], ['SEARCHING', /Searching for new opportunities/],

@@ -164,7 +164,8 @@ class CustomerTelegramActivityService:
         if telegram_review_policy(project) == "REQUIRE_APPROVAL":
             return status(
                 "REVIEW_REQUIRED",
-                "Each Telegram message requires your approval. Review prepared messages in Activity.",
+                "Each Telegram message requires your approval. "
+                "Open Review queue for drafts that need a decision.",
             )
         if not isinstance(maximum, int) or isinstance(maximum, bool) or maximum < 1:
             return status("UNKNOWN", "The saved publishing limit could not be read. Check Telegram settings.")
@@ -244,7 +245,8 @@ class CustomerTelegramActivityService:
             state, code, message = (
                 "WAITING_APPROVAL",
                 "REVIEW_REQUIRED",
-                "A prepared action is waiting for approval.",
+                "This check recorded that a prepared action needed approval. "
+                "See Review queue for current drafts.",
             )
         elif outcome == "EXECUTED" and self._confirmed_execution(row, product_id, now):
             state, code, message = (
