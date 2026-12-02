@@ -305,6 +305,20 @@ async def test_failed_refresh_resumes_after_due_and_backoff_grows(monkeypatch) -
         str(mandate.product_id),
         mandate.model_dump(mode="json"),
     )
+    now = datetime.now(UTC)
+    last_completed = {
+        "attempted_at": (now - timedelta(hours=8)).isoformat(),
+        "last_success_at": (now - timedelta(hours=7)).isoformat(),
+        "telegram_preflight_checked": 2,
+        "telegram_preflight_ready": 1,
+        "telegram_preflight_join_required": 0,
+        "telegram_preflight_excluded": 1,
+    }
+    store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(mandate.product_id), {
+        "status": "REFRESHED", **last_completed,
+        "next_attempt_at": (now - timedelta(hours=1)).isoformat(),
+        "unexpected_detail": "private older diagnostic",
+    })
 
     class CountingFailures:
         calls = 0
@@ -327,6 +341,7 @@ async def test_failed_refresh_resumes_after_due_and_backoff_grows(monkeypatch) -
     assert initial[0]["status"] == "FAILED"
     assert audience.calls == 1
     assert initial[0]["retry_delay_seconds"] == 900
+    assert initial[0]["last_completed_search"] == last_completed
 
     # A completely new service instance gets the same persisted schedule.
     restarted = AutonomousOpportunityRefreshService(store=store, audience_service=audience)
@@ -340,6 +355,7 @@ async def test_failed_refresh_resumes_after_due_and_backoff_grows(monkeypatch) -
     assert second[0]["status"] == "FAILED"
     assert second[0]["consecutive_failures"] == 2
     assert second[0]["retry_delay_seconds"] == 1800
+    assert second[0]["last_completed_search"] == last_completed
     assert audience.calls == 2
     assert "private provider detail" not in str(second)
 

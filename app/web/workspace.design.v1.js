@@ -444,6 +444,21 @@
       document.querySelector(`.tab-button[data-tab="${section}"]`)?.click();
     }
   });
+  const syncTelegramReview = () => {
+    const target = document.querySelector('#discovery-activity-status [data-latest-search-review]');
+    if (!target) return;
+    const projectId = new URLSearchParams(location.search).get('project');
+    const current = Boolean(projectId && actionProject === projectId);
+    const ready = current && actionRead.state === 'ready';
+    const count = ready ? actionRead.items.filter(action => action.platform === 'TELEGRAM').length : 0;
+    const message = ready
+      ? count ? `${count} Telegram ${count === 1 ? 'draft needs' : 'drafts need'} review now.` : 'No Telegram drafts need review right now.'
+      : current && actionRead.state === 'unavailable' ? 'The current Review queue could not be read.' : '';
+    const html = message ? `<span>${message}</span>${count ? ' <button type="button" class="ws-text-link" data-task-open-review>Open Review queue →</button>' : ''}` : '';
+    if (target.innerHTML !== html) target.innerHTML = html;
+    target.hidden = !message;
+  };
+  window.addEventListener('partizan:telegram-search-rendered', syncTelegramReview);
   const renderReviewQueue = () => {
     const rows = [...actionRead.items].sort((a,b) => String(b.prepared_at || '').localeCompare(String(a.prepared_at || '')));
     const badge = $('task-review-badge');
@@ -462,6 +477,7 @@
         : actionRead.state === 'unavailable' ? '<p role="status">Drafts could not be read.</p><button class="ws-text-link" type="button" data-task-retry-drafts>Try again</button>'
           : '<strong>No drafts need your review</strong><p>New drafts will appear here. Saved drafts and previous decisions stay in Activity history.</p><button class="ws-text-link" type="button" data-task-search-details>View latest search →</button>';
     if (queue.innerHTML !== html) queue.innerHTML = html;
+    syncTelegramReview();
   };
   window.addEventListener('partizan:community-actions-rendered', event => {
     const {projectId, state, actions} = event.detail || {};
@@ -496,10 +512,11 @@
     }
     const search = e.target.closest('[data-task-search-details]');
     if (search && !growthData?.performance?.periods?.['7']?.acquisition) showResult('progress');
+    if (e.target.closest('[data-task-open-review]')) routeButtons[0].click();
   });
   nav.addEventListener('click', e => {
     if (e.target.closest('button') && !e.target.closest('.task-more')) toggleMore(false);
   });
   summaryObserver.observe(workspace, { attributes: true, attributeFilter: ['data-autopilot-status'] });
-  organize(); syncSummary(); syncTabs(); syncChannels();
+  organize(); syncSummary(); syncTabs(); syncChannels(); syncTelegramReview();
 })();

@@ -85,6 +85,12 @@ activity = dict(
     last_publication_at=(clock - timedelta(hours=8)).isoformat(),
     next_at=None, started_at=None, attempt_state="COMPLETED",
 )
+latest_search = dict(
+    started_at=activity["last_attempt_at"],
+    completed_at=activity["last_success_at"],
+    access=dict(checked=5, ready=1, join_required=1, excluded=3, blocked=2, check_failed=1, other=0),
+    drafts_prepared=None,
+)
 with TestClient(app) as client:
     response = client.get("/workspace")
     assert response.status_code == 200
@@ -134,7 +140,7 @@ def route(req):
     elif path.endswith("/telegram-communities"):
         payload = communities
     elif path.endswith("/telegram-discovery"):
-        payload = dict(activity=activity, stages=[], status="NOT_RUN")
+        payload = dict(activity=activity, latest_search=latest_search, stages=[], status="NOT_RUN")
     elif path.endswith("/community-actions"):
         payload = history_actions
     elif (
@@ -713,6 +719,18 @@ with sync_playwright() as p:
     footer_gap = nav.bounding_box()["y"] - (legal.bounding_box()["y"] + legal.bounding_box()["height"])
     assert 0 <= footer_gap <= 36, "Legal links should sit just above the tabs on a short screen"
     mobile.screenshot(path=str(OUT / "61-mobile-empty-review.png"))
+
+    mobile.get_by_role("button", name="View latest search").tap()
+    search_result = mobile.locator("[data-latest-search-result]")
+    search_result.get_by_text("Write access confirmed", exact=True).wait_for()
+    review_status = mobile.locator("#discovery-activity-status [data-latest-search-review]")
+    review_status.get_by_text("No Telegram drafts need review right now.").wait_for()
+    assert review_status.get_by_role("button").count() == 0
+    assert mobile.locator(".discovery-source-details").get_attribute("open") is None
+    for width in (320, 390):
+        mobile.set_viewport_size({"width": width, "height": 740})
+        assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    mobile.screenshot(path=str(OUT / "67-mobile-latest-search.png"))
 
     results_tab = nav.locator('[data-tab="activity"]')
     results_tab.click()

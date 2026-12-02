@@ -70,6 +70,41 @@ _CAPABILITY_BY_MODE = {
     TelegramParticipationMode.STANDALONE_POST.value: "standalone_post",
 }
 
+_COMPLETED_SEARCH_FIELDS = (
+    "attempted_at",
+    "last_success_at",
+    "adaptive_stop_reason",
+    "telegram_preflight_project_id",
+    "telegram_preflight_checked",
+    "telegram_preflight_ready",
+    "telegram_preflight_join_required",
+    "telegram_preflight_excluded",
+    "telegram_preflight_blocked",
+    "telegram_preflight_check_failed",
+    "telegram_preflight_other",
+)
+
+
+def completed_refresh_evidence(refresh: dict | None) -> dict | None:
+    """Keep the saved evidence for a completed run separate from failed retries."""
+    if not refresh:
+        return None
+    status = refresh.get("status")
+    if status == "REFRESHED":
+        saved = refresh
+    elif status == "FAILED":
+        saved = refresh.get("last_completed_search")
+    else:
+        return None
+    if (
+        not isinstance(saved, dict)
+        or not saved.get("attempted_at")
+        or not saved.get("last_success_at")
+        or saved["last_success_at"] != refresh.get("last_success_at")
+    ):
+        return None
+    return {field: saved[field] for field in _COMPLETED_SEARCH_FIELDS if field in saved}
+
 
 class AutonomousOpportunityRefreshService:
     """Periodically refresh execution opportunities for active autonomous products.
@@ -258,6 +293,8 @@ class AutonomousOpportunityRefreshService:
                 }
                 if membership is not None:
                     record["telegram_group_membership"] = membership
+                if last_completed := completed_refresh_evidence(previous):
+                    record["last_completed_search"] = last_completed
                 self._store.put(
                     AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
                     str(candidate.product_id),
@@ -268,6 +305,9 @@ class AutonomousOpportunityRefreshService:
 
             completed_at = datetime.now(UTC)
             statuses = [item.status for item in preflight_by_url.values()]
+            blocked = sum(status in {"NO_WRITE_ACCESS", "NO_DISCUSSION"} for status in statuses)
+            check_failed = statuses.count("PRECHECK_FAILED")
+            excluded = sum(status not in {"READY", "JOIN_REQUIRED"} for status in statuses)
             source_retry_at = (
                 self._next_source_retry(candidate.product_id, after=started_at, now=completed_at)
                 if distribution.opportunity_count == 0
@@ -289,12 +329,14 @@ class AutonomousOpportunityRefreshService:
                 "opportunity_count": distribution.opportunity_count,
                 "play_count": plays.play_count,
                 "ready_play_count": plays.ready_count,
+                "telegram_preflight_project_id": str(project_id) if project_id else None,
                 "telegram_preflight_checked": len(statuses),
                 "telegram_preflight_ready": statuses.count("READY"),
                 "telegram_preflight_join_required": statuses.count("JOIN_REQUIRED"),
-                "telegram_preflight_excluded": sum(
-                    status not in {"READY", "JOIN_REQUIRED"} for status in statuses
-                ),
+                "telegram_preflight_excluded": excluded,
+                "telegram_preflight_blocked": blocked,
+                "telegram_preflight_check_failed": check_failed,
+                "telegram_preflight_other": excluded - blocked - check_failed,
                 "adaptive_discovery_rounds": adaptive_rounds,
                 "adaptive_ready_target": TARGET_READY_TELEGRAM_OPPORTUNITIES,
                 "adaptive_stop_reason": adaptive_stop_reason,

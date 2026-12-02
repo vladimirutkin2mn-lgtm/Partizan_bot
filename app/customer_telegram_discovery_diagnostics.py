@@ -11,7 +11,10 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from app.autonomous_opportunity_refresh import AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE
+from app.autonomous_opportunity_refresh import (
+    AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
+    completed_refresh_evidence,
+)
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
 from app.customer_telegram_activity import CustomerTelegramActivityService, CustomerTelegramActivityView
 from app.runtime_store import RuntimeStateStore, get_runtime_store
@@ -79,6 +82,24 @@ class CustomerTelegramDiscoveryStageView(BaseModel):
     next_attempt_at: datetime | None = None
 
 
+class CustomerTelegramSearchAccessView(BaseModel):
+    checked: int
+    ready: int
+    join_required: int
+    excluded: int
+    blocked: int | None = None
+    check_failed: int | None = None
+    other: int | None = None
+
+
+class CustomerTelegramSearchOutcomeView(BaseModel):
+    started_at: datetime
+    completed_at: datetime
+    access: CustomerTelegramSearchAccessView | None = None
+    # Drafts are prepared by a separate sweep without a retained search/run link.
+    drafts_prepared: int | None = None
+
+
 class CustomerTelegramDiscoveryView(BaseModel):
     status: str
     last_run_at: datetime | None = None
@@ -87,6 +108,7 @@ class CustomerTelegramDiscoveryView(BaseModel):
     next_refresh_reason: str | None = None
     stages: list[CustomerTelegramDiscoveryStageView] = Field(default_factory=list)
     activity: CustomerTelegramActivityView | None = None
+    latest_search: CustomerTelegramSearchOutcomeView | None = None
 
 
 class CustomerTelegramDiscoveryService:
@@ -95,6 +117,7 @@ class CustomerTelegramDiscoveryService:
 
     def for_project(self, project_id: UUID, *, now: datetime | None = None) -> CustomerTelegramDiscoveryView:
         current = now or datetime.now(UTC)
+        current = current.replace(tzinfo=UTC) if current.tzinfo is None else current.astimezone(UTC)
         project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
         if project.get("deleted_at"):
             return CustomerTelegramDiscoveryView(status="NOT_RUN")
@@ -118,12 +141,14 @@ class CustomerTelegramDiscoveryService:
         activity = CustomerTelegramActivityService(self._store).for_project(
             project_id, project, product_id, refresh, snapshot, now=current,
         )
+        latest_search = self._latest_search(project_id, product_id, refresh, current)
         if not snapshot:
             return CustomerTelegramDiscoveryView(
                 status="NOT_RUN",
                 next_refresh_at=self._timestamp(refresh.get("next_attempt_at")),
                 next_refresh_reason=self._refresh_reason(refresh),
                 activity=activity,
+                latest_search=latest_search,
             )
 
         stages = []
@@ -161,15 +186,62 @@ class CustomerTelegramDiscoveryService:
             next_refresh_reason=self._refresh_reason(refresh),
             stages=stages,
             activity=activity,
+            latest_search=latest_search,
         )
+
+    def _latest_search(
+        self, project_id: UUID, product_id: UUID, refresh: dict, current: datetime,
+    ) -> CustomerTelegramSearchOutcomeView | None:
+        saved = completed_refresh_evidence(refresh)
+        if not saved:
+            return None
+        start = self._timestamp(saved.get("attempted_at"))
+        end = self._timestamp(saved.get("last_success_at"))
+        if not start or not end or not start <= end <= current:
+            return None
+        return CustomerTelegramSearchOutcomeView(
+            started_at=start, completed_at=end,
+            access=self._search_access(project_id, product_id, saved),
+        )
+
+    def _search_access(
+        self, project_id: UUID, product_id: UUID, saved: dict,
+    ) -> CustomerTelegramSearchAccessView | None:
+        def counts(*fields: str) -> dict[str, int] | None:
+            values = {field: saved.get(f"telegram_preflight_{field}") for field in fields}
+            if not all(type(value) is int and value >= 0 for value in values.values()):
+                return None
+            return values
+
+        base = counts("checked", "ready", "join_required", "excluded")
+        if not base or base["checked"] != base["ready"] + base["join_required"] + base["excluded"]:
+            return None
+        if "telegram_preflight_project_id" in saved:
+            if saved["telegram_preflight_project_id"] != str(project_id):
+                return None
+        else:
+            # Old rows were product-keyed but checked only when one project
+            # was attached. Do not assign their counts to ambiguous owners.
+            if saved.get("adaptive_stop_reason") == "NO_PUBLISHER_PROJECT":
+                return None
+            mapped_ids = [
+                row.get("id") for row in self._store.list_namespace(CUSTOMER_PROJECT_NAMESPACE)
+                if not row.get("deleted_at") and str(row.get("product_id")) == str(product_id)
+            ]
+            if mapped_ids != [str(project_id)]:
+                return None
+        detail = counts("blocked", "check_failed", "other")
+        if detail is None or sum(detail.values()) != base["excluded"]:
+            detail = {}
+        return CustomerTelegramSearchAccessView(**base, **detail)
 
     @staticmethod
     def _timestamp(value: object) -> datetime | None:
         try:
             result = datetime.fromisoformat(str(value))
-        except (TypeError, ValueError):
+            return result.replace(tzinfo=UTC) if result.tzinfo is None else result.astimezone(UTC)
+        except (TypeError, ValueError, OverflowError):
             return None
-        return result.replace(tzinfo=UTC) if result.tzinfo is None else result.astimezone(UTC)
 
     @staticmethod
     def _refresh_reason(refresh: dict) -> str | None:

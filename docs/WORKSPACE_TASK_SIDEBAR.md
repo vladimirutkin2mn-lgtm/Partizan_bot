@@ -90,3 +90,28 @@ cannot take. Previous-plan entries use Saved draft · Previous plan and
 View draft; the Overview no longer mixes an old saved-draft count into the
 next action. The empty Review queue points to the latest search. The
 backend remains authoritative about approval and publication.
+
+## Latest Telegram search outcome — 2 December 2026 (MSK)
+
+In the live #653 workspace (`dd8e52428f7322986253da42e0738abe2195b04b`),
+the 16:56 MSK FemDom search had a completion time and ten saved community
+records in source details. That count was not new or writable targets.
+The Review queue was empty. A separate saved group showed both “Ready to
+publish” and an instruction to check access first. The walkthrough could
+not establish what happened between access checks and draft preparation.
+No new search or production action was initiated during review.
+
+The existing Overview card reports the last completed run's checked targets
+and confirmed write access. Activity separates that run's access breakdown
+from the next scheduled search, technical source records, saved targets,
+publishing checks and the current Review queue. Historic combined exclusions
+do not become confirmed bans; newer records distinguish unavailable writing,
+failed checks and other exclusions. Missing telemetry remains unknown.
+Discovery and draft preparation run separately and have no durable per-run
+draft attribution. The workspace reports current eligible Telegram drafts
+as a separate fact and links to Review queue only when there is one.
+Saved group access is described as a prior check, without suggesting an
+approved draft or that the group was found in the last search.
+
+This follow-up is read-only for customers. It does not change run cadence,
+scope, membership permissions, drafting, or exact-text approval.
