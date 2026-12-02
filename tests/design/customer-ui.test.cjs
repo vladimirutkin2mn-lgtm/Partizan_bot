@@ -1875,6 +1875,30 @@ test('Strategy disclosure reveals late saved communities after moving their rout
   assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
 });
 
+test('group draft review shows the exact message and permits edits and skipping without a send button', async t => {
+  const draft = {
+    action_id: 'group-preview', platform: 'TELEGRAM', action_type: 'STANDALONE_POST', action_status: 'PREPARED',
+    opportunity_title: 'Example group', target_url: 'https://t.me/example_group', content_text: 'Message for review',
+    review_only: true, review_queue_eligible: true, review_edit_allowed: true, review_publish_allowed: false,
+    review_publish_blocker: 'Sending requires a new draft prepared with a Telegram account eligible to post in groups.',
+  };
+  const ui = await open('/workspace', { fixture: acquisitionFixture(), respond: call => {
+    if (call.url.endsWith('/channels')) return activityChannels();
+    if (call.url.endsWith('/community-actions')) return [draft];
+  } });
+  t.after(ui.close);
+  const {d} = ui;
+  d.querySelector('.ws-nav [data-workspace-section=review]').click();
+  await flush();
+  d.querySelector('#workspace-review-queue [data-review-community-action]').click();
+  assert.equal(d.getElementById('community-action-edit').value, draft.content_text);
+  assert.equal(d.getElementById('community-action-policy-note').textContent, draft.review_publish_blocker);
+  for (const id of ['publish', 'confirm-label', 'setup']) assert.equal(d.getElementById('community-action-' + id).hidden, true);
+  for (const id of ['save', 'skip', 'close']) assert.equal(d.getElementById('community-action-' + id).hidden, false);
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
 test('sidebar review queue only surfaces current drafts; editing clears confirmation and only saves the draft', async t => {
   const draft = { action_id:'ready', platform:'TELEGRAM', action_type:'STANDALONE_POST', action_status:'PREPARED',
     review_queue_eligible:true, review_edit_allowed:true, review_publish_allowed:true, opportunity_title:'Telegram group',

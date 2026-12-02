@@ -1,8 +1,8 @@
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
-from app.action_preparation_basis import record_action_basis
+from app.action_preparation_basis import ACTION_BASIS_NAMESPACE, action_basis, record_action_basis
 from app.audience_intelligence_service import audience_intelligence_service
 from app.config import get_settings
 from app.customer_execution_boundary import require_customer_bound_mutation_scope
@@ -30,6 +30,12 @@ from app.distribution_types import (
 )
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import ProductProfileView
+from app.telegram_group_draft_history import TelegramGroupReviewChanged, telegram_group_review_already_handled
+from app.telegram_group_draft_scope import (
+    TelegramGroupDraftScope,
+    current_group_draft_opportunity,
+    find_group_draft_scope,
+)
 from app.telegram_results_links import telegram_results_tracking_destination
 
 DISTRIBUTION_ACTION_NAMESPACE = "distribution_action"
@@ -101,6 +107,40 @@ class InMemoryDistributionExecutionService:
         self._tracking_builder = DistributionTrackingLinkBuilder()
         self._execution_policy = DistributionExecutionPolicy()
 
+    @staticmethod
+    def _group_review_action_id(product_id, play, scope) -> UUID:
+        key = f"telegram-group-review:{scope.project_id}:{scope.telegram_user_id}:{play.id}"
+        return uuid5(product_id, key)
+
+    def check_telegram_group_review(
+        self, product_id: UUID, play: DistributionPlayView, scope: TelegramGroupDraftScope,
+    ) -> DistributionExecutionPlanView | None:
+        if find_group_draft_scope(self._store, product_id, play) != scope:
+            raise TelegramGroupReviewChanged("Telegram group draft eligibility changed")
+        action_id = self._group_review_action_id(product_id, play, scope)
+        try:
+            action = self.get_action(action_id)
+        except KeyError:
+            if telegram_group_review_already_handled(self._store, play, scope):
+                raise TelegramGroupReviewChanged("This group draft has already been handled") from None
+            return None
+        experiment = self.get_experiment(action.experiment_id)
+        metadata = action.operational_metadata
+        if (
+            metadata.get("telegram_group_review_only") is True
+            and metadata.get("customer_project_id") == str(scope.project_id)
+            and metadata.get("telegram_draft_account_id") == str(scope.telegram_user_id)
+            and str(action.target_url or "").rstrip("/").casefold() == scope.target_url.casefold()
+            and experiment.product_id == product_id
+            and experiment.distribution_play_id == play.id
+            and experiment.opportunity_id == action.opportunity_id == play.opportunity_id
+            and experiment.action_id == action.id
+            and action.status == DistributionActionStatus.PREPARED
+            and experiment.status == DistributionExperimentStatus.DRAFT
+        ):
+            return DistributionExecutionPlanView(action=action, experiment=experiment)
+        raise TelegramGroupReviewChanged("This Telegram group draft is no longer awaiting review")
+
     def prepare(
         self,
         product: ProductProfileView,
@@ -111,18 +151,36 @@ class InMemoryDistributionExecutionService:
         voice_profile_version_id: UUID | None = None,
         voice_profile_content_hash: str | None = None,
         publication_rating_references: list[dict[str, str]] | None = None,
+        telegram_group_review: TelegramGroupDraftScope | None = None,
     ) -> DistributionExecutionPlanView:
-        if play.status != DistributionPlayStatus.READY:
+        if telegram_group_review is not None:
+            if customer_execution_request_id is not None:
+                raise ValueError("An execution request cannot prepare a review-only group draft")
+            previous = self.check_telegram_group_review(product.id, play, telegram_group_review)
+            if previous is not None:
+                return previous
+            target = str(payload.target_url or "").rstrip("/").casefold()
+            if target != telegram_group_review.target_url.casefold():
+                raise TelegramGroupReviewChanged("Telegram group draft target changed")
+        elif play.status != DistributionPlayStatus.READY:
             raise ValueError("Only READY DistributionPlay objects can be prepared")
         if play.product_id != product.id:
             raise ValueError("DistributionPlay does not belong to this product")
 
-        opportunity = audience_intelligence_service.find_opportunity(play.opportunity_id)
-        slot = self._require_active_slot(product.id, play)
+        opportunity = (
+            current_group_draft_opportunity(self._store, product.id, play)
+            if telegram_group_review is not None
+            else audience_intelligence_service.find_opportunity(play.opportunity_id)
+        )
+        # A reviewed candidate has no execution identity or sending slot assigned.
+        slot = None if telegram_group_review is not None else self._require_active_slot(product.id, play)
         destination_url = self._resolve_destination(product, payload)
         target_url = self._resolve_target(play, opportunity.url, payload.target_url)
 
-        action_id = uuid4()
+        action_id = (
+            self._group_review_action_id(product.id, play, telegram_group_review)
+            if telegram_group_review is not None else uuid4()
+        )
         experiment_id = uuid4()
         referral_token = experiment_id.hex[:16]
         slot_route = slot.attribution_route if slot else None
@@ -179,6 +237,13 @@ class InMemoryDistributionExecutionService:
         }
         if bot_tracking_warning:
             operational_metadata["telegram_start_tracking_warning"] = bot_tracking_warning
+        if telegram_group_review is not None:
+            operational_metadata.update({
+                "telegram_group_review_only": True,
+                "customer_project_id": str(telegram_group_review.project_id),
+                "telegram_draft_account_id": str(telegram_group_review.telegram_user_id),
+                "publisher_mode": "CLIENT_OWNED",
+            })
         if customer_execution_request_id is not None:
             operational_metadata.update(
                 {
@@ -217,11 +282,23 @@ class InMemoryDistributionExecutionService:
             tracking_url=tracking_url,
             referral_token=referral_token,
         )
+        if telegram_group_review is None:
+            self._persist_action(action)
+            self._persist_experiment(experiment)
+            record_action_basis(self._store, product, play, opportunity, action)
+        else:
+            inserted = self._store.insert_snapshots([
+                (DISTRIBUTION_ACTION_NAMESPACE, str(action.id), action.model_dump(mode="json")),
+                (DISTRIBUTION_EXPERIMENT_NAMESPACE, str(experiment.id), experiment.model_dump(mode="json")),
+                (ACTION_BASIS_NAMESPACE, str(action.id), action_basis(product, play, opportunity, action)),
+            ])
+            if not inserted:
+                previous = self.check_telegram_group_review(product.id, play, telegram_group_review)
+                if previous is None:
+                    raise TelegramGroupReviewChanged("Could not save this group draft consistently")
+                return previous
         self._actions[action.id] = action
         self._experiments[experiment.id] = experiment
-        self._persist_action(action)
-        self._persist_experiment(experiment)
-        record_action_basis(self._store, product, play, opportunity, action)
         return DistributionExecutionPlanView(action=action, experiment=experiment)
 
     def edit(

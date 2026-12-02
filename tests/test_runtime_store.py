@@ -38,3 +38,11 @@ def test_database_namespace_filter_applies_bound_jsonb_match(monkeypatch) -> Non
     assert "runtime_snapshots.payload @>" in str(statement)
     assert set(statement.params) == {"namespace_1", "payload_1"}
     assert statement.params == {"namespace_1": "events", "payload_1": {"results_revision": "example"}}
+
+
+def test_memory_snapshot_batch_is_all_or_nothing_on_a_conflicting_key():
+    store = MemoryRuntimeStateStore()
+    assert store.insert_snapshots([("plans", "a", {"text": "reviewed"}), ("plans", "b", {})])
+    assert not store.insert_snapshots([("plans", "c", {}), ("plans", "a", {"text": "replacement"})])
+    assert store.get("plans", "a") == {"text": "reviewed"}
+    assert store.get("plans", "c") is None

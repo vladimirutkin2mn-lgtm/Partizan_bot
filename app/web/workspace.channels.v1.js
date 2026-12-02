@@ -701,7 +701,7 @@
       : action.platform === 'REDDIT'
       ? 'Reddit policy stays fail-closed. This confirmation does not resolve ambiguous or stale community policy; the backend will still block the publish if policy clearance is missing.'
       : 'Only this message will be sent. Automatic activity stays as configured, including any pause.';
-    $('community-action-setup').hidden = canPublish || savedOnly || action.platform !== 'TELEGRAM';
+    $('community-action-setup').hidden = canPublish || savedOnly || action.review_only === true || action.platform !== 'TELEGRAM';
     $('community-action-publish').textContent = comment ? 'Publish comment' : standalone ? 'Send to group' : 'Publish reply';
     $('community-action-confirm').checked = false;
     $('community-action-confirm').disabled = !canPublish;

@@ -19,6 +19,22 @@ _CUSTOMER_EXECUTION_UNSUPPORTED_ACTION_TYPES = {
 }
 
 
+TELEGRAM_GROUP_REVIEW_NOTICE = (
+    "You can edit or skip this group draft. Sending requires a new draft prepared "
+    "with a Telegram account eligible to post in groups."
+)
+
+
+def is_telegram_group_review_only(action: DistributionActionView) -> bool:
+    return getattr(action, "operational_metadata", {}).get("telegram_group_review_only") is True
+
+
+def telegram_group_draft_visible(metadata: dict, project_id: UUID | str) -> bool:
+    return metadata.get("telegram_group_review_only") is not True or (
+        metadata.get("customer_project_id") == str(project_id)
+    )
+
+
 def customer_execution_request_id(action: DistributionActionView) -> str | None:
     metadata = getattr(action, "operational_metadata", None)
     if not isinstance(metadata, dict):
@@ -34,6 +50,8 @@ def require_customer_bound_mutation_scope(
     action: DistributionActionView,
     operation: str,
 ) -> None:
+    if is_telegram_group_review_only(action) and operation != "manual draft review":
+        raise ValueError(TELEGRAM_GROUP_REVIEW_NOTICE)
     bound_request_id = customer_execution_request_id(action)
     if bound_request_id is None:
         return

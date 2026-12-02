@@ -18,6 +18,11 @@ from app.customer_channel_schemas import (
     CustomerChannelView,
 )
 from app.customer_channels import customer_channel_service
+from app.customer_execution_boundary import (
+    TELEGRAM_GROUP_REVIEW_NOTICE,
+    is_telegram_group_review_only,
+    telegram_group_draft_visible,
+)
 from app.customer_execution_fees import settled_telegram_fees
 from app.customer_funnel import (
     CustomerProjectAccessError,
@@ -123,6 +128,7 @@ class CustomerCommunityActionView(BaseModel):
     profile_pack_status: str | None = None
     execution_fee_usd: float | None = 0.0
     saved_from_previous_plan: bool = False
+    review_only: bool = False
     review_queue_eligible: bool = False
     review_edit_allowed: bool = False
     review_publish_allowed: bool = False
@@ -150,6 +156,8 @@ def _telegram_review_blocker(project_id: UUID, project: dict, action) -> str | N
     """Local review readiness only; approval/publisher still enforce their own checks."""
     if action.status.value not in {"PREPARED", "APPROVED"}:
         return "This action is no longer waiting for publication."
+    if is_telegram_group_review_only(action):
+        return TELEGRAM_GROUP_REVIEW_NOTICE
     metadata = action.operational_metadata
     if metadata.get("customer_execution_request_id") or metadata.get(
         "customer_publish_confirmation_required"
@@ -224,8 +232,10 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
     result: list[CustomerCommunityActionView] = []
     for action, experiment, item in entries:
         platform = action.platform.value
-        if platform not in {"TELEGRAM", "REDDIT"}:
+        metadata = getattr(action, "operational_metadata", {})
+        if platform not in {"TELEGRAM", "REDDIT"} or not telegram_group_draft_visible(metadata, project_id):
             continue
+        review_only = is_telegram_group_review_only(action)
 
         execution_outcome = None
         execution_message = None
@@ -238,7 +248,7 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
         review_blocker = None
         if platform == "TELEGRAM":
             review_blocker = _telegram_review_blocker(project_id, project, action)
-            if item is None:
+            if item is None and not review_only:
                 review_blocker = (
                     "This saved action belongs to a previous plan. Its text is available for "
                     "review; prepare a new comment for the current opportunity before sending."
@@ -270,17 +280,16 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
             if profile_pack is not None:
                 profile_pack_id = profile_pack.id
                 profile_pack_status = profile_pack.status.value
-                if profile_pack.status != TelegramProfilePackStatus.APPLIED:
+                if profile_pack.status != TelegramProfilePackStatus.APPLIED and not review_only:
                     review_blocker = "Apply the reviewed Telegram profile before publishing."
 
-        metadata = getattr(action, "operational_metadata", {})
         published = confirmed_publication_at(
             get_runtime_store(), action.id, platform, action.status.value,
             getattr(action, "executed_at", None),
         )
         pending = action.status.value in {"PREPARED", "APPROVED"}
         eligible = (
-            pending and item is not None
+            pending and (item is not None or review_only)
             and not metadata.get("customer_execution_request_id")
             and not metadata.get("customer_publish_confirmation_required")
         )
@@ -297,7 +306,9 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                     distribution_analytics_service._publisher_mode(action)
                 ).value,
                 opportunity_title=(
-                    item.play.opportunity_title if item else f"{platform.title()} saved action"
+                    item.play.opportunity_title if item else
+                    str(action.target_url) if review_only and action.target_url
+                    else f"{platform.title()} saved action"
                 ),
                 target_url=(str(action.target_url) if action.target_url else None),
                 content_text=action.content_text,
@@ -317,7 +328,8 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                     (str(action.id), str(experiment.id)),
                     float(item.costs.execution_fee) if item else None,
                 ),
-                saved_from_previous_plan=pending and item is None,
+                saved_from_previous_plan=pending and item is None and not review_only,
+                review_only=review_only,
                 review_queue_eligible=eligible,
                 review_edit_allowed=(
                     eligible and platform == "TELEGRAM"
@@ -1118,6 +1130,14 @@ async def publish_customer_telegram_action(
     customer_token = _project_token(session_token, project_id)
     if not payload.confirm_publish:
         raise HTTPException(status_code=409, detail="Explicit publish confirmation is required")
+    try:
+        action = distribution_execution_service.get_action(action_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Telegram action not found") from exc
+    if is_telegram_group_review_only(action):
+        if not telegram_group_draft_visible(action.operational_metadata, project_id):
+            raise HTTPException(status_code=404, detail="Telegram action not found")
+        raise HTTPException(status_code=409, detail=TELEGRAM_GROUP_REVIEW_NOTICE)
     reviewed = next(
         (item for item in _community_actions(project_id, customer_token) if item.action_id == action_id),
         None,

@@ -12,6 +12,7 @@ from telethon.tl import types as telegram_types
 
 from app.channel_execution import PublisherMode
 from app.config import Settings, get_settings
+from app.customer_execution_boundary import telegram_group_draft_visible
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_service
 from app.distribution_execution_service import distribution_execution_service
 from app.distribution_types import DistributionPlatform
@@ -610,6 +611,11 @@ class CustomerTelegramGovernanceService:
 
     def _require_action_ownership(self, project: dict, action_id: UUID) -> None:
         action = distribution_execution_service.get_action(action_id)
+        metadata = getattr(action, "operational_metadata", None) or {}
+        if not telegram_group_draft_visible(metadata, str(project.get("id") or "")):
+            raise CustomerTelegramClientPublishError(
+                "Telegram action does not belong to this customer project"
+            )
         if action.platform != DistributionPlatform.TELEGRAM:
             raise CustomerTelegramClientPublishError("Action is not a Telegram action")
         if action.experiment_id is None:
