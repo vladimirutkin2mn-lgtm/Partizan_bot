@@ -72,3 +72,15 @@ def test_database_runtime_store_compare_and_swap_prevents_lost_updates() -> None
         assert store.get(namespace, key) == second
     finally:
         store.clear_namespace(namespace)
+
+
+def test_database_snapshot_batch_rolls_back_even_when_only_one_key_already_exists():
+    store = DatabaseRuntimeStateStore()
+    namespace = f"ci-group-draft-{uuid4()}"
+    try:
+        assert store.insert_snapshots([(namespace, "a", {"text": "reviewed"}), (namespace, "b", {})])
+        assert not store.insert_snapshots([(namespace, "c", {}), (namespace, "a", {"text": "replacement"})])
+        assert store.get(namespace, "a") == {"text": "reviewed"}
+        assert store.get(namespace, "c") is None
+    finally:
+        store.clear_namespace(namespace)

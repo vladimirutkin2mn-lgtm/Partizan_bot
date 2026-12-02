@@ -217,7 +217,7 @@ def _enable_client_publish(transport: FakeTelegramClientTransport) -> None:
     customer_telegram_client_publish_service._transport = transport
 
 
-def _registered_client() -> tuple[TestClient, object]:
+def _registered_client(email="telegram-client-owned@example.com") -> tuple[TestClient, object]:
     client = TestClient(app)
     preview = customer_funnel_service.create_preview(
         CustomerPreviewRequest(
@@ -231,7 +231,7 @@ def _registered_client() -> tuple[TestClient, object]:
     response = client.post(
         "/customer/account/register",
         json={
-            "email": "telegram-client-owned@example.com",
+            "email": email,
             "password": "correct-horse-42",
             "project_id": str(preview.project_id),
             "customer_token": preview.customer_token,
@@ -955,6 +955,77 @@ def test_previous_plan_history_reads_the_settled_execution_fee_without_writes(mo
     [saved] = response.json()
     assert saved["execution_fee_usd"] == 0.001
     assert saved["review_publish_allowed"] is False
+
+
+def test_review_only_group_draft_stays_with_its_project_and_can_be_closed_after_refresh():
+    transport = FakeTelegramClientTransport()
+    _enable_client_publish(transport)
+    owner, project = _registered_client()
+    sibling, other = _registered_client("second-project@example.com")
+    product_id, action_id = _product_and_action(approve=False)
+    for member in (project, other):
+        _bind_project_to_product(member.project_id, product_id)
+    _connect(owner, project.project_id)
+    _select_client_owned(owner, project.project_id)
+    store = get_runtime_store()
+    revision = distribution_play_service.get(UUID(product_id)).product_revision_id
+    for member in (project, other):
+        record = store.get(CUSTOMER_PROJECT_NAMESPACE, str(member.project_id))
+        store.put(CUSTOMER_PROJECT_NAMESPACE, str(member.project_id), {
+            **record, "research_state": "READY", "research_product_revision_id": revision,
+        })
+    action = store.get(DISTRIBUTION_ACTION_NAMESPACE, action_id)
+    action["operational_metadata"].update(
+        telegram_group_review_only=True, customer_project_id=str(project.project_id),
+    )
+    store.put(DISTRIBUTION_ACTION_NAMESPACE, action_id, action)
+    base = f"/customer/workspace/{project.project_id}"
+    foreign = f"/customer/workspace/{other.project_id}"
+    publish = {**_confirmed_publish_payload(), "confirm_approval": True}
+    edit = {"expected_content_text": APPROVED_CONTENT, "expected_target_url": APPROVED_TARGET,
+            "edited_text": "The owner's edited group message"}
+    foreign_observation = sibling.get(f"{foreign}/telegram/actions/{action_id}/observation")
+    assert foreign_observation.status_code == 409 and "does not belong" in foreign_observation.text
+    pack = sibling.post(f"{foreign}/telegram/profile-packs", json={
+        "action_id": action_id, "name": "Profile", "bio": "Read https://t.me/example",
+        "cta_type": "TELEGRAM_PUBLIC_LINK", "cta_value": "https://t.me/example",
+    })
+    assert pack.status_code == 409
+    for endpoint in ("execute", "mark-executed"):
+        denial = owner.post(f"/v1/distribution-actions/{action_id}/{endpoint}", json={})
+        assert denial.status_code == 409
+
+    for replaced_play in (False, True):
+        if replaced_play:
+            store.delete(DISTRIBUTION_PLAY_NAMESPACE, product_id)
+        [draft] = owner.get(f"{base}/community-actions").json()
+        assert draft["review_only"] and draft["review_queue_eligible"] and draft["review_edit_allowed"]
+        assert not draft["review_publish_allowed"] and not draft["saved_from_previous_plan"]
+        assert "eligible to post in groups" in draft["review_publish_blocker"]
+        assert draft["content_text"] == APPROVED_CONTENT
+        assert sibling.get(f"{foreign}/community-actions").json() == []
+        own_overview = owner.get(base)
+        other_overview = sibling.get(foreign)
+        assert own_overview.status_code == other_overview.status_code == 200
+        assert action["experiment_id"] in str(own_overview.json()["autopilot"]["waiting_experiments"])
+        assert action["experiment_id"] not in other_overview.text
+        assert sibling.patch(f"{foreign}/telegram/actions/{action_id}/draft", json=edit).status_code == 409
+        denied = sibling.post(f"{foreign}/telegram/actions/{action_id}/publish", json=publish)
+        assert denied.status_code == 404
+        assert owner.post(f"{base}/telegram/actions/{action_id}/publish", json=publish).status_code == 409
+        denial = owner.post(f"/v1/distribution-actions/{action_id}/approve")
+        assert denial.status_code == 409 and "eligible to post in groups" in denial.text
+        assert not transport.publish_calls
+
+    url = f"{base}/telegram/actions/{action_id}/draft"
+    assert owner.patch(url, json=edit).status_code == 200
+    skip = {**edit, "expected_content_text": edit["edited_text"], "edited_text": None}
+    response = owner.patch(url, json=skip)
+    assert response.json() == {"status": "SKIPPED"}
+    [closed] = owner.get(f"{base}/community-actions").json()
+    assert not closed["review_queue_eligible"]
+    assert closed["content_text"] == edit["edited_text"]
+    assert transport.publish_calls == []
 
 
 def test_workspace_draft_edit_and_skip_are_separate_from_publishing() -> None:

@@ -18,6 +18,8 @@ from app.distribution_types import (
 )
 from app.reddit_research import policy_freshness_reason
 
+DISTRIBUTION_IDENTITY_REQUIRED = "A Partizan Distribution Identity is required"
+
 
 @dataclass(frozen=True, slots=True)
 class ExecutionPolicyDecision:
@@ -47,7 +49,7 @@ class DistributionExecutionPolicy:
         identity_required = action_type != DistributionActionType.PAID_CAMPAIGN
         if identity_required:
             if identity is None:
-                reasons.append("A Partizan Distribution Identity is required")
+                reasons.append(DISTRIBUTION_IDENTITY_REQUIRED)
             else:
                 reasons.extend(self._identity_reasons(opportunity, action_type, identity))
 

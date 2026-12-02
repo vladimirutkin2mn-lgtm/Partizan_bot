@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.customer_execution_boundary import is_telegram_group_review_only
 from app.customer_funnel import customer_funnel_service
 from app.distribution_execution_service import distribution_execution_service
 from app.distribution_types import DistributionActionStatus, DistributionPlatform
@@ -605,6 +606,8 @@ class TelegramProfileConversionPackService:
             action = self._execution.get_action(action_id)
         except KeyError as exc:
             raise TelegramProfilePackError("Telegram distribution action not found") from exc
+        if is_telegram_group_review_only(action):
+            raise TelegramProfilePackError("No publishable Telegram action found for this profile pack")
         if action.platform != DistributionPlatform.TELEGRAM:
             raise TelegramProfilePackError("Profile packs can only be bound to Telegram actions")
         if action.status not in {

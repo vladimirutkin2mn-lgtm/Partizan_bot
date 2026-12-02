@@ -9,6 +9,7 @@ from app.config import get_settings
 from app.db import get_sync_session_factory
 from app.runtime_models import RuntimeSnapshot
 
+SnapshotRow = tuple[str, str, dict]
 
 class RuntimeStateStore(Protocol):
     ephemeral: bool
@@ -18,6 +19,10 @@ class RuntimeStateStore(Protocol):
     def put(self, namespace: str, entity_key: str, payload: dict) -> None: ...
 
     def put_if_absent(self, namespace: str, entity_key: str, payload: dict) -> bool: ...
+
+    def insert_snapshots(self, rows: list[SnapshotRow]) -> bool:
+        """Insert the whole set of new keys or leave the store unchanged on conflict."""
+        ...
 
     def compare_and_swap(
         self, namespace: str, entity_key: str, expected: dict, replacement: dict
@@ -51,6 +56,14 @@ class MemoryRuntimeStateStore:
                 return False
             self._payloads[key] = dict(payload)
             return True
+
+    def insert_snapshots(self, rows: list[SnapshotRow]) -> bool:
+        values = {(ns, key): dict(payload) for ns, key, payload in rows}
+        with self._reservation_lock:
+            if len(values) != len(rows) or any(key in self._payloads for key in values):
+                return False
+            self._payloads.update(values)
+        return True
 
     def compare_and_swap(
         self, namespace: str, entity_key: str, expected: dict, replacement: dict
@@ -121,6 +134,21 @@ class DatabaseRuntimeStateStore:
         with session_factory.begin() as session:
             inserted_key = session.execute(statement).scalar_one_or_none()
             return inserted_key is not None
+
+    def insert_snapshots(self, rows: list[SnapshotRow]) -> bool:
+        if not rows:
+            return True
+        statement = (
+            pg_insert(RuntimeSnapshot)
+            .values([{"namespace": ns, "entity_key": key, "payload": payload} for ns, key, payload in rows])
+            .on_conflict_do_nothing(index_elements=["namespace", "entity_key"])
+            .returning(RuntimeSnapshot.entity_key)
+        )
+        with get_sync_session_factory().begin() as session:
+            if len(session.scalars(statement).all()) != len(rows):
+                session.rollback()
+                return False
+        return True
 
     def compare_and_swap(
         self, namespace: str, entity_key: str, expected: dict, replacement: dict

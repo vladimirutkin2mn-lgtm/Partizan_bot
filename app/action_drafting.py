@@ -55,6 +55,8 @@ from app.project_marketing_memory import (
 )
 from app.reddit_research import action_target_is_fresh
 from app.schemas import ProductProfileView
+from app.telegram_group_draft_history import TelegramGroupReviewChanged
+from app.telegram_group_draft_scope import TelegramGroupDraftScope, current_group_draft_opportunity
 from app.telegram_message_precheck import precheck_telegram_target
 from app.telegram_target_excerpt import compact_telegram_target
 from app.telegram_writer_examples import writer_examples
@@ -881,7 +883,21 @@ class DistributionActionDraftingService:
             raise ValueError("Only READY DistributionPlay objects can be auto-prepared")
         opportunity = audience_intelligence_service.find_opportunity(play.opportunity_id)
         await self._publisher_access.require_target(product.id, play, opportunity, project_id=project_id)
+        return await self._compose_single(product, play, opportunity, project_id, voice_version_id)
+
+    async def _compose_single(
+        self,
+        product: ProductProfileView,
+        play: DistributionPlayView,
+        opportunity: DistributionOpportunityView,
+        project_id: UUID | None,
+        voice_version_id: UUID | None,
+        *,
+        review_target: str | None = None,
+    ) -> tuple[SelectedActionTarget, DistributionContentDraft]:
         target = self._selector.select(play, opportunity)
+        if review_target is not None and str(target.url or "").rstrip("/").casefold() != review_target:
+            raise TelegramGroupReviewChanged("Telegram group draft target changed")
         self._require_unprocessed_telegram_target(product, play, target)
         policy = self._applied_policy(play, opportunity)
         selected_project = self._voice_project_for_draft(
@@ -962,6 +978,30 @@ class DistributionActionDraftingService:
             product=product, play=play, project_id=project_id,
             voice_version_id=voice_version_id,
         )
+        return self._save_single(product, play, target, draft, destination_url=destination_url)
+
+    async def prepare_telegram_group_review(
+        self, *, product: ProductProfileView, play: DistributionPlayView, scope: TelegramGroupDraftScope,
+    ) -> DistributionExecutionPlanView:
+        previous = distribution_execution_service.check_telegram_group_review(product.id, play, scope)
+        if previous is not None:
+            return previous
+        opportunity = current_group_draft_opportunity(self._publisher_access.store, product.id, play)
+        target, draft = await self._compose_single(
+            product, play, opportunity, scope.project_id, None, review_target=scope.target_url,
+        )
+        return self._save_single(product, play, target, draft, telegram_group_review=scope)
+
+    @staticmethod
+    def _save_single(
+        product: ProductProfileView,
+        play: DistributionPlayView,
+        target: SelectedActionTarget,
+        draft: DistributionContentDraft,
+        *,
+        destination_url: HttpUrl | None = None,
+        telegram_group_review: TelegramGroupDraftScope | None = None,
+    ) -> DistributionExecutionPlanView:
         return distribution_execution_service.prepare(
             product,
             play,
@@ -975,13 +1015,9 @@ class DistributionActionDraftingService:
                 ai_disclosure_included=draft.ai_disclosure_included,
                 creative_plan=draft.creative_plan,
             ),
-            **(
-                {
-                    "voice_profile_version_id": draft.voice_profile_version_id,
-                    "voice_profile_content_hash": draft.voice_profile_content_hash,
-                }
-                if draft.voice_profile_version_id is not None else {}
-            ),
+            telegram_group_review=telegram_group_review,
+            voice_profile_version_id=draft.voice_profile_version_id,
+            voice_profile_content_hash=draft.voice_profile_content_hash,
         )
 
     async def auto_prepare_variants(

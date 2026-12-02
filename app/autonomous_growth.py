@@ -236,6 +236,16 @@ class AutonomousGrowthSweepService:
                 or item.play.opportunity_id not in pending_opportunity_ids
             )
         ]
+        if (
+            not eligible and mandate.autonomous_prepare
+            and DistributionPlatform.TELEGRAM in allowed_platforms
+            and DistributionActionType.STANDALONE_POST in mandate.allowed_actions
+        ):
+            draft = await self._prepare_group_for_review(
+                run_id, mandate, product, pending_play_ids, pending_opportunity_ids
+            )
+            if draft is not None:
+                return [draft]
         if not eligible:
             return [
                 self._record(
@@ -575,6 +585,70 @@ class AutonomousGrowthSweepService:
             return self._mandate_service.get(fallback.product_id)
         except KeyError:
             return fallback
+
+    async def _prepare_group_for_review(
+        self, run_id: UUID, mandate: GrowthMandateView, product,
+        pending_play_ids: set[UUID], pending_opportunity_ids: set[UUID],
+    ) -> AutonomousGrowthDecisionView | None:
+        from app.distribution_play_service import InMemoryDistributionPlayService
+        from app.telegram_group_draft_history import (
+            TelegramGroupReviewChanged,
+            telegram_group_review_already_handled,
+        )
+        from app.telegram_group_draft_scope import find_group_draft_scope
+
+        try:
+            plays = InMemoryDistributionPlayService(self._store).get(product.id).plays
+        except (KeyError, ValueError):
+            return None
+        for play in plays:
+            if (
+                play.platform != DistributionPlatform.TELEGRAM
+                or play.action_type != DistributionActionType.STANDALONE_POST
+                or play.status != "BLOCKED"
+                or play.id in pending_play_ids or play.opportunity_id in pending_opportunity_ids
+            ):
+                continue
+            scope = find_group_draft_scope(self._store, product.id, play)
+            if scope is None or telegram_group_review_already_handled(self._store, play, scope):
+                continue
+            check = self._mandate_service.evaluate(product.id, AutonomyEvaluationRequest(
+                platform=play.platform, action_type=play.action_type, proposed_budget=0,
+                requires_prepare=True, requires_approval=False, requests_paid_activation=False,
+            ))
+            fields = dict(
+                run_id=run_id, mandate=mandate, play_id=play.id, platform=play.platform.value,
+                action_type=play.action_type.value, evaluation_decision=check.decision,
+            )
+            if self._mandate_changed(mandate, check):
+                fields["mandate"] = self._current_mandate(mandate)
+                return self._record(
+                    **fields, outcome=AutonomousGrowthOutcome.BLOCKED,
+                    reasons=["Growth Mandate changed before preparation of the Telegram group draft"],
+                )
+            if check.decision != AutonomyDecision.ALLOW:
+                return self._record(**fields, outcome=AutonomousGrowthOutcome.BLOCKED, reasons=check.reasons)
+            try:
+                with scheduled_workspace_llm_cost_context(self._store, product.id):
+                    plan = await self._drafting_service.prepare_telegram_group_review(
+                        product=product, play=play, scope=scope,
+                    )
+            except TelegramGroupReviewChanged:
+                return self._record(
+                    **fields, outcome=AutonomousGrowthOutcome.SKIPPED,
+                    reasons=["The group or its pending review changed before preparation finished"],
+                )
+            except (KeyError, RuntimeError, ValueError) as exc:
+                return self._record(
+                    **fields, outcome=AutonomousGrowthOutcome.ERROR, reasons=[str(exc)[:1000]],
+                )
+            fields["evaluation_decision"] = AutonomyDecision.REQUIRE_APPROVAL
+            return self._record(
+                **fields, outcome=AutonomousGrowthOutcome.WAITING_APPROVAL,
+                action_id=plan.action.id, experiment_id=plan.experiment.id,
+                reasons=["A Telegram group draft is ready for manual review"],
+            )
+        return None
 
     def _adapter_outcome(
         self,

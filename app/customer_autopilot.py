@@ -9,6 +9,7 @@ from app.autonomy_schemas import GrowthMandateStatus, GrowthMandateUpsertRequest
 from app.autonomy_service import growth_mandate_service
 from app.config import get_settings
 from app.customer_channels import customer_channel_service
+from app.customer_execution_boundary import telegram_group_draft_visible
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_service
 from app.customer_growth_messages import public_growth_reasons
 from app.customer_paid_campaign_lifecycle import (
@@ -422,15 +423,33 @@ class CustomerAutopilotService:
         if mandate is not None and mandate.status != GrowthMandateStatus.ACTIVE:
             blockers.append(f"Autopilot is {mandate.status.value.lower()}")
 
+        visible_actions = {
+            entry.action.id: telegram_group_draft_visible(entry.action.operational_metadata, project_id)
+            for entry in getattr(analytics, "experiments", [])
+        }
+
+        def action_visible(action_id):
+            if not action_id:
+                return True
+            if action_id not in visible_actions:
+                # The current play can disappear while its review draft remains pending.
+                action = self._store.get("distribution_action", str(action_id)) or {}
+                visible_actions[action_id] = telegram_group_draft_visible(
+                    action.get("operational_metadata") or {}, project_id
+                )
+            return visible_actions[action_id]
+
         running = (
             []
             if autonomy is None
-            else [self._experiment(item) for item in autonomy.running_experiments]
+            else [self._experiment(item) for item in autonomy.running_experiments
+                  if action_visible(item.action_id)]
         )
         waiting = (
             []
             if autonomy is None
-            else [self._experiment(item) for item in autonomy.waiting_approval]
+            else [self._experiment(item) for item in autonomy.waiting_approval
+                  if action_visible(item.action_id)]
         )
         decisions = [] if autonomy is None else [
             CustomerAutopilotDecisionView(
@@ -440,8 +459,8 @@ class CustomerAutopilotService:
                 decision=item.decision,
                 reasons=public_growth_reasons(item.reasons),
             )
-            for item in autonomy.recent_decisions[:12]
-        ]
+            for item in autonomy.recent_decisions if action_visible(item.action_id)
+        ][:12]
         return CustomerAutopilotOverview(
             project_id=project_id,
             product_id=product_id,

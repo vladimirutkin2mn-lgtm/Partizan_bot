@@ -1,0 +1,298 @@
+"""Exercise the saved-group path through the regular worker and owner queue."""
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from app.action_drafting import DistributionContentDraft, distribution_action_drafting_service
+from app.audience_intelligence_service import AUDIENCE_MAP_NAMESPACE, AUDIENCE_OPPORTUNITY_NAMESPACE
+from app.autonomous_controlled_growth import autonomous_controlled_growth_sweep_service
+from app.autonomous_opportunity_refresh import AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE
+from app.autonomy_schemas import GrowthMandateUpsertRequest
+from app.autonomy_service import growth_mandate_service
+from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_service
+from app.customer_live_opportunities import CustomerLiveOpportunityService, CustomerLiveOpportunityUpsert
+from app.customer_schemas import CustomerPreviewRequest
+from app.distribution_control_plane_schemas import (
+    CampaignSlotCreateRequest,
+    DistributionIdentityCreateRequest,
+)
+from app.distribution_control_plane_service import distribution_control_plane_service
+from app.distribution_execution_schemas import DistributionExperimentView
+from app.distribution_execution_service import distribution_execution_service
+from app.distribution_play_service import distribution_play_service
+from app.distribution_schemas import (
+    AudienceDistributionMapView,
+    DistributionActionView,
+    DistributionOpportunityView,
+)
+from app.main import app
+from app.product_intake import PRODUCT_INTAKE_NAMESPACE, product_intake_service
+from app.runtime_store import get_runtime_store
+from app.schemas import ProductProfileView
+from app.telegram_client_governance import CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE
+from app.telegram_client_publishing import (
+    CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE,
+    customer_telegram_client_publish_service,
+)
+from app.telegram_community_registry import TelegramCommunityRegistry
+from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
+from app.telegram_opportunity_preflight import TelegramOpportunityPreflightService
+
+GROUP_URL = "https://t.me/fixture_review_group"
+GROUP_CONTEXT = "Здесь обсуждают тематические встречи и знакомятся с участниками сообщества."
+DRAFT_TEXT = "Какие форматы встреч вам интереснее: спокойное знакомство или вечер с общей темой?"
+ACCOUNT_ID = 100042
+
+
+def _saved_project(store, client):
+    description = "AI FemDom companion for people looking for interactive roleplay conversations."
+    preview = customer_funnel_service.create_preview(CustomerPreviewRequest(brief=description, budget_usd=10))
+    response = client.post("/customer/account/register", json={
+        "email": f"{uuid4().hex}@example.test",
+        "password": "synthetic-owner-42",
+        "project_id": str(preview.project_id),
+        "customer_token": preview.customer_token,
+    })
+    assert response.status_code == 200
+
+    product = ProductProfileView(
+        id=uuid4(), input_brief=description, name="Synthetic AI FemDom", description=description,
+        problem_or_desire="Interactive roleplay", value_proposition="A roleplay companion",
+        usp=None, use_cases=["Roleplay chat"], market="Russian-speaking", language="ru",
+        price=None, pricing_model=None, goal="Acquire first customers", budget=10, max_cac=None,
+        allowed_channels=["Telegram"], constraints=[], known_audience=["Roleplay community"],
+        known_competitors=[], reference_links=["https://example.test/companion"], assumptions=[],
+        contradictions=[], status="DRAFT",
+    )
+    store.put(PRODUCT_INTAKE_NAMESPACE, str(product.id), {
+        "product": product.model_dump(mode="json"), "brief": description,
+        "reference_links": product.reference_links,
+    })
+    product_intake_service.confirm(product.id)
+    product = product_intake_service.get_product(product.id)
+
+    project = store.get(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id))
+    project.update({
+        "product_id": str(product.id), "status": "RESEARCH_READY",
+        "research_state": "READY", "launch_unlocked": True,
+        "channel_preferences": {"TELEGRAM": "AUTO"},
+        "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+        "telegram_review_policy": "REQUIRE_APPROVAL",
+    })
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id), project)
+    connected_at = datetime.now(UTC) - timedelta(days=2)
+    store.put(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(preview.project_id), {
+        "project_id": str(preview.project_id), "status": "ACTIVE", "telegram_user_id": ACCOUNT_ID,
+        "display_name": "Synthetic account", "username": "fixture_publisher",
+        "secret_reference": "synthetic-session-reference",
+        "connected_at": connected_at.isoformat(), "last_verified_at": connected_at.isoformat(),
+    })
+    store.put(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(preview.project_id), {
+        "project_id": str(preview.project_id), "status": "ENABLED", "max_publishes_per_day": 1,
+        "allow_community_joins": False,
+    })
+    growth_mandate_service.upsert(product.id, GrowthMandateUpsertRequest(
+        total_budget_cap=10, max_autonomous_spend_per_experiment=0, max_autonomous_spend_per_day=0,
+        max_concurrent_running_experiments=2, allowed_platforms=["TELEGRAM"],
+        allowed_actions=["COMMENT", "REPLY", "STANDALONE_POST"], autonomous_prepare=True,
+        autonomous_approve=True,
+    ))
+    return preview.project_id, product
+
+
+def _saved_group(store, project_id, product):
+    checked_at = datetime.now(UTC) - timedelta(minutes=1)
+    metadata = {
+        "handle": "fixture_review_group", "telegram_entity_id": 991042, "about": GROUP_CONTEXT,
+        "product_revision_id": product.revision_id, "native_research_status": "VERIFIED",
+        "community_fit_pass": True, "registry_confirmed": True, "audience_decision": "CONFIRMED",
+        "research_audience_status": "DIRECT_CONFIRMED", "access_state": "PUBLIC",
+        "source_checked_at": checked_at.isoformat(),
+        "research_last_native_checked_at": checked_at.isoformat(),
+        "actionability": "NEEDS_PREFLIGHT", "action_target_mode": "STANDALONE_POST",
+        "action_target_url": GROUP_URL, "action_target_specific": False,
+        "surface_capabilities": {"standalone_post": "AVAILABLE", "reply": "AVAILABLE"},
+        "publisher_participation_preflight": {
+            "status": "READY", "handle": "fixture_review_group", "checked_at": checked_at.isoformat(),
+            "action_target_mode": "STANDALONE_POST",
+        },
+        "community_commercial_rules": {"status": "UNVERIFIED"},
+        "semantic_audience_fit": {"verdict": "DIRECT", "confidence": 0.98},
+    }
+    opportunity = DistributionOpportunityView(
+        id=uuid4(), icp_id=uuid4(), platform="TELEGRAM", kind="GROUP", title="Synthetic Telegram group",
+        canonical_key="telegram:991042:community", url=GROUP_URL, relevance_score=87, metadata=metadata,
+    )
+    TelegramCommunityRegistry(store).upsert(
+        product_id=product.id, canonical_key=opportunity.canonical_key, title=opportunity.title,
+        url=GROUP_URL, kind="GROUP", metadata=metadata,
+    )
+    store.put("telegram_publisher_access", f"{project_id}:fixture_review_group", {
+        "project_id": str(project_id), "community_handle": "fixture_review_group",
+        "publisher_account_key": TelegramCommunityRestrictionMemory.account_key_from_user_id(ACCOUNT_ID),
+        "status": "READY", "checked_at": checked_at.isoformat(),
+    })
+    store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product.id), {
+        "product_id": str(product.id), "status": "REFRESHED",
+        "telegram_preflight_project_id": str(project_id),
+        "attempted_at": (checked_at - timedelta(seconds=1)).isoformat(),
+        "last_success_at": (checked_at + timedelta(seconds=1)).isoformat(),
+        "next_attempt_at": (checked_at + timedelta(hours=6)).isoformat(),
+        "telegram_preflight_ready": 1,
+    })
+    CustomerLiveOpportunityService(store).upsert(project_id, CustomerLiveOpportunityUpsert(
+        source="RESEARCH", platform="TELEGRAM", kind="STANDALONE_POST", title=opportunity.title,
+        url=GROUP_URL, rationale="The verified group discusses the project's target topic.",
+        recommended_action="Prepare a standalone message for review", publishability="READY",
+        discovered_at=checked_at, last_checked_at=checked_at, expires_at=checked_at + timedelta(days=1),
+        metadata={"handle": "fixture_review_group", "action_target_mode": "STANDALONE_POST"},
+    ))
+    return opportunity
+
+
+def _save_plan_generation(store, product, opportunity, identity, slot):
+    mapping = AudienceDistributionMapView(
+        product_id=product.id, product_revision_id=product.revision_id,
+        top_icp_count=1, opportunity_count=1, opportunities=[opportunity],
+    )
+    store.put(AUDIENCE_MAP_NAMESPACE, str(product.id), mapping.model_dump(mode="json"))
+    store.put(AUDIENCE_OPPORTUNITY_NAMESPACE, str(opportunity.id), opportunity.model_dump(mode="json"))
+    return distribution_play_service.generate(product, mapping, identities=[identity], campaign_slots=[slot])
+
+
+def _old_comment(store, product, identity, slot, *, approved):
+    action_id, experiment_id, play_id, opportunity_id = [uuid4() for _ in range(4)]
+    action = DistributionActionView(
+        id=action_id, experiment_id=experiment_id, opportunity_id=opportunity_id,
+        distribution_identity_id=identity.id, campaign_slot_id=slot.id, platform="TELEGRAM",
+        action_type="COMMENT", status="APPROVED" if approved else "PREPARED",
+        automation_level="ASSISTED", attribution_level="CAMPAIGN",
+        target_url="https://t.me/fixture_old_channel/123", content_text="Ранее сохранённый комментарий.",
+        operational_metadata={"distribution_play_id": str(play_id), "operator_confirmation_required": True},
+        prepared_at=datetime.now(UTC) - timedelta(days=9),
+    )
+    experiment = DistributionExperimentView(
+        id=experiment_id, product_id=product.id, distribution_play_id=play_id,
+        opportunity_id=opportunity_id, action_id=action_id, status="APPROVED" if approved else "DRAFT",
+        attribution_level="CAMPAIGN",
+        tracking_url="https://example.test/tracking",
+        referral_token="synthetic",
+    )
+    store.put("distribution_action", str(action_id), action.model_dump(mode="json"))
+    store.put("distribution_experiment", str(experiment_id), experiment.model_dump(mode="json"))
+    return action, experiment
+
+
+def test_comment_only_account_gets_one_group_draft_in_real_review_queue(monkeypatch):
+    store = get_runtime_store()
+    with TestClient(app) as client:
+        project_id, product = _saved_project(store, client)
+        identity = distribution_control_plane_service.create_identity(DistributionIdentityCreateRequest(
+            platform="TELEGRAM", theme="Synthetic Telegram account", language="ru",
+            public_positioning="Comments in relevant communities",
+            profile_config={"customer_project_id": str(project_id), "publisher_mode": "CLIENT_OWNED",
+                            "telegram_user_id": ACCOUNT_ID, "rollout_scope": "CHANNEL_COMMENT_ONLY"},
+            allowed_opportunity_kinds=["CHANNEL"], allowed_actions=["COMMENT"],
+        ))
+        slot = distribution_control_plane_service.create_campaign_slot(product.id, CampaignSlotCreateRequest(
+            distribution_identity_id=identity.id, status="ACTIVE",
+            metadata={"customer_project_id": str(project_id)},
+        ))
+        group = _saved_group(store, project_id, product)
+        generation = _save_plan_generation(store, product, group, identity, slot)
+        assert [(plan.action_type, plan.status) for plan in generation.plays if plan.status == "READY"] == [
+            ("PAID_CAMPAIGN", "READY"),
+        ]
+        [group_plan] = [plan for plan in generation.plays if plan.action_type == "STANDALONE_POST"]
+        assert group_plan.status == "BLOCKED"
+        assert group_plan.blockers == ["A Partizan Distribution Identity is required"]
+        old_history = [
+            _old_comment(store, product, identity, slot, approved=approved) for approved in (False, True)
+        ]
+        queue_url = f"/customer/workspace/{project_id}/community-actions"
+        queue_before = client.get(queue_url)
+        assert queue_before.status_code == 200
+        assert not any(row["review_queue_eligible"] for row in queue_before.json())
+        authorization = store.get(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id))
+
+        async def compose(*, product, play, opportunity, target, **kwargs):
+            assert play.action_type == "STANDALONE_POST"
+            assert target.url == GROUP_URL
+            assert GROUP_CONTEXT in target.context_text
+            return DistributionContentDraft(context_text=target.context_text, content_text=DRAFT_TEXT,
+                                            rationale="A group-context review draft")
+
+        composer = AsyncMock(side_effect=compose)
+        monkeypatch.setattr(distribution_action_drafting_service._composer, "compose", composer)
+        telegram = customer_telegram_client_publish_service
+        native_send = AsyncMock(side_effect=AssertionError("Unexpected Telegram send"))
+        monkeypatch.setattr(telegram._transport, "publish", native_send)
+        native_access = AsyncMock(side_effect=AssertionError("Unexpected Telegram access check"))
+        monkeypatch.setattr(TelegramOpportunityPreflightService, "check_community", native_access)
+        monkeypatch.setattr(TelegramOpportunityPreflightService, "check_target", native_access)
+
+        sweep = autonomous_controlled_growth_sweep_service
+        result = asyncio.run(sweep.run_once(product_id=product.id))
+        assert result.waiting_approval_count == 1, result.decisions
+        assert result.executed_count == 0
+        [decision] = result.decisions
+        assert decision.outcome == "WAITING_APPROVAL"
+        assert decision.play_id == group_plan.id
+        assert decision.action_id is not None
+        prepared = distribution_execution_service.get_plan(decision.action_id)
+        assert prepared.action.status == "PREPARED"
+        assert prepared.experiment.status == "DRAFT"
+        assert distribution_play_service.find(product.id, group_plan.id) == group_plan
+
+        response = client.get(queue_url)
+        assert response.status_code == 200
+        [draft] = [row for row in response.json() if row["review_queue_eligible"]]
+        assert draft["action_id"] == str(prepared.action.id)
+        assert draft["action_type"] == "STANDALONE_POST"
+        assert draft["target_url"] == GROUP_URL
+        assert draft["content_text"] == DRAFT_TEXT
+        assert GROUP_CONTEXT in draft["context_text"]
+        assert draft["review_only"] is True
+        assert draft["review_publish_allowed"] is False
+        assert draft["review_publish_blocker"]
+
+        publish_url = f"/customer/workspace/{project_id}/telegram/actions/{prepared.action.id}/publish"
+        response = client.post(publish_url, json={
+            "confirm_publish": True, "confirm_approval": True, "expected_target_url": GROUP_URL,
+            "expected_content_text": DRAFT_TEXT, "expected_telegram_user_id": ACCOUNT_ID,
+        })
+        assert response.status_code == 409
+        assert response.json()["detail"] == draft["review_publish_blocker"]
+        response = client.post(f"/v1/distribution-actions/{prepared.action.id}/approve")
+        assert response.status_code == 409
+        assert response.json()["detail"] == draft["review_publish_blocker"]
+        assert distribution_execution_service.get_action(prepared.action.id).status == "PREPARED"
+
+        # Discovery ordinarily replaces both the play and opportunity ID.
+        fresh_group = group.model_copy(update={"id": uuid4()})
+        fresh = _save_plan_generation(store, product, fresh_group, identity, slot)
+        assert all(plan.id != group_plan.id for plan in fresh.plays)
+        again = asyncio.run(sweep.run_once(product_id=product.id))
+        assert again.waiting_approval_count == again.executed_count == 0
+        assert len(distribution_execution_service.list_experiments(product.id)) == len(old_history) + 1
+        composer.assert_awaited_once()
+        for action, experiment in old_history:
+            assert distribution_execution_service.get_action(action.id) == action
+            assert distribution_execution_service.get_experiment(experiment.id) == experiment
+
+        response = client.get(queue_url)
+        assert response.status_code == 200
+        [retained] = [row for row in response.json() if row["review_queue_eligible"]]
+        assert retained["action_id"] == str(prepared.action.id)
+        assert retained["content_text"] == DRAFT_TEXT
+
+        assert store.get("distribution_identity", str(identity.id)) == identity.model_dump(mode="json")
+        assert store.get("campaign_slot", str(slot.id)) == slot.model_dump(mode="json")
+        assert store.get(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id)) == authorization
+        assert telegram.get_receipt(prepared.action.id) is None
+        native_access.assert_not_awaited()
+        native_send.assert_not_awaited()
