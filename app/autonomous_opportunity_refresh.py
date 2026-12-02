@@ -143,6 +143,7 @@ class AutonomousOpportunityRefreshService:
         product_id: UUID | None = None,
         interval_seconds: int = DEFAULT_AUTONOMOUS_DISCOVERY_INTERVAL_SECONDS,
         prepare_group_memberships: bool = False,
+        force: bool = False,
     ) -> list[dict]:
         if interval_seconds < MIN_AUTONOMOUS_DISCOVERY_INTERVAL_SECONDS:
             raise ValueError(
@@ -156,7 +157,7 @@ class AutonomousOpportunityRefreshService:
                 AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
                 str(candidate.product_id),
             )
-            if not self._due(previous, now=now, interval_seconds=interval_seconds):
+            if not self._due(previous, now=now, interval_seconds=interval_seconds, force=force):
                 results.append(
                     {
                         "product_id": str(candidate.product_id),
@@ -921,7 +922,7 @@ class AutonomousOpportunityRefreshService:
         )
 
     @staticmethod
-    def _due(previous: dict | None, *, now: datetime, interval_seconds: int) -> bool:
+    def _due(previous: dict | None, *, now: datetime, interval_seconds: int, force: bool = False) -> bool:
         if not previous:
             return True
         # Persisted next due time survives process restarts. Legacy records
@@ -938,6 +939,8 @@ class AutonomousOpportunityRefreshService:
                 else:
                     scheduled_at = scheduled_at.astimezone(UTC)
                 return now >= scheduled_at
+        if force:
+            return True
         raw = previous.get("last_success_at")
         if not raw:
             return True

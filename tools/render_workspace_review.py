@@ -727,9 +727,16 @@ with sync_playwright() as p:
     review_status.get_by_text("No Telegram drafts need review right now.").wait_for()
     assert review_status.get_by_role("button").count() == 0
     assert mobile.locator(".discovery-source-details").get_attribute("open") is None
+    review_tab = nav.locator('[data-workspace-section="review"]')
+    more_tab = nav.locator(".task-more")
+    assert review_tab.get_attribute("aria-current") is None
+    assert "Current section: Activity" in more_tab.get_attribute("aria-label")
     for width in (320, 390):
         mobile.set_viewport_size({"width": width, "height": 740})
         assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert review_tab.evaluate("el => getComputedStyle(el).backgroundColor") != more_tab.evaluate(
+            "el => getComputedStyle(el).backgroundColor"
+        ), "Review queue and Activity both look selected after opening the search result"
     mobile.screenshot(path=str(OUT / "67-mobile-latest-search.png"))
 
     results_tab = nav.locator('[data-tab="activity"]')

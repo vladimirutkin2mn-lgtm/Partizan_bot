@@ -14,6 +14,7 @@ from app.autonomy_schemas import GrowthMandateStatus, GrowthMandateView
 from app.autonomy_service import GROWTH_MANDATE_NAMESPACE
 from app.customer_live_opportunities import CUSTOMER_PROJECT_NAMESPACE
 from app.distribution_types import DistributionActionType, DistributionPlatform
+from app.manual_opportunity_refresh import ManualOpportunityRefreshService
 from app.runtime_store import MemoryRuntimeStateStore
 from app.telegram_autonomous_membership_recovery import TelegramAutonomousJoinBlocked
 from app.telegram_client_governance import CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE
@@ -297,8 +298,9 @@ async def test_failed_refresh_preserves_retryability_and_safe_diagnostic(monkeyp
     assert first[0]["retry_delay_seconds"] == 900
 
 
+@pytest.mark.parametrize("force_legacy_cadence", [False, True])
 @pytest.mark.asyncio
-async def test_failed_refresh_resumes_after_due_and_backoff_grows(monkeypatch) -> None:
+async def test_failed_refresh_resumes_after_due_and_backoff_grows(monkeypatch, force_legacy_cadence) -> None:
     store, mandate = MemoryRuntimeStateStore(), _mandate()
     store.put(
         GROWTH_MANDATE_NAMESPACE,
@@ -307,8 +309,8 @@ async def test_failed_refresh_resumes_after_due_and_backoff_grows(monkeypatch) -
     )
     now = datetime.now(UTC)
     last_completed = {
-        "attempted_at": (now - timedelta(hours=8)).isoformat(),
-        "last_success_at": (now - timedelta(hours=7)).isoformat(),
+        "attempted_at": (now - timedelta(hours=2)).isoformat(),
+        "last_success_at": (now - timedelta(hours=1)).isoformat(),
         "telegram_preflight_checked": 2,
         "telegram_preflight_ready": 1,
         "telegram_preflight_join_required": 0,
@@ -316,7 +318,7 @@ async def test_failed_refresh_resumes_after_due_and_backoff_grows(monkeypatch) -
     }
     store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(mandate.product_id), {
         "status": "REFRESHED", **last_completed,
-        "next_attempt_at": (now - timedelta(hours=1)).isoformat(),
+        "next_attempt_at": None if force_legacy_cadence else (now - timedelta(minutes=5)).isoformat(),
         "unexpected_detail": "private older diagnostic",
     })
 
@@ -337,7 +339,15 @@ async def test_failed_refresh_resumes_after_due_and_backoff_grows(monkeypatch) -
         "app.autonomous_opportunity_refresh.icp_service.get",
         lambda product_id: SimpleNamespace(product_id=product_id),
     )
-    initial = await service.run_once(product_id=mandate.product_id)
+    if force_legacy_cadence:
+        assert (await service.run_once(product_id=mandate.product_id))[0]["status"] == "NOT_DUE"
+        manual = ManualOpportunityRefreshService(store=store, refresh_service=service)
+        initial = await manual.run_once(product_id=mandate.product_id, force=True)
+        assert (await manual.run_once(product_id=mandate.product_id, force=True))[0]["reason"] == (
+            "PERSISTENT_RETRY_BACKOFF"
+        )
+    else:
+        initial = await service.run_once(product_id=mandate.product_id)
     assert initial[0]["status"] == "FAILED"
     assert audience.calls == 1
     assert initial[0]["retry_delay_seconds"] == 900
@@ -371,6 +381,7 @@ def test_retry_policy_clamps_and_respects_existing_success_cadence() -> None:
         "next_attempt_at": (clock + timedelta(minutes=30)).isoformat(),
     }
     assert not refresh._due(previous, now=clock, interval_seconds=21600)
+    assert not refresh._due(previous, now=clock, interval_seconds=21600, force=True)
     assert refresh._due(previous, now=clock + timedelta(minutes=30), interval_seconds=21600)
     older = {"status": "REFRESHED", "last_success_at": clock.isoformat()}
     assert not refresh._due(older, now=clock + timedelta(hours=5), interval_seconds=21600)

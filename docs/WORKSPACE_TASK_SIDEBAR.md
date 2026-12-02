@@ -113,5 +113,11 @@ as a separate fact and links to Review queue only when there is one.
 Saved group access is described as a prior check, without suggesting an
 approved draft or that the group was found in the last search.
 
+The operator's manual refresh keeps the last successful result visible during
+an attempt and after a failed retry. The `--force` flag bypasses the legacy
+success-based cadence. An explicit next attempt time still applies.
+On touch screens, opening the result from Review queue leaves only Activity
+highlighted in the bottom navigation, through More.
+
 This follow-up is read-only for customers. It does not change run cadence,
 scope, membership permissions, drafting, or exact-text approval.

@@ -8,7 +8,6 @@ from uuid import UUID
 
 from app.audience_intelligence_service import audience_intelligence_service
 from app.autonomous_opportunity_refresh import (
-    AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
     DEFAULT_AUTONOMOUS_DISCOVERY_INTERVAL_SECONDS,
     AutonomousOpportunityRefreshService,
     autonomous_opportunity_refresh_service,
@@ -26,8 +25,9 @@ from app.telegram_opportunity_preflight import telegram_opportunity_preflight_se
 class ManualOpportunityRefreshService:
     """Run opportunity discovery on demand without entering an execution sweep.
 
-    `force=True` bypasses only the discovery cadence marker for one product. The
-    normal path delegates to AutonomousOpportunityRefreshService so active products
+    `force=True` bypasses the legacy success-based cadence for one product.
+    An explicit next attempt time still applies. The normal path delegates
+    to AutonomousOpportunityRefreshService so active products
     retain the same adaptive discovery behavior. If that delegate returns no rows
     because the product has no eligible active growth mandate, the manual operation
     falls back to an explicit read-only Audience Intelligence pass for the requested
@@ -51,18 +51,10 @@ class ManualOpportunityRefreshService:
         product_id: UUID,
         force: bool = False,
     ) -> list[dict]:
-        if force:
-            key = str(product_id)
-            previous = self._store.get(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, key)
-            if previous is not None:
-                forced = dict(previous)
-                forced["last_success_at"] = None
-                forced["manual_force_requested_at"] = datetime.now(UTC).isoformat()
-                self._store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, key, forced)
-
         results = await self._refresh_service.run_once(
             product_id=product_id,
             interval_seconds=DEFAULT_AUTONOMOUS_DISCOVERY_INTERVAL_SECONDS,
+            force=force,
         )
         if results:
             return results
@@ -167,7 +159,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Bypass the normal discovery cadence for this one refresh.",
+        help="Bypass the legacy success-based cadence. A saved next attempt time still applies.",
     )
     return parser
 
