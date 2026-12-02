@@ -348,3 +348,47 @@ async def test_customer_telegram_policy_wins_over_legacy_automatic_or_mixed_mand
     assert result.executed_count == 0
     assert "Manual approval" in result.decisions[0].reasons[0]
     assert env.execution.get_action(result.decisions[0].action_id).status == DistributionActionStatus.PREPARED
+
+
+def _set_status(env, experiment_status, action_status):
+    for namespace, key, status in (
+        ("distribution_experiment", env.old_plan.experiment.id, experiment_status),
+        ("distribution_action", env.old_plan.action.id, action_status),
+    ):
+        row = env.store.get(namespace, str(key))
+        row["status"] = status
+        env.store.put(namespace, str(key), row)
+
+
+@pytest.mark.asyncio
+async def test_closing_a_stale_approved_action_lets_the_next_sweep_prepare_its_opportunity(env):
+    regenerated = play(env.product_id, env.old.opportunity_id)
+    env.plays[:] = [regenerated]
+    _set_status(env, "APPROVED", "APPROVED")
+    held = await env.service.run_once(product_id=env.product_id)
+    assert "requires resolution" in held.decisions[0].reasons[0]
+
+    env.execution.skip(env.old_plan.action.id, reason="Closed by the owner")
+    result = await env.service.run_once(product_id=env.product_id)
+    assert result.waiting_approval_count == 1
+    assert env.prepared == [regenerated.id]
+
+
+@pytest.mark.asyncio
+async def test_skip_reason_names_blocked_plays_instead_of_an_unrelated_pending_action(env, monkeypatch):
+    from app.distribution_play_schemas import DistributionPlayStatus
+
+    blocked = play(env.product_id).model_copy(update={
+        "status": DistributionPlayStatus.BLOCKED,
+        "blockers": ["Telegram comment surface is not verified AVAILABLE"],
+    })
+    env.plays[:] = [blocked]
+    monkeypatch.setattr(
+        growth, "distribution_play_service", SimpleNamespace(get=lambda pid: SimpleNamespace(plays=env.plays))
+    )
+    result = await env.service.run_once(product_id=env.product_id)
+    [decision] = result.decisions
+    assert decision.outcome == growth.AutonomousGrowthOutcome.SKIPPED
+    assert "requires resolution" not in decision.reasons[0]
+    assert "Telegram comment surface is not verified AVAILABLE (1)" in decision.reasons[0]
+    assert env.prepared == []

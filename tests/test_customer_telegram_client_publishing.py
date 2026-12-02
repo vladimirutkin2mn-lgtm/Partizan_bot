@@ -1,3 +1,4 @@
+import asyncio
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
@@ -28,9 +29,12 @@ from app.telegram_client_publishing import (
     CustomerTelegramClientPublishError,
     TelegramChannelInviteSnapshot,
     TelegramClientIdentity,
+    TelegramClientPublishOutcome,
+    TelegramClientPublishReceipt,
     TelegramClientPublishTransportError,
     TelegramLoginCompleteResult,
     TelegramLoginStartResult,
+    TelegramPublishRequest,
     TelegramPublishResult,
     customer_telegram_client_publish_service,
 )
@@ -999,3 +1003,82 @@ def test_workspace_draft_edit_and_skip_are_separate_from_publishing() -> None:
     assert skipped["content_text"] == draft["content_text"]
     assert transport.publish_calls == []
     assert store.get(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id)) == before
+
+
+
+def _replaced_plan_action():
+    transport = FakeTelegramClientTransport()
+    _enable_client_publish(transport)
+    client, preview = _registered_client()
+    _connect(client, preview.project_id)
+    product_id, action_id = _product_and_action(approve=True)
+    _bind_project_to_product(preview.project_id, product_id)
+    _select_client_owned(client, preview.project_id)
+    base = f"/customer/workspace/{preview.project_id}"
+    assert not client.get(f"{base}/community-actions").json()[0]["review_close_allowed"]
+    store = get_runtime_store()
+    previous = distribution_play_service.get(UUID(product_id))
+    store.delete(DISTRIBUTION_PLAY_NAMESPACE, product_id)
+    # An unreadable plan is not proof that the action's play was replaced.
+    assert not client.get(f"{base}/community-actions").json()[0]["review_close_allowed"]
+    regenerated = [play.model_copy(update={"id": uuid4()}) for play in previous.plays]
+    store.put(DISTRIBUTION_PLAY_NAMESPACE, product_id,
+              previous.model_copy(update={"plays": regenerated}).model_dump(mode="json"))
+    return client, base, action_id, transport, preview.project_id, product_id
+
+
+def test_owner_closes_an_unsendable_previous_plan_action_without_sending() -> None:
+    client, base, action_id, transport, _, _ = _replaced_plan_action()
+    [item] = client.get(f"{base}/community-actions").json()
+    assert item["saved_from_previous_plan"] and item["review_close_allowed"]
+    url = f"{base}/telegram/actions/{action_id}/close"
+    body = {"expected_target_url": APPROVED_TARGET, "expected_content_text": APPROVED_CONTENT}
+    assert client.post(url, json={**body, "expected_content_text": "other"}).status_code == 409
+
+    assert client.post(url, json=body).json() == {"status": "SKIPPED"}
+    plan = distribution_execution_service.get_plan(UUID(action_id))
+    assert plan.action.status.value == "SKIPPED"
+    assert plan.experiment.status.value == "CANCELLED"
+    assert "previous plan" in plan.action.operational_metadata["skip_reason"]
+    assert plan.action.content_text == APPROVED_CONTENT
+    [closed] = client.get(f"{base}/community-actions").json()
+    assert closed["action_status"] == "SKIPPED" and not closed["review_close_allowed"]
+    assert client.post(url, json=body).status_code == 409
+    assert transport.publish_calls == []
+
+
+def test_send_waiting_for_the_publish_lock_stops_after_the_owner_closes(monkeypatch) -> None:
+    client, base, action_id, transport, project_id, product_id = _replaced_plan_action()
+    service = customer_telegram_client_publish_service
+    project = {"product_id": product_id, "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"}}
+
+    async def race():
+        monkeypatch.setattr(service, "_publish_lock", asyncio.Lock())
+        async with service._publish_lock:
+            send = asyncio.create_task(service._publish_for_project(
+                project_id, project, UUID(action_id), TelegramPublishRequest(),
+            ))
+            await asyncio.sleep(0)  # The send passed its early checks and waits here.
+            assert client.post(f"{base}/telegram/actions/{action_id}/close", json={
+                "expected_target_url": APPROVED_TARGET, "expected_content_text": APPROVED_CONTENT,
+            }).json() == {"status": "SKIPPED"}
+        with pytest.raises(CustomerTelegramClientPublishError, match="no longer APPROVED"):
+            await send
+
+    asyncio.run(race())
+    assert transport.publish_calls == []
+    assert service.get_receipt(UUID(action_id)) is None
+
+
+def test_saved_action_with_a_publish_receipt_cannot_be_closed() -> None:
+    client, base, action_id, transport, _, _ = _replaced_plan_action()
+    customer_telegram_client_publish_service._persist_receipt(TelegramClientPublishReceipt(
+        action_id=UUID(action_id), outcome=TelegramClientPublishOutcome.IN_PROGRESS,
+        message="Attempt started", created_at=datetime.now(UTC),
+    ))
+    assert not client.get(f"{base}/community-actions").json()[0]["review_close_allowed"]
+    assert client.post(f"{base}/telegram/actions/{action_id}/close", json={
+        "expected_target_url": APPROVED_TARGET, "expected_content_text": APPROVED_CONTENT,
+    }).status_code == 409
+    assert distribution_execution_service.get_action(UUID(action_id)).status.value == "APPROVED"
+    assert transport.publish_calls == []

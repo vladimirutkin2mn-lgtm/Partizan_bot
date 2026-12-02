@@ -289,3 +289,50 @@ async def test_paused_automation_still_allows_read_only_checks_before_manual_dra
     await gate.require_target(product, play, opportunity, project_id=project)
     assert calls == ["community", "target"]
     assert store.get("customer_telegram_automation_authorization", str(project))["status"] == "PAUSED"
+
+
+@pytest.mark.asyncio
+async def test_matching_account_check_refreshes_the_shown_name_but_not_the_session():
+    from app.runtime_store import get_runtime_store
+
+    store = get_runtime_store()
+    _, project = setup_publisher(store)
+    key = str(project)
+    record = store.get("customer_telegram_connection", key)
+    record = {**record, "display_name": "Old", "secret_reference": "ref"}
+    store.put("customer_telegram_connection", key, record)
+
+    class Client:
+        async def connect(self):
+            pass
+
+        async def disconnect(self):
+            pass
+
+        async def is_user_authorized(self):
+            return True
+
+        async def get_me(self):
+            return SimpleNamespace(id=100, first_name="Renamed", last_name=None, username="renamed")
+
+        async def get_entity(self, handle):
+            return SimpleNamespace(megagroup=False)
+
+    async def access(client, entity):
+        return SimpleNamespace(status="READY", error_type=None, linked_chat_id=None)
+
+    try:
+        service = TelegramOpportunityPreflightService(
+            restriction_memory=TelegramCommunityRestrictionMemory(store),
+            session_provider=lambda _: "fake",
+            client_factory=lambda _: Client(),
+            access_checker=access,
+        )
+        assert (await service.check_community(project, "example")).status == "READY"
+        saved = store.get("customer_telegram_connection", key)
+        assert (saved["display_name"], saved["username"]) == ("Renamed", "renamed")
+        assert saved["secret_reference"] == "ref" and saved["status"] == "ACTIVE"
+    finally:
+        store.delete("customer_telegram_connection", key)
+        store.delete("customer_acquisition_projects", key)
+        store.delete("customer_telegram_automation_authorization", key)
