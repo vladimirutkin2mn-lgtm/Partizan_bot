@@ -1,5 +1,16 @@
 """Resolve reporting channels from owned experiment/action relationships, without writes."""
 
+from app.customer_telegram_activity import timestamp
+
+
+def confirmed_publication_at(store, action_id, platform, status, executed_at):
+    receipt = store.get(f"customer_{platform.lower()}_publish_receipt", str(action_id))
+    if receipt is not None:
+        if receipt.get("action_id") and str(receipt["action_id"]) != str(action_id):
+            return None
+        return timestamp(receipt.get("published_at")) if receipt.get("outcome") == "EXECUTED" else None
+    return timestamp(executed_at) if status == "EXECUTED" else None
+
 
 def reporting_experiments(store, product_id):
     if product_id is None:

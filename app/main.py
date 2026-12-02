@@ -34,6 +34,7 @@ from app.logging import configure_logging
 from app.managed_distribution_routes import customer_router as customer_managed_distribution_router
 from app.operator_auth import require_control_plane_operator
 from app.product_intake import product_intake_service
+from app.publication_rating_routes import router as publication_rating_router
 from app.results_telegram_membership import router as results_telegram_membership_router
 from app.results_website_analytics import router as results_website_analytics_router
 from app.schemas import (
@@ -69,6 +70,7 @@ app.include_router(customer_account_router)
 app.include_router(customer_results_router)
 app.include_router(results_telegram_membership_router)
 app.include_router(results_website_analytics_router)
+app.include_router(publication_rating_router)
 app.include_router(customer_live_opportunity_router)
 app.include_router(customer_meta_guided_router)
 app.include_router(growth_balance_jit_router)

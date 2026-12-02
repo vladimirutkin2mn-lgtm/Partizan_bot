@@ -582,7 +582,9 @@
           : '<p>Results are being collected.</p>') : ['PREPARED', 'APPROVED'].includes(action.action_status)
             ? '<p>This message has not been sent.</p>' : '<p>No confirmed publication is recorded.</p>';
         const stamp = escapeHtml(actionStamp(action));
-        const button = communityActionButton(action);
+        const rating = action.publication_rating_available === true
+          ? `<button class="button button-secondary" type="button" data-rate-publication="${escapeHtml(action.action_id)}" data-rating-project="${escapeHtml(communityActionsProjectId)}">Rate publication</button>` : '';
+        const button = communityActionButton(action) + rating;
         const details = usesHistoryDraftPreview(action)
           ? `<div class="community-action-details"><div class="community-action-actions"><small>${stamp}</small>${button}</div></div>`
           : `<details class="community-action-details" data-action-details="${escapeHtml(action.action_id)}"${expanded.has(String(action.action_id)) ? ' open' : ''}><summary><span>${stamp}</span><span>${published ? 'View publication' : 'View draft'}</span></summary><div class="community-action-expanded"><pre>${escapeHtml(action.content_text || 'No saved text')}</pre><p>Account mode · ${escapeHtml(publisherModeLabel(action.publisher_mode))}</p>${observations}<div class="community-action-actions">${button || '<span>Review this action in activity details.</span>'}</div></div></details>`;

@@ -685,3 +685,16 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
   .workspace-v3 #growth-dashboard .telegram-activity-card{padding:18px}
 }
 @media(max-width:480px){.workspace-v3 .ws-header .ws-nav{gap:6px;justify-content:space-between}.workspace-v3 .ws-header .ws-nav button{font-size:12px}}
+
+#publication-rating { width:min(540px,calc(100% - 32px)); }
+#publication-rating-form:not([hidden]) { display:grid; gap:16px; }
+#publication-rating-text {
+  margin:0; padding:8px 14px; border-left:3px solid var(--rd-line);
+  white-space:pre-wrap; overflow-wrap:anywhere; max-height:28vh; overflow:auto;
+}
+#publication-rating-form fieldset { margin:0; padding:0; border:0; }
+#publication-rating-form legend { font-weight:600; margin-bottom:6px; }
+#publication-rating-form fieldset label { display:inline-flex; gap:5px; align-items:center; margin-right:12px; }
+#publication-rating-form fieldset input { width:auto; }
+#publication-rating-form textarea { width:100%; margin-top:4px; padding:8px; resize:vertical; font:inherit; }
+#publication-rating-form button { justify-self:start; }
