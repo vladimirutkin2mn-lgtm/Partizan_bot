@@ -832,9 +832,9 @@
     results.classList.remove('hidden');
   };
 
-  const loadResearch = async ({ restore = false } = {}) => {
+  const loadResearch = async (showProgress = true, { restore = false } = {}) => {
     const requestedProject = projectId;
-    if (!restore) $('research-progress').classList.remove('hidden');
+    if (showProgress) $('research-progress').classList.remove('hidden');
     $('research-button').disabled = true;
     try {
       const result = await api(`/customer/workspace/${requestedProject}/deep-research`, { method: 'POST' });
@@ -865,7 +865,7 @@
         showNotice(`Acquisition budget funded. Available: ${money(overview.growth_balance.available_usd)}.`);
         window.history.replaceState({}, '', `/workspace?project=${encodeURIComponent(projectId)}`);
         await loadWorkspace();
-        await loadResearch();
+        await loadResearch(true);
         setActiveTab('overview');
       } catch (error) {
         showNotice(error.message, true);
@@ -877,7 +877,7 @@
       initial.project.launch_unlocked
       && initial.project.research_state === 'READY'
     ) {
-      loadResearch({ restore: true }).catch(() => {});
+      loadResearch(false, { restore: true }).catch(() => {});
     }
 
     const metaState = params.get('meta');
@@ -1075,7 +1075,7 @@
       retryPreviewResearch().catch(() => {});
       return;
     }
-    loadResearch().catch(() => {});
+    loadResearch(true).catch(() => {});
   });
 
   $('meta-connect').addEventListener('click', async () => {
