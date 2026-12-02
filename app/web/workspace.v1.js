@@ -692,18 +692,29 @@
 
   const loadWorkspace = async ({ recoverTimeout = false } = {}) => {
     const generation = ++workspaceLoadGeneration;
+    const requestedProject = projectId;
+    const refreshing = workspace?.project?.project_id === requestedProject && !$('workspace').classList.contains('hidden');
     ++channelLoadGeneration;
     workspaceSnapshotReady = false;
     $('workspace').dataset.channelsBootPending = 'true';
-    window.dispatchEvent(new CustomEvent('partizan:workspace-loading', { detail: { projectId } }));
-    const requestedProject = projectId;
+    window.dispatchEvent(new CustomEvent('partizan:workspace-loading', {
+      detail: { projectId: requestedProject, refreshing },
+    }));
     let data;
     try {
-      data = await api(`/customer/workspace/${requestedProject}`, { timeoutMs: WORKSPACE_BOOT_TIMEOUT_MS });
+      const read = () => api(`/customer/workspace/${requestedProject}`, { timeoutMs: WORKSPACE_BOOT_TIMEOUT_MS });
+      data = await read().catch(error => {
+        if (!recoverTimeout || error.status !== 408 || !account || projectId !== requestedProject || generation !== workspaceLoadGeneration) throw error;
+        $('workspace-loading-copy').textContent = 'This project is taking longer to open. Retrying once…';
+        return read();
+      });
     } catch (error) {
-      if (!recoverTimeout || error.status !== 408 || !account || projectId !== requestedProject || generation !== workspaceLoadGeneration) throw error;
-      $('workspace-loading-copy').textContent = 'This project is taking longer to open. Retrying once…';
-      data = await api(`/customer/workspace/${requestedProject}`, { timeoutMs: WORKSPACE_BOOT_TIMEOUT_MS });
+      if (refreshing && account && projectId === requestedProject && generation === workspaceLoadGeneration) {
+        window.dispatchEvent(new CustomEvent('partizan:workspace-refresh-failed', {
+          detail: { projectId: requestedProject, accessLost: [401, 403, 404].includes(error.status) },
+        }));
+      }
+      throw error;
     }
     if (!account || projectId !== requestedProject || generation !== workspaceLoadGeneration) return data;
     // Keep the last confirmed cards visible during a same-project refresh.
@@ -821,13 +832,17 @@
     results.classList.remove('hidden');
   };
 
-  const loadResearch = async (showProgress = true) => {
-    if (showProgress) $('research-progress').classList.remove('hidden');
+  const loadResearch = async ({ restore = false } = {}) => {
+    const requestedProject = projectId;
+    if (!restore) $('research-progress').classList.remove('hidden');
     $('research-button').disabled = true;
     try {
-      const result = await api(`/customer/workspace/${projectId}/deep-research`, { method: 'POST' });
+      const result = await api(`/customer/workspace/${requestedProject}/deep-research`, { method: 'POST' });
+      if (!account || projectId !== requestedProject) return result;
       renderResearch(result);
-      await refreshWorkspaceWithoutResearch();
+      // Restoring a ready research view on startup returns the saved report.
+      // Reloading the workspace after that read needlessly refreshes Results.
+      if (!restore || result.state !== 'READY') await refreshWorkspaceWithoutResearch();
       return result;
     } catch (error) {
       showNotice(error.message, true);
@@ -850,7 +865,7 @@
         showNotice(`Acquisition budget funded. Available: ${money(overview.growth_balance.available_usd)}.`);
         window.history.replaceState({}, '', `/workspace?project=${encodeURIComponent(projectId)}`);
         await loadWorkspace();
-        await loadResearch(true);
+        await loadResearch();
         setActiveTab('overview');
       } catch (error) {
         showNotice(error.message, true);
@@ -862,7 +877,7 @@
       initial.project.launch_unlocked
       && initial.project.research_state === 'READY'
     ) {
-      loadResearch(false).catch(() => {});
+      loadResearch({ restore: true }).catch(() => {});
     }
 
     const metaState = params.get('meta');
@@ -1060,7 +1075,7 @@
       retryPreviewResearch().catch(() => {});
       return;
     }
-    loadResearch(true).catch(() => {});
+    loadResearch().catch(() => {});
   });
 
   $('meta-connect').addEventListener('click', async () => {

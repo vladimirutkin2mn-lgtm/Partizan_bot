@@ -399,6 +399,9 @@
   window.addEventListener('partizan:workspace-loading', event => {
     if (!current() || latest.projectId !== event.detail?.projectId) clear();
   });
+  window.addEventListener('partizan:workspace-refresh-failed', event => {
+    if (event.detail?.accessLost && current() && latest.projectId === event.detail.projectId) clear();
+  });
   $('project-switcher')?.addEventListener('change',clear,true);
   new MutationObserver(()=>{if($('workspace').classList.contains('hidden'))clear();}).observe($('workspace'),{attributes:true,attributeFilter:['class']});
   const receiveWorkspace =event=>{

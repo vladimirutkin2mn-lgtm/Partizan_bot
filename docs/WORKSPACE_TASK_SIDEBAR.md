@@ -47,4 +47,23 @@ Channels and marks it as current in More.
 Synthetic mobile browser checks cover both delayed reads, empty queue footer
 placement, More at 320 and 390 px, and Telegram entry from a scrolled Overview.
 Telegram settings and sending behavior are unchanged. Production verification
-of these fixes is pending.
+confirmed on 2 December: the public `/version` and `/workspace` release
+header both report #652 (`9fc12f3f893ac024bd69c83e696a7d6a2f12c7bc`).
+
+## Results refresh follow-up — 2 December 2026
+
+A second iPhone recording on that release showed the same Results view with
+its chart, then a false unreadable state with the totals still visible, then
+the same chart again. This is independent of the mobile CSS: the Results
+adapter used to clear its snapshot whenever the workspace started a read,
+even after core data for that project had already loaded. Restoring saved
+research on startup also triggered an unnecessary second workspace read.
+
+Do not reread the workspace after restoring a saved READY report. For other
+refreshes of an already open project, retain Results and any visible LLM
+report until the new data arrives. Only a real refresh failure may mark the
+displayed report as the last loaded data. Switching projects, signing out,
+or losing project access discards the previous project's Results data.
+The header prefers the selected project's saved name over temporary account
+list labels. Verify using delayed and failed reads, plus the real browser
+layout with the response held. This follow-up has not been deployed.

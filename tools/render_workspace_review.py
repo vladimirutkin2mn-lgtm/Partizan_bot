@@ -733,6 +733,34 @@ with sync_playwright() as p:
         more.press("Escape")
         assert not panel.is_visible()
 
+    # Reloading the same workspace in the background must not dismantle Results,
+    # hide the LLM entry, or briefly claim a failed read.
+    chart = mobile.locator("#results-chart-bars")
+    chart.wait_for()
+    chart_top = chart.bounding_box()["y"]
+    result_total = mobile.locator("#results-chart-total")
+    total_text = result_total.inner_text()
+    llm_entry = mobile.locator("[data-task-llm]")
+    llm_entry.wait_for()
+    refreshing_workspace = []
+    workspace_url = "**/customer/workspace/project-1"
+    mobile.route(workspace_url, lambda req: refreshing_workspace.append(req), times=1)
+    with mobile.expect_request(workspace_url):
+        mobile.evaluate("""window.dispatchEvent(new CustomEvent('partizan:community-action-updated',
+          {detail:{projectId:'project-1'}}))""")
+    mobile.wait_for_function("document.getElementById('workspace').dataset.channelsBootPending === 'true'")
+    assert chart.is_visible() and chart.bounding_box()["y"] == chart_top
+    assert result_total.inner_text() == total_text
+    assert not mobile.locator("#results-chart-empty").is_visible()
+    assert not mobile.locator("#results-refresh-status").is_visible()
+    assert llm_entry.is_visible()
+    mobile.screenshot(path=str(OUT / "64-mobile-results-during-refresh.png"))
+    assert refreshing_workspace
+    refreshing_workspace.pop().fulfill(json=data)
+    mobile.wait_for_function("!document.getElementById('workspace').dataset.channelsBootPending")
+    assert chart.is_visible() and chart.bounding_box()["y"] == chart_top
+    assert result_total.inner_text() == total_text
+
     nav.locator('[data-tab="overview"]').click()
     mobile.set_viewport_size({"width": 390, "height": 620})
     telegram.scroll_into_view_if_needed()

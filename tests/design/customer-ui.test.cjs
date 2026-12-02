@@ -1298,6 +1298,88 @@ function acquisitionFixture(kind = 'WORK') {
   return data;
 }
 
+test('Results stays complete through a delayed or failed refresh of the open project', async t => {
+  const data = acquisitionFixture();
+  data.project.name = 'Saved project name';
+  data.llm_costs_available = true;
+  const workspaceUrl = '/customer/workspace/project-1';
+  const fail = {};
+  let finish, delayNext = false;
+  const ui = await open('/workspace', { fixture: data, fail, respond(call) {
+    if (call.url === llmCostUrl) return llmCostReport();
+    if (call.url === workspaceUrl && delayNext) {
+      delayNext = false;
+      return new Promise(resolve => { finish = resolve; });
+    }
+  } });
+  t.after(ui.close);
+  openResults(ui);
+  await flush();
+  const chart = ui.d.getElementById('results-chart-bars');
+  const total = ui.d.getElementById('results-chart-total');
+  const status = ui.d.getElementById('results-refresh-status');
+  const costs = ui.d.getElementById('results-llm-costs');
+  costs.open = true;
+  const refresh = () => ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:community-action-updated', {
+    detail: { projectId: 'project-1' },
+  }));
+  const before = chart.innerHTML;
+  assert.equal(chart.hidden, false);
+  assert.equal(total.textContent, '12 confirmed publications');
+  assert.equal(costs.hidden, false);
+  assert.match(costs.textContent, /0\.12359 \(partial\)/);
+  delayNext = true;
+  refresh();
+  await flush();
+  assert.equal(chart.hidden, false);
+  assert.equal(chart.innerHTML, before);
+  assert.equal(total.textContent, '12 confirmed publications');
+  assert.equal(status.hidden, true);
+  assert.equal(costs.open, true);
+  assert.equal(ui.d.getElementById('design-project-name').textContent, 'Saved project name');
+  const next = structuredClone(data);
+  next.performance.periods['7'].acquisition.count = 13;
+  finish(next);
+  await flush(); await flush();
+  assert.equal(total.textContent, '13 confirmed publications');
+  assert.equal(ui.calls.filter(call => call.url === llmCostUrl).length, 1);
+  fail[workspaceUrl] = 503;
+  refresh();
+  await flush();
+  assert.equal(total.textContent, '13 confirmed publications');
+  assert.equal(chart.hidden, false);
+  assert.match(status.textContent, /last loaded results/);
+  assert.equal(status.hidden, false);
+
+  fail[workspaceUrl] = 403;
+  refresh();
+  await flush();
+  assert.equal(chart.hidden, true);
+  assert.equal(ui.d.getElementById('results-acquisition-summary'), null);
+  assert.equal(costs.hidden, true);
+  assert.equal(ui.d.getElementById('results-llm-costs-content').textContent, '');
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('restoring saved research on startup does not reread the workspace or empty Results', async t => {
+  const data = acquisitionFixture();
+  Object.assign(data.project, { launch_unlocked: true, research_state: 'READY' });
+  const workspaceUrl = '/customer/workspace/project-1';
+  const ui = await open('/workspace', { query: '?project=project-1#/results?period=7', fixture: data,
+    respond: call => call.url === `${workspaceUrl}/deep-research`
+      ? { state: 'READY', icps: [{ title: 'Saved segment', score: 1, description: 'Saved research' }], opportunities: [] }
+      : undefined,
+  });
+  t.after(ui.close);
+  await flush(); await flush();
+  assert.match(ui.d.getElementById('research-results').textContent, /Saved segment/);
+  assert.equal(ui.calls.filter(call => call.url === workspaceUrl).length, 1);
+  assert.equal(ui.d.getElementById('results-chart-total').textContent, '12 confirmed publications');
+  assert.equal(ui.d.getElementById('results-chart-bars').hidden, false);
+  assert.deepEqual(ui.errors, []);
+});
+
 test('v3 falls back to confirmed work and shares the selected period with Results without writes', async t => {
   const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture()});t.after(ui.close);
   assert.equal(ui.d.getElementById('growth-customers').textContent,'12');
