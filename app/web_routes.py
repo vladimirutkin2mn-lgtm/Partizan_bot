@@ -93,6 +93,7 @@ _CUSTOMER_WORKSPACE_ASSETS = {
     "design.v1.css": "text/css; charset=utf-8",
     "design.native.v1.css": "text/css; charset=utf-8",
     "workspace.design.v1.js": "text/javascript; charset=utf-8",
+    "workspace.publication-rating.v1.js": "text/javascript; charset=utf-8",
     "workspace.performance.v1.js": "text/javascript; charset=utf-8",
     "workspace.results-connection.v1.js": "text/javascript; charset=utf-8",
     "workspace.results-connectors.v1.js": "text/javascript; charset=utf-8",

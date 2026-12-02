@@ -13,7 +13,7 @@ from app.audience_intelligence_service import AUDIENCE_OPPORTUNITY_NAMESPACE
 from app.customer_growth_results import CustomerGrowthResultsService
 from app.customer_placement_explanation import placement_explanation
 from app.customer_telegram_activity import timestamp
-from app.distribution_reporting import reporting_experiments
+from app.distribution_reporting import confirmed_publication_at, reporting_experiments
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.workspace_measurement import AcquisitionSummary, MeasurementProjection
 
@@ -177,11 +177,9 @@ class CustomerPerformanceService:
             # or an in-progress/failed receipt to a successful action.
             for action_id, action in actions.items():
                 platform = str(action.get("platform") or "OTHER")
-                receipt = self._store.get(f"customer_{platform.lower()}_publish_receipt", action_id) or {}
-                confirmed = receipt.get("outcome") == "EXECUTED"
-                published = timestamp(receipt.get("published_at")) if confirmed else None
-                if not receipt and action.get("status") == "EXECUTED":
-                    published = timestamp(action.get("executed_at"))
+                published = confirmed_publication_at(
+                    self._store, action_id, platform, action.get("status"), action.get("executed_at")
+                )
                 if not published or published > now or published.date() < start:
                     continue
                 opportunity = (

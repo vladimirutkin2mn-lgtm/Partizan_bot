@@ -110,6 +110,7 @@ class InMemoryDistributionExecutionService:
         customer_execution_request_id: UUID | None = None,
         voice_profile_version_id: UUID | None = None,
         voice_profile_content_hash: str | None = None,
+        publication_rating_references: list[dict[str, str]] | None = None,
     ) -> DistributionExecutionPlanView:
         if play.status != DistributionPlayStatus.READY:
             raise ValueError("Only READY DistributionPlay objects can be prepared")
@@ -160,6 +161,8 @@ class InMemoryDistributionExecutionService:
             content_payload["expected_user_next_step"] = payload.expected_user_next_step.strip()
         if payload.creative_plan is not None:
             content_payload["creative_plan"] = payload.creative_plan.model_dump(mode="json")
+        if publication_rating_references:
+            content_payload["publication_rating_references"] = publication_rating_references
         if voice_profile_version_id is not None:
             if not voice_profile_content_hash or len(voice_profile_content_hash) != 64:
                 raise ValueError("VOICE_PROVENANCE_REQUIRED")

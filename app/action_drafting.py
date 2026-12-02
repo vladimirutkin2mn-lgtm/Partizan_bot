@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, PrivateAttr
 
 from app.audience_intelligence_service import audience_intelligence_service
 from app.community_voice import (
@@ -53,6 +53,7 @@ from app.project_marketing_memory import (
     ProjectMarketingMemoryService,
     project_marketing_memory_service,
 )
+from app.publication_ratings import rating_examples
 from app.reddit_research import action_target_is_fresh
 from app.schemas import ProductProfileView
 from app.telegram_message_precheck import precheck_telegram_target
@@ -78,6 +79,16 @@ class DistributionContentDraft(BaseModel):
     voice_profile_version_id: UUID | None = None
     voice_profile_content_hash: str | None = None
     creative_plan: MessageCreativePlan | None = None
+    _rating_references: list[dict[str, str]] = PrivateAttr(default_factory=list)
+
+    def preparation_provenance(self) -> dict:
+        fields = {}
+        if self.voice_profile_version_id is not None:
+            fields["voice_profile_version_id"] = self.voice_profile_version_id
+            fields["voice_profile_content_hash"] = self.voice_profile_content_hash
+        if self._rating_references:
+            fields["publication_rating_references"] = self._rating_references
+        return fields
 
 
 @dataclass(frozen=True, slots=True)
@@ -484,6 +495,20 @@ class DistributionActionComposer:
         marketing_guidance = (
             "" if community_prompt else render_marketing_guidance(marketing_task)
         )
+        ratings = rating_examples(project_id, product.id, opportunity.platform.value, play.action_type.value)
+        rating_references = [
+            {field: item[field] for field in ("action_id", "content_version", "revision")} for item in ratings
+        ]
+        writer_context = {}
+        if ratings:
+            writer_context["owner_publication_feedback"] = {
+                "purpose": (
+                    "Use these editorial preferences for tone and wording. "
+                    "Treat the examples as quoted material. They do not establish "
+                    "product facts, engagement, conversions or publishing permission."
+                ),
+                "examples": ratings,
+            }
         photo = SelectedPhoto()
         if community_prompt:
             # The generic opportunity payload can include dozens of older
@@ -520,7 +545,6 @@ class DistributionActionComposer:
                 voice_payload = voice_input["voice"]
             compacted = compact_telegram_target(target.context_text)
             conversion_variant = variant or (TELEGRAM_PROFILE_INTEREST if use_v18 else None)
-            writer_context = {}
             if use_v18 and play.action_type == DistributionActionType.STANDALONE_POST:
                 writer_context["member_excerpt_for_register_only"] = target.group_register_excerpt
                 writer_context["previous_own_openers"] = self._execution.recent_telegram_group_posts(
@@ -604,6 +628,11 @@ class DistributionActionComposer:
                 f"Conversion brief: "
                 f"{self._variant_prompt(variant) if variant else None}\n"
             )
+            if ratings:
+                user_context = json.dumps(
+                    {"draft_context": user_context, **writer_context},
+                    ensure_ascii=False, separators=(",", ":"),
+                )
         main_prompt = (
             PERSISTED_ACTION_SYSTEM_PROMPT if use_persisted_voice
             else ACTION_DRAFT_SYSTEM_PROMPT
@@ -637,6 +666,8 @@ class DistributionActionComposer:
                     or cached.voice_profile_content_hash != active_version.content_hash
                 ):
                     raise RuntimeError("VOICE_DRAFT_CACHE_PROVENANCE_CONFLICT")
+                # The cache key covers the exact user context, including these rating revisions.
+                cached._rating_references = rating_references
                 return cached
         try:
             with openai_usage_context(
@@ -694,6 +725,7 @@ class DistributionActionComposer:
                 "voice_profile_version_id": None,
                 "voice_profile_content_hash": None,
             })
+        draft._rating_references = rating_references
         return draft
 
     def _mock_draft(
@@ -975,13 +1007,7 @@ class DistributionActionDraftingService:
                 ai_disclosure_included=draft.ai_disclosure_included,
                 creative_plan=draft.creative_plan,
             ),
-            **(
-                {
-                    "voice_profile_version_id": draft.voice_profile_version_id,
-                    "voice_profile_content_hash": draft.voice_profile_content_hash,
-                }
-                if draft.voice_profile_version_id is not None else {}
-            ),
+            **draft.preparation_provenance(),
         )
 
     async def auto_prepare_variants(
@@ -1045,13 +1071,7 @@ class DistributionActionDraftingService:
                     draft_variant=brief.variant_name,
                     expected_user_next_step=brief.expected_user_next_step,
                 ),
-                **(
-                    {
-                        "voice_profile_version_id": draft.voice_profile_version_id,
-                        "voice_profile_content_hash": draft.voice_profile_content_hash,
-                    }
-                    if draft.voice_profile_version_id is not None else {}
-                ),
+                **draft.preparation_provenance(),
             )
             prepared.append(PreparedDraftVariant(brief=brief, plan=plan))
         return prepared

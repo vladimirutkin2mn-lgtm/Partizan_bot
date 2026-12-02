@@ -119,6 +119,7 @@ flowchart TD
     DECISION -- "Да" --> VERSION["Сохранить и применить новую версию"]
     DECISION -- "Нет" --> KEEP["Оставить прежнюю версию"]
     EVAL -. "Выводы и происхождение оценок" .-> MEM
+    PUB -. "Отзыв владельца о версии текста" .-> MEM
     VERSION -.-> CG
     VERSION -.-> M
     VERSION -.-> DG
