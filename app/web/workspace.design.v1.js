@@ -324,7 +324,8 @@
     setText($('home-review-count'), draftCount ? `· ${draftCount} saved ${draftCount === 1 ? 'draft' : 'drafts'}` : '');
     syncGrowth(draftCount);
     const select = $('project-switcher');
-    setText($('design-project-name'), select.options[select.selectedIndex]?.textContent || 'Your projects');
+    const projectName = growthData?.project?.project_id === select.value && growthData.project.name;
+    setText($('design-project-name'), projectName || select.options[select.selectedIndex]?.textContent || 'Your projects');
   };
   const syncGrowth = (draftCount = 0) => {
     if (!growthData) return;
@@ -428,7 +429,12 @@
   };
   window.addEventListener('partizan:workspace-ready', receiveWorkspace);
   window.addEventListener('partizan:workspace-snapshot', receiveWorkspace);
-  window.addEventListener('partizan:workspace-loading', () => { growthData = null; });
+  window.addEventListener('partizan:workspace-loading', event => {
+    if (!event.detail?.refreshing || growthData?.project?.project_id !== event.detail.projectId) growthData = null;
+  });
+  window.addEventListener('partizan:workspace-refresh-failed', event => {
+    if (event.detail?.accessLost && growthData?.project?.project_id === event.detail.projectId) growthData = null;
+  });
   window.addEventListener('partizan:workspace-navigate', event => {
     const section = event.detail?.section;
     if (section === 'review') showResult('review');

@@ -17,6 +17,11 @@
   const currentProject = () => $('project-switcher')?.value || new URLSearchParams(location.search).get('project');
   const costCard = $('results-llm-costs'), costContent = $('results-llm-costs-content');
   const activityPanel = root.closest('[data-tab-panel]'), workspace = $('workspace');
+  const refreshStatus = $('results-refresh-status');
+  const setRefreshStatus = (message = '') => {
+    refreshStatus.textContent = message;
+    refreshStatus.hidden = !message;
+  };
   const tasks = new Map([
     ['DISCOVERY', 'Opportunity search'], ['AUDIENCE', 'Audience analysis'],
     ['DRAFTING', 'Draft preparation'], ['OTHER', 'Other recorded work'],
@@ -186,16 +191,42 @@
   });
   const clear = () => {
     snapshot = null; visible = 10;
+    setRefreshStatus();
     costProject = null; costDenied = false; clearCosts();
     render();
   };
   $('project-switcher')?.addEventListener('change', clear, true);
-  window.addEventListener('partizan:workspace-loading', clear);
+  const isCurrentSnapshot = projectId => snapshot?.projectId === projectId && projectId === currentProject();
+  window.addEventListener('partizan:workspace-loading', event => {
+    const { projectId, refreshing } = event.detail || {};
+    // A refresh can take seconds. Keep all parts of the same project's last
+    // confirmed report together until we have the next response.
+    if (!refreshing || !isCurrentSnapshot(projectId)) clear();
+  });
+  window.addEventListener('partizan:workspace-refresh-failed', event => {
+    const { projectId, accessLost } = event.detail || {};
+    if (!isCurrentSnapshot(projectId)) return;
+    if (accessLost) {
+      clear();
+    } else if (snapshot.data) {
+      setRefreshStatus('Couldn’t refresh. Showing the last loaded results.');
+    }
+  });
   const receiveWorkspace = event => {
     const { projectId, data } = event.detail || {};
     if (!projectId || projectId !== currentProject() || data?.project?.project_id !== projectId) return;
-    snapshot = { projectId, data: data.performance }; render();
-    costProject = data.llm_costs_available === true ? projectId : null;
+    const renderer = window.PartizanWorkspaceV3?.renderResults;
+    if (!isCurrentSnapshot(projectId) || snapshot.data !== data.performance || snapshot.renderer !== renderer) {
+      snapshot = { projectId, data: data.performance, renderer };
+      setRefreshStatus();
+      render();
+    }
+    const nextCostProject = data.llm_costs_available === true ? projectId : null;
+    if (costProject !== nextCostProject) {
+      clearCosts();
+      costDenied = false;
+      costProject = nextCostProject;
+    }
     syncCosts();
   };
   window.addEventListener('partizan:workspace-ready', receiveWorkspace);
