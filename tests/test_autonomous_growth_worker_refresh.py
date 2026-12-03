@@ -9,10 +9,12 @@ from app.runtime_store import MemoryRuntimeStateStore
 
 class FakeRefreshService:
     def __init__(self) -> None:
-        self.calls: list[tuple[object, int, bool]] = []
+        self.calls: list[tuple[object, int, bool, bool]] = []
 
-    async def run_once(self, *, product_id=None, interval_seconds: int, prepare_group_memberships: bool):
-        self.calls.append((product_id, interval_seconds, prepare_group_memberships))
+    async def run_once(
+        self, *, product_id=None, interval_seconds, prepare_group_memberships, prospect_telegram,
+    ):
+        self.calls.append((product_id, interval_seconds, prepare_group_memberships, prospect_telegram))
         return []
 
 
@@ -51,7 +53,7 @@ def test_one_shot_worker_refreshes_opportunities_before_execution_sweep() -> Non
     )
 
     assert result == 0
-    assert refresh.calls == [(product_id, 21600, False)]
+    assert refresh.calls == [(product_id, 21600, False, False)]
     assert sweep.calls == 1
 
 
@@ -84,4 +86,4 @@ def test_only_the_unscoped_recurring_worker_can_prepare_memberships(
         max_runs=1,
         emit=lambda _: None,
     ) == 0
-    assert refresh.calls == [(product_id, 21600, prepare_memberships)]
+    assert refresh.calls == [(product_id, 21600, prepare_memberships, prepare_memberships)]

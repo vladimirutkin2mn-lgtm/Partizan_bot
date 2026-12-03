@@ -39,6 +39,7 @@ class TelegramDiscoveryStageQueue:
         *,
         now: datetime | None = None,
         run_id: str | None = None,
+        supplemental: bool = False,
     ) -> None:
         self._store = store
         self.product_id = str(product_id)
@@ -46,6 +47,7 @@ class TelegramDiscoveryStageQueue:
         at = now or datetime.now(UTC)
         self.started_at = at.astimezone(UTC) if at.tzinfo else at.replace(tzinfo=UTC)
         self._started = False
+        self._supplemental = supplemental
 
     def _key(self, stage: str) -> str:
         if stage not in TELEGRAM_DISCOVERY_STAGES:
@@ -78,15 +80,16 @@ class TelegramDiscoveryStageQueue:
             )
         # The latest-run pointer is for convenience only. All individual
         # run checkpoints retain their identity under concurrent workers.
-        self._store.put(
-            TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE,
-            self.product_id,
-            {
-                "product_id": self.product_id,
-                "run_id": self.run_id,
-                "started_at": self.started_at.isoformat(),
-            },
-        )
+        if not self._supplemental:
+            self._store.put(
+                TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE,
+                self.product_id,
+                {
+                    "product_id": self.product_id,
+                    "run_id": self.run_id,
+                    "started_at": self.started_at.isoformat(),
+                },
+            )
         self._started = True
         # Once-daily bounded housekeeping, never a new background worker.
         # A cleanup failure cannot prevent discovery or permit publication.

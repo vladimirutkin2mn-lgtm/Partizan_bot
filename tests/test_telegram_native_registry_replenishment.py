@@ -145,13 +145,13 @@ class ForbiddenWeb:
         raise AssertionError("No paid web search may run for a saved Telegram registry")
 
 
-def _engine(store, product, native, web):
+def _engine(store, product, native, web, **kwargs):
     store.put(
         GROWTH_MANDATE_NAMESPACE,
         str(product.id),
         {"product_id": str(product.id), "status": "ACTIVE", "allowed_platforms": ["TELEGRAM"]},
     )
-    engine = CommunityFirstAudienceIntelligenceEngine(web, store=store)
+    engine = CommunityFirstAudienceIntelligenceEngine(web, store=store, **kwargs)
     for adapter in engine._all_adapters:
         if isinstance(adapter, CommunityFirstTelegramDiscoveryAdapter):
             adapter._research_connector = native
@@ -495,3 +495,123 @@ async def test_stage_queue_is_not_created_for_disabled_telegram_mandate():
     assert engine.last_telegram_stage_queue is None
     assert store.list_namespace(TELEGRAM_DISCOVERY_STAGE_NAMESPACE) == []
     assert paid.calls == []
+
+
+@pytest.mark.asyncio
+async def test_writable_deficit_searches_the_hint_despite_a_full_registry():
+    store, product, icp = MemoryRuntimeStateStore(), _product(), _icp()
+    for n in range(4):
+        _registered(store, product, f"saved_femdom_{n}", 41 + n)
+    native, web = FakeNative(), PaidSearchSpy()
+    engine = _engine(store, product, native, web, telegram_hints=["local discussion circles"],
+                     telegram_only=True)
+
+    found = await engine.discover(product, [icp])
+
+    assert "local discussion circles" in native.search_queries[0]
+    assert any(row.canonical_key == "telegram:91:community" for row in found)
+    native_stage = next(r for r in engine.last_telegram_stage_queue["stages"] if r["stage"] == "native")
+    assert (native_stage["status"], native_stage["query"]) == ("COMPLETED", native.search_queries[0])
+
+    # The next adaptive round and a restarted worker share the same daily budget.
+    later = _engine(store, product, native, web, telegram_hints=["another topic"], telegram_only=True)
+    await later.discover(product, [icp])
+    native_stage = next(r for r in later.last_telegram_stage_queue["stages"] if r["stage"] == "native")
+    assert native_stage["status"] == "DEFERRED_COOLDOWN"
+    assert native_stage["next_attempt_at"] and native_stage["query"] is None
+    assert len(native.search_queries) == 1
+    assert web.calls == []
+
+
+@pytest.mark.asyncio
+async def test_periodic_search_stages_unassessed_native_peers_without_rechecking_saved_ones(monkeypatch):
+    from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
+
+    store, product, icp = MemoryRuntimeStateStore(), _product(), _icp()
+    for n in range(5):
+        _registered(store, product, f"saved_femdom_{n}", 41 + n)
+    native, web = FakeNative(), PaidSearchSpy()
+    engine = _engine(store, product, native, web)
+    await engine.discover(product, [icp])
+    primary_run = engine.last_telegram_stage_queue["run_id"]
+    initial_inspections = list(native.inspected)
+
+    async def forbidden(*args, **kwargs):
+        pytest.fail("Periodic discovery must not request audience assessments or publisher access")
+
+    monkeypatch.setattr(TelegramAudienceSemanticFit, "evaluate", forbidden)
+    monkeypatch.setattr(CommunityFirstTelegramDiscoveryAdapter, "_writable_for_research", forbidden)
+
+    await engine.prospect_telegram(product, [icp])
+    stages = {r["stage"]: r for r in engine.last_telegram_stage_queue["stages"]}
+    assert stages["native"]["status"] == "STAGED_UNVERIFIED"
+    assert stages["native"]["candidate_count"] == 1
+    assert stages["native"]["query"] == native.search_queries[0]
+    assert stages["paid"]["status"] == "NOT_APPLICABLE"
+    assert TelegramDiscoveryStageQueue.latest(store, product.id)["run_id"] == primary_run
+    staged = next(row for row in store.list_namespace(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE)
+                  if row["canonical_key"] == "telegram:91:community")
+    assert staged["audience_fit"]["status"] == "UNKNOWN"
+    assert staged["native_snapshot"]["native_research_status"] == "VERIFIED"
+    assert staged["native_snapshot"]["actionability"] == "RESEARCH_ONLY"
+    assert staged["native_snapshot"]["action_target_url"] is None
+    assert not engine._native_no_fit_confirmed(product.id)
+
+    await _engine(store, product, native, web).prospect_telegram(product, [icp])
+
+    assert native.inspected == initial_inspections
+    assert len(native.search_queries) == 1
+    assert web.calls == []
+
+
+@pytest.mark.asyncio
+async def test_empty_periodic_search_never_qualifies_as_a_no_fit_for_paid_fallback():
+    store, product = MemoryRuntimeStateStore(), _product()
+    native, web = EmptyNative(), PaidSearchSpy()
+    engine = _engine(store, product, native, web)
+
+    await engine.prospect_telegram(product, [_icp()])
+
+    assert len(native.search_queries) == 1
+    state = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+    assert state["last_status"] == "NO_NEW_COMMUNITIES"
+    stage = next(r for r in engine.last_telegram_stage_queue["stages"] if r["stage"] == "native")
+    assert (stage["status"], stage["candidate_count"]) == ("COMPLETED", 0)
+    assert not engine._native_no_fit_confirmed(product.id)
+    assert web.calls == []
+
+
+@pytest.mark.asyncio
+async def test_cached_native_queries_record_the_next_available_date_without_an_attempt(monkeypatch):
+    from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
+
+    store, product, icp, native = MemoryRuntimeStateStore(), _product(), _icp(), EmptyNative()
+    adapter = CommunityFirstTelegramDiscoveryAdapter(research_connector=native, store=store)
+    request = adapter.build_requests(product, icp)[0]
+    monkeypatch.setattr(adapter, "build_requests", lambda *args: [request])
+    start = datetime(2026, 12, 1, 10, tzinfo=UTC)
+    await adapter.replenish_native(product, [icp], confirmed_count=None, now=start)
+
+    queue = TelegramDiscoveryStageQueue(store, product.id, now=start + timedelta(days=1))
+    await adapter.replenish_native(
+        product, [icp], confirmed_count=None, now=start + timedelta(days=1), queue=queue,
+    )
+    stage = next(row for row in queue.snapshot()["stages"] if row["stage"] == "native")
+    assert stage["reason"] == "NATIVE_QUERY_HISTORY"
+    assert stage["next_attempt_at"] == (start + timedelta(days=7)).isoformat()
+    assert stage["query"] is None
+    assert len(native.search_queries) == 1
+
+
+@pytest.mark.asyncio
+async def test_expansion_still_respects_the_mandates_enabled_platforms():
+    store, product, icp = MemoryRuntimeStateStore(), _product(), _icp()
+    native, web = FakeNative(), PaidSearchSpy()
+    engine = _engine(store, product, native, web, telegram_hints=["local groups"], telegram_only=True)
+    store.put(GROWTH_MANDATE_NAMESPACE, str(product.id),
+              {"status": "ACTIVE", "allowed_platforms": ["REDDIT"]})
+
+    await engine.prospect_telegram(product, [icp])
+    assert await engine.discover(product, [icp]) == []
+    assert native.search_queries == [] and native.inspected == []
+    assert web.calls == []

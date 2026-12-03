@@ -295,3 +295,29 @@ async def test_stage_queue_marks_catalog_candidates_unverified_and_paid_blocked(
     assert rows["catalog"]["candidate_count"] == 1
     assert rows["paid"]["status"] == "NOT_APPLICABLE"
     assert paid.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_deficit_and_periodic_search_share_the_catalog_day_claim():
+    store, product, icp = MemoryRuntimeStateStore(), _product(), _icp()
+    catalog_source, native, paid = FakeSource(), EmptyNative(), PaidSpy()
+    catalog = TGStatCatalogExpansion(store, source=catalog_source, enabled=True)
+    engine = _engine(store, product, catalog, native, paid)
+
+    # Healthy supply triggers the periodic path; native returns no new peers.
+    await engine.prospect_telegram(product, [icp])
+    assert len(catalog_source.calls) == 1
+    assert engine.last_catalog_status == "STAGED_UNVERIFIED"
+
+    # A writable shortage later the same day reuses both sources' durable budgets.
+    later = CommunityFirstAudienceIntelligenceEngine(
+        paid, store=store, catalog_expansion=catalog, telegram_hints=["discussion"], telegram_only=True,
+    )
+    for adapter in later._all_adapters:
+        if isinstance(adapter, CommunityFirstTelegramDiscoveryAdapter):
+            adapter._research_connector = native
+    await later.discover(product, [icp])
+
+    assert len(catalog_source.calls) == 1
+    assert later.last_catalog_status == "NOT_DUE"
+    assert paid.calls == 0

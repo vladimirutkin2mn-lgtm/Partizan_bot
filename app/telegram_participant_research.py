@@ -59,10 +59,6 @@ class TelegramParticipantResearchService:
         if transport is None or not opportunities:
             return list(opportunities)
 
-        icp_terms = {
-            str(getattr(icp, "id", "")): self._icp_terms(icp)
-            for icp in icps
-        }
         handles = self._ranked_handles(opportunities)
         if not handles:
             return list(opportunities)
@@ -76,12 +72,21 @@ class TelegramParticipantResearchService:
             # remains valid if this bounded enrichment source is unavailable.
             return list(opportunities)
 
+        requested = {handle.casefold() for handle in handles}
+        icp_terms = {
+            str(getattr(icp, "id", "")): self._icp_terms(icp)
+            for icp in icps
+        }
         result: list[Any] = []
         checked_at = datetime.now(UTC).isoformat()
         for opportunity in opportunities:
             metadata = self._metadata(opportunity)
-            handle = self._handle(metadata)
-            observations = tuple(observed.get(handle.casefold(), ())) if handle else ()
+            handle = self._handle(metadata).casefold()
+            observations = (
+                observed.get(handle, ())
+                if self._is_telegram(opportunity) and handle in requested
+                else ()
+            )
             if not observations:
                 result.append(opportunity)
                 continue
@@ -102,29 +107,30 @@ class TelegramParticipantResearchService:
                 str(getattr(item, "canonical_key", "")),
             ),
         )
-        result: list[str] = []
-        seen: set[str] = set()
+        handles: dict[str, str] = {}
+        settled: set[str] = set()
         for opportunity in ranked:
-            platform = str(
-                getattr(
-                    getattr(opportunity, "platform", None),
-                    "value",
-                    getattr(opportunity, "platform", ""),
-                )
-            ).upper()
-            if platform != DistributionPlatform.TELEGRAM.value:
+            if not self._is_telegram(opportunity):
                 continue
-            handle = self._handle(self._metadata(opportunity))
+            metadata = self._metadata(opportunity)
+            handle = self._handle(metadata)
             if not handle:
                 continue
             key = handle.casefold()
-            if key in seen:
-                continue
-            seen.add(key)
-            result.append(handle)
-            if len(result) >= self._max_communities:
-                break
-        return result
+            handles.setdefault(key, handle)
+            # Audience decisions belong to the community for this product. A second
+            # segment can emit the same peer without repeating its registry fields.
+            decision = metadata.get("audience_decision")
+            if decision in {"CONFIRMED", "REJECTED"} or (
+                decision is None and metadata.get("registry_confirmed") is True
+            ):
+                settled.add(key)
+        return [handle for key, handle in handles.items() if key not in settled][:self._max_communities]
+
+    @staticmethod
+    def _is_telegram(opportunity: Any) -> bool:
+        platform = getattr(opportunity, "platform", "")
+        return str(getattr(platform, "value", platform)).upper() == DistributionPlatform.TELEGRAM.value
 
     @classmethod
     def _aggregate(

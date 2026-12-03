@@ -146,3 +146,28 @@ async def test_transport_failure_never_discards_existing_discovery_candidates() 
     assert len(result) == 1
     assert result[0].canonical_key == opportunity.canonical_key
     assert "participant_evidence" not in result[0].metadata
+
+
+@pytest.mark.asyncio
+async def test_settled_community_needs_no_participant_read_even_when_another_segment_omits_its_decision():
+    icp, second = _icp(), _icp()
+    confirmed = _opportunity(icp.id, handle="Known")
+    confirmed.metadata.update(audience_decision="CONFIRMED", participant_evidence={"status": "OBSERVED"})
+    duplicate = _opportunity(second.id, handle="known", score=99)
+    rejected = _opportunity(icp.id, handle="rejected")
+    rejected.metadata["audience_decision"] = "REJECTED"
+    legacy = _opportunity(icp.id, handle="legacy")
+    legacy.metadata["registry_confirmed"] = True
+    candidates = [confirmed, duplicate, rejected, legacy]
+    transport = FakeTransport({})
+    service = TelegramParticipantResearchService(transport, max_communities=1)
+
+    assert await service.enrich(candidates, [icp, second]) == candidates
+    assert transport.calls == []
+
+    # A revision change explicitly clears the decision. An old flag and lexical
+    # overlap alone cannot suppress the first participant read for the new audience.
+    pending = _opportunity(icp.id, handle="next")
+    pending.metadata.update(audience_decision="UNKNOWN", community_fit_pass=True, registry_confirmed=True)
+    await service.enrich([*candidates, pending], [icp, second])
+    assert transport.calls == [(["next"], 8)]

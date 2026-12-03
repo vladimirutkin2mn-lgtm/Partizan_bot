@@ -81,6 +81,15 @@ class InMemoryAudienceIntelligenceService:
             merge_existing=merge_existing,
         )
 
+    async def prospect_telegram(
+        self, product: ProductProfileView, icp_result: ICPGenerationResponse,
+    ) -> None:
+        """Stage new Telegram research leads after a scheduled run meets its writable target."""
+        assert_source_current(self._store, product)
+        require_current_result(self._store, product.id, getattr(icp_result, "product_revision_id", None))
+        engine = self._build_engine(get_search_provider())
+        await engine.prospect_telegram(product, icp_result.icps[:3])
+
     def _build_engine(self, provider, **kwargs):
         try:
             return AudienceIntelligenceEngine(provider, store=self._store, **kwargs)
