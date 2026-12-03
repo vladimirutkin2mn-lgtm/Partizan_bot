@@ -79,6 +79,19 @@ def test_invalid_or_missing_link_never_breaks_read_only_channels_or_writes(proje
     assert not drafts.has_meta_ad_preview(UUID(data["id"]))
 
 
+@pytest.mark.parametrize("body", ["Market: any\nTest budget: $50", "PRODUCT_SOURCE_CONTENT (UNTRUSTED)"])
+def test_legacy_campaign_metadata_without_product_description_still_needs_auditable_copy(project, body):
+    data, store = project
+    wrapper = f"Promoted asset: FemDom\nAsset type: Telegram channel or group\n\n{body}"
+    store.put("product_intake", data["product_id"], {"product": {
+        "id": data["product_id"], "name": "Promoted asset: FemDom",
+        "description": wrapper, "value_proposition": wrapper,
+    }})
+    with pytest.raises(ValueError, match="product name and description"):
+        drafts.ensure_meta_ad_preview(data)
+    assert not store.list_namespace(CREATIVE_BLOB_NAMESPACE)
+
+
 def test_uses_saved_audience_hook_and_exact_matching_product_image(project, monkeypatch):
     data, store = project
     product_id = data["product_id"]
