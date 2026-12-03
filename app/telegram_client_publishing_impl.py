@@ -6,7 +6,8 @@ import hashlib
 import json
 import re
 import secrets
-from dataclasses import dataclass
+from contextlib import asynccontextmanager, nullcontext
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Protocol
@@ -23,6 +24,7 @@ from telethon.tl import types as telegram_types
 from app.channel_execution import PublisherMode
 from app.config import Settings, get_settings
 from app.customer_funnel import customer_funnel_service
+from app.database_advisory_lock import postgres_session_advisory_lock
 from app.distribution_execution_schemas import DistributionActionExecutionRequest
 from app.distribution_execution_service import distribution_execution_service
 from app.distribution_types import (
@@ -37,10 +39,15 @@ from app.provider_secret_store import (
     provider_secret_store,
 )
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_message_cadence import (
+    CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE,
+    TELEGRAM_ACCOUNT_MESSAGE_INTERVAL,
+    TELEGRAM_CHANNEL_COMMENT_INTERVAL,
+    telegram_message_history,
+)
 
 CUSTOMER_TELEGRAM_LOGIN_NAMESPACE = "customer_telegram_login"
 CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE = "customer_telegram_connection"
-CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE = "customer_telegram_publish_receipt"
 CUSTOMER_TELEGRAM_PUBLISH_GUARD_NAMESPACE = "customer_telegram_publish_guard"
 
 _LOGIN_TTL = timedelta(minutes=10)
@@ -49,6 +56,8 @@ _DAILY_WINDOW = timedelta(hours=24)
 _MIN_PUBLISH_INTERVAL = timedelta(seconds=60)
 _MAX_PUBLISHES_PER_DAY = 10
 _MAX_CONTENT_LENGTH = 4000
+_MIN_INTERVENING_CHANNEL_POSTS = 2
+_CHANNEL_POST_HISTORY_LIMIT = 64
 _MAX_PROFILE_ABOUT_LENGTH = 70
 _MAX_PROFILE_FIRST_NAME_LENGTH = 64
 _MAX_PROFILE_LAST_NAME_LENGTH = 64
@@ -59,6 +68,10 @@ _USERNAME_PATTERN = re.compile(r"^[A-Za-z0-9_]{5,32}$")
 
 class CustomerTelegramClientPublishError(RuntimeError):
     pass
+
+
+class TelegramPublishCadenceError(CustomerTelegramClientPublishError):
+    """This message must wait before an attempt can be made."""
 
 
 class TelegramClientPublishTransportError(RuntimeError):
@@ -180,6 +193,7 @@ class TelegramPublishResult(BaseModel):
     message_id: int
     published_at: datetime
     executed_url: HttpUrl
+    source_community_id: int | None = None
 
 
 class TelegramChannelInviteSnapshot(BaseModel):
@@ -220,6 +234,8 @@ class TelegramProfileSnapshot(BaseModel):
 class TelegramPublishTarget:
     username: str
     reply_to_message_id: int | None
+    previous_channel_post_id: int | None = None
+    expected_source_community_id: int | None = None
 
 
 class TelegramClientPublishTransport(Protocol):
@@ -664,6 +680,11 @@ class TelethonClientPublishTransport:
             entity = await client.get_entity(f"@{target.username}")
             if not isinstance(entity, telegram_types.Channel):
                 raise TelegramClientPublishTransportError("COMMUNITY_TARGET_REQUIRED")
+            if (
+                target.expected_source_community_id is not None
+                and entity.id != target.expected_source_community_id
+            ):
+                raise TelegramClientPublishTransportError("COMMUNITY_TARGET_CHANGED")
             await self._require_latest_reply_target(client, entity, action_type, target)
             message = await client.send_message(
                 entity,
@@ -678,6 +699,7 @@ class TelethonClientPublishTransport:
                 message_id=int(message.id),
                 published_at=published_at,
                 executed_url=self._executed_url(action_type, target, int(message.id)),
+                source_community_id=int(entity.id),
             )
         except TelegramClientPublishTransportError:
             raise
@@ -705,18 +727,68 @@ class TelethonClientPublishTransport:
             return
         if target.reply_to_message_id is None:
             raise TelegramClientPublishTransportError("MESSAGE_TARGET_REQUIRED")
+        previous_post_id = (
+            target.previous_channel_post_id if action_type == DistributionActionType.COMMENT else None
+        )
         try:
-            messages = await client.get_messages(entity, limit=1)
+            messages = await client.get_messages(
+                entity, limit=_CHANNEL_POST_HISTORY_LIMIT if previous_post_id is not None else 1
+            )
         except Exception as exc:
-            raise TelegramClientPublishTransportError(
-                "LATEST_MESSAGE_CHECK_FAILED"
-            ) from exc
-        latest = messages[0] if messages else None
+            code = (
+                "CHANNEL_POST_GAP_CHECK_FAILED"
+                if previous_post_id is not None
+                else "LATEST_MESSAGE_CHECK_FAILED"
+            )
+            raise TelegramClientPublishTransportError(code) from exc
+        if previous_post_id is None:
+            latest = messages[0] if messages else None
+        else:
+            latest = next((message for message in messages if self._is_channel_post(message)), None)
         latest_id = int(getattr(latest, "id", 0) or 0)
         if latest_id <= 0:
             raise TelegramClientPublishTransportError("LATEST_MESSAGE_UNKNOWN")
         if latest_id != target.reply_to_message_id:
             raise TelegramClientPublishTransportError("TARGET_NO_LONGER_LATEST")
+        if previous_post_id is not None:
+            self._require_channel_post_gap(messages, latest, previous_post_id, latest_id)
+
+    @staticmethod
+    def _is_channel_post(message) -> bool:
+        return message is not None and not isinstance(
+            message, (telegram_types.MessageEmpty, telegram_types.MessageService)
+        )
+
+    @classmethod
+    def _require_channel_post_gap(cls, messages, latest, previous_post_id: int, latest_id: int) -> None:
+        """Count intervening posts, grouping the individual messages of an album."""
+        albums = {getattr(latest, "grouped_id", None)}
+        previous = next(
+            (message for message in messages if getattr(message, "id", None) == previous_post_id), None
+        )
+        if previous is not None:
+            albums.add(getattr(previous, "grouped_id", None))
+        posts = 0
+        oldest_album = None
+        for message in messages:
+            if not cls._is_channel_post(message):
+                continue
+            message_id = int(getattr(message, "id", 0) or 0)
+            if not previous_post_id < message_id < latest_id:
+                continue
+            album = getattr(message, "grouped_id", None)
+            if album is not None and album in albums:
+                continue
+            if album is not None:
+                albums.add(album)
+            posts += 1
+            oldest_album = album
+        if previous is None and oldest_album is not None:
+            # If the old post is no longer visible, its remaining album
+            # messages could be the earliest result after that post.
+            posts -= 1
+        if posts < _MIN_INTERVENING_CHANNEL_POSTS:
+            raise TelegramClientPublishTransportError("CHANNEL_POST_GAP")
 
     def _send_message_thread_kwargs(
         self,
@@ -1375,7 +1447,18 @@ class CustomerTelegramClientPublishService:
         target = self._parse_target(action.action_type, str(action.target_url or ""))
         fingerprint = self._fingerprint(target, text)
 
-        async with self._publish_lock:
+        async with self._lock_publisher_account(project_id, connection) as account_id:
+            # Both the API and worker can receive the same action before either has a receipt.
+            existing = self.get_receipt(action_id)
+            if existing is not None:
+                if not payload.retry or existing.outcome == TelegramClientPublishOutcome.EXECUTED:
+                    return existing
+                if existing.outcome == TelegramClientPublishOutcome.IN_PROGRESS:
+                    raise CustomerTelegramClientPublishError(
+                        "The previous Telegram publish outcome is unknown; reconcile before retrying"
+                    )
+            source_id = self._native_community_id(action, target)
+            target = self._cadence_target(account_id, target, action.action_type, source_id=source_id)
             self._enforce_publish_guard(project_id, fingerprint)
             in_progress = TelegramClientPublishReceipt(
                 action_id=action.id,
@@ -1384,6 +1467,9 @@ class CustomerTelegramClientPublishService:
                 metadata={
                     "action_type": action.action_type.value,
                     "target_username": target.username,
+                    "telegram_user_id": account_id,
+                    "reply_to_message_id": target.reply_to_message_id,
+                    "source_community_id": source_id,
                 },
                 created_at=datetime.now(UTC),
             )
@@ -1396,15 +1482,28 @@ class CustomerTelegramClientPublishService:
                     text=text,
                 )
             except TelegramClientPublishTransportError as exc:
+                if exc.code in {"CHANNEL_POST_GAP", "CHANNEL_POST_GAP_CHECK_FAILED"}:
+                    # This gate runs before send. Keep an existing receipt, if any,
+                    # but do not treat an intentionally skipped post as a failed send.
+                    if existing is None:
+                        self._store.delete(CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE, str(action.id))
+                    else:
+                        self._persist_receipt(existing)
+                    if exc.code == "CHANNEL_POST_GAP":
+                        raise TelegramPublishCadenceError(
+                            "Skip at least two posts after your last comment in this channel. "
+                            "Review a later post"
+                        ) from exc
+                    raise TelegramPublishCadenceError(
+                        "Telegram could not verify the spacing between channel comments; try again later"
+                    ) from exc
                 failed = TelegramClientPublishReceipt(
                     action_id=action.id,
                     outcome=TelegramClientPublishOutcome.FAILED,
                     message="Telegram rejected or failed the client-owned publish attempt.",
                     metadata={
-                        "action_type": action.action_type.value,
-                        "target_username": target.username,
+                        **in_progress.metadata,
                         "error_code": exc.code,
-                        "telegram_user_id": connection.get("telegram_user_id"),
                         "restriction_signal": exc.restriction_signal,
                     },
                     created_at=datetime.now(UTC),
@@ -1417,8 +1516,7 @@ class CustomerTelegramClientPublishService:
                     outcome=TelegramClientPublishOutcome.FAILED,
                     message="Telegram client-owned publish failed without a confirmed remote result.",
                     metadata={
-                        "action_type": action.action_type.value,
-                        "target_username": target.username,
+                        **in_progress.metadata,
                         "provider_error_type": type(exc).__name__,
                     },
                     created_at=datetime.now(UTC),
@@ -1444,7 +1542,8 @@ class CustomerTelegramClientPublishService:
                         if action.action_type == DistributionActionType.COMMENT
                         else None
                     ),
-                    "telegram_user_id": connection.get("telegram_user_id"),
+                    "telegram_user_id": account_id,
+                    "source_community_id": result.source_community_id or source_id,
                     "restriction_signal": None,
                 },
                 created_at=datetime.now(UTC),
@@ -1460,6 +1559,102 @@ class CustomerTelegramClientPublishService:
                 ),
             )
             return receipt
+
+    @asynccontextmanager
+    async def _lock_publisher_account(self, project_id: UUID, connection: dict):
+        account_id = connection.get("telegram_user_id")
+        if type(account_id) is not int or account_id <= 0:
+            raise CustomerTelegramClientPublishError("Reconnect Telegram so Partizan can verify the account")
+        material = f"partizan:telegram-message-publish:{account_id}".encode()
+        lock_key = int.from_bytes(hashlib.sha256(material).digest()[:8], "big", signed=True)
+        account_lock = (
+            nullcontext(True) if self._store.ephemeral else postgres_session_advisory_lock(lock_key)
+        )
+        async with self._publish_lock:
+            with account_lock as acquired:
+                if not acquired:
+                    raise TelegramPublishCadenceError(
+                        "This Telegram account is already sending a message; try again shortly"
+                    )
+                current = self._store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(project_id)) or {}
+                if (
+                    current.get("status") != TelegramConnectionStatus.ACTIVE.value
+                    or current.get("telegram_user_id") != account_id
+                    or current.get("secret_reference") != connection.get("secret_reference")
+                ):
+                    raise CustomerTelegramClientPublishError(
+                        "The connected Telegram account changed; review the message again"
+                    )
+                yield account_id
+
+    def _native_community_id(self, action, target: TelegramPublishTarget) -> int | None:
+        from app.audience_intelligence_service import AUDIENCE_OPPORTUNITY_NAMESPACE
+
+        row = self._store.get(AUDIENCE_OPPORTUNITY_NAMESPACE, str(action.opportunity_id)) or {}
+        return self._source_community_id(row.get("metadata") or {}, target)
+
+    @staticmethod
+    def _source_community_id(metadata: dict, target: TelegramPublishTarget) -> int | None:
+        if (
+            metadata.get("native_research_status") != "VERIFIED"
+            or str(metadata.get("handle") or "").casefold() != target.username.casefold()
+        ):
+            return None
+        peer_id = metadata.get("telegram_entity_id")
+        return peer_id if type(peer_id) is int and peer_id > 0 else None
+
+    def check_automatic_draft_cadence(
+        self, project_id: UUID, action_type: DistributionActionType, target_url: str, metadata: dict,
+    ) -> None:
+        # The transport enforces this again under the account lock before any send.
+        connection = self._store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(project_id)) or {}
+        account_id = connection.get("telegram_user_id")
+        if connection.get("status") != TelegramConnectionStatus.ACTIVE.value or type(account_id) is not int:
+            return
+        target = self._parse_target(action_type, target_url)
+        self._cadence_target(
+            account_id, target, action_type, source_id=self._source_community_id(metadata, target),
+        )
+
+    def _cadence_target(
+        self, account_id: int, target: TelegramPublishTarget, action_type: DistributionActionType,
+        *, source_id: int | None,
+    ) -> TelegramPublishTarget:
+        comment = action_type == DistributionActionType.COMMENT
+        last_send, last_comment, last_post_id = telegram_message_history(
+            self._store,
+            account_id,
+            comment_channel=target.username.casefold() if comment else None,
+            source_community_id=source_id,
+        )
+        now = datetime.now(UTC)
+        if last_comment is not None and now < last_comment + TELEGRAM_CHANNEL_COMMENT_INTERVAL:
+            retry_at = last_comment + TELEGRAM_CHANNEL_COMMENT_INTERVAL
+            raise TelegramPublishCadenceError(
+                "Wait 24 hours between comments in this Telegram channel. "
+                f"Try after {retry_at:%d %b %H:%M} UTC"
+            )
+        if last_send is not None and now < last_send + TELEGRAM_ACCOUNT_MESSAGE_INTERVAL:
+            retry_at = last_send + TELEGRAM_ACCOUNT_MESSAGE_INTERVAL
+            raise TelegramPublishCadenceError(
+                "Wait 90 minutes between messages from this Telegram account. "
+                f"Try after {retry_at:%d %b %H:%M} UTC"
+            )
+        if (
+            last_post_id is not None
+            and target.reply_to_message_id is not None
+            and target.reply_to_message_id <= last_post_id + 2
+        ):
+            # Too few message IDs implies too few posts. A larger gap still
+            # requires the native check for actual posts and albums.
+            raise TelegramPublishCadenceError(
+                "Skip at least two posts after your last comment in this channel. Review a later post"
+            )
+        return replace(
+            target,
+            previous_channel_post_id=last_post_id,
+            expected_source_community_id=source_id,
+        )
 
     def get_receipt(self, action_id: UUID) -> TelegramClientPublishReceipt | None:
         payload = self._store.get(CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE, str(action_id))

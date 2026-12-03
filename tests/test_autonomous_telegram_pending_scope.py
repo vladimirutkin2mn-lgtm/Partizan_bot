@@ -27,6 +27,7 @@ from app.distribution_types import (
     DistributionPlatform,
 )
 from app.runtime_store import MemoryRuntimeStateStore
+from app.telegram_client_publishing import TelegramPublishCadenceError
 
 
 def play(product_id, opportunity_id=None, *, platform="TELEGRAM", action="COMMENT", priority=50):
@@ -348,3 +349,79 @@ async def test_customer_telegram_policy_wins_over_legacy_automatic_or_mixed_mand
     assert result.executed_count == 0
     assert "Manual approval" in result.decisions[0].reasons[0]
     assert env.execution.get_action(result.decisions[0].action_id).status == DistributionActionStatus.PREPARED
+
+
+@pytest.mark.asyncio
+async def test_cadence_blocks_one_candidate_before_drafting_and_keeps_searching(env, monkeypatch):
+    blocked = play(env.product_id, priority=100)
+    env.plays.append(blocked)
+    prepare = env.service._drafting_service.auto_prepare
+
+    async def apply_cadence(*, product, play):
+        if play.id == blocked.id:
+            raise TelegramPublishCadenceError("Wait before adding another comment in this channel")
+        return await prepare(product=product, play=play)
+
+    monkeypatch.setattr(env.service._drafting_service, "auto_prepare", apply_cadence)
+    result = await env.service.run_once(product_id=env.product_id)
+    assert result.blocked_count == 1
+    assert result.waiting_approval_count == 1
+    assert result.error_count == 0
+    assert result.decisions[0].play_id == blocked.id
+    assert result.decisions[0].action_id is None
+    assert env.prepared == [env.fresh.id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("race", ["none", "manual_review", "executed"])
+async def test_send_cadence_only_releases_the_unchanged_automatic_draft(env, monkeypatch, race):
+    project_id = uuid4()
+    project = {
+        "id": str(project_id),
+        "product_id": str(env.product_id),
+        "telegram_review_policy": "AUTOMATIC",
+    }
+    env.store.put("customer_acquisition_projects", str(project_id), project)
+    old_snapshot = env.old_plan.model_dump()
+
+    def allow(pid, _request):
+        mandate = env.mandates.get(pid)
+        return AutonomyEvaluationView(
+            decision=AutonomyDecision.ALLOW, reasons=[],
+            mandate_id=mandate.id, mandate_version=mandate.version,
+        )
+
+    def approve(action_id):
+        plan = env.execution.get_plan(action_id)
+        return env.execution._set_approved(plan.action, plan.experiment)
+
+    async def reject_at_send(*, product_id, action_id, retry):
+        if race == "manual_review":
+            env.store.put("customer_acquisition_projects", str(project_id), {
+                **project, "telegram_review_policy": "REQUIRE_APPROVAL",
+            })
+        if race == "executed":
+            action = env.execution.get_action(action_id)
+            resolved = action.model_copy(update={"status": DistributionActionStatus.EXECUTED})
+            env.store.put("distribution_action", str(action_id), resolved.model_dump(mode="json"))
+        raise TelegramPublishCadenceError("Wait before adding another comment in this channel")
+
+    env.service._mandate_service = SimpleNamespace(evaluate=allow, get=env.mandates.get)
+    env.service._telegram_execution_service = SimpleNamespace(execute=reject_at_send)
+    monkeypatch.setattr(env.execution, "approve", approve)
+
+    result = await env.service.run_once(product_id=env.product_id)
+    assert result.blocked_count == 1
+    assert result.error_count == 0
+    assert result.executed_count == 0
+    assert result.decisions[0].reasons == ["Wait before adding another comment in this channel"]
+    plan = env.execution.get_plan(result.decisions[0].action_id)
+    assert plan.action.status == {
+        "none": DistributionActionStatus.SKIPPED,
+        "manual_review": DistributionActionStatus.APPROVED,
+        "executed": DistributionActionStatus.EXECUTED,
+    }[race]
+    assert plan.experiment.status == (
+        DistributionExperimentStatus.CANCELLED if race == "none" else DistributionExperimentStatus.APPROVED
+    )
+    assert env.execution.get_plan(env.old_plan.action.id).model_dump() == old_snapshot
