@@ -59,6 +59,7 @@ from app.schemas import ProductProfileView
 from app.telegram_group_draft_history import TelegramGroupReviewChanged
 from app.telegram_group_draft_scope import TelegramGroupDraftScope, current_group_draft_opportunity
 from app.telegram_message_precheck import precheck_telegram_target
+from app.telegram_review_policy import telegram_review_policy
 from app.telegram_target_excerpt import compact_telegram_target
 from app.telegram_writer_examples import writer_examples
 from app.telegram_writer_media import SelectedPhoto, read_selected_photo
@@ -904,6 +905,7 @@ class DistributionActionDraftingService:
         play: DistributionPlayView,
         project_id: UUID | None = None,
         voice_version_id: UUID | None = None,
+        check_automatic_cadence: bool = False,
     ) -> tuple[SelectedActionTarget, DistributionContentDraft]:
         """One canonical single-message request shared by review and preparation.
 
@@ -914,8 +916,29 @@ class DistributionActionDraftingService:
         if play.status != DistributionPlayStatus.READY:
             raise ValueError("Only READY DistributionPlay objects can be auto-prepared")
         opportunity = audience_intelligence_service.find_opportunity(play.opportunity_id)
+        if check_automatic_cadence and play.platform == DistributionPlatform.TELEGRAM:
+            self._check_automatic_telegram_cadence(product.id, play, opportunity)
         await self._publisher_access.require_target(product.id, play, opportunity, project_id=project_id)
         return await self._compose_single(product, play, opportunity, project_id, voice_version_id)
+
+    def _check_automatic_telegram_cadence(
+        self, product_id: UUID, play: DistributionPlayView, opportunity: DistributionOpportunityView,
+    ) -> None:
+        from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
+        from app.telegram_client_publishing import customer_telegram_client_publish_service
+
+        project_id = self._publisher_access.project_id(product_id)
+        if project_id is None:
+            return
+        project = self._publisher_access.store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
+        if telegram_review_policy(project) != "AUTOMATIC":
+            return
+        metadata = opportunity.metadata or {}
+        target = metadata.get("action_target_url")
+        if target:
+            customer_telegram_client_publish_service.check_automatic_draft_cadence(
+                project_id, play.action_type, str(target), metadata,
+            )
 
     async def _compose_single(
         self,
@@ -1008,7 +1031,7 @@ class DistributionActionDraftingService:
     ) -> DistributionExecutionPlanView:
         target, draft = await self._draft_single(
             product=product, play=play, project_id=project_id,
-            voice_version_id=voice_version_id,
+            voice_version_id=voice_version_id, check_automatic_cadence=project_id is None,
         )
         return self._save_single(product, play, target, draft, destination_url=destination_url)
 

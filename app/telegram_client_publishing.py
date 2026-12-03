@@ -3,13 +3,13 @@ from __future__ import annotations
 from app import telegram_client_publishing_impl as _impl
 from app.customer_execution_boundary import require_customer_bound_mutation_scope
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
+from app.telegram_message_cadence import AMBIGUOUS_TELEGRAM_PUBLISH_ERRORS
 
 for _name, _value in vars(_impl).items():
     if not _name.startswith("__"):
         globals()[_name] = _value
 
 _BaseCustomerTelegramClientPublishService = _impl.CustomerTelegramClientPublishService
-_AMBIGUOUS_TELEGRAM_PUBLISH_ERRORS = frozenset({"PUBLISH_FAILED"})
 
 
 class CustomerTelegramClientPublishService(_BaseCustomerTelegramClientPublishService):
@@ -142,7 +142,7 @@ class CustomerTelegramClientPublishService(_BaseCustomerTelegramClientPublishSer
         error_code = str(metadata.get("error_code") or "").strip()
         return bool(
             metadata.get("provider_error_type")
-            or error_code in _AMBIGUOUS_TELEGRAM_PUBLISH_ERRORS
+            or error_code in AMBIGUOUS_TELEGRAM_PUBLISH_ERRORS
         )
 
 

@@ -32,7 +32,7 @@ class RuntimeStateStore(Protocol):
 
     def clear_namespace(self, namespace: str) -> None: ...
 
-    def list_namespace(self, namespace: str, *, match: dict[str, str] | None = None) -> list[dict]: ...
+    def list_namespace(self, namespace: str, *, match: dict[str, object] | None = None) -> list[dict]: ...
 
 
 class MemoryRuntimeStateStore:
@@ -83,7 +83,7 @@ class MemoryRuntimeStateStore:
         for key in keys:
             self._payloads.pop(key, None)
 
-    def list_namespace(self, namespace: str, *, match: dict[str, str] | None = None) -> list[dict]:
+    def list_namespace(self, namespace: str, *, match: dict[str, object] | None = None) -> list[dict]:
         rows = [
             (entity_key, payload)
             for (row_namespace, entity_key), payload in self._payloads.items()
@@ -184,7 +184,7 @@ class DatabaseRuntimeStateStore:
                 delete(RuntimeSnapshot).where(RuntimeSnapshot.namespace == namespace)
             )
 
-    def list_namespace(self, namespace: str, *, match: dict[str, str] | None = None) -> list[dict]:
+    def list_namespace(self, namespace: str, *, match: dict[str, object] | None = None) -> list[dict]:
         session_factory = get_sync_session_factory()
         with session_factory() as session:
             query = select(RuntimeSnapshot).where(RuntimeSnapshot.namespace == namespace)

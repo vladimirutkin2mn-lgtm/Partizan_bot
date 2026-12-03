@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from datetime import UTC, datetime
 from enum import StrEnum
 from threading import Lock
@@ -40,6 +40,7 @@ from app.telegram_autonomous_execution import (
     CustomerTelegramAutonomousExecutionService,
     customer_telegram_autonomous_execution_service,
 )
+from app.telegram_client_publishing import TelegramPublishCadenceError
 from app.telegram_review_policy import customer_telegram_review_required
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 
@@ -325,6 +326,11 @@ class AutonomousGrowthSweepService:
                         play=play,
                     )
             except (KeyError, RuntimeError, ValueError) as exc:
+                outcome = (
+                    AutonomousGrowthOutcome.BLOCKED
+                    if isinstance(exc, TelegramPublishCadenceError)
+                    else AutonomousGrowthOutcome.ERROR
+                )
                 decisions.append(
                     self._record(
                         run_id=run_id,
@@ -333,7 +339,7 @@ class AutonomousGrowthSweepService:
                         platform=play.platform.value,
                         action_type=play.action_type.value,
                         evaluation_decision=precheck.decision,
-                        outcome=AutonomousGrowthOutcome.ERROR,
+                        outcome=outcome,
                         reasons=[str(exc)[:1000]],
                     )
                 )
@@ -415,6 +421,7 @@ class AutonomousGrowthSweepService:
                     )
                 ]
 
+            approved = None
             try:
                 approved = distribution_execution_service.approve(plan.action.id)
                 execution_check = self._mandate_service.evaluate(
@@ -476,6 +483,18 @@ class AutonomousGrowthSweepService:
                         DistributionAdapterExecuteRequest(retry=False),
                     )
             except (KeyError, RuntimeError, ValueError) as exc:
+                cadence_blocked = isinstance(exc, TelegramPublishCadenceError)
+                outcome = (
+                    AutonomousGrowthOutcome.BLOCKED if cadence_blocked else AutonomousGrowthOutcome.ERROR
+                )
+                if cadence_blocked and approved is not None and not customer_telegram_review_required(
+                    self._store, mandate.product_id
+                ):
+                    # Release only the exact action this sweep approved. A racing
+                    # resolution may already have changed it before skip's CAS.
+                    with suppress(KeyError, ValueError):
+                        if distribution_execution_service.get_action(approved.action.id) == approved.action:
+                            distribution_execution_service.skip(approved.action.id)
                 return decisions + [
                     self._record(
                         run_id=run_id,
@@ -486,7 +505,7 @@ class AutonomousGrowthSweepService:
                         platform=play.platform.value,
                         action_type=play.action_type.value,
                         evaluation_decision=approval_check.decision,
-                        outcome=AutonomousGrowthOutcome.ERROR,
+                        outcome=outcome,
                         reasons=[str(exc)[:1000]],
                     )
                 ]

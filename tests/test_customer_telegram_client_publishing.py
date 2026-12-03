@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -25,6 +25,7 @@ from app.provider_secret_store import PROVIDER_SECRET_NAMESPACE
 from app.runtime_store import get_runtime_store
 from app.telegram_client_publishing import (
     CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE,
+    CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE,
     CustomerTelegramClientPublishError,
     TelegramChannelInviteSnapshot,
     TelegramClientIdentity,
@@ -344,6 +345,104 @@ def _confirmed_publish_payload() -> dict:
         "expected_target_url": APPROVED_TARGET,
         "expected_content_text": APPROVED_CONTENT,
     }
+
+
+def _cadence_publish_setup(*, channel_comment=False):
+    transport = FakeTelegramClientTransport()
+    _enable_client_publish(transport)
+    client, preview = _registered_client()
+    _connect(client, preview.project_id)
+    product_id, action_id = _product_and_action()
+    _bind_project_to_product(preview.project_id, product_id)
+    _select_client_owned(client, preview.project_id)
+    target = APPROVED_TARGET
+    if channel_comment:
+        target = "https://t.me/relationship_channel/501"
+        store = get_runtime_store()
+        action = store.get(DISTRIBUTION_ACTION_NAMESPACE, action_id)
+        action.update(action_type="COMMENT", target_url=target)
+        store.put(DISTRIBUTION_ACTION_NAMESPACE, action_id, action)
+    return transport, client, preview.project_id, UUID(action_id), target
+
+
+def _seed_cadence_receipt(
+    *, account_id: int, age: timedelta, channel: str | None = None, post_id: int | None = None,
+) -> None:
+    action_id = uuid4()
+    published_at = (datetime.now(UTC) - age).isoformat()
+    get_runtime_store().put(CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE, str(action_id), {
+        "action_id": str(action_id),
+        "outcome": "EXECUTED",
+        "message": "A confirmed send for another project.",
+        "created_at": published_at,
+        "published_at": published_at,
+        "metadata": {
+            "telegram_user_id": account_id,
+            "project_id": str(uuid4()),
+            "action_type": "COMMENT" if channel else "STANDALONE_POST",
+            "target_username": channel or "different_group",
+            "comment_to_message_id": post_id,
+        },
+    })
+
+
+@pytest.mark.parametrize(("other_account", "expected_status"), [(777001, 409), (777002, 200)])
+def test_account_spacing_uses_receipts_from_another_project(other_account: int, expected_status: int):
+    transport, client, project_id, action_id, _ = _cadence_publish_setup()
+    _seed_cadence_receipt(account_id=other_account, age=timedelta(minutes=30))
+    published = client.post(
+        f"/customer/workspace/{project_id}/telegram/actions/{action_id}/publish",
+        json=_confirmed_publish_payload(),
+    )
+    assert published.status_code == expected_status, published.text
+    if expected_status == 409:
+        assert "Wait 90 minutes" in published.json()["detail"]
+        assert customer_telegram_client_publish_service.get_receipt(action_id) is None
+        assert not transport.publish_calls
+    else:
+        assert published.json()["outcome"] == "EXECUTED"
+        assert len(transport.publish_calls) == 1
+
+
+def test_channel_spacing_applies_before_account_interval_and_normalizes_username():
+    transport, client, project_id, action_id, target = _cadence_publish_setup(channel_comment=True)
+    _seed_cadence_receipt(
+        account_id=777001, age=timedelta(minutes=30), channel="RELATIONSHIP_CHANNEL", post_id=450,
+    )
+    published = client.post(
+        f"/customer/workspace/{project_id}/telegram/actions/{action_id}/publish",
+        json={**_confirmed_publish_payload(), "expected_target_url": target},
+    )
+    assert published.status_code == 409, published.text
+    assert "Wait 24 hours" in published.json()["detail"]
+    assert customer_telegram_client_publish_service.get_receipt(action_id) is None
+    assert not transport.publish_calls
+
+
+@pytest.mark.parametrize(
+    ("error_code", "expected_message"),
+    [("CHANNEL_POST_GAP", "Skip at least two posts"), ("CHANNEL_POST_GAP_CHECK_FAILED", "try again later")],
+)
+def test_channel_gap_uses_previous_post_and_keeps_reviewed_draft_for_later(
+    error_code: str, expected_message: str,
+):
+    transport, client, project_id, action_id, target = _cadence_publish_setup(channel_comment=True)
+    _seed_cadence_receipt(
+        account_id=777001, age=timedelta(hours=25), channel="relationship_channel", post_id=450,
+    )
+    transport.publish_error = TelegramClientPublishTransportError(error_code)
+    published = client.post(
+        f"/customer/workspace/{project_id}/telegram/actions/{action_id}/publish",
+        json={**_confirmed_publish_payload(), "expected_target_url": target},
+    )
+    assert published.status_code == 409, published.text
+    assert expected_message in published.json()["detail"]
+    assert transport.publish_calls[0]["target"].previous_channel_post_id == 450
+    assert customer_telegram_client_publish_service.get_receipt(action_id) is None
+    draft = distribution_execution_service.get_action(action_id)
+    assert draft.status.value == "APPROVED"
+    assert str(draft.target_url) == target
+    assert draft.content_text == APPROVED_CONTENT
 
 
 def test_client_owned_telegram_connection_is_fail_closed_by_default() -> None:
