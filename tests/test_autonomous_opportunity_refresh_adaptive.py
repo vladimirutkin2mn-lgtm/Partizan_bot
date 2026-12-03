@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -100,8 +101,8 @@ def _product(product_id):
     )
 
 
-@pytest.mark.asyncio
-async def test_refresh_keeps_searching_until_ready_target_is_reached(monkeypatch) -> None:
+@pytest.fixture
+def adaptive_refresh(monkeypatch):
     store = MemoryRuntimeStateStore()
     product_id = uuid4()
     project_id = uuid4()
@@ -144,36 +145,80 @@ async def test_refresh_keeps_searching_until_ready_target_is_reached(monkeypatch
         lambda *args, **kwargs: SimpleNamespace(play_count=8, ready_count=5),
     )
 
-    preflight_rounds = [
-        {
-            "https://t.me/a/1": TelegramOpportunityPreflightResult(status="READY"),
-            "https://t.me/b/1": TelegramOpportunityPreflightResult(status="NO_DISCUSSION"),
-        },
-        {
-            "https://t.me/c/1": TelegramOpportunityPreflightResult(status="READY"),
-            "https://t.me/d/1": TelegramOpportunityPreflightResult(status="READY"),
-        },
-        {
-            "https://t.me/e/1": TelegramOpportunityPreflightResult(status="READY"),
-            "https://t.me/f/1": TelegramOpportunityPreflightResult(status="READY"),
-        },
-    ]
+    store.put("customer_telegram_connection", str(project_id), {"status": "ACTIVE", "telegram_user_id": 41})
+    return service, audience, project_id, product_id
 
-    async def fake_preflight(_project_id):
-        return preflight_rounds.pop(0)
 
-    monkeypatch.setattr(service, "_preflight_live_comment_targets", fake_preflight)
+@pytest.mark.asyncio
+@pytest.mark.parametrize("vanished", [False, True])
+async def test_refresh_counts_current_ready_separately_from_all_observed(
+    monkeypatch, adaptive_refresh, vanished,
+):
+    service, audience, _, _ = adaptive_refresh
+    audience.prospect_telegram = AsyncMock()
+    targets = ("alpha", "bravo", "charlie", "delta", "echoo", "foxtrot")
+    calls = []
 
-    result = await service.run_once(interval_seconds=21600)
+    def live(_project):
+        round_number = len(audience.adaptive_calls)
+        start = 2 * round_number if vanished else 0
+        return [SimpleNamespace(status="ACTIVE", freshness="FRESH", platform="TELEGRAM", kind="COMMENT",
+                                url=f"https://t.me/{name}/1") for name in targets[start:2 + 2 * round_number]]
+
+    async def inspect(_project, url, mode):
+        calls.append(url)
+        return TelegramOpportunityPreflightResult(status="NO_DISCUSSION" if "bravo" in url else "READY")
+
+    monkeypatch.setattr("app.autonomous_opportunity_refresh.customer_live_opportunity_service.list_for_project",
+                        live)
+    monkeypatch.setattr(service, "_preflight_target", inspect)
+
+    result = await service.run_once(interval_seconds=21600, prospect_telegram=True)
 
     assert result[0]["status"] == "REFRESHED"
     assert result[0]["telegram_preflight_ready"] == 5
     assert result[0]["adaptive_discovery_rounds"] == 3
-    assert result[0]["adaptive_stop_reason"] == "TARGET_READY_REACHED"
+    expected_stop = "ROUND_BUDGET_EXHAUSTED" if vanished else "TARGET_READY_REACHED"
+    assert result[0]["adaptive_stop_reason"] == expected_stop
+    assert result[0]["telegram_preflight_current_ready"] == (2 if vanished else 5)
+    assert len(set(calls)) == len(calls) == 6
     assert result[0]["adaptive_hypothesis_count"] > 0
     assert audience.discover_calls == 1
     assert len(audience.adaptive_calls) == 2
     assert audience.adaptive_calls[0] != audience.adaptive_calls[1]
+    audience.prospect_telegram.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scheduled,forced,scoped,failure,expected_calls",
+    [(True, False, False, False, 1), (True, False, False, True, 1),
+     (False, False, False, False, 0), (True, True, False, False, 0), (True, False, True, False, 0)],
+)
+async def test_initial_ready_pool_stays_available_after_optional_prospecting(
+    monkeypatch, adaptive_refresh, scheduled, forced, scoped, failure, expected_calls,
+):
+    service, audience, _, product_id = adaptive_refresh
+    channels = ("alpha", "bravo", "charlie", "delta", "echoo")
+    targets = [SimpleNamespace(status="ACTIVE", freshness="FRESH", platform="TELEGRAM", kind="COMMENT",
+                               url=f"https://t.me/{name}/1") for name in channels]
+    monkeypatch.setattr("app.autonomous_opportunity_refresh.customer_live_opportunity_service.list_for_project",
+                        lambda _: targets)
+    monkeypatch.setattr(service, "_preflight_target", AsyncMock(
+        return_value=TelegramOpportunityPreflightResult(status="READY"),
+    ))
+    error = RuntimeError("prospect unavailable") if failure else None
+    audience.prospect_telegram = AsyncMock(side_effect=error)
+
+    result, = await service.run_once(
+        product_id=product_id if scoped else None, force=forced, prospect_telegram=scheduled,
+    )
+
+    assert result["status"] == "REFRESHED" and result["play_count"] == 8
+    assert result["telegram_preflight_current_ready"] == result["telegram_preflight_ready"] == 5
+    assert result["adaptive_stop_reason"] == "TARGET_READY_REACHED"
+    assert result["adaptive_discovery_rounds"] == 1
+    assert not audience.adaptive_calls and audience.prospect_telegram.await_count == expected_calls
 
 
 def test_positive_growth_learning_becomes_next_discovery_hypothesis() -> None:

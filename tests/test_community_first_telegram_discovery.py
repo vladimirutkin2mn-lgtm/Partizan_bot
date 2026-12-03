@@ -575,7 +575,7 @@ async def test_blocked_audience_matches_do_not_count_as_usable_registry_coverage
     adapter = next(a for a in engine._all_adapters if isinstance(a, CommunityFirstTelegramDiscoveryAdapter))
     counts = []
 
-    async def replenish(product, icps, *, confirmed_count):
+    async def replenish(product, icps, *, confirmed_count, **kwargs):
         counts.append(confirmed_count)
         return []
 

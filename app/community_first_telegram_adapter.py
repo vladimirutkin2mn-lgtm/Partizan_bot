@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
@@ -29,6 +30,7 @@ from app.telegram_community_registry import (
     TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE as _TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE,
 )
 from app.telegram_community_registry import TelegramCommunityRegistry
+from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
 from app.telegram_discovery_strategy import _PROMOTIONAL_PATTERNS, ExpandedTelegramDiscoveryAdapter
 from app.telegram_native_flood_wait import record_research_flood_wait, research_flood_wait_until
 from app.telegram_participation_target import select_telegram_participation_target
@@ -120,7 +122,12 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         third_anchor = stable_anchor
         third_intent = discussion_terms
         if hints:
-            third_anchor = self._bounded_anchor(stable_anchor, self._concise_fragment(hints[0], 72))
+            # Native search receives at most 96 characters. Keep both the product
+            # identity and the new hypothesis inside that limit.
+            name = self._product_name_anchor(getattr(product, "name", ""))
+            hint = self._concise_fragment(str(hints[0])[:52])
+            if hint:
+                third_anchor = self._bounded_anchor((name or stable_anchor)[:40], hint)
         elif alternatives:
             third_anchor = self._bounded_anchor(stable_anchor, alternatives)
 
@@ -150,6 +157,9 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 language,
             ),
         ]
+        if hints:
+            # Give the adaptive hypothesis the first available native query slot.
+            requests.insert(0, requests.pop())
         result: list[PlatformDiscoveryRequest] = []
         seen: set[str] = set()
         for request in requests:
@@ -619,41 +629,48 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         product,
         icps,
         *,
-        confirmed_count: int,
+        confirmed_count: int | None,
         now: datetime | None = None,
+        prospect_only: bool = False,
+        queue: TelegramDiscoveryStageQueue | None = None,
     ) -> list[PlatformCandidate]:
-        """Fill a sparse saved registry with bounded native search, never paid web.
+        """Run one bounded native query. A coverage-independent pass supplies no count."""
+        def mark(status, reason, *, query=None, count=0, due=None, error=None):
+            if queue is not None:
+                queue.mark(
+                    "native", status, reason=reason, candidate_count=count, query=query,
+                    next_attempt_at=due.isoformat() if due else None, error_type=error,
+                    source="TELETHON_NATIVE", gate="COMMUNITY_FIT_AND_NATIVE_VERIFICATION",
+                )
 
-        One query per product/day at most. Query history suppresses repeats across
-        ICPs and consecutive daily runs; native results still pass the ordinary
-        community-fit and registry identity checks.
-        """
         self._product_id = getattr(product, "id", None)
-        if (
-            self._product_id is None
-            or not icps
-            or confirmed_count >= TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES
-            or not callable(getattr(self._research_connector, "discover", None))
-        ):
+        if self._product_id is None or not icps:
+            mark("SKIPPED_NO_CANDIDATES", "NATIVE_QUERY_NOT_PLANNED")
+            return []
+        if confirmed_count is not None and confirmed_count >= TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES:
+            mark("SKIPPED_SUFFICIENT", "VERIFIED_REGISTRY_COVERAGE")
+            return []
+        if not callable(getattr(self._research_connector, "discover", None)):
+            mark("SKIPPED_DISABLED", "NATIVE_RESEARCH_UNAVAILABLE")
             return []
 
         checked_at = now or datetime.now(UTC)
         if checked_at.tzinfo is None:
             checked_at = checked_at.replace(tzinfo=UTC)
         checked_at = checked_at.astimezone(UTC)
-        if research_flood_wait_until(self._store, now=checked_at) is not None:
-            # Another product received a shared research-session FloodWait.
-            # Do not consume a query budget or mark a search as attempted.
+        flood_until = research_flood_wait_until(self._store, now=checked_at)
+        if flood_until is not None:
+            mark("DEFERRED_RATE_LIMIT", "TELEGRAM_FLOOD_WAIT", due=flood_until)
             return []
         state_key = str(self._product_id)
         state = self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, state_key) or {}
         last_attempt = self._replenishment_timestamp(state.get("last_attempt_at"))
-        if checked_at < self._replenishment_timestamp(state.get("next_attempt_at")):
-            return []
-        if (
-            last_attempt > datetime.min.replace(tzinfo=UTC)
-            and checked_at - last_attempt < TELEGRAM_NATIVE_REPLENISH_COOLDOWN
-        ):
+        due = max(
+            last_attempt + TELEGRAM_NATIVE_REPLENISH_COOLDOWN,
+            self._replenishment_timestamp(state.get("next_attempt_at")),
+        )
+        if checked_at < due:
+            mark("DEFERRED_COOLDOWN", "NATIVE_QUERY_ALREADY_ATTEMPTED", due=due)
             return []
 
         recent_queries: dict[str, str] = {}
@@ -663,6 +680,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 recent_queries[str(digest)] = str(raw_timestamp)
 
         plans = []
+        cached_until = []
         planned_queries = set()
         for icp in icps[:3]:
             for request in self.build_requests(product, icp):
@@ -670,14 +688,23 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 if not query:
                     continue
                 digest = hashlib.sha256(query.casefold().encode("utf-8")).hexdigest()
-                if digest in planned_queries or digest in recent_queries:
+                if digest in recent_queries:
+                    cached_at = self._replenishment_timestamp(recent_queries[digest])
+                    cached_until.append(cached_at + TELEGRAM_NATIVE_QUERY_CACHE_TTL)
+                    continue
+                if digest in planned_queries:
                     continue
                 planned_queries.add(digest)
                 plans.append((request, query, digest))
         if not plans:
+            if cached_until:
+                mark("DEFERRED_COOLDOWN", "NATIVE_QUERY_HISTORY", due=min(cached_until))
+            else:
+                mark("SKIPPED_NO_CANDIDATES", "NATIVE_QUERY_NOT_PLANNED")
             return []
 
         request, query, digest = plans[0]
+        request = replace(request, topic=query)
         # A cross-worker reservation is needed in addition to the timestamp:
         # repeated autonomous runs must not race into duplicate Telegram queries.
         claim_key = f"{state_key}:{checked_at.date().isoformat()}"
@@ -686,6 +713,11 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             claim_key,
             {"product_id": state_key, "claimed_at": checked_at.isoformat()},
         ):
+            claim = self._store.get(TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE, claim_key) or {}
+            claimed_at = self._replenishment_timestamp(claim.get("claimed_at"))
+            next_day = (checked_at + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+            mark("DEFERRED_COOLDOWN", "NATIVE_DAY_CLAIMED",
+                 due=max(next_day, claimed_at + TELEGRAM_NATIVE_REPLENISH_COOLDOWN))
             return []
         # Remove an old day claim; the cooldown and bounded history remain authoritative.
         old_day = (checked_at - timedelta(days=3)).date().isoformat()
@@ -707,13 +739,14 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         )
         self._store.put(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, state_key, state)
         try:
-            # No web provider, account writes, contact joins or paid API calls.
-            candidates = [
-                c
-                for c in await self.enrich_candidates(request, [])
-                if c.metadata.get("community_fit_pass") is True
-                and c.metadata.get("publisher_target_eligible") is not False
-            ]
+            if prospect_only:
+                candidates = await self.enrich_candidates(request, [], prospect_only=True)
+            else:
+                candidates = [
+                    c for c in await self.enrich_candidates(request, [])
+                    if c.metadata.get("community_fit_pass") is True
+                    and c.metadata.get("publisher_target_eligible") is not False
+                ]
         except Exception as exc:
             state["last_status"] = "RETRYABLE_FAILED"
             state["last_error_type"] = type(exc).__name__
@@ -721,6 +754,12 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 blocked = record_research_flood_wait(self._store, exc.seconds, now=checked_at)
                 state["next_attempt_at"] = blocked.isoformat()
                 state["last_error_type"] = "TELEGRAM_FLOOD_WAIT"
+                mark("DEFERRED_RATE_LIMIT", "TELEGRAM_FLOOD_WAIT", query=query, due=blocked)
+            else:
+                mark(
+                    "FAILED_RETRYABLE", state["last_error_type"], query=query,
+                    error=state["last_error_type"], due=checked_at + TELEGRAM_NATIVE_REPLENISH_COOLDOWN,
+                )
             # A failed Telegram query is not a completed search hypothesis.
             # The daily reservation still bounds repeated provider calls.
             recent_queries.pop(digest, None)
@@ -728,7 +767,16 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             self._store.put(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, state_key, state)
             return []
 
-        state["last_status"] = "FOUND" if candidates else "NO_FIT_MATCH"
+        if prospect_only:
+            state["last_status"] = "STAGED_UNVERIFIED" if candidates else "NO_NEW_COMMUNITIES"
+            mark("STAGED_UNVERIFIED" if candidates else "COMPLETED",
+                 "NATIVE_LEADS_STAGED" if candidates else "NO_NEW_COMMUNITIES",
+                 query=query, count=len(candidates))
+        else:
+            state["last_status"] = "FOUND" if candidates else "NO_FIT_MATCH"
+            mark("COMPLETED" if candidates else "NO_FIT",
+                 "NATIVE_CANDIDATES_FOUND" if candidates else state["last_status"],
+                 query=query, count=len(candidates))
         state["last_candidate_count"] = len(candidates)
         state.pop("last_error_type", None)
         self._store.put(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, state_key, state)
@@ -902,7 +950,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             return
         self._apply_semantic_decision(metadata, semantic)
 
-    async def enrich_candidates(self, request, candidates):
+    async def enrich_candidates(self, request, candidates, *, prospect_only=False):
         if self._product_id is not None:
             self._registry.apply_reviewed_corrections(self._product_id)
         pending, confirmed, blocked = [], [], []
@@ -947,7 +995,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 settled = [
                     self._registry.hydrate_metadata(row)
                     for row in self._registry.list_for_product(self._product_id)
-                    if self._registry.hydrate_metadata(row).get("audience_decision")
+                    if prospect_only or self._registry.hydrate_metadata(row).get("audience_decision")
                     in {"CONFIRMED", "REJECTED"}
                 ]
                 snapshots = await self._research_connector.discover(
@@ -964,6 +1012,23 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 enriched = self._merge_native_snapshots(request, unknown, snapshots)
             else:
                 enriched = await TelegramDiscoveryAdapter.enrich_candidates(self, request, unknown)
+        if prospect_only:
+            staged = []
+            for candidate in enriched:
+                if (
+                    candidate.metadata.get("native_research_status") != "VERIFIED"
+                    or self._looks_like_bot(candidate)
+                    or self._saved_metadata(candidate)
+                ):
+                    continue
+                candidate.metadata.update(
+                    audience_decision="UNKNOWN", community_fit_pass=False, registry_confirmed=False,
+                    actionability="RESEARCH_ONLY", action_target_url=None, action_target_specific=False,
+                    community_only_reason="AUDIENCE_FIT_UNCONFIRMED",
+                )
+                self._remember_community(candidate)
+                staged.append(candidate)
+            return staged
         inspector = getattr(self._research_connector, "inspect_latest_known", None)
         if confirmed and callable(inspector):
             observations = await inspector([str(c.metadata.get("handle")) for c in confirmed])

@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 from app.audience_intelligence import AudienceIntelligenceEngine
 from app.community_first_telegram_adapter import (
+    TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES,
     TELEGRAM_NATIVE_QUERY_CACHE_TTL,
     TELEGRAM_NATIVE_REPLENISH_NAMESPACE,
     CommunityFirstTelegramDiscoveryAdapter,
@@ -20,7 +21,6 @@ from app.search import OpenAIWebSearchProvider, SearchProvider
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
 from app.telegram_discovery_strategy import ExpandedAudienceIntelligenceEngine
 from app.telegram_legacy_registry_bootstrap import stage_legacy_telegram_communities
-from app.telegram_native_flood_wait import research_flood_wait_until
 from app.telegram_paid_discovery_budget import (
     TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE as TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE,
 )
@@ -49,6 +49,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
     ) -> None:
         self._store = store or get_runtime_store()
         self._telegram_only = telegram_only
+        self._writable_deficit = telegram_only and bool(telegram_hints)
         self._catalog_expansion = catalog_expansion or TGStatCatalogExpansion(
             self._store,
             enabled=bool(getattr(get_settings(), "telegram_catalog_discovery_enabled", False)),
@@ -131,39 +132,13 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 and candidate.metadata.get("publisher_target_eligible") is not False
                 for candidate in registered
             )
-            # Zero-community products take the same read-only, free native
-            # route as sparse registries, before any potentially paid search.
-            native_before = self._store.get(
-                TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id)
-            ) or {}
-            new_communities = (
-                []
-                if legacy_reuse["staged_research_only"] > 0
-                else await telegram_adapter.replenish_native(
-                    product, icps, confirmed_count=confirmed_count
-                )
+            # A hinted worker pass follows an observed shortfall in writable targets.
+            # Verified audience size alone cannot satisfy that request.
+            registry_coverage = None if self._writable_deficit else confirmed_count
+            new_communities, catalog_result = await self._free_telegram_sources(
+                telegram_adapter, product, icps, queue, confirmed_count=registry_coverage,
+                staged_legacy=bool(legacy_reuse["staged_research_only"]),
             )
-            if queue is not None:
-                self._record_native_stage(
-                    queue, telegram_adapter, confirmed_count, new_communities, native_before
-                )
-            # A catalog candidate is NOT usable until the next native peer
-            # inspection verifies actual Telegram identity and audience fit.
-            # The catalog is only consulted when the native search has not
-            # already found a qualifying community.
-            if confirmed_count < 3 and not any(
-                item.metadata.get("community_fit_pass") is True
-                and item.metadata.get("publisher_target_eligible") is not False
-                for item in new_communities
-            ):
-                catalog_result = await self._catalog_expansion.replenish(
-                    product, icps, confirmed_count=confirmed_count
-                )
-            else:
-                catalog_result = {"status": "NATIVE_COVERAGE", "staged_count": 0}
-            self.last_catalog_status = str(catalog_result["status"])
-            if queue is not None:
-                self._record_catalog_stage(queue, catalog_result)
             registry_raw = [
                 self._candidate_to_seed(icp, candidate)
                 for candidate in [*registered, *new_communities]
@@ -174,7 +149,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 )
                 for icp in icps
             ]
-            if registered or new_communities or catalog_result["staged_count"]:
+            if self._writable_deficit or registered or new_communities or catalog_result["staged_count"]:
                 eligible = [
                     adapter
                     for adapter in eligible
@@ -333,57 +308,43 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             source="REGISTRY_NATIVE_REFRESH", gate="PUBLIC_HANDLES_ONLY",
         )
 
-    def _record_native_stage(
-        self,
-        queue: TelegramDiscoveryStageQueue,
-        adapter: CommunityFirstTelegramDiscoveryAdapter,
-        confirmed_count: int,
-        candidates: list,
-        before: dict,
-    ) -> None:
-        product_id = queue.product_id
-        after = self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, product_id) or {}
-        blocked = research_flood_wait_until(self._store)
-        next_attempt = str(after.get("next_attempt_at") or "") or None
-        if blocked:
-            status, reason = "DEFERRED_RATE_LIMIT", "TELEGRAM_FLOOD_WAIT"
-            next_attempt = blocked.isoformat()
-        elif confirmed_count >= 3:
-            status, reason = "SKIPPED_SUFFICIENT", "VERIFIED_REGISTRY_COVERAGE"
-        elif before.get("last_attempt_at") != after.get("last_attempt_at") and after:
-            last_status = str(after.get("last_status") or "")
-            if last_status == "RETRYABLE_FAILED":
-                status, reason = "FAILED_RETRYABLE", str(after.get("last_error_type") or "")
-            elif candidates:
-                status, reason = "COMPLETED", "NATIVE_CANDIDATES_FOUND"
-            else:
-                status, reason = "NO_FIT", last_status or "NO_FIT_MATCH"
-        elif after.get("last_attempt_at"):
-            status, reason = "DEFERRED_COOLDOWN", "NATIVE_QUERY_ALREADY_ATTEMPTED"
-            if not next_attempt:
-                try:
-                    at = datetime.fromisoformat(str(after["last_attempt_at"]))
-                    next_attempt = (
-                        at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
-                    ) + timedelta(hours=24)
-                    next_attempt = next_attempt.isoformat()
-                except ValueError:
-                    next_attempt = None
-        elif not callable(getattr(adapter._research_connector, "discover", None)):
-            status, reason = "SKIPPED_DISABLED", "NATIVE_RESEARCH_UNAVAILABLE"
-        else:
-            status, reason = "SKIPPED_NO_CANDIDATES", "NATIVE_QUERY_NOT_PLANNED"
-        queue.mark(
-            "native", status, reason=reason,
-            candidate_count=len(candidates), next_attempt_at=next_attempt,
-            source="TELETHON_NATIVE", query=str(after.get("last_query") or ""),
-            gate="COMMUNITY_FIT_AND_NATIVE_VERIFICATION",
-            error_type=(
-                str(after.get("last_error_type"))
-                if status == "FAILED_RETRYABLE" and after.get("last_error_type")
-                else None
-            ),
+    async def prospect_telegram(self, product, icps):
+        """Check free sources for new communities without reprocessing the current map."""
+        if not icps or DistributionPlatform.TELEGRAM not in self._allowed_platforms(product.id):
+            return
+        adapter = next(
+            item for item in self._all_adapters if isinstance(item, CommunityFirstTelegramDiscoveryAdapter)
         )
+        queue = TelegramDiscoveryStageQueue(self._store, product.id, supplemental=True)
+        queue.mark("registry", "SKIPPED_OTHER_SOURCE", reason="PERIODIC_PROSPECTING",
+                   source="REGISTRY_NATIVE_REFRESH")
+        await self._free_telegram_sources(adapter, product, icps, queue, confirmed_count=None,
+                                          prospect_only=True)
+        queue.mark("paid", "NOT_APPLICABLE", reason="PERIODIC_PROSPECTING", source="OPENAI_WEB")
+        self.last_telegram_stage_queue = queue.snapshot()
+
+    async def _free_telegram_sources(
+        self, adapter, product, icps, queue, *, confirmed_count, staged_legacy=False, prospect_only=False,
+    ):
+        if staged_legacy and confirmed_count is not None:
+            candidates = []
+            if queue is not None:
+                queue.mark("native", "SKIPPED_OTHER_SOURCE", reason="LEGACY_REGISTRY_LEADS_STAGED",
+                           source="TELETHON_NATIVE")
+        else:
+            candidates = await adapter.replenish_native(
+                product, icps, confirmed_count=confirmed_count, queue=queue, prospect_only=prospect_only,
+            )
+        enough = confirmed_count is not None and confirmed_count >= TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES
+        if enough or candidates:
+            reason = "NATIVE_LEADS_STAGED" if prospect_only and candidates else "NATIVE_COVERAGE"
+            catalog = {"status": reason, "staged_count": 0}
+        else:
+            catalog = await self._catalog_expansion.replenish(product, icps, confirmed_count=confirmed_count)
+        self.last_catalog_status = str(catalog["status"])
+        if queue is not None:
+            self._record_catalog_stage(queue, catalog)
+        return candidates, catalog
 
     def _record_catalog_stage(
         self, queue: TelegramDiscoveryStageQueue, result: dict
@@ -401,6 +362,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             "NO_VALID_COMMUNITIES": "FAILED_RETRYABLE",
             "DISABLED": "SKIPPED_DISABLED",
             "NATIVE_COVERAGE": "SKIPPED_SUFFICIENT",
+            "NATIVE_LEADS_STAGED": "SKIPPED_OTHER_SOURCE",
             "SUFFICIENT_REGISTRY": "SKIPPED_SUFFICIENT",
             "NO_CATEGORY": "SKIPPED_NO_CANDIDATES",
         }.get(source_status, "NOT_APPLICABLE")
@@ -411,7 +373,9 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             source="TGSTAT_PUBLIC",
             query=(
                 f"{source_state.get('category') or ''}:{source_state.get('surface') or ''}"
-                if source_state.get("category") else None
+                if source_state.get("category")
+                and status in {"STAGED_UNVERIFIED", "DEFERRED_RATE_LIMIT", "FAILED_RETRYABLE"}
+                else None
             ),
             gate="CATALOG_UNVERIFIED_REQUIRES_NATIVE",
             next_attempt_at=(
@@ -454,7 +418,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         ) or {}
         queue.mark(
             "paid", status, reason=result, source="OPENAI_WEB",
-            query=str(paid_day.get("query") or ""),
+            query=paid_day.get("query") if status in {"COMPLETED", "FAILED_RETRYABLE"} else None,
             gate="OPERATOR_OPT_IN_AND_MONTHLY_ENVELOPE",
         )
 
@@ -477,8 +441,6 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         return timedelta(0) <= age <= TELEGRAM_NATIVE_QUERY_CACHE_TTL
 
     def _allowed_platforms(self, product_id: object) -> set[DistributionPlatform]:
-        if self._telegram_only:
-            return {DistributionPlatform.TELEGRAM}
         if product_id is None:
             return {adapter.platform for adapter in self._all_adapters}
         payload = self._store.get(GROWTH_MANDATE_NAMESPACE, str(product_id))

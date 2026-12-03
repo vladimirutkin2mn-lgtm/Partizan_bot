@@ -98,6 +98,7 @@ class AutonomousGrowthWorker:
                             product_id=product_id,
                             interval_seconds=discovery_interval_seconds,
                             prepare_group_memberships=scheduled_run,
+                            prospect_telegram=scheduled_run,
                         )
                     )
 

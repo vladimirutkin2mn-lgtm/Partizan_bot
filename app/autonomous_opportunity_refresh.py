@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
@@ -18,6 +20,7 @@ from app.customer_telegram_communities import (
     CustomerTelegramCommunityService,
     public_telegram_url,
     telegram_handle,
+    timestamp,
 )
 from app.distribution_control_plane_service import distribution_control_plane_service
 from app.distribution_play_service import distribution_play_service
@@ -106,6 +109,21 @@ def completed_refresh_evidence(refresh: dict | None) -> dict | None:
     return {field: saved[field] for field in _COMPLETED_SEARCH_FIELDS if field in saved}
 
 
+@dataclass
+class _RefreshPreflight:
+    """One product refresh. Keep observed evidence separate from the current round's targets."""
+
+    publisher: tuple[UUID, str, str] | None = None
+    checked: dict[str, tuple[TelegramOpportunityPreflightResult, str]] = field(default_factory=dict)
+    current: dict[str, TelegramOpportunityPreflightResult] = field(default_factory=dict)
+
+    def bind(self, publisher: tuple[UUID, str, str] | None) -> None:
+        if self.publisher != publisher:
+            self.publisher = publisher
+            self.checked.clear()
+            self.current.clear()
+
+
 class AutonomousOpportunityRefreshService:
     """Periodically refresh execution opportunities for active autonomous products.
 
@@ -130,6 +148,7 @@ class AutonomousOpportunityRefreshService:
     ) -> None:
         self._store = store or get_runtime_store()
         self._audience_service = audience_service or audience_intelligence_service
+        self._restrictions = TelegramCommunityRestrictionMemory(self._store)
         self._telegram_preflight = (
             telegram_preflight_service or telegram_opportunity_preflight_service
         )
@@ -143,6 +162,7 @@ class AutonomousOpportunityRefreshService:
         product_id: UUID | None = None,
         interval_seconds: int = DEFAULT_AUTONOMOUS_DISCOVERY_INTERVAL_SECONDS,
         prepare_group_memberships: bool = False,
+        prospect_telegram: bool = False,
         force: bool = False,
     ) -> list[dict]:
         if interval_seconds < MIN_AUTONOMOUS_DISCOVERY_INTERVAL_SECONDS:
@@ -195,14 +215,24 @@ class AutonomousOpportunityRefreshService:
                 with scheduled_workspace_llm_cost_context(self._store, product.id):
                     distribution = await self._audience_service.discover(product, icps)
 
-                preflight_by_url: dict[str, TelegramOpportunityPreflightResult] = {}
+                preflight = _RefreshPreflight()
                 if project_id is not None:
-                    preflight_by_url = await self._preflight_live_comment_targets(project_id)
+                    await self._preflight_live_comment_targets(project_id, preflight)
                     distribution = await self._apply_comment_preflight_to_distribution(
-                        project_id,
-                        distribution,
-                        preflight_by_url,
+                        project_id, distribution, preflight,
                     )
+                    if (
+                        product_id is None and prospect_telegram and not force
+                        and self._ready_count(preflight.current) >= TARGET_READY_TELEGRAM_OPPORTUNITIES
+                    ):
+                        prospect = getattr(self._audience_service, "prospect_telegram", None)
+                        if callable(prospect):
+                            try:
+                                await prospect(product, icps)
+                            except Exception as exc:
+                                logging.getLogger(__name__).warning(
+                                    "Scheduled Telegram prospecting failed (%s)", type(exc).__name__
+                                )
                     adaptive_stop_reason = "TARGET_READY_REACHED"
 
                     discover_with_hints = getattr(
@@ -211,7 +241,7 @@ class AutonomousOpportunityRefreshService:
                         None,
                     )
                     while (
-                        self._ready_count(preflight_by_url)
+                        self._ready_count(preflight.current)
                         < TARGET_READY_TELEGRAM_OPPORTUNITIES
                         and adaptive_rounds < MAX_ADAPTIVE_DISCOVERY_ROUNDS
                         and callable(discover_with_hints)
@@ -221,7 +251,7 @@ class AutonomousOpportunityRefreshService:
                             product=product,
                             icps=icps,
                             product_id=candidate.product_id,
-                            preflight_by_url=preflight_by_url,
+                            preflight_by_url=preflight.current,
                             round_number=next_round,
                         )
                         hints = [
@@ -246,15 +276,12 @@ class AutonomousOpportunityRefreshService:
                             )
                         adaptive_rounds = next_round
 
-                        round_preflight = await self._preflight_live_comment_targets(project_id)
-                        preflight_by_url.update(round_preflight)
+                        await self._preflight_live_comment_targets(project_id, preflight)
                         distribution = await self._apply_comment_preflight_to_distribution(
-                            project_id,
-                            distribution,
-                            preflight_by_url,
+                            project_id, distribution, preflight,
                         )
 
-                    if self._ready_count(preflight_by_url) >= TARGET_READY_TELEGRAM_OPPORTUNITIES:
+                    if self._ready_count(preflight.current) >= TARGET_READY_TELEGRAM_OPPORTUNITIES:
                         adaptive_stop_reason = "TARGET_READY_REACHED"
                     elif adaptive_rounds >= MAX_ADAPTIVE_DISCOVERY_ROUNDS:
                         adaptive_stop_reason = "ROUND_BUDGET_EXHAUSTED"
@@ -305,7 +332,7 @@ class AutonomousOpportunityRefreshService:
                 continue
 
             completed_at = datetime.now(UTC)
-            statuses = [item.status for item in preflight_by_url.values()]
+            statuses = [result.status for result, _ in preflight.checked.values()]
             blocked = sum(status in {"NO_WRITE_ACCESS", "NO_DISCUSSION"} for status in statuses)
             check_failed = statuses.count("PRECHECK_FAILED")
             excluded = sum(status not in {"READY", "JOIN_REQUIRED"} for status in statuses)
@@ -333,6 +360,7 @@ class AutonomousOpportunityRefreshService:
                 "telegram_preflight_project_id": str(project_id) if project_id else None,
                 "telegram_preflight_checked": len(statuses),
                 "telegram_preflight_ready": statuses.count("READY"),
+                "telegram_preflight_current_ready": self._ready_count(preflight.current),
                 "telegram_preflight_join_required": statuses.count("JOIN_REQUIRED"),
                 "telegram_preflight_excluded": excluded,
                 "telegram_preflight_blocked": blocked,
@@ -565,9 +593,12 @@ class AutonomousOpportunityRefreshService:
     async def _preflight_live_comment_targets(
         self,
         project_id: UUID,
+        preflight: _RefreshPreflight | None = None,
     ) -> dict[str, TelegramOpportunityPreflightResult]:
-        """Compatibility name; now preflights all explicit Telegram participation modes."""
-        results: dict[str, TelegramOpportunityPreflightResult] = {}
+        """Rebuild the set of current target keys, reusing this refresh's observed verdicts."""
+        preflight = preflight or _RefreshPreflight()
+        preflight.bind(self._publisher_scope(project_id))
+        preflight.current.clear()
         candidates = customer_live_opportunity_service.list_for_project(project_id)
         sources = CustomerTelegramCommunityService(self._store)
         for opportunity in sources.preflight_targets(project_id, candidates):
@@ -580,20 +611,17 @@ class AutonomousOpportunityRefreshService:
                 continue
             target_url = str(opportunity.url)
             key = self._preflight_key(target_url, mode)
-            if key in results:
-                continue
-            result = await self._preflight_target(project_id, target_url, mode)
-            results[key] = result
-            self._persist_live_preflight(project_id, target_url, result, mode=mode)
-        return results
+            if key not in preflight.current:
+                await self._observe_target(project_id, target_url, mode, preflight)
+        return preflight.current
 
     async def _apply_comment_preflight_to_distribution(
         self,
         project_id: UUID,
         distribution,
-        preflight_by_url: dict[str, TelegramOpportunityPreflightResult],
+        preflight: _RefreshPreflight,
     ):
-        """Compatibility name; applies mode-aware preflight to every Telegram action target."""
+        """Apply the exact observed result and timestamp to each Telegram action target."""
         opportunities = list(getattr(distribution, "opportunities", []) or [])
         if not opportunities:
             return distribution
@@ -630,34 +658,21 @@ class AutonomousOpportunityRefreshService:
             native_surface = str(capabilities.get(capability) or "").upper()
             metadata[f"native_{capability}_surface"] = native_surface or "UNKNOWN"
 
-            key = self._preflight_key(target_url, mode)
-            result = preflight_by_url.get(key)
-            if result is None:
-                if native_surface != "AVAILABLE":
-                    result = TelegramOpportunityPreflightResult(
-                        status=(
-                            "NO_DISCUSSION"
-                            if mode == TelegramParticipationMode.CHANNEL_COMMENT.value
-                            else "PRECHECK_FAILED"
-                        ),
-                        handle=str(metadata.get("handle") or "") or None,
-                        reason=f"NATIVE_{capability.upper()}_SURFACE_UNAVAILABLE",
-                        action_target_mode=mode,
-                    )
-                else:
-                    result = await self._preflight_target(project_id, target_url, mode)
-                    preflight_by_url[key] = result
-                    self._persist_live_preflight(
-                        project_id,
-                        target_url,
-                        result,
-                        mode=mode,
-                    )
-
-            preflight_payload = {
-                **result.public_dict(),
-                "checked_at": datetime.now(UTC).isoformat(),
-            }
+            observed = await self._observe_target(
+                project_id, target_url, mode, preflight, check_if_new=native_surface == "AVAILABLE",
+            )
+            if observed is None:
+                result = TelegramOpportunityPreflightResult(
+                    status="NO_DISCUSSION" if mode == TelegramParticipationMode.CHANNEL_COMMENT.value
+                    else "PRECHECK_FAILED",
+                    handle=str(metadata.get("handle") or "") or None,
+                    reason=f"NATIVE_{capability.upper()}_SURFACE_UNAVAILABLE",
+                    action_target_mode=mode,
+                )
+                preflight_payload = result.public_dict()
+            else:
+                result, checked_at = observed
+                preflight_payload = {**result.public_dict(), "checked_at": checked_at}
             metadata["publisher_participation_preflight"] = preflight_payload
             # JOIN_REQUIRED is not writable YET, but an authorized autonomous
             # executor can resolve it before sending. Keep the real provider
@@ -729,6 +744,67 @@ class AutonomousOpportunityRefreshService:
             and str(rules.get("source_url") or "").startswith("https://t.me/")
         )
 
+    def _publisher_scope(self, project_id: UUID) -> tuple[UUID, str, str] | None:
+        connection = self._store.get("customer_telegram_connection", str(project_id)) or {}
+        user_id = connection.get("telegram_user_id")
+        if connection.get("status") != "ACTIVE" or not user_id:
+            return None
+        return project_id, str(user_id), str(connection.get("connected_at") or "")
+
+    def _cached_target_still_applies(self, project_id, target_url, observed) -> bool:
+        result, checked_at = observed
+        if result.status not in {"READY", "JOIN_REQUIRED", "NO_WRITE_ACCESS", "NO_DISCUSSION"}:
+            return False
+        handle = telegram_handle(target_url)
+        if not handle:
+            return False
+        if result.recoverable and self._restrictions.get(project_id, handle) is not None:
+            return False
+        # The registry can inspect this account again between rounds. A new
+        # conflicting handle-level observation calls for another exact-target check.
+        latest = self._restrictions.latest_access(project_id, handle) or {}
+        latest_at = timestamp(latest.get("checked_at"))
+        if latest_at and latest_at > datetime.fromisoformat(checked_at):
+            if result.status == "READY" and latest.get("status") != "READY":
+                return False
+            if result.status == "JOIN_REQUIRED" and latest.get("status") == "READY":
+                return False
+        return True
+
+    async def _observe_target(
+        self, project_id: UUID, target_url: str, mode: str, preflight: _RefreshPreflight,
+        *, check_if_new: bool = True,
+    ) -> tuple[TelegramOpportunityPreflightResult, str] | None:
+        publisher = self._publisher_scope(project_id)
+        preflight.bind(publisher)
+        key = self._preflight_key(target_url, mode)
+        observed = preflight.checked.get(key)
+        if publisher is not None and observed is not None and (
+            key in preflight.current or self._cached_target_still_applies(project_id, target_url, observed)
+        ):
+            if key not in preflight.current:
+                # A discovery pass can recreate a live card from research-only data.
+                result, checked_at = observed
+                self._persist_live_preflight(project_id, target_url, result, mode=mode, checked_at=checked_at)
+            preflight.current[key] = observed[0]
+            return observed
+        if not check_if_new:
+            return None
+        result = await self._preflight_target(project_id, target_url, mode)
+        checked_at = datetime.now(UTC).isoformat()
+        current_publisher = self._publisher_scope(project_id)
+        if publisher != current_publisher:
+            preflight.bind(current_publisher)
+            result = TelegramOpportunityPreflightResult(
+                status="PRECHECK_FAILED", reason="PUBLISHER_ACCOUNT_CHANGED", action_target_mode=mode,
+            )
+            # The replacement account has not checked this target.
+            return result, checked_at
+        preflight.checked[key] = result, checked_at
+        preflight.current[key] = result
+        self._persist_live_preflight(project_id, target_url, result, mode=mode, checked_at=checked_at)
+        return result, checked_at
+
     async def _preflight_target(
         self,
         project_id: UUID,
@@ -755,8 +831,9 @@ class AutonomousOpportunityRefreshService:
         result: TelegramOpportunityPreflightResult,
         *,
         mode: str | None = None,
+        checked_at: str | None = None,
     ) -> None:
-        normalized = self._normalized_url(target_url)
+        key = self._preflight_key(target_url, mode or "")
         publishability = (
             result.status
             if result.status in {
@@ -769,7 +846,7 @@ class AutonomousOpportunityRefreshService:
             else "PRECHECK_FAILED"
         )
         status = "ACTIVE" if result.recoverable else "STALE"
-        now = datetime.now(UTC).isoformat()
+        now = checked_at or datetime.now(UTC).isoformat()
         detail = f"Telegram publisher preflight: {result.status}"
         if result.reason:
             detail = f"{detail} ({result.reason})"
@@ -778,19 +855,22 @@ class AutonomousOpportunityRefreshService:
         for row in self._store.list_namespace(CUSTOMER_LIVE_OPPORTUNITY_NAMESPACE):
             if str(row.get("project_id") or "") != str(project_id):
                 continue
-            if self._normalized_url(str(row.get("url") or "")) != normalized:
+            if self._preflight_key(str(row.get("url") or ""), mode or "") != key:
                 continue
             if allowed_kinds and str(row.get("kind") or "").upper() not in allowed_kinds:
                 continue
             if str(row.get("status") or "") == "PUBLISHED":
                 continue
-            row["publishability"] = publishability
-            row["publishability_detail"] = detail[:1200]
-            row["last_checked_at"] = now
-            row["status"] = status
-            row["updated_at"] = now
-            key = f"{project_id}:{row['opportunity_id']}"
-            self._store.put(CUSTOMER_LIVE_OPPORTUNITY_NAMESPACE, key, row)
+            evidence = {
+                "publishability": publishability, "publishability_detail": detail[:1200],
+                "last_checked_at": now, "status": status,
+            }
+            if all(row.get(field) == value for field, value in evidence.items()):
+                continue
+            row.update(evidence)
+            row["updated_at"] = datetime.now(UTC).isoformat()
+            row_key = f"{project_id}:{row['opportunity_id']}"
+            self._store.put(CUSTOMER_LIVE_OPPORTUNITY_NAMESPACE, row_key, row)
 
     @staticmethod
     def _live_kinds_for_mode(mode: str | None) -> set[str]:
@@ -804,7 +884,12 @@ class AutonomousOpportunityRefreshService:
 
     @classmethod
     def _preflight_key(cls, target_url: str, mode: str) -> str:
-        return f"{str(mode).upper()}|{cls._normalized_url(target_url)}"
+        normalized = cls._normalized_url(target_url)
+        if "?" not in normalized and "#" not in normalized:
+            public = public_telegram_url(normalized)
+            if public:
+                normalized = public.casefold()
+        return f"{str(mode).upper()}|{normalized}"
 
     def _project_id_for_product(self, product_id: UUID) -> UUID | None:
         matches: list[UUID] = []

@@ -182,13 +182,14 @@ class TGStatCatalogExpansion:
         self._source = source or TGStatPublicCatalog()
         self.enabled = enabled
 
-    async def replenish(self, product, icps, *, confirmed_count: int, now=None) -> dict:
+    async def replenish(self, product, icps, *, confirmed_count: int | None, now=None) -> dict:
+        """Consult the catalog within its budget, using a count only for registry-based coverage."""
         product_id = getattr(product, "id", None)
         if not self.enabled:
             return {"status": "DISABLED", "staged_count": 0}
         if product_id is None or not icps:
             return {"status": "NO_PRODUCT", "staged_count": 0}
-        if confirmed_count >= 3:
+        if confirmed_count is not None and confirmed_count >= 3:
             return {"status": "SUFFICIENT_REGISTRY", "staged_count": 0}
         category = _category_for(product, icps)
         if category is None:
