@@ -1,5 +1,6 @@
 from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_service
@@ -89,3 +90,45 @@ def test_another_customer_cannot_read_or_change_project_preview():
         assert client.get(path).status_code == status
         assert client.post(path).status_code == status
         assert client.post(path + "/feedback", json=note).status_code == status
+
+
+@pytest.mark.parametrize("keep_founder_description", [True, False])
+def test_owner_can_prepare_meta_ad_from_a_legacy_campaign_brief(keep_founder_description):
+    client, project_id = _owner()
+    store = get_runtime_store()
+    project = store.get(CUSTOMER_PROJECT_NAMESPACE, project_id)
+    product_id = project["product_id"]
+    original_description = "Ролевой диалог в Telegram для взрослых."
+    wrapper = (
+        "Promoted asset: FemDom\nAsset type: Telegram channel or group\n\n"
+        "Description: Сохранённое описание Telegram-продукта.\n\n"
+        "Market: any\nTest budget: $50\nBusiness goal: Get paying customers\n"
+        "Product link: https://t.me/+example-private-invite"
+    )
+    store.put(CUSTOMER_PROJECT_NAMESPACE, project_id, dict(
+        project, project_name="FemDom" if keep_founder_description else None,
+        customer_brief=original_description if keep_founder_description else None,
+        brief=wrapper, reference_url="https://t.me/my_presence_bot",
+    ))
+    product = {
+        "id": product_id, "name": "Promoted asset: FemDom",
+        "description": wrapper, "value_proposition": wrapper, "status": "CONFIRMED",
+    }
+    store.put("product_intake", product_id, {"product": product})
+    root = f"/customer/workspace/{project_id}"
+
+    enabled = client.put(root + "/channels", json={
+        "channels": [{"platform": "INSTAGRAM", "mode": "RESEARCH_ONLY"}],
+    })
+    assert enabled.status_code == 200, enabled.text
+    meta = next(item for item in enabled.json() if item["platform"] == "INSTAGRAM")
+    assert meta["meta_ad_preview_available"] and meta["meta_ad_preview_enabled"]
+    assert not meta["execution_ready"]
+    preview = client.get(root + "/meta/ad-preview").json()
+    expected_description = (
+        original_description if keep_founder_description else "Сохранённое описание Telegram-продукта."
+    )
+    assert preview["headline"] == "FemDom"
+    assert preview["primary_text"] == expected_description
+    assert preview["destination_url"] == "https://t.me/my_presence_bot"
+    assert store.get("product_intake", product_id) == {"product": product}

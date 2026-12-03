@@ -20,6 +20,15 @@ from app.runtime_store import RuntimeStateStore, get_runtime_store
 
 _RENDERER = "meta-card-v1"
 _TELEGRAM_HOSTS = {"t.me", "www.t.me", "telegram.me", "www.telegram.me"}
+_LEGACY_ASSET_TITLE = re.compile(r"promoted asset:[ \t]*([^\r\n]+)", re.IGNORECASE)
+_LEGACY_ASSET_HEADER = re.compile(
+    r"promoted asset:[^\r\n]+\r?\nasset type:[^\r\n]+\r?\n", re.IGNORECASE,
+)
+_LEGACY_CAMPAIGN_FIELDS = re.compile(
+    r"^[ \t]*(?:market|goal|business goal|(?:test|advertising|acquisition|campaign) budget"
+    r"|product link|reference url|website url)[ \t]*:",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 class MetaAdPreview(BaseModel):
@@ -59,6 +68,40 @@ def _text(value: object, limit: int) -> str:
     if not isinstance(value, str) or is_campaign_asset_brief(value) or "PRODUCT_SOURCE_CONTENT" in value:
         return ""
     return " ".join(value.split())[:limit].strip()
+
+
+def _legacy_description(value: object) -> str:
+    if not isinstance(value, str) or "PRODUCT_SOURCE_CONTENT" in value:
+        return ""
+    raw = value.lstrip()
+    header = _LEGACY_ASSET_HEADER.match(raw)
+    if not header:
+        return ""
+    body = raw[header.end():].lstrip()
+    description = _LEGACY_CAMPAIGN_FIELDS.split(body, maxsplit=1)[0]
+    return _text(re.sub(r"\ADescription:[ \t]*", "", description, flags=re.IGNORECASE), 1100)
+
+
+def _product_copy(project: dict, product: dict) -> tuple[str, str]:
+    stored_name = product.get("name")
+    name = _text(stored_name, 120) or _text(project.get("project_name"), 120)
+    if not name and isinstance(stored_name, str):
+        label = _LEGACY_ASSET_TITLE.fullmatch(stored_name.strip())
+        name = _text(label[1], 120) if label else ""
+
+    proposition = product.get("value_proposition")
+    description = product.get("description")
+    founder_brief = project.get("customer_brief")
+    value = (
+        _text(proposition, 1100)
+        or _text(description, 1100)
+        or _text(founder_brief, 1100)
+        or _legacy_description(founder_brief)
+        or _legacy_description(project.get("brief"))
+        or _legacy_description(description)
+        or _legacy_description(proposition)
+    )
+    return name, value
 
 
 def _destination(project: dict, product: dict, store: RuntimeStateStore) -> str:
@@ -177,8 +220,7 @@ def _inputs(project: dict) -> tuple[dict, str, tuple[UUID, str] | None]:
     product = source.get("product") or {}
     if str(product.get("id")) != str(product_id):
         raise ValueError("Complete the product card to prepare a Meta ad.")
-    name = _text(product.get("name"), 120)
-    value = _text(product.get("value_proposition"), 1100) or _text(product.get("description"), 1100)
+    name, value = _product_copy(project, product)
     if not name or not value:
         raise ValueError("Add a product name and description in the product card to prepare a Meta ad.")
 
