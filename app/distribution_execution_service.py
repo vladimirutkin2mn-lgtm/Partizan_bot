@@ -2,6 +2,8 @@ from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import UUID, uuid4, uuid5
 
+from pydantic import HttpUrl
+
 from app.action_preparation_basis import ACTION_BASIS_NAMESPACE, action_basis, record_action_basis
 from app.audience_intelligence_service import audience_intelligence_service
 from app.config import get_settings
@@ -28,6 +30,7 @@ from app.distribution_types import (
     DistributionActionType,
     DistributionPlatform,
 )
+from app.meta_preview_binding import MetaPreviewReference, preview_for_meta_action
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import ProductProfileView
 from app.telegram_group_draft_history import TelegramGroupReviewChanged, telegram_group_review_already_handled
@@ -174,7 +177,18 @@ class InMemoryDistributionExecutionService:
         )
         # A reviewed candidate has no execution identity or sending slot assigned.
         slot = None if telegram_group_review is not None else self._require_active_slot(product.id, play)
-        destination_url = self._resolve_destination(product, payload)
+        meta_preview = None
+        if (
+            play.platform == DistributionPlatform.INSTAGRAM
+            and play.action_type == DistributionActionType.PAID_CAMPAIGN
+        ):
+            meta_preview = preview_for_meta_action(self._store, product.id)
+        if meta_preview is not None:
+            destination_url = str(meta_preview.destination_url)
+            if payload.destination_url is not None and payload.destination_url != HttpUrl(destination_url):
+                raise ValueError("The paid campaign destination differs from the Meta ad preview")
+        else:
+            destination_url = self._resolve_destination(product, payload)
         target_url = self._resolve_target(play, opportunity.url, payload.target_url)
 
         action_id = (
@@ -183,7 +197,7 @@ class InMemoryDistributionExecutionService:
         )
         experiment_id = uuid4()
         referral_token = experiment_id.hex[:16]
-        slot_route = slot.attribution_route if slot else None
+        slot_route = slot.attribution_route if slot and meta_preview is None else None
         tracking_base = self._tracking_base(destination_url, play, slot_route)
         tracking_base, bot_tracking_warning = telegram_results_tracking_destination(
             tracking_base, product.id, referral_token, play.platform.value
@@ -235,6 +249,10 @@ class InMemoryDistributionExecutionService:
             "referral_token": referral_token,
             "operator_confirmation_required": True,
         }
+        if meta_preview is not None:
+            operational_metadata["meta_preview"] = MetaPreviewReference(
+                project_id=meta_preview.project_id, version=meta_preview.version,
+            ).model_dump(mode="json")
         if bot_tracking_warning:
             operational_metadata["telegram_start_tracking_warning"] = bot_tracking_warning
         if telegram_group_review is not None:

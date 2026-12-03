@@ -12,7 +12,8 @@ from app.distribution_play_schemas import DistributionTacticClass
 from app.distribution_play_service import distribution_play_service
 from app.distribution_types import DistributionActionType, DistributionPlatform
 from app.icp_service import icp_service
-from app.meta_campaign_delivery import MetaCampaignDelivery, read_meta_placement
+from app.meta_campaign_delivery import MetaCampaignDelivery, meta_measurement_event, read_meta_placement
+from app.meta_preview_binding import MetaPreviewReference
 from app.paid_provider_connections import MetaAccountMode, PaidProviderConnectionService
 from app.product_intake import product_intake_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
@@ -48,6 +49,7 @@ class PaidCampaignSpec(BaseModel):
     kill_criteria: str = Field(min_length=5, max_length=1500)
     provider_metadata: dict = Field(default_factory=dict)
     meta_delivery: MetaCampaignDelivery | None = None
+    meta_preview: MetaPreviewReference | None = None
     created_at: datetime
 
     @model_validator(mode="after")
@@ -95,7 +97,16 @@ class PaidCampaignSpecService:
 
         budget_cap = self._budget_cap(product.budget, play.estimated_cost_max)
         target_cac = product.max_cac if product.max_cac and product.max_cac > 0 else None
-        meta_delivery = self._meta_delivery(product.id, action.platform)
+        canonical_destination = str(action.operational_metadata.get("destination_url") or "")
+        meta_delivery = self._meta_delivery(product.id, action.platform, canonical_destination)
+        preview_ref = action.operational_metadata.get("meta_preview")
+        goal = "attributed signups"
+        success_metric = play.success_metric
+        if meta_delivery:
+            success_metric = "Attributed website signups"
+            if meta_delivery.measurement_event == "BOT_START":
+                success_metric = "Attributed bot starts when connected; link clicks otherwise"
+                goal = "link clicks and confirmed bot starts when connected"
         spec = PaidCampaignSpec(
             action_id=action.id,
             experiment_id=experiment.id,
@@ -119,14 +130,15 @@ class PaidCampaignSpecService:
                 "cta": "Use the attributed destination URL",
                 "constraints": list(product.constraints),
             },
-            success_metric="Attributed website signups" if meta_delivery else play.success_metric,
+            success_metric=success_metric,
             kill_criteria=(
-                f"Stop at the approved test cap of {budget_cap:.2f} and review attributed signups."
+                f"Stop at the approved test cap of {budget_cap:.2f} and review {goal}."
                 if meta_delivery
                 else self._kill_criteria(budget_cap, target_cac)
             ),
             provider_metadata={},
             meta_delivery=meta_delivery,
+            meta_preview=MetaPreviewReference.model_validate(preview_ref) if preview_ref else None,
             created_at=datetime.now(UTC),
         )
         if self._store.put_if_absent(
@@ -141,7 +153,7 @@ class PaidCampaignSpecService:
         return saved
 
     def _meta_delivery(
-        self, product_id: UUID, platform: DistributionPlatform
+        self, product_id: UUID, platform: DistributionPlatform, destination_url: str
     ) -> MetaCampaignDelivery | None:
         if platform != DistributionPlatform.INSTAGRAM:
             return None
@@ -151,12 +163,16 @@ class PaidCampaignSpecService:
 
         from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
 
-        projects = [
-            row for row in self._store.list_namespace(CUSTOMER_PROJECT_NAMESPACE)
-            if row.get("product_id") == str(product_id)
-        ]
+        projects = self._store.list_namespace(
+            CUSTOMER_PROJECT_NAMESPACE, match={"product_id": str(product_id)}
+        )
         placement = read_meta_placement(projects[0]) if len(projects) == 1 else None
-        return MetaCampaignDelivery(placement=placement) if placement else None
+        return (
+            MetaCampaignDelivery(
+                placement=placement, measurement_event=meta_measurement_event(destination_url),
+            )
+            if placement else None
+        )
 
     def get(self, action_id: UUID) -> PaidCampaignSpec | None:
         payload = self._store.get(PAID_CAMPAIGN_SPEC_NAMESPACE, str(action_id))

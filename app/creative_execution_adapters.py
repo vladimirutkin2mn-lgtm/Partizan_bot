@@ -45,6 +45,7 @@ CREATIVE_EXECUTION_ATTRIBUTION_NAMESPACE = "creative_execution_attribution"
 class CreativeExecutionSource(StrEnum):
     ACTION_ASSET = "ACTION_ASSET"
     CONNECTION_FALLBACK = "CONNECTION_FALLBACK"
+    META_AD_PREVIEW = "META_AD_PREVIEW"
 
 
 class CreativeExecutionAttributionView(BaseModel):
@@ -56,6 +57,7 @@ class CreativeExecutionAttributionView(BaseModel):
     brief_id: UUID
     brief_fingerprint: str
     creative_source: CreativeExecutionSource
+    meta_preview_version: str | None = None
     asset_id: UUID | None = None
     asset_source: str | None = None
     media_type: str
@@ -166,6 +168,7 @@ class _CreativeAttributionMixin:
             brief_id=brief.id,
             brief_fingerprint=brief.fingerprint,
             creative_source=source,
+            meta_preview_version=(receipt.metadata.get("meta_preview") or {}).get("version"),
             asset_id=asset.id if asset is not None else None,
             asset_source=asset.source.value if asset is not None else None,
             media_type=brief.media_type.value,
@@ -205,6 +208,12 @@ class MetaCreativeAdsExecutionAdapter(_CreativeAttributionMixin, MetaAdsExecutio
         )
 
     def execute(self, action: DistributionActionView) -> ExecutionAdapterReceipt:
+        if (getattr(action, "operational_metadata", {}) or {}).get("meta_preview"):
+            brief = self._creative_service.ensure_brief(action.id)
+            return self._augment_and_record(
+                action=action, receipt=super().execute(action), brief=brief,
+                asset=None, source=CreativeExecutionSource.META_AD_PREVIEW,
+            )
         brief, asset, source = self._resolve_creative(action)
         token = _meta_asset_context.set(asset)
         try:

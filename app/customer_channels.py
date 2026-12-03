@@ -18,7 +18,13 @@ from app.distribution_analytics_service import distribution_analytics_service
 from app.distribution_types import DistributionPlatform
 from app.growth_balance import GrowthBalanceService
 from app.managed_distribution import managed_distribution_service
-from app.meta_campaign_delivery import META_PLACEMENT_KEY, MetaCampaignDelivery, read_meta_placement
+from app.meta_ad_preview import current_meta_ad_preview, ensure_meta_ad_preview, has_meta_ad_preview
+from app.meta_campaign_delivery import (
+    META_PLACEMENT_KEY,
+    MetaCampaignDelivery,
+    meta_measurement_event,
+    read_meta_placement,
+)
 from app.meta_direct_billing import MetaDirectBillingService, MetaDirectBillingSetupView
 from app.paid_provider_connections import (
     MetaAccountMode,
@@ -109,7 +115,12 @@ class CustomerChannelService:
         metrics = self._metrics_by_platform(project, analytics=analytics, read=False)
         meta_connected = self._meta_connected(project)
         managed_meta = self._managed_meta_setup(project_id)
-        meta_placement = read_meta_placement(project) if managed_meta else None
+        meta_placement = read_meta_placement(project)
+        preview = current_meta_ad_preview(project) if has_meta_ad_preview(project_id) else None
+        destination = (
+            preview.destination_url
+            if preview else project.get("product_link") or project.get("website_url") or ""
+        )
         telegram_connected = customer_telegram_client_publish_service.is_connected(project_id)
         telegram_automation = customer_telegram_governance_service.automation_status(
             project_id,
@@ -180,8 +191,18 @@ class CustomerChannelService:
                         managed_meta.payment_setup_ready
                         if platform == DistributionPlatform.INSTAGRAM and managed_meta else None
                     ),
+                    meta_ad_preview_enabled=(
+                        platform == DistributionPlatform.INSTAGRAM
+                        and bool(project.get("meta_ad_preview_enabled"))
+                    ),
+                    meta_ad_preview_available=(
+                        platform == DistributionPlatform.INSTAGRAM and preview is not None
+                    ),
                     meta_delivery=(
-                        MetaCampaignDelivery(placement=meta_placement)
+                        MetaCampaignDelivery(
+                            placement=meta_placement,
+                            measurement_event=meta_measurement_event(str(destination)),
+                        )
                         if platform == DistributionPlatform.INSTAGRAM and meta_placement else None
                     ),
                     experiment_count=(item.experiment_count if item is not None else 0),
@@ -222,9 +243,18 @@ class CustomerChannelService:
             (item.meta_placement for item in payload.channels if item.meta_placement is not None),
             None,
         )
+        meta_mode = next(
+            (item.mode for item in payload.channels if item.platform == DistributionPlatform.INSTAGRAM),
+            None,
+        )
         previous = None
-        if placement is not None:
-            if self._managed_meta_setup(project_id) is None:
+        if placement is not None or meta_mode is not None:
+            # Placement and preview preferences may be set before Partizan provisions an account.
+            if (
+                placement is not None
+                and self._meta_connected(project)
+                and self._managed_meta_setup(project_id) is None
+            ):
                 raise ValueError("Placement selection requires a Partizan-managed Meta account")
             previous = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
             if (
@@ -299,6 +329,13 @@ class CustomerChannelService:
         }
         if placement is not None:
             project[META_PLACEMENT_KEY] = placement.value
+        if meta_mode == "RESEARCH_ONLY":
+            if project.get("deleted_at"):
+                raise ValueError("Customer project no longer exists")
+            ensure_meta_ad_preview(project)
+            project["meta_ad_preview_enabled"] = True
+        elif meta_mode == "OFF":
+            project["meta_ad_preview_enabled"] = False
         self._persist(project, previous=previous)
         return self.list(project_id, customer_token)
 

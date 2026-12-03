@@ -136,7 +136,8 @@ def _tracking_destination(experiment: DistributionExperimentView) -> str:
     tracking_base = destination_url
 
     if (
-        action.campaign_slot_id is not None
+        not action.operational_metadata.get("meta_preview")
+        and action.campaign_slot_id is not None
         and play.attribution_level.value in {"PROFILE", "CAMPAIGN"}
     ):
         slot = next(
@@ -188,7 +189,8 @@ def _record_visit_best_effort(
                 experiment_id=experiment.id,
                 actor_id=f"visitor:{visitor_id}",
                 properties={"source": "PARTIZAN_REDIRECT"},
-            )
+            ),
+            results_delivery={"partizan_redirect_visit": True},
         )
     except Exception:
         _logger.warning(

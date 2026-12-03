@@ -13,6 +13,7 @@ from app.distribution_analytics_service import (
 )
 from app.distribution_event_ingestion import (
     DISTRIBUTION_EVENT_KEY_HEADER,
+    DistributionEventKeyService,
     distribution_event_key_service,
 )
 from app.distribution_execution_service import distribution_execution_service
@@ -140,6 +141,19 @@ def telegram_results_membership_invite(product_id: UUID, username: str, source: 
 def _evidence_key(selection: dict, issued_at: datetime) -> str:
     # A new goal or credential requires fresh proof from the current integration.
     return f"{selection['revision']}:{issued_at.isoformat()}"
+
+
+def bot_start_selection(store, project: dict) -> tuple[dict | None, str | None, bool]:
+    product_id = UUID(str(project["product_id"]))
+    selection = store.get(_CONFIG, str(product_id))
+    if (not selection or selection["asset_type"] != "bot" or selection["event_type"] != "BOT_START"
+            or (selection.get("project_id") and selection["project_id"] != str(project["id"]))):
+        return None, None, False
+    issued_at = DistributionEventKeyService(store).status(product_id).created_at
+    if not issued_at:
+        return selection, None, False
+    verified = store.get(_TEST, _evidence_key(selection, issued_at)) is not None
+    return selection, issued_at.isoformat(), verified
 
 
 def results_connection(product_id: UUID | None, public_base: str | None) -> ResultsConnectionView:

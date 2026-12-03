@@ -436,7 +436,7 @@ test('Partizan Meta placement saves independently of account connections and pai
   assert.equal(mutations(ui).length, 0);
   const placement = panel.querySelector('[data-meta-placement]');
   assert.deepEqual([...placement.options].map(option => option.value), ['', 'FACEBOOK', 'INSTAGRAM', 'BOTH']);
-  assert.match(panel.textContent, /Meta optimizes for link clicks and Partizan measures signups/);
+  assert.match(panel.textContent, /Meta optimizes for link clicks/);
   placement.value = 'INSTAGRAM';
   placement.dispatchEvent(new ui.w.Event('change', { bubbles: true }));
   await flush(); await flush();
@@ -444,6 +444,43 @@ test('Partizan Meta placement saves independently of account connections and pai
     ['PUT', '/customer/workspace/project-1/channels', { channels: [{ platform: 'INSTAGRAM', meta_placement: 'INSTAGRAM' }] }],
   ]);
   assert.equal(ui.d.querySelector('[data-meta-placement]').value, 'INSTAGRAM');
+  assert.deepEqual(ui.errors, []);
+});
+
+test('turning on Meta prepares a draft without provider setup; opening the card reads that draft', async t => {
+  const meta = {...channels[0], platform: 'INSTAGRAM', label: 'Instagram & Facebook',
+    meta_ad_preview_available: false, meta_ad_preview_enabled: false};
+  const freshProject = {...fixture, project: {...project, understanding_confirmed: true},
+    autopilot: {...fixture.autopilot, paid_customers: 0, growth_balance: {...balance, acquisition_spend_usd: 0}}};
+  const ui = await open('/workspace', {fixture:freshProject, respond(call) {
+    if (call.url.endsWith('/channels')) {
+      if (call.method === 'PUT') {
+        assert.deepEqual(call.body, {channels:[{platform:'INSTAGRAM',mode:'RESEARCH_ONLY'}]});
+        meta.meta_ad_preview_available = meta.meta_ad_preview_enabled = true;
+      }
+      return [...channels, meta];
+    }
+    if (call.url.endsWith('/meta/ad-preview')) return {
+      project_id:'project-1', version:'v1', primary_text:'Meet our bot', headline:'Demo',
+      destination_url:'https://t.me/example_bot', image_url:'/v1/public/creative-blobs/test', cta_type:'LEARN_MORE',
+    };
+  }});
+  t.after(ui.close);
+  assert.ok(ui.d.querySelector('.customer-journey-list:not([hidden])'));
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:community-action-updated', {detail:{projectId:'project-1'}}));
+  await flush(); await flush();
+  assert.doesNotMatch(ui.d.getElementById('notice').textContent, /Cannot set properties/);
+  const row = () => ui.d.querySelector('#channel-snapshot .channel-snapshot-row[data-platform="INSTAGRAM"]');
+  assert.equal(row().querySelector('[data-meta-ad-preview]'), null);
+  const toggle = row().querySelector('input.channel-toggle');
+  assert.equal(toggle.checked, false);
+  toggle.click(); await flush(); await flush();
+  assert.equal(row().querySelector('.channel-toggle').checked, true);
+  row().querySelector('[data-meta-ad-preview]').click(); await flush();
+  const dialog = ui.d.getElementById('meta-ad-preview');
+  assert.equal(dialog.open, true);
+  assert.equal(dialog.querySelector('a').href, 'https://t.me/example_bot');
+  assert.deepEqual(mutations(ui).map(c => c.url), ['/customer/workspace/project-1/channels']);
   assert.deepEqual(ui.errors, []);
 });
 

@@ -1,0 +1,152 @@
+(() => {
+  const dialog = document.getElementById('meta-ad-preview');
+  if (!dialog) return;
+  const card = dialog.querySelector('article');
+  const status = dialog.querySelector('[role="status"]');
+  const retry = dialog.querySelector('[data-preview-retry]');
+  const notes = dialog.querySelector('details');
+  const form = notes.querySelector('form');
+  const note = form.elements.feedback;
+  const save = form.querySelector('button');
+  const switcher = document.getElementById('project-switcher');
+  const project = () => switcher?.value || new URLSearchParams(location.search).get('project');
+  let current = null;
+
+  function clear() {
+    card.hidden = notes.hidden = retry.hidden = true;
+    notes.open = false;
+    card.querySelector('img').removeAttribute('src');
+    card.querySelector('a').removeAttribute('href');
+    for (const node of card.querySelectorAll('[data-preview-field]')) node.textContent = '';
+    note.value = '';
+    status.textContent = '';
+  }
+
+  function close() {
+    const opener = current?.opener;
+    current = null;
+    if (dialog.open) dialog.close();
+    clear();
+    if (opener?.isConnected && opener.dataset.previewProject === project()) opener.focus();
+  }
+
+  const active = record => current === record && dialog.open && record.project === project();
+  async function request(record, suffix = '', method = 'GET', body) {
+    const response = await fetch('/customer/workspace/' + encodeURIComponent(record.project) + '/meta/ad-preview' + suffix, {
+      credentials: 'same-origin', cache: 'no-store', method,
+      ...(body && {headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)}),
+    });
+    if (!response.ok) {
+      const error = new Error('Preview request failed');
+      error.status = response.status;
+      if (response.status === 409) {
+        const payload = await response.json().catch(() => null);
+        if (typeof payload?.detail === 'string') error.detail = payload.detail;
+      }
+      throw error;
+    }
+    return response.json();
+  }
+
+  function webUrl(value, base) {
+    if (!value) throw new Error('Missing URL');
+    const url = new URL(value, base);
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid URL');
+    return url.href;
+  }
+
+  function render(record, result) {
+    if (!result || result.project_id !== record.project || !result.version || !result.headline
+        || !result.primary_text || result.cta_type !== 'LEARN_MORE') throw new Error('Incomplete ad');
+    const destination = webUrl(result.destination_url);
+    const image = webUrl(result.image_url, location.origin);
+    record.version = result.version;
+    record.feedback = result.feedback || '';
+    card.querySelector('[data-preview-field="text"]').textContent = result.primary_text;
+    card.querySelector('[data-preview-field="headline"]').textContent = result.headline;
+    card.querySelector('[data-preview-field="destination"]').textContent = result.destination_url;
+    card.querySelector('img').src = image;
+    card.querySelector('a').href = destination;
+    card.hidden = notes.hidden = false;
+    note.value = record.feedback;
+    note.disabled = false;
+    save.disabled = true;
+    status.textContent = '';
+  }
+
+  async function load(record) {
+    clear();
+    status.textContent = 'Reading ad preview…';
+    try {
+      let result = await request(record);
+      if (!active(record)) return;
+      if (!result && record.canPrepare) {
+        status.textContent = 'Preparing your ad…';
+        result = await request(record, '', 'POST');
+      }
+      if (!active(record)) return;
+      if (!result) {
+        status.textContent = 'Turn on Meta in Channels to prepare an ad.';
+        return;
+      }
+      render(record, result);
+    } catch (error) {
+      if (!active(record)) return;
+      status.textContent = [401, 403, 404].includes(error.status)
+        ? 'This preview is unavailable for this project.' : error.detail || 'Could not load the ad preview.';
+      retry.hidden = [401, 403, 404].includes(error.status);
+    }
+  }
+
+  document.addEventListener('click', event => {
+    const opener = event.target.closest('[data-meta-ad-preview]');
+    if (!opener || !opener.dataset.previewProject || opener.dataset.previewProject !== project()) return;
+    current = {opener, project: project(), canPrepare: opener.dataset.metaAdPreview === 'prepare'};
+    if (!dialog.open) dialog.showModal();
+    load(current);
+  });
+  retry.addEventListener('click', () => { if (current) load(current); });
+  note.addEventListener('input', () => {
+    save.disabled = !note.value.trim() || note.value.trim() === current?.feedback;
+  });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const record = current;
+    if (!record || !active(record) || !record.version || save.disabled) return;
+    const feedback = note.value.trim();
+    save.disabled = note.disabled = true;
+    status.textContent = 'Saving feedback…';
+    try {
+      const result = await request(record, '/feedback', 'POST', {version: record.version, feedback});
+      if (!active(record)) return;
+      if (result.version !== record.version || result.feedback !== feedback) throw new Error('Unconfirmed feedback');
+      record.feedback = note.value = result.feedback;
+      note.disabled = false;
+      status.textContent = 'Feedback saved for this ad.';
+    } catch (error) {
+      if (!active(record)) return;
+      if ([401, 403, 404].includes(error.status)) {
+        close();
+      } else if (error.status === 409) {
+        status.textContent = 'The draft changed. Reload it before sending feedback.';
+        retry.hidden = false;
+      } else {
+        save.disabled = note.disabled = false;
+        status.textContent = 'Could not confirm your feedback. Try again.';
+      }
+    }
+  });
+  dialog.querySelector('[data-preview-close]').addEventListener('click', close);
+  dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
+  switcher?.addEventListener('change', close, true);
+  window.addEventListener('partizan:workspace-loading', event => {
+    if (current && current.project !== event.detail?.projectId) close();
+  });
+  window.addEventListener('partizan:workspace-refresh-failed', event => {
+    if (current && current.project === event.detail?.projectId && event.detail.accessLost) close();
+  });
+  const workspace = document.getElementById('workspace');
+  if (workspace) new MutationObserver(() => {
+    if (current && workspace.classList.contains('hidden')) close();
+  }).observe(workspace, {attributes: true, attributeFilter: ['class']});
+})();

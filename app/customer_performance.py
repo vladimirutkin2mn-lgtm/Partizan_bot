@@ -13,7 +13,9 @@ from app.audience_intelligence_service import AUDIENCE_OPPORTUNITY_NAMESPACE
 from app.customer_growth_results import CustomerGrowthResultsService
 from app.customer_placement_explanation import placement_explanation
 from app.customer_telegram_activity import timestamp
+from app.distribution_analytics_service import DISTRIBUTION_ANALYTICS_EVENT_NAMESPACE
 from app.distribution_reporting import confirmed_publication_at, reporting_experiments
+from app.meta_bot_results import MetaBotPeriod, meta_bot_periods
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.workspace_measurement import AcquisitionSummary, MeasurementProjection
 
@@ -69,6 +71,7 @@ class PerformancePeriod(BaseModel):
     publication_count: int
     publication_customers: int
     acquisition: AcquisitionSummary | None = None
+    meta_bot: MetaBotPeriod | None = None
 
 
 class CustomerPerformanceView(BaseModel):
@@ -94,7 +97,8 @@ class CustomerPerformanceService:
         payments = (
             CustomerGrowthResultsService(self._store).first_payments(product_id, now)[0] if product_id else []
         )
-        measurement = MeasurementProjection(self._store, experiments, payments, now)
+        events = self._store.list_namespace(DISTRIBUTION_ANALYTICS_EVENT_NAMESPACE)
+        measurement = MeasurementProjection(events, experiments, payments, now)
         by_action = {
             str(row.get("action_id")): key for key, row in experiments.items() if row.get("action_id")
         }
@@ -105,6 +109,11 @@ class CustomerPerformanceService:
             and (not row.get("experiment_id")
                  or str(row.get("experiment_id")) == by_action[str(row.get("id"))])
         }
+        starts = {days: now.date() - timedelta(days=days - 1) for days in (7, 30)}
+        project = self._store.get("customer_acquisition_projects", str(project_id))
+        meta_bot = meta_bot_periods(
+            self._store, project, experiments, actions, events, now, starts
+        ) if project and str(project.get("product_id")) == str(product_id) else {}
         costs, complete = self._costs(project_id, experiments, by_action, balance, now)
         total = micros(balance.get("used_usd"))
         result = CustomerPerformanceView(
@@ -144,8 +153,7 @@ class CustomerPerformanceService:
         result.spending_records = records[:200]
         result.spending_history_reconciled = complete
         result.spending_history_truncated = len(records) > 200
-        for days in (7, 30):
-            start = now.date() - timedelta(days=days - 1)
+        for days, start in starts.items():
             period_payments = [p for p in payments if p[0].date() >= start]
             customer_days = Counter(p[0].date() for p in period_payments)
             customers_by_channel = Counter(p[2] for p in period_payments)
@@ -235,6 +243,7 @@ class CustomerPerformanceService:
                 publications=shown,
                 publication_count=len(publications),
                 publication_customers=sum(p.customers or 0 for p in shown),
+                meta_bot=meta_bot.get(days),
                 acquisition=measurement.period(
                     start=start, days=days, publications=publications,
                     costs=dated_costs, complete=complete,

@@ -185,7 +185,7 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 .ws-simple .channel-toggle-track { width:35px; height:20px; background:#dce4dc; border:0; }
 .ws-simple .channel-toggle-track::after { width:16px; height:16px; top:2px; left:2px; background:white; }
 .ws-simple .channel-toggle:checked + .channel-toggle-track { background:#528364; border:0; }
-.ws-simple .channel-toggle:checked + .channel-toggle-track::after { left:17px; background:white; }
+.ws-simple .channel-toggle:checked + .channel-toggle-track::after { left:17px; transform:none; background:white; }
 .ws-simple .channel-toggle:focus-visible + .channel-toggle-track { outline:2px solid #5aa57a; outline-offset:4px; }
 .ws-simple .channel-table { min-width:700px; }
 .ws-simple .channel-table :is(td,th) { font-size:14px; border-color:var(--rd-line); }
@@ -698,3 +698,18 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 #publication-rating-form fieldset input { width:auto; }
 #publication-rating-form textarea { width:100%; margin-top:4px; padding:8px; resize:vertical; font:inherit; }
 #publication-rating-form button { justify-self:start; }
+
+#meta-ad-preview { width:min(460px,calc(100% - 24px)); }
+#meta-ad-preview [role="status"]:empty { display:none; }
+#meta-ad-preview article { overflow:hidden; border:1px solid var(--rd-line); border-radius:12px; }
+#meta-ad-preview article p { margin:0; padding:12px 14px; white-space:pre-wrap; overflow-wrap:anywhere; }
+#meta-ad-preview article img { display:block; width:100%; max-height:48svh; object-fit:contain; background:#f5f6f4; }
+#meta-ad-preview .meta-ad-action { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; padding:12px 14px; gap:10px; }
+#meta-ad-preview .meta-ad-action>div { flex:1 1 140px; min-width:0; overflow-wrap:anywhere; }
+#meta-ad-preview .meta-ad-action small { display:block; margin-top:3px; color:var(--rd-muted); }
+#meta-ad-preview details { margin-top:16px; }
+#meta-ad-preview summary { padding:7px 0; cursor:pointer; }
+#meta-ad-preview form { display:grid; gap:10px; margin-top:8px; }
+#meta-ad-preview textarea { display:block; width:100%; margin-top:4px; padding:8px; font:inherit; resize:vertical; }
+#meta-ad-preview form button { justify-self:start; }
+.ws-simple .channel-snapshot-name .meta-preview-link { padding:4px 0; background:none; font-size:13px; line-height:1.45; }

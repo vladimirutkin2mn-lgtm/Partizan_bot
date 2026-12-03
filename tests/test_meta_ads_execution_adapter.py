@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from app.audience_intelligence_service import audience_intelligence_service
 from app.config import get_settings
+from app.creative_execution_adapters import MetaCreativeAdsExecutionAdapter
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_service
 from app.distribution_analytics_service import distribution_analytics_service
 from app.distribution_control_plane_service import distribution_control_plane_service
@@ -26,6 +27,7 @@ from app.execution_adapters import (
 from app.growth_balance import GROWTH_BALANCE_TOPUP_NAMESPACE, growth_balance_service
 from app.icp_service import icp_service
 from app.main import app
+from app.meta_ad_preview import ensure_meta_ad_preview, get_meta_ad_preview
 from app.meta_budget import MetaBudgetService
 from app.meta_campaign_delivery import META_PLACEMENT_KEY, MetaPlacement
 from app.meta_direct_billing import META_DIRECT_BILLING_NAMESPACE, MetaDirectBillingService
@@ -118,7 +120,9 @@ def _product() -> str:
     return product_id
 
 
-def _approved_instagram_paid_action(product_id: str) -> str:
+def _approved_instagram_paid_action(
+    product_id: str, *, destination: str | None = "https://example.com/oracle",
+) -> str:
     plays = client.post(f"/v1/products/{product_id}/distribution-plays/generate")
     assert plays.status_code == 200
     play = next(
@@ -126,7 +130,7 @@ def _approved_instagram_paid_action(product_id: str) -> str:
     )
     prepared = client.post(
         f"/v1/products/{product_id}/distribution-plays/{play['id']}/actions/prepare",
-        json={"destination_url": "https://example.com/oracle"},
+        json={"destination_url": destination} if destination else {},
     )
     assert prepared.status_code == 200
     action_id = prepared.json()["action"]["id"]
@@ -152,8 +156,10 @@ def _connect_meta(product_id: str) -> None:
     )
 
 
-def _service(fake_client: MetaMarketingApiClient, secret: str | None) -> DistributionExecutionAdapterService:
-    adapter = MetaAdsExecutionAdapter(
+def _service(
+    fake_client: MetaMarketingApiClient, secret: str | None, *, adapter_type=MetaAdsExecutionAdapter,
+) -> DistributionExecutionAdapterService:
+    adapter = adapter_type(
         client=fake_client,
         secret_resolver=FakeSecretResolver(secret),
         connection_service=paid_provider_connection_service,
@@ -250,7 +256,7 @@ def test_partial_meta_failure_preserves_ids_and_blocks_blind_retry() -> None:
         )
 
 
-def _managed_action(placement=MetaPlacement.BOTH, *, instagram_identity=True):
+def _managed_action(placement=MetaPlacement.BOTH, *, instagram_identity=True, preview_link=None):
     product_id = _product()
     _connect_meta(product_id)
     old = paid_provider_connection_service.get_meta(UUID(product_id))
@@ -262,10 +268,13 @@ def _managed_action(placement=MetaPlacement.BOTH, *, instagram_identity=True):
     connection = paid_provider_connection_service.upsert_meta(UUID(product_id), payload)
     store = get_runtime_store()
     project = uuid4()
-    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project), {
-        "id": str(project), "product_id": product_id, META_PLACEMENT_KEY: placement,
-    })
-    action_id = UUID(_approved_instagram_paid_action(product_id))
+    row = {"id": str(project), "product_id": product_id, META_PLACEMENT_KEY: placement}
+    if preview_link:
+        row.update({"product_link": preview_link, "meta_ad_preview_enabled": True})
+        ensure_meta_ad_preview(row)
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project), row)
+    destination = None if preview_link else "https://example.com/oracle"
+    action_id = UUID(_approved_instagram_paid_action(product_id, destination=destination))
     store.put(GROWTH_BALANCE_TOPUP_NAMESPACE, "synthetic-checkout", {
         "project_id": str(project), "amount_cents": 110_000, "state": "PAID",
     })
@@ -451,6 +460,84 @@ def test_managed_paused_campaign_link_verifies_signup_in_the_same_experiment(mon
     assert client.post(event_url, headers=headers, json=payload).status_code == 201
     assert client.post(event_url, headers=headers, json=payload).json()["duplicate"] is True
     assert distribution_analytics_service.experiment_analytics(spec.experiment_id).metrics.signups == 1
+
+
+def test_managed_meta_stages_the_exact_preview_and_measures_the_bot(monkeypatch):
+    destination = "https://t.me/example_review_bot"
+    settings = get_settings().model_copy(update={"partizan_public_base_url": "https://partizan.example"})
+    monkeypatch.setattr("app.distribution_execution_service.get_settings", lambda: settings)
+    monkeypatch.setattr("app.execution_adapters.get_settings", lambda: settings)
+    action_id, project_id, _ = _managed_action(preview_link=destination)
+    spec = paid_campaign_spec_service.get(action_id)
+    preview = get_meta_ad_preview(project_id, spec.meta_preview.version)
+    assert preview.destination_url == destination
+    assert spec.meta_delivery.measurement_event == "BOT_START"
+    assert "bot starts" in spec.success_metric and "signups" not in spec.kill_criteria
+    pinned_ref = {"project_id": str(project_id), "version": preview.version}
+
+    # Change the project's landing link to reproduce an edit after this action was prepared.
+    store = get_runtime_store()
+    row = store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
+    row["product_link"] = "https://example.test/new-landing"
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project_id), row)
+    assert ensure_meta_ad_preview(row).version != preview.version
+    api = FakeMetaClient()
+    service = _service(api, "top-secret-token", adapter_type=MetaCreativeAdsExecutionAdapter)
+    result = service.execute(action_id, DistributionAdapterExecuteRequest())
+    assert result.receipt.outcome == AdapterExecutionOutcome.STAGED
+    assert result.receipt.metadata["creative_source"] == "META_AD_PREVIEW"
+    assert result.receipt.metadata["meta_preview"] == pinned_ref
+    assert result.receipt.metadata["spend_started"] is False
+    assert result.receipt.metadata["image_blob_id"] == str(preview.image_blob_id)
+    creative = dict(api.calls)["creative"]
+    assert (
+        creative["primary_text"], creative["headline"], creative["cta_type"],
+    ) == (preview.primary_text, preview.headline, preview.cta_type)
+    assert str(creative["connection"].default_image_url) == (
+        f"https://partizan.example/v1/public/creative-blobs/{preview.image_blob_id}"
+    )
+    redirect = client.get(urlsplit(creative["destination_url"]).path, follow_redirects=False)
+    final = urlsplit(redirect.headers["location"])
+    assert f"{final.scheme}://{final.netloc}{final.path}" == preview.destination_url
+    assert parse_qs(final.query)["ptz_experiment"] == [str(spec.experiment_id)]
+    assert result.plan.action.operational_metadata["meta_preview"] == pinned_ref
+    assert result.plan.experiment.status.value == "APPROVED"
+
+    key = distribution_event_key_service.rotate(spec.product_id).event_key
+    verified = client.post(
+        f"/v1/products/{spec.product_id}/distribution-events/verify",
+        headers={DISTRIBUTION_EVENT_KEY_HEADER: key},
+        json={"event_id": str(uuid4()), "event_type": "BOT_START", "experiment_id": str(spec.experiment_id)},
+    )
+    assert verified.status_code == 200
+    assert verified.json()["persisted"] is False
+
+
+def test_missing_public_image_origin_keeps_preview_out_of_meta(monkeypatch):
+    action_id, _, budgets = _managed_action(preview_link="https://t.me/example_review_bot")
+    settings = get_settings().model_copy(update={"partizan_public_base_url": None})
+    monkeypatch.setattr("app.execution_adapters.get_settings", lambda: settings)
+    api = FakeMetaClient()
+    result = _service(api, "top-secret-token").execute(action_id, DistributionAdapterExecuteRequest())
+    assert result.receipt.outcome == AdapterExecutionOutcome.UNAVAILABLE
+    assert "public HTTPS" in result.receipt.message
+    assert api.calls == []
+    assert budgets.get(action_id) is None
+
+
+def test_disabling_meta_after_a_preview_stops_prepared_campaign_before_reservation():
+    action_id, project_id, budgets = _managed_action(preview_link="https://t.me/example_review_bot")
+    store = get_runtime_store()
+    row = store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
+    row["meta_ad_preview_enabled"] = False
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project_id), row)
+
+    api = FakeMetaClient()
+    result = _service(api, "top-secret-token").execute(action_id, DistributionAdapterExecuteRequest())
+    assert result.receipt.outcome == AdapterExecutionOutcome.UNAVAILABLE
+    assert "disabled" in result.receipt.message
+    assert api.calls == []
+    assert budgets.get(action_id) is None
 
 
 def test_meta_http_client_sends_paused_objects_and_explicit_geo(monkeypatch) -> None:

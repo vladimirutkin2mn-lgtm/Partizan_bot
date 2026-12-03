@@ -131,6 +131,7 @@
             <li id="activation-limit"><span class="activation-index">5</span><div><strong>Approve only what the move needs</strong><small>Add money or connect an account only when this specific action requires it.</small></div><span class="activation-step-state">If needed</span></li>
             <li id="activation-test"><span class="activation-index">6</span><div><strong>Try, measure and learn</strong><small>Real visits, signups and paying customers determine what Partizan should try next.</small></div><span class="activation-step-state">Next</span></li>
           </ol>
+          <ol class="activation-list customer-journey-list" hidden></ol>
         </section>
 
         <section id="performance-metrics" class="metric-grid metric-grid-primary" aria-label="Acquisition results" data-design-group="progress">
@@ -318,6 +319,30 @@
     <div id="notice" class="notice hidden" role="status"></div>
   </main>
   <footer class="rd-legal-footer"><span>© 2026 Partizan Labs</span><nav aria-label="Legal links"><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/security">Security</a><a href="/contact">Contact</a></nav></footer>
+  <dialog id="meta-ad-preview" class="design-dialog" aria-labelledby="meta-ad-preview-title">
+    <header class="design-dialog-head">
+      <h2 id="meta-ad-preview-title">Ad preview</h2>
+      <button type="button" data-preview-close aria-label="Close ad preview">×</button>
+    </header>
+    <p role="status" aria-live="polite"></p>
+    <button type="button" class="text-button" data-preview-retry hidden>Reload preview</button>
+    <article hidden>
+      <p data-preview-field="text"></p>
+      <img alt="Ad creative">
+      <div class="meta-ad-action">
+        <div><strong data-preview-field="headline"></strong><small data-preview-field="destination"></small></div>
+        <a class="button button-secondary" target="_blank" rel="noopener noreferrer">Learn more</a>
+      </div>
+    </article>
+    <details hidden>
+      <summary>Give feedback</summary>
+      <form>
+        <label>What would you change?<textarea name="feedback" rows="3" maxlength="2000" required></textarea></label>
+        <button type="submit" class="button button-secondary" disabled>Save feedback</button>
+      </form>
+    </details>
+  </dialog>
+  <script src="/workspace/assets/workspace.meta-ad-preview.v1.js" defer></script>
   <dialog id="publication-rating" class="design-dialog" aria-labelledby="publication-rating-title">
     <div class="design-dialog-head">
       <h2 id="publication-rating-title">Rate publication</h2>

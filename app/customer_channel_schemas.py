@@ -139,6 +139,8 @@ class CustomerChannelView(BaseModel):
     connected: bool | None = None
     meta_account_mode: MetaAccountMode | None = None
     meta_payment_setup_ready: bool | None = None
+    meta_ad_preview_enabled: bool = False
+    meta_ad_preview_available: bool = False
     meta_delivery: MetaCampaignDelivery | None = None
     experiment_count: int = Field(default=0, ge=0)
     spend_usd: float = Field(default=0, ge=0)
