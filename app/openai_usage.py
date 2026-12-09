@@ -173,10 +173,10 @@ def _task_map(raw: str) -> dict[str, str]:
     return {task.strip(): value.strip() for task, value in pairs if task.strip() and value.strip()}
 
 
-def openai_task_options(default_model: str) -> dict[str, Any]:
+def openai_task_options(default_model: str, *, task: str | None = None) -> dict[str, Any]:
     """Model and reasoning for the current task; unconfigured tasks keep today's request."""
     settings = get_settings()
-    task = _task.get()
+    task = task if task is not None else _task.get()
     options: dict[str, Any] = {
         "model": _task_map(settings.openai_task_models).get(task, default_model),
     }

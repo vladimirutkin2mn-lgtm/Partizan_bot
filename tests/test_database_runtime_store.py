@@ -84,3 +84,23 @@ def test_database_snapshot_batch_rolls_back_even_when_only_one_key_already_exist
         assert store.get(namespace, "c") is None
     finally:
         store.clear_namespace(namespace)
+
+
+def test_database_snapshot_pair_rolls_back_after_second_row_changes():
+    store = DatabaseRuntimeStateStore()
+    namespace = f"ci-group-review-bind-{uuid4()}"
+    try:
+        assert store.insert_snapshots(
+            [(namespace, "action", {"text": "edited"}), (namespace, "plan", {"v": 2})]
+        )
+        changes = [
+            (namespace, "action", {"text": "edited"}, {"text": "bound"}),
+            (namespace, "plan", {"v": 1}, {"v": 3}),
+        ]
+        assert not store.replace_snapshots(changes)
+        assert store.get(namespace, "action") == {"text": "edited"}
+        changes[1] = (namespace, "plan", {"v": 2}, {"v": 3})
+        assert store.replace_snapshots(changes)
+        assert store.get(namespace, "plan") == {"v": 3}
+    finally:
+        store.clear_namespace(namespace)

@@ -27,6 +27,7 @@ AUDIENCE_FIT_CACHE_NAMESPACE = "telegram_audience_semantic_fit_v1"
 AUDIENCE_FIT_BUDGET_NAMESPACE = "telegram_audience_semantic_budget_v1"
 AUDIENCE_FIT_INFLIGHT_NAMESPACE = "telegram_audience_semantic_inflight_v1"
 AUDIENCE_FIT_DIAGNOSTIC_NAMESPACE = "telegram_audience_semantic_diagnostic_v1"
+AUDIENCE_FIT_FAILURE_NAMESPACE = "telegram_audience_semantic_failure_v1"
 # Separate, fixed nine-call budget for the explicitly approved v2 calibration only.
 _FEMDOM_V2_CALIBRATION_NAMESPACE = "telegram_audience_femdom_v2_calibration"
 _FEMDOM_CALIBRATION_PRODUCT = UUID("52d7e59e-5ac5-4363-b829-c93e33e48272")
@@ -45,6 +46,7 @@ _FEMDOM_CALIBRATION_HANDLES = frozenset(
 )
 MODEL_DEFAULT = "gpt-6-luna"
 CACHE_TTL = timedelta(days=60)
+EVIDENCE_RECHECK_INTERVAL = timedelta(hours=24)
 PROMPT_VERSION = "audience-interest-v3"
 MAX_INPUT_CHARS = 2600
 MAX_CALLS_PER_PRODUCT_DAY = 12
@@ -342,21 +344,14 @@ class TelegramAudienceSemanticFit:
         key = f"{product_id}:{str(handle).lstrip('@').casefold()}"
         digest = _fingerprint(product, icp, title=title, about=about, version=self.prompt_version)
         old = self.store.get(AUDIENCE_FIT_CACHE_NAMESPACE, key)
-        if not force:
-            previous = _cached(old, digest, now, self.prompt_version)
-            if previous is not None:
-                return {**previous, "status": "CACHED", "cache_hit": True}
-        if cache_only:
-            # Never spend tokens in a report-retrieval-only workflow.
-            return {"status": "CACHE_MISS"}
-        if not self.enabled:
-            return {"status": "DISABLED"}
-        if not title and not about:
-            return {"status": "INSUFFICIENT_NATIVE_CONTEXT"}
-        if self.judge is None and not get_settings().openai_api_key:
-            return {"status": "API_NOT_CONFIGURED"}
-        if not self._reserve(product_id, digest, now):
-            return {"status": "DAILY_CALL_CAP"}
+        previous = _cached(old, digest, now, self.prompt_version) if not force else None
+        entity_id = metadata.get("telegram_entity_id")
+        if previous and entity_id is not None:
+            cached_entity = previous.get("telegram_entity_id") or metadata.get("previous_telegram_entity_id")
+            if cached_entity is not None and str(cached_entity) != str(entity_id):
+                previous = None
+        if previous and (previous.get("direct_fit") or previous.get("rejected_fit")):
+            return {**previous, "status": "CACHED", "cache_hit": True}
 
         # The short capped text prevents runaway tokens, costs and oversized responses.
         facts = {
@@ -395,6 +390,33 @@ class TelegramAudienceSemanticFit:
             prompt = json.dumps(facts, ensure_ascii=False, default=str)
         if len(prompt) > MAX_INPUT_CHARS:
             return {"status": "CONTEXT_TOO_LARGE"}
+        # Compare exactly what the model sees. New message IDs, timestamps and
+        # changes outside the sampled text do not buy another assessment.
+        request_digest = hashlib.sha256(
+            json.dumps([digest, entity_id, self.model, prompt], ensure_ascii=False).encode()
+        ).hexdigest()
+        if previous:
+            if previous.get("request_digest") == request_digest:
+                return {**previous, "status": "CACHED", "cache_hit": True}
+            rechecked = previous.get("evidence_rechecked_at")
+            if rechecked and datetime.fromisoformat(rechecked) + EVIDENCE_RECHECK_INTERVAL > now:
+                return {"status": "EVIDENCE_RECHECK_DEFERRED"}
+        failure_key = f"{key}:{request_digest}"
+        previous_failure = self.store.get(AUDIENCE_FIT_FAILURE_NAMESPACE, failure_key) or {}
+        if previous_failure:
+            retry_at = previous_failure.get("retry_at")
+            if retry_at is None or now < datetime.fromisoformat(retry_at):
+                return {**previous_failure, "status": "PROVIDER_ERROR", "cache_hit": True}
+        if cache_only:
+            return {"status": "CACHE_MISS"}
+        if not self.enabled:
+            return {"status": "DISABLED"}
+        if not title and not about:
+            return {"status": "INSUFFICIENT_NATIVE_CONTEXT"}
+        if self.judge is None and not get_settings().openai_api_key:
+            return {"status": "API_NOT_CONFIGURED"}
+        if not self._reserve(product_id, digest, now):
+            return {"status": "DAILY_CALL_CAP"}
         system = (
             "Assess whether the actual COMMUNITY AUDIENCE matches the product, "
             "not whether its latest post asks a question. Read Russian and English. "
@@ -466,8 +488,14 @@ class TelegramAudienceSemanticFit:
             phase = "VALIDATE_VERDICT"
             verdict = AudienceFitJudgment.model_validate(judgment)
         except Exception as exc:
-            # Avoid caching a provider failure or silently approving a community.
             failure = {"status": "PROVIDER_ERROR", **response_details, **_failure_details(exc, phase)}
+            attempts = int(previous_failure.get("attempts") or 0) + 1
+            # A timed-out request or a temporary provider outage can recover.
+            # Invalid/refused output for this same input waits for a new request.
+            delay_minutes = min(360, 15 * 2 ** min(attempts - 1, 5))
+            retry_at = None if failure["retryable"] is False else (now + timedelta(minutes=delay_minutes))
+            failure.update(attempts=attempts, retry_at=retry_at.isoformat() if retry_at else None)
+            self.store.put(AUDIENCE_FIT_FAILURE_NAMESPACE, failure_key, failure)
             self.store.put(
                 AUDIENCE_FIT_DIAGNOSTIC_NAMESPACE,
                 key,
@@ -496,6 +524,9 @@ class TelegramAudienceSemanticFit:
             "model": self.model if self.judge is None else "TEST_JUDGE",
             "prompt_version": self.prompt_version,
             "fingerprint": digest,
+            "request_digest": request_digest,
+            "telegram_entity_id": entity_id,
+            "evidence_rechecked_at": now.isoformat() if previous else None,
             "verdict": verdict.verdict,
             "confidence": verdict.confidence,
             "rationale": verdict.rationale,
@@ -509,6 +540,8 @@ class TelegramAudienceSemanticFit:
             "output_tokens": sum(int(item.get("output_tokens") or 0) for item in usage_rows),
         }
         self.store.put(AUDIENCE_FIT_CACHE_NAMESPACE, key, row)
+        if previous_failure:
+            self.store.delete(AUDIENCE_FIT_FAILURE_NAMESPACE, failure_key)
         self.store.put(
             AUDIENCE_FIT_DIAGNOSTIC_NAMESPACE,
             key,

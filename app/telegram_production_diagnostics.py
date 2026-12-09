@@ -42,6 +42,7 @@ telegram_preflight_ready
 telegram_preflight_join_required telegram_preflight_excluded adaptive_discovery_rounds adaptive_ready_target
 adaptive_stop_reason adaptive_hypothesis_count stages complete top_icp_count diagnostics queries results
 retention_days max_runs removed_stage_rows claimed_at completed_at query_id step_id count query_count
+linked_community_count source_attempted
 staged_count candidates category source_url categories added_count returned_count blocked_until seconds
 recorded_at
 verdict confidence direct_fit model prompt_version fingerprint input_tokens output_tokens reasoning_effort
@@ -92,6 +93,7 @@ PRODUCT_KEYS = (
     "discovery_negative_learning",
     "autonomous_opportunity_refresh",
     "telegram_discovery_latest_run",
+    "telegram_discovery_latest_prospecting",
     "telegram_discovery_retention",
     "telegram_native_replenishment",
     "telegram_registered_native_refresh_cursor",

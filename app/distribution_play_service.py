@@ -36,13 +36,9 @@ class InMemoryDistributionPlayService:
     ) -> DistributionPlayGenerationResponse:
         revision = assert_source_current(self._store, product)
         require_current_result(self._store, product.id, distribution_map.product_revision_id)
-        distribution_map = self._apply_telegram_publisher_preflight(distribution_map)
-        planned = DistributionPlayPlanner().plan(
-            product=product,
-            distribution_map=distribution_map,
-            identities=identities,
-            community_policies=community_policies,
-            campaign_slots=campaign_slots,
+        planned = self.plan(
+            product, distribution_map, identities=identities,
+            community_policies=community_policies, campaign_slots=campaign_slots,
         )
         planned = [play.model_copy(update={"product_revision_id": revision}) for play in planned]
         outreach = self._persisted_outreach_plays(product.id)
@@ -54,6 +50,25 @@ class InMemoryDistributionPlayService:
         response = response.model_copy(update={"product_revision_id": revision})
         self._persist(response)
         return response
+
+    def plan(
+        self,
+        product: ProductProfileView,
+        distribution_map: AudienceDistributionMapView,
+        *,
+        identities: list[DistributionIdentityView] | None = None,
+        community_policies: list[CommunityPolicyView] | None = None,
+        campaign_slots: list[CampaignSlotView] | None = None,
+    ) -> list[DistributionPlayView]:
+        """Preview current eligibility without replacing the saved execution portfolio."""
+        distribution_map = self._apply_telegram_publisher_preflight(distribution_map)
+        return DistributionPlayPlanner().plan(
+            product=product,
+            distribution_map=distribution_map,
+            identities=identities,
+            community_policies=community_policies,
+            campaign_slots=campaign_slots,
+        )
 
     def register(self, play: DistributionPlayView) -> DistributionPlayGenerationResponse:
         if play.tactic_class != DistributionTacticClass.OUTREACH:

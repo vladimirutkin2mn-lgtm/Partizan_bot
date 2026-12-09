@@ -277,7 +277,8 @@ async def test_paused_automation_still_allows_read_only_checks_before_manual_dra
             calls.append("community")
             return SimpleNamespace(status="READY")
 
-        async def check_target(self, *args):
+        async def check_target(self, *args, require_latest):
+            assert require_latest is True
             calls.append("target")
             return SimpleNamespace(status="READY")
 

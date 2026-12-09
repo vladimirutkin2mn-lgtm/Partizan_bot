@@ -262,6 +262,25 @@ async def test_no_native_connector_retains_historical_snapshot_without_fake_refr
 
 
 @pytest.mark.asyncio
+async def test_reassigned_public_handle_does_not_inherit_the_previous_peers_audience(monkeypatch):
+    store, product = MemoryRuntimeStateStore(), _product()
+    _stored(store, product.id, "founders0", 999)
+    native = FakeKnownPeerConnector()  # The same public handle now resolves to entity 100.
+    adapter = CommunityFirstTelegramDiscoveryAdapter(research_connector=native, store=store)
+    async def evaluate(**kwargs):
+        assert kwargs["metadata"]["previous_telegram_entity_id"] == 999
+        assert kwargs["metadata"]["telegram_entity_id"] == 100
+        return {"status": "DISABLED"}
+    monkeypatch.setattr(adapter._semantic_fit, "evaluate", evaluate)
+    found, = await adapter.refresh_registered(product, [_icp()])
+    assert found.metadata["audience_decision"] == "UNKNOWN" and found.metadata["action_target_url"] is None
+    row, = adapter._registry.list_for_product(product.id)
+    assert row["native_snapshot"]["telegram_entity_id"] == 100
+    assert adapter._registry.hydrate_metadata(row)["audience_decision"] == "UNKNOWN"
+    assert store.get(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, f"{product.id}:entity:999")
+
+
+@pytest.mark.asyncio
 async def test_unverified_invitation_is_not_read_as_public_peer():
     store = MemoryRuntimeStateStore()
     product = _product()
@@ -289,6 +308,56 @@ class FirstBatchFailsConnector(FakeKnownPeerConnector):
             )
             for handle in handles
         ]
+
+
+@pytest.mark.asyncio
+async def test_join_research_verifies_a_link_without_granting_write_access(monkeypatch):
+    from app.telegram_community_registry import TelegramCommunityRegistry
+    from app.telegram_opportunity_preflight import TelegramOpportunityPreflightResult
+
+    store = MemoryRuntimeStateStore()
+    product, project = _product(), uuid4()
+    store.put("customer_acquisition_projects", str(project), {
+        "id": str(project), "product_id": str(product.id), "channel_preferences": {"TELEGRAM": "AUTO"},
+        "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+    })
+    store.put("customer_telegram_connection", str(project), {"status": "ACTIVE", "telegram_user_id": 123})
+    store.put("customer_telegram_automation_authorization", str(project), {
+        "status": "ENABLED", "allow_community_joins": True,
+    })
+    registry = TelegramCommunityRegistry(store)
+    assert registry.stage_public_handle_if_new(
+        product_id=product.id, handle="founders0", title="founders0", kind="UNKNOWN", metadata={},
+    )
+    class Preflight:
+        async def check_community(self, _project, handle):
+            return TelegramOpportunityPreflightResult(
+                status="JOIN_REQUIRED", handle=handle, reason="USER_NOT_PARTICIPANT",
+            )
+
+    async def evaluate(**kwargs):
+        assert kwargs["metadata"]["telegram_entity_id"] == 100
+        return {"status": "EVALUATED", "direct_fit": True, "confidence": 0.96, "verdict": "DIRECT",
+                "evidence": ["Community for founders"]}
+
+    native = FakeKnownPeerConnector()
+    adapter = CommunityFirstTelegramDiscoveryAdapter(
+        research_connector=native, store=store,
+        publisher_access_gate=TelegramPublisherAccessGate(store, Preflight()),
+    )
+    monkeypatch.setattr(adapter._semantic_fit, "evaluate", evaluate)
+    found, = await adapter.refresh_registered(product, [_icp()])
+    assert native.calls == [("founders0",)]
+    assert found.kind == "GROUP" and found.metadata["audience_decision"] == "CONFIRMED"
+    assert found.metadata["publisher_target_eligible"] is False
+    assert found.metadata["action_target_url"] is None
+    # Keep the native snapshot fresh while awaiting a join, without reassessing this audience.
+    async def no_semantic(**_kwargs):
+        raise AssertionError("already qualified")
+    monkeypatch.setattr(adapter._semantic_fit, "evaluate", no_semantic)
+    saved, = await adapter.refresh_registered(product, [_icp()])
+    assert saved.metadata["registry_refresh_status"] == "VERIFIED"
+    assert saved.metadata["publisher_target_eligible"] is False
 
 
 @pytest.mark.asyncio

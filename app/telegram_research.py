@@ -88,6 +88,10 @@ class TelegramKnownCommunityInspection:
     snapshot: TelegramCommunitySnapshot | None = None
 
 
+class PartialTelegramSnapshots(list[TelegramCommunitySnapshot]):
+    """Usable snapshots from a search in which other eligible peers failed inspection."""
+
+
 # Direct inspection deliberately does not use contacts.Search.
 class TelegramResearchTransport(Protocol):
     async def inspect_known(
@@ -224,11 +228,14 @@ class TelegramResearchConnector:
             existing = deduped.get(snapshot.entity_id)
             if existing is None or self._freshness_key(snapshot) > self._freshness_key(existing):
                 deduped[snapshot.entity_id] = snapshot
-        return sorted(
+        selected = sorted(
             deduped.values(),
             key=lambda item: (self._freshness_key(item), item.entity_id),
             reverse=True,
         )[: self._result_limit + self._known_handle_limit]
+        if isinstance(snapshots, PartialTelegramSnapshots):
+            return PartialTelegramSnapshots(selected)
+        return selected
 
     def _freshness_key(self, snapshot: TelegramCommunitySnapshot) -> datetime:
         return snapshot.last_activity_at or datetime.min.replace(tzinfo=UTC)
@@ -282,10 +289,18 @@ class TelethonTelegramResearchTransport:
             excluded_handles = excluded_handles or set()
             excluded_entity_ids = excluded_entity_ids or set()
             entities: dict[int, object] = {}
-            search_result = await client(SearchRequest(q=query, limit=result_limit))
+            inspection_failed = False
+            # contacts.Search has no offset. Overfetch public identities in one
+            # bounded request, without increasing the number of peer inspections.
+            search_limit = min(100, result_limit + len(excluded_handles) + len(excluded_entity_ids))
+            search_result = await client(SearchRequest(q=query, limit=search_limit))
             for entity in getattr(search_result, "chats", []) or []:
-                if isinstance(entity, Channel) and self._public_username(entity):
-                    entities[int(entity.id)] = entity
+                handle = self._public_username(entity) if isinstance(entity, Channel) else None
+                if not handle or handle.casefold() in excluded_handles or entity.id in excluded_entity_ids:
+                    continue
+                entities[int(entity.id)] = entity
+                if len(entities) == result_limit:
+                    break
 
             # Known public handles come from external evidence such as web search. Resolve
             # only a very small bounded set because Telegram username resolution is rate-limited.
@@ -295,6 +310,7 @@ class TelethonTelegramResearchTransport:
                 try:
                     entity = await client.get_entity(f"@{handle}")
                 except (ValueError, TypeError):
+                    inspection_failed = True
                     continue
                 if isinstance(entity, Channel) and self._public_username(entity):
                     entities[int(entity.id)] = entity
@@ -322,7 +338,12 @@ class TelethonTelegramResearchTransport:
                         )
                     )
                 except (ValueError, TypeError):
+                    inspection_failed = True
                     continue
+            if inspection_failed:
+                if not snapshots:
+                    raise TelegramResearchUnavailableError("Telegram candidates could not be inspected")
+                return PartialTelegramSnapshots(snapshots)
             return snapshots
         except TelegramResearchUnavailableError:
             raise

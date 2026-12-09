@@ -62,9 +62,7 @@ class InMemoryDistributionControlPlaneService:
         return identity
 
     def get_identity(self, identity_id: UUID) -> DistributionIdentityView:
-        cached = self._identities.get(identity_id)
-        if cached is not None:
-            return cached
+        # Eligibility can change in another process between draft preparation and approval.
         payload = self._store.get(DISTRIBUTION_IDENTITY_NAMESPACE, str(identity_id))
         if payload is None:
             raise KeyError(identity_id)

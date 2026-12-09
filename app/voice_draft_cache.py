@@ -1,4 +1,4 @@
-"""Durable, fail-closed idempotency for paid v17 Telegram draft generation.
+"""Durable, fail-closed idempotency for paid Telegram draft generation.
 
 A request manifest is derived from the *exact* system/user prompt bytes, voice
 version and product/project scope. No request text is stored in the manifest
@@ -30,29 +30,30 @@ class VoiceDraftCache:
         self._store = store if store is not None else get_runtime_store()
 
     def reserve(
-        self, *, project_id: UUID, product_id: UUID,
-        voice_version_id: UUID, voice_content_hash: str,
-        system_prompt: str, user_context: str,
+        self, *, project_id: UUID | None, product_id: UUID,
+        voice_version_id: UUID | None, voice_content_hash: str | None,
+        system_prompt: str, user_context: str, request_context: dict | None = None,
     ) -> VoiceDraftReservation:
         request_hash = fingerprint({
             "schema": VOICE_DRAFT_REQUEST_SCHEMA,
             "system": system_prompt,
             "user": user_context,
+            **({"context": request_context} if request_context is not None else {}),
         })
         # Include all ownership/version fields in the key. A trial version
         # must not inherit the champion's cached answer, even with the same
         # context. A change of text, policy or source changes request_hash.
         key = fingerprint({
             "request_hash": request_hash,
-            "project_id": str(project_id),
+            "project_id": str(project_id) if project_id is not None else None,
             "product_id": str(product_id),
-            "voice_version_id": str(voice_version_id),
+            "voice_version_id": str(voice_version_id) if voice_version_id is not None else None,
             "voice_content_hash": voice_content_hash,
         })
         expected = {
-            "id": key, "project_id": str(project_id),
+            "id": key, "project_id": str(project_id) if project_id is not None else None,
             "product_id": str(product_id),
-            "voice_version_id": str(voice_version_id),
+            "voice_version_id": str(voice_version_id) if voice_version_id is not None else None,
             "voice_content_hash": voice_content_hash,
             "request_hash": request_hash,
             "status": "RESERVED", "created_at": utcnow(),
@@ -70,6 +71,10 @@ class VoiceDraftCache:
         ):
             if existing.get(field) != expected[field]:
                 raise PermissionError("VOICE_DRAFT_CACHE_SCOPE_CONFLICT")
+        if existing.get("status") == "PROVIDER_REFUSED":
+            if self._store.compare_and_swap(VOICE_DRAFT_GENERATION_NAMESPACE, key, existing, expected):
+                return VoiceDraftReservation(key=key, expected=expected)
+            raise RuntimeError("VOICE_DRAFT_ALREADY_RESERVED_OR_UNRECONCILED")
         if existing.get("status") == "SUCCEEDED":
             payload = existing.get("draft")
             if not isinstance(payload, dict):
@@ -95,7 +100,7 @@ class VoiceDraftCache:
             raise RuntimeError("VOICE_DRAFT_CACHE_COMMIT_CONFLICT")
 
     def stop(self, reservation: VoiceDraftReservation, *, status: str) -> None:
-        if status not in {"PROVIDER_OUTCOME_UNKNOWN", "POLICY_REJECTED"}:
+        if status not in {"PROVIDER_OUTCOME_UNKNOWN", "POLICY_REJECTED", "PROVIDER_REFUSED"}:
             raise ValueError("VOICE_DRAFT_INVALID_STOP_STATUS")
         stopped = {
             **reservation.expected, "status": status, "completed_at": utcnow()

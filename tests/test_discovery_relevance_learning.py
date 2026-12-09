@@ -245,3 +245,30 @@ def test_negative_theme_memory_removes_bad_adaptive_hints_before_search() -> Non
     )
 
     assert filtered == ["tax deadline accounting questions"]
+
+
+def test_confirmed_telegram_fit_supersedes_stale_memory_without_relearning_it():
+    from app.discovery_relevance_learning import DISCOVERY_NEGATIVE_LEARNING_NAMESPACE
+
+    store = MemoryRuntimeStateStore()
+    service = DiscoveryRelevanceLearningService(store)
+    product = _product()
+    seed = _seed("telegram:123:community", "Random crypto", _weak_signals())
+    for _ in range(2):
+        service.filter_and_learn(product=product, icps=[_icp()], opportunities=[seed])
+    before = store.get(DISCOVERY_NEGATIVE_LEARNING_NAMESPACE, str(product.id))["blocked_keys"]
+    _, rejected = service.filter_and_learn(product=product, icps=[_icp()], opportunities=[seed])
+    assert rejected[0]["reason"] == "NEGATIVE_COMMUNITY_MEMORY"
+    assert store.get(DISCOVERY_NEGATIVE_LEARNING_NAMESPACE, str(product.id))["blocked_keys"] == before
+
+    seed.metadata.update(
+        audience_decision="CONFIRMED", community_fit_pass=True, native_research_status="VERIFIED",
+        research_signals=_strong_signals(),
+    )
+    accepted, rejected = service.filter(product=product, opportunities=[seed])
+    assert len(accepted) == 1 and not rejected
+    for changes in ({"publisher_target_eligible": False}, {"audience_decision": "REJECTED"},
+                    {"native_research_status": "UNVERIFIED"}, {"community_fit_pass": False}):
+        guarded = seed.model_copy(update={"metadata": {**seed.metadata, **changes}})
+        accepted, rejected = service.filter(product=product, opportunities=[guarded])
+        assert not accepted and rejected[0]["reason"] == "NEGATIVE_COMMUNITY_MEMORY"

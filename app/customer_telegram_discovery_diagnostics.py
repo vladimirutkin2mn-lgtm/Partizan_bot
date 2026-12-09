@@ -48,6 +48,7 @@ _PUBLIC_REASON_TEXT = {
     "PERIODIC_PROSPECTING": "Scheduled search for additional communities",
     "NATIVE_LEADS_STAGED": "New Telegram communities await audience checks",
     "NO_NEW_COMMUNITIES": "Telegram returned no new communities",
+    "LINKED_COMMUNITIES_STAGED": "New communities from saved Telegram links await verification",
     "LEGACY_REGISTRY_LEADS_STAGED": "Previously found communities await verification",
     "NATIVE_QUERY_NOT_PLANNED": "No new Telegram query was planned",
     "STAGED_UNVERIFIED": "Catalog communities await Telegram verification",
@@ -86,6 +87,13 @@ class CustomerTelegramDiscoveryStageView(BaseModel):
     search_query: str | None = None
     candidate_count: int = Field(ge=0)
     next_attempt_at: datetime | None = None
+    linked_community_count: int | None = Field(default=None, ge=0)
+
+
+class CustomerTelegramProspectingView(BaseModel):
+    started_at: datetime
+    complete: bool
+    stages: list[CustomerTelegramDiscoveryStageView]
 
 
 class CustomerTelegramSearchAccessView(BaseModel):
@@ -115,6 +123,7 @@ class CustomerTelegramDiscoveryView(BaseModel):
     stages: list[CustomerTelegramDiscoveryStageView] = Field(default_factory=list)
     activity: CustomerTelegramActivityView | None = None
     latest_search: CustomerTelegramSearchOutcomeView | None = None
+    additional_community_search: CustomerTelegramProspectingView | None = None
 
 
 class CustomerTelegramDiscoveryService:
@@ -148,15 +157,34 @@ class CustomerTelegramDiscoveryService:
             project_id, project, product_id, refresh, snapshot, now=current,
         )
         latest_search = self._latest_search(project_id, product_id, refresh, current)
+        prospecting = TelegramDiscoveryStageQueue.latest(self._store, product_id, supplemental=True)
+        supplemental = None
+        if prospecting:
+            supplemental = CustomerTelegramProspectingView(
+                started_at=prospecting["started_at"], complete=prospecting["complete"],
+                stages=self._public_stages(prospecting),
+            )
         if not snapshot:
             return CustomerTelegramDiscoveryView(
                 status="NOT_RUN",
                 next_refresh_at=self._timestamp(refresh.get("next_attempt_at")),
                 next_refresh_reason=self._refresh_reason(refresh),
                 activity=activity,
-                latest_search=latest_search,
+                latest_search=latest_search, additional_community_search=supplemental,
             )
 
+        return CustomerTelegramDiscoveryView(
+            status="COMPLETED" if snapshot.get("complete") else "IN_PROGRESS",
+            last_run_at=self._timestamp(snapshot.get("started_at")),
+            last_run_complete=bool(snapshot.get("complete")),
+            next_refresh_at=self._timestamp(refresh.get("next_attempt_at")),
+            next_refresh_reason=self._refresh_reason(refresh),
+            stages=self._public_stages(snapshot),
+            activity=activity,
+            latest_search=latest_search, additional_community_search=supplemental,
+        )
+
+    def _public_stages(self, snapshot: dict) -> list[CustomerTelegramDiscoveryStageView]:
         stages = []
         for row in snapshot.get("stages", []):
             stage = str(row.get("stage") or "")
@@ -181,19 +209,11 @@ class CustomerTelegramDiscoveryService:
                     search_query=query[:180] if query else None,
                     candidate_count=max(0, int(row.get("candidate_count") or 0)),
                     next_attempt_at=self._timestamp(row.get("next_attempt_at")),
+                    linked_community_count=row.get("linked_community_count"),
                 )
             )
 
-        return CustomerTelegramDiscoveryView(
-            status="COMPLETED" if snapshot.get("complete") else "IN_PROGRESS",
-            last_run_at=self._timestamp(snapshot.get("started_at")),
-            last_run_complete=bool(snapshot.get("complete")),
-            next_refresh_at=self._timestamp(refresh.get("next_attempt_at")),
-            next_refresh_reason=self._refresh_reason(refresh),
-            stages=stages,
-            activity=activity,
-            latest_search=latest_search,
-        )
+        return stages
 
     def _latest_search(
         self, project_id: UUID, product_id: UUID, refresh: dict, current: datetime,

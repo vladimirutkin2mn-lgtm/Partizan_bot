@@ -43,13 +43,14 @@ from app.telegram_discovery_strategy import (
     MAX_ADAPTIVE_DISCOVERY_ROUNDS,
     TARGET_READY_TELEGRAM_OPPORTUNITIES,
 )
+from app.telegram_group_draft_history import pending_group_review_scopes
 from app.telegram_opportunity_preflight import (
     TelegramOpportunityPreflightResult,
     TelegramOpportunityPreflightService,
     telegram_opportunity_preflight_service,
 )
 from app.telegram_participation_target import TelegramParticipationMode
-from app.telegram_review_policy import telegram_review_policy
+from app.telegram_processed_targets import processed_telegram_target_keys, telegram_target_key
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 
 AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE = "autonomous_opportunity_refresh"
@@ -77,6 +78,10 @@ _COMPLETED_SEARCH_FIELDS = (
     "attempted_at",
     "last_success_at",
     "adaptive_stop_reason",
+    "adaptive_hypothesis_count",
+    "adaptive_proposed_hypothesis_count",
+    "telegram_draftable_target_count",
+    "telegram_preflight_current_ready",
     "telegram_preflight_project_id",
     "telegram_preflight_checked",
     "telegram_preflight_ready",
@@ -196,7 +201,9 @@ class AutonomousOpportunityRefreshService:
             started_at = datetime.now(UTC)
             adaptive_rounds = 1
             adaptive_stop_reason = "NO_PUBLISHER_PROJECT"
-            adaptive_hints_used: set[str] = set()
+            proposed_hints: set[str] = set()
+            attempted_hints: set[str] = set()
+            draftable_count = 0
             membership: dict[str, int] | None = None
             try:
                 product = product_intake_service.get_product(candidate.product_id)
@@ -215,15 +222,26 @@ class AutonomousOpportunityRefreshService:
                 with scheduled_workspace_llm_cost_context(self._store, product.id):
                     distribution = await self._audience_service.discover(product, icps)
 
+                if attempted := self._attempted_hypothesis(distribution):
+                    attempted_hints.add(attempted)
+
+                planning_inputs = {
+                    "identities": distribution_control_plane_service.list_identities(),
+                    "community_policies": distribution_control_plane_service.list_policies(),
+                    "campaign_slots": distribution_control_plane_service.list_campaign_slots(),
+                }
                 preflight = _RefreshPreflight()
                 if project_id is not None:
                     await self._preflight_live_comment_targets(project_id, preflight)
                     distribution = await self._apply_comment_preflight_to_distribution(
                         project_id, distribution, preflight,
                     )
+                    draftable_count = self._draftable_count(
+                        product, candidate, distribution, preflight, planning_inputs,
+                    )
                     if (
                         product_id is None and prospect_telegram and not force
-                        and self._ready_count(preflight.current) >= TARGET_READY_TELEGRAM_OPPORTUNITIES
+                        and draftable_count >= TARGET_READY_TELEGRAM_OPPORTUNITIES
                     ):
                         prospect = getattr(self._audience_service, "prospect_telegram", None)
                         if callable(prospect):
@@ -241,8 +259,7 @@ class AutonomousOpportunityRefreshService:
                         None,
                     )
                     while (
-                        self._ready_count(preflight.current)
-                        < TARGET_READY_TELEGRAM_OPPORTUNITIES
+                        draftable_count < TARGET_READY_TELEGRAM_OPPORTUNITIES
                         and adaptive_rounds < MAX_ADAPTIVE_DISCOVERY_ROUNDS
                         and callable(discover_with_hints)
                     ):
@@ -257,14 +274,14 @@ class AutonomousOpportunityRefreshService:
                         hints = [
                             hint
                             for hint in hints
-                            if self._normalized_hint(hint) not in adaptive_hints_used
+                            if self._normalized_hint(hint) not in proposed_hints
                         ]
                         if not hints:
                             adaptive_stop_reason = "NO_NEW_HYPOTHESES"
                             break
 
                         selected_hints = hints[:4]
-                        adaptive_hints_used.update(
+                        proposed_hints.update(
                             self._normalized_hint(hint) for hint in selected_hints
                         )
                         with scheduled_workspace_llm_cost_context(self._store, product.id):
@@ -274,6 +291,8 @@ class AutonomousOpportunityRefreshService:
                                 telegram_hints=selected_hints,
                                 merge_existing=True,
                             )
+                        if attempted := self._attempted_hypothesis(distribution):
+                            attempted_hints.add(attempted)
                         adaptive_rounds = next_round
 
                         await self._preflight_live_comment_targets(project_id, preflight)
@@ -281,7 +300,10 @@ class AutonomousOpportunityRefreshService:
                             project_id, distribution, preflight,
                         )
 
-                    if self._ready_count(preflight.current) >= TARGET_READY_TELEGRAM_OPPORTUNITIES:
+                        draftable_count = self._draftable_count(
+                            product, candidate, distribution, preflight, planning_inputs,
+                        )
+                    if draftable_count >= TARGET_READY_TELEGRAM_OPPORTUNITIES:
                         adaptive_stop_reason = "TARGET_READY_REACHED"
                     elif adaptive_rounds >= MAX_ADAPTIVE_DISCOVERY_ROUNDS:
                         adaptive_stop_reason = "ROUND_BUDGET_EXHAUSTED"
@@ -291,9 +313,7 @@ class AutonomousOpportunityRefreshService:
                 plays = distribution_play_service.generate(
                     product,
                     distribution,
-                    identities=distribution_control_plane_service.list_identities(),
-                    community_policies=distribution_control_plane_service.list_policies(),
-                    campaign_slots=distribution_control_plane_service.list_campaign_slots(),
+                    **planning_inputs,
                 )
             except Exception as exc:
                 # Discovery failures must not disable the existing portfolio. Persist a
@@ -369,7 +389,9 @@ class AutonomousOpportunityRefreshService:
                 "adaptive_discovery_rounds": adaptive_rounds,
                 "adaptive_ready_target": TARGET_READY_TELEGRAM_OPPORTUNITIES,
                 "adaptive_stop_reason": adaptive_stop_reason,
-                "adaptive_hypothesis_count": len(adaptive_hints_used),
+                "adaptive_hypothesis_count": len(attempted_hints),
+                "adaptive_proposed_hypothesis_count": len(proposed_hints),
+                "telegram_draftable_target_count": draftable_count,
                 "attempted_at": started_at.isoformat(),
                 "last_success_at": completed_at.isoformat(),
                 "updated_at": completed_at.isoformat(),
@@ -392,7 +414,6 @@ class AutonomousOpportunityRefreshService:
         if (
             project.get("deleted_at")
             or str(project.get("product_id")) != str(product_id)
-            or telegram_review_policy(project) != "REQUIRE_APPROVAL"
             or (project.get("channel_preferences") or {}).get("TELEGRAM") != "AUTO"
             or (project.get("channel_publisher_modes") or {}).get("TELEGRAM") != "CLIENT_OWNED"
             or authorization.get("status") != TelegramAutomationStatus.ENABLED.value
@@ -581,8 +602,68 @@ class AutonomousOpportunityRefreshService:
         return result
 
     @staticmethod
-    def _normalized_hint(value: str) -> str:
+    def _normalized_hint(value: str | None) -> str:
         return " ".join(str(value or "").lower().split()).strip()
+
+    @classmethod
+    def _attempted_hypothesis(cls, distribution) -> str:
+        diagnostics = getattr(distribution, "diagnostics", {}) or {}
+        native = diagnostics.get("telegram_discovery") or {}
+        return cls._normalized_hint(native.get("native_hypothesis_attempted"))
+
+    def _draftable_count(self, product, mandate, distribution, preflight, planning_inputs) -> int:
+        """Count writable, qualified targets the current mandate and selected identity can actually use."""
+        qualified = []
+        targets = {}
+        for opportunity in getattr(distribution, "opportunities", ()):
+            if opportunity.platform != DistributionPlatform.TELEGRAM:
+                continue
+            meta = opportunity.metadata or {}
+            decision = meta.get("audience_decision")
+            confirmed = decision == "CONFIRMED" or (
+                decision is None and meta.get("community_fit_pass") is True
+            )
+            if not confirmed:
+                continue
+            mode = meta.get("action_target_mode")
+            url = meta.get("action_target_url")
+            if mode not in _CAPABILITY_BY_MODE or not url:
+                continue
+            observed = preflight.current.get(self._preflight_key(url, mode))
+            if observed is not None and observed.status == "READY":
+                qualified.append(opportunity)
+                targets[opportunity.id] = telegram_target_key(mode, url)
+        if not qualified:
+            return 0
+        current = distribution.model_copy(update={"opportunities": qualified})
+        plays = distribution_play_service.plan(product, current, **planning_inputs)
+        used_by_identity = {}
+        reserved_groups = pending_group_review_scopes(self._store, product.id)
+        profiles = {item.id: item.profile_config for item in planning_inputs["identities"]}
+        available = set()
+        for play in plays:
+            if play.status != "READY" or play.action_type not in mandate.allowed_actions:
+                continue
+            identity = play.selected_identity_id
+            if identity is None:
+                continue
+            target = targets[play.opportunity_id]
+            if _LIVE_MODE_BY_KIND.get(play.action_type.value) != target[0]:
+                continue
+            if target[0] == "STANDALONE_POST" and reserved_groups:
+                profile = profiles.get(identity) or {}
+                group_scope = (
+                    profile.get("customer_project_id"), str(profile.get("telegram_user_id")), target[1],
+                )
+                if group_scope in reserved_groups:
+                    continue
+            if identity not in used_by_identity:
+                used_by_identity[identity] = processed_telegram_target_keys(
+                    self._store, product.id, identity_id=identity,
+                )
+            if target not in used_by_identity[identity]:
+                available.add(target)
+        return len(available)
 
     @staticmethod
     def _ready_count(

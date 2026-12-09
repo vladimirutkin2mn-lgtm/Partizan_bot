@@ -150,6 +150,7 @@
           <div><dt>Excluded at access check</dt><dd data-access-count="excluded"></dd></div>
         </dl>
         <p data-latest-search-access-note hidden></p><p data-latest-search-drafts hidden></p>
+        <p data-additional-community-search hidden></p>
         <div data-latest-search-review hidden></div>`;
       root.querySelector('.telegram-activity-heading').after(result);
     }
@@ -191,6 +192,15 @@
     }
     const result = root.querySelector('[data-latest-search-result]');
     if (!result) return;
+    const prospect = cached?.additionalCommunitySearch;
+    const time = scheduleLabel(prospect?.started_at);
+    const sources = Array.isArray(prospect?.stages) ? prospect.stages : [];
+    const detail = sources.filter(stage => ['native', 'catalog'].includes(stage.stage))
+      .map(stage => [stage.label, stage.detail, stage.candidate_count > 0 ? `(${countText(stage.candidate_count, 'candidate')})` : ''].filter(Boolean).join(' '));
+    const links = sources.find(stage => stage.stage === 'registry')?.linked_community_count;
+    if (links > 0) detail.unshift(`${countText(links, 'new community reference')} awaiting verification`);
+    setOptionalText(result.querySelector('[data-additional-community-search]'),
+      time ? `Additional community search · ${time} MSK. ${detail.join('. ')}` : '');
     const counts = result.querySelector('[data-latest-search-counts]');
     counts.hidden = !access;
     counts.querySelectorAll('[data-access-count]').forEach(node => setText(node, access ? String(access[node.dataset.accessCount]) : ''));
@@ -332,12 +342,14 @@
     const list = panel.querySelector('.tg-discovery-list');
     const meta = panel.querySelector('.tg-discovery-meta');
     const stages = data && Array.isArray(data.stages) ? data.stages : [];
-    activitySnapshot = { projectId: currentProjectId(), data: data?.activity || null, latestSearch: data?.latest_search || null, receivedAt: Date.now() };
+    activitySnapshot = { projectId: currentProjectId(), data: data?.activity || null, latestSearch: data?.latest_search || null, additionalCommunitySearch: data?.additional_community_search || null, receivedAt: Date.now() };
     renderActivityStatus();
     panel.classList.remove('hidden');
     if (!stages.length) {
-      count.textContent = 'Not started';
-      list.innerHTML = '<div class="live-opportunities-empty">No Telegram discovery run recorded for this project yet. Partizan will show each source as research proceeds.</div>';
+      count.textContent = data?.additional_community_search ? 'No target check yet' : 'Not started';
+      list.innerHTML = data?.additional_community_search
+        ? '<div class="live-opportunities-empty">The additional community search is shown above. No target check has been recorded.</div>'
+        : '<div class="live-opportunities-empty">No Telegram discovery run recorded for this project yet. Partizan will show each source as research proceeds.</div>';
     } else {
       count.textContent = data.last_run_complete ? 'Saved run completed' : 'Saved run incomplete';
       list.innerHTML = stages.map((stage) => {
@@ -346,9 +358,11 @@
         const source = stage.source ? `<small>Source: ${escapeHtml(stage.source)}</small>` : '';
         const checked = Number.isFinite(Number(stage.candidate_count)) && Number(stage.candidate_count) > 0
           ? `<small>${Math.max(0, Number(stage.candidate_count))} community records observed · not necessarily publishable</small>` : '';
+        const linked = stage.linked_community_count > 0
+          ? `<small>${countText(stage.linked_community_count, 'new community reference')} awaiting verification</small>` : '';
         const next = scheduleLabel(stage.next_attempt_at);
         const timing = stage.next_attempt_at && new Date(stage.next_attempt_at).getTime() <= Date.now() ? 'Saved source cooldown ended' : 'Source may be checked after';
-        return `<div class="tg-discovery-row"><div class="tg-discovery-row-head"><b>${escapeHtml(stage.label)}</b><span class="${isWarning ? 'tg-discovery-warn' : ''}">${escapeHtml(discoveryStatus(stage.status))}</span></div><p>${escapeHtml(stage.detail || 'No additional details')}</p>${source}${query}${checked}${next ? `<small>${timing} ${escapeHtml(next)}</small>` : ''}</div>`;
+        return `<div class="tg-discovery-row"><div class="tg-discovery-row-head"><b>${escapeHtml(stage.label)}</b><span class="${isWarning ? 'tg-discovery-warn' : ''}">${escapeHtml(discoveryStatus(stage.status))}</span></div><p>${escapeHtml(stage.detail || 'No additional details')}</p>${source}${query}${checked}${linked}${next ? `<small>${timing} ${escapeHtml(next)}</small>` : ''}</div>`;
       }).join('');
     }
     const lastRun = scheduleLabel(data && data.last_run_at);

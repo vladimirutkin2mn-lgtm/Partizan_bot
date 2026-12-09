@@ -293,3 +293,86 @@ async def test_long_native_post_preserves_late_audience_evidence_with_valid_boun
     assert result["status"] == "EVALUATED"
     assert result["direct_fit"] is True
     assert len(seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_uncertain_audience_rechecks_changed_evidence_with_a_peer_cooldown():
+    meta, calls = _metadata(), []
+    now = datetime.now(UTC)
+    async def judge(_system, payload):
+        calls.append(payload)
+        return AudienceFitJudgment(verdict="INSUFFICIENT", confidence=0.6, rationale="thin", evidence=[])
+    store = MemoryRuntimeStateStore()
+    model = TelegramAudienceSemanticFit(store, enabled=True, judge=judge)
+    args = dict(product=_product(), icp=_icp(), handle="sfera", title="Атмосфера", metadata=meta)
+    assert (await model.evaluate(**args, now=now))["status"] == "EVALUATED"
+    meta["recent_context"][0]["message_id"] += 1
+    assert (await model.evaluate(**args, now=now))["status"] == "CACHED"
+    meta["recent_context"][0]["text"] = "New topic"
+    assert (await model.evaluate(**args, now=now, cache_only=True))["status"] == "CACHE_MISS"
+    assert (await model.evaluate(**args, now=now))["status"] == "EVALUATED"
+    meta["recent_context"][0]["text"] = "New evidence again"
+    assert (await model.evaluate(**args, now=now))["status"] == "EVIDENCE_RECHECK_DEFERRED"
+    assert (await model.evaluate(**args, now=now + timedelta(days=1)))["status"] == "EVALUATED"
+    assert len(calls) == 3
+
+
+@pytest.mark.asyncio
+async def test_invalid_result_is_remembered_across_workers_before_daily_reservation():
+    from app.telegram_audience_semantic_fit import AUDIENCE_FIT_BUDGET_NAMESPACE
+
+    store, meta, calls = MemoryRuntimeStateStore(), _metadata(), []
+    async def judge(_system, payload):
+        calls.append(payload)
+        return {"verdict": "MALFORMED"}
+    args = dict(product=_product(), icp=_icp(), handle="sfera", title="Атмосфера", metadata=meta)
+    for _ in range(2):
+        model = TelegramAudienceSemanticFit(store, enabled=True, judge=judge)
+        result = await model.evaluate(**args)
+        assert result["status"] == "PROVIDER_ERROR" and result["retryable"] is False
+    assert len(calls) == len(store.list_namespace(AUDIENCE_FIT_BUDGET_NAMESPACE)) == 1
+    meta["recent_context"][0]["text"] = "Different evidence"
+    await model.evaluate(**args)
+    assert len(calls) == len(store.list_namespace(AUDIENCE_FIT_BUDGET_NAMESPACE)) == 2
+
+
+@pytest.mark.asyncio
+async def test_transport_failure_retries_after_backoff_and_does_not_spend_while_waiting():
+    import httpx
+    from openai import APIConnectionError
+
+    from app.telegram_audience_semantic_fit import AUDIENCE_FIT_BUDGET_NAMESPACE
+
+    now, store, calls = datetime.now(UTC), MemoryRuntimeStateStore(), []
+    async def judge(_system, payload):
+        calls.append(payload)
+        if len(calls) == 1:
+            raise APIConnectionError(request=httpx.Request("POST", "https://example.test/"))
+        return AudienceFitJudgment(
+            verdict="DIRECT", confidence=0.9, rationale="Match", evidence=["Клуб БДСМ"],
+        )
+    model = TelegramAudienceSemanticFit(store, enabled=True, judge=judge)
+    args = dict(product=_product(), icp=_icp(), handle="sfera", title="Атмосфера", metadata=_metadata())
+    initial = await model.evaluate(**args, now=now)
+    assert initial["retryable"] is True
+    assert (await model.evaluate(**args, now=now + timedelta(minutes=14)))["cache_hit"] is True
+    assert len(calls) == len(store.list_namespace(AUDIENCE_FIT_BUDGET_NAMESPACE)) == 1
+    assert (await model.evaluate(**args, now=now + timedelta(minutes=15)))["direct_fit"] is True
+    assert (await model.evaluate(**args, now=now + timedelta(minutes=16)))["status"] == "CACHED"
+    assert len(calls) == len(store.list_namespace(AUDIENCE_FIT_BUDGET_NAMESPACE)) == 2
+
+
+@pytest.mark.asyncio
+async def test_reused_handle_does_not_reuse_terminal_verdict_for_another_entity():
+    store, meta, calls = MemoryRuntimeStateStore(), _metadata(), []
+    async def judge(_system, payload):
+        calls.append(payload)
+        return AudienceFitJudgment(
+            verdict="DIRECT", confidence=0.9, rationale="Match", evidence=["Клуб БДСМ"],
+        )
+    model = TelegramAudienceSemanticFit(store, enabled=True, judge=judge)
+    args = dict(product=_product(), icp=_icp(), handle="sfera", title="Атмосфера", metadata=meta)
+    for entity_id in (1, 2):
+        meta["telegram_entity_id"] = entity_id
+        assert (await model.evaluate(**args))["status"] == "EVALUATED"
+    assert len(calls) == 2

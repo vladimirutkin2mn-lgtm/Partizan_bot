@@ -25,6 +25,7 @@ from app.telegram_client_publishing import (
     TelegramClientPublishOutcome,
     TelegramClientPublishReceipt,
     TelegramConnectionStatus,
+    TelegramPublishCadenceError,
     TelegramPublishRequest,
     customer_telegram_client_publish_service,
 )
@@ -638,6 +639,11 @@ class CustomerTelegramGovernanceService:
             )
         return session
 
+    def check_automatic_draft_limit(self, project_id: UUID) -> None:
+        record = self._store.get(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id)) or {}
+        if record.get("status") == TelegramAutomationStatus.ENABLED.value:
+            self._enforce_automation_daily_limit(project_id, int(record.get("max_publishes_per_day") or 1))
+
     def _enforce_automation_daily_limit(self, project_id: UUID, maximum: int) -> None:
         record = self._store.get(CUSTOMER_TELEGRAM_PUBLISH_GUARD_NAMESPACE, str(project_id)) or {}
         now = datetime.now(UTC)
@@ -652,7 +658,7 @@ class CustomerTelegramGovernanceService:
             if published_at >= now - _AUTOMATION_DAILY_WINDOW:
                 recent += 1
         if recent >= maximum:
-            raise CustomerTelegramClientPublishError(
+            raise TelegramPublishCadenceError(
                 "Telegram automation is limited to "
                 f"{maximum} confirmed publishes per 24 hours for this project"
             )

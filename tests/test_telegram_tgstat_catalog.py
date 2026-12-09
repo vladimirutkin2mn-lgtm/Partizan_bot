@@ -168,7 +168,7 @@ async def test_one_fetch_stages_unverified_then_rotates_surface_next_day():
 
     assert first == {"status": "STAGED_UNVERIFIED", "staged_count": 1}
     assert again["status"] == "NOT_DUE"
-    assert second["status"] == "STAGED_UNVERIFIED"
+    assert second == {"status": "NO_NEW_COMMUNITIES", "staged_count": 0}
     assert source.calls == [("erotica", "chats"), ("erotica", "channels")]
     records = TelegramCommunityRegistry(store).list_for_product(product.id)
     assert len(records) == 1
@@ -177,6 +177,28 @@ async def test_one_fetch_stages_unverified_then_rotates_surface_next_day():
     assert metadata["actionability"] == "RESEARCH_ONLY"
     assert metadata["catalog_evidence_url"].startswith("https://tgstat.com/")
     assert store.get(TGSTAT_CATALOG_RUN_NAMESPACE, str(product.id))["source_requests"] == 1
+
+
+@pytest.mark.asyncio
+async def test_catalog_stages_new_handles_beyond_first_twelve_known_results():
+    store, product = MemoryRuntimeStateStore(), _product()
+    html = "".join(f'<a href="/ru/chat/@publicgroup{i}">group {i}</a>' for i in range(20))
+
+    class RankedSource:
+        async def fetch(self, *, category, surface):
+            return parse_tgstat_category_html(html, surface="chats")
+
+    expander = TGStatCatalogExpansion(store, source=RankedSource(), enabled=True)
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    counts = []
+    for day in range(3):
+        result = await expander.replenish(
+            product, [_icp()], confirmed_count=None, now=start + timedelta(days=day),
+        )
+        counts.append(result["staged_count"])
+    assert counts == [12, 8, 0]
+    assert len(TelegramCommunityRegistry(store).list_for_product(product.id)) == 20
+    assert result["status"] == "NO_NEW_COMMUNITIES"
 
 
 @pytest.mark.asyncio

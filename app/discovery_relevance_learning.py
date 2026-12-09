@@ -276,6 +276,11 @@ class DiscoveryRelevanceLearningService:
 
         unique_rejections: dict[str, dict] = {}
         for row in rejections:
+            if self._platform_value(row.get("platform")).upper() == "TELEGRAM" and row.get("reason") in {
+                "NEGATIVE_COMMUNITY_MEMORY", "NEGATIVE_THEME_MEMORY",
+            }:
+                # Replaying our own decision is not a new negative observation.
+                continue
             memory_key = self._memory_key(
                 str(row.get("platform") or ""),
                 str(row.get("canonical_key") or ""),
@@ -339,15 +344,23 @@ class DiscoveryRelevanceLearningService:
             platform,
             str(getattr(opportunity, "canonical_key", "") or ""),
         )
-        if memory_key and memory_key in snapshot["blocked_keys"]:
+        metadata = getattr(opportunity, "metadata", {}) or {}
+        confirmed_telegram_audience = (
+            platform.upper() == "TELEGRAM"
+            and isinstance(metadata, dict)
+            and metadata.get("native_research_status") == "VERIFIED"
+            and metadata.get("audience_decision") == "CONFIRMED"
+            and metadata.get("community_fit_pass") is True
+            and metadata.get("publisher_target_eligible") is not False
+        )
+        if not confirmed_telegram_audience and memory_key and memory_key in snapshot["blocked_keys"]:
             return self._rejected("NEGATIVE_COMMUNITY_MEMORY")
 
         title_terms = self._tokens(str(getattr(opportunity, "title", "") or ""))
         negative_theme_overlap = title_terms & snapshot["negative_terms"]
-        if len(negative_theme_overlap) >= 2:
+        if not confirmed_telegram_audience and len(negative_theme_overlap) >= 2:
             return self._rejected("NEGATIVE_THEME_MEMORY")
 
-        metadata = getattr(opportunity, "metadata", {})
         signals = metadata.get("research_signals") if isinstance(metadata, dict) else None
         if not isinstance(signals, dict):
             return self._rejected("INSUFFICIENT_SEMANTIC_EVIDENCE")

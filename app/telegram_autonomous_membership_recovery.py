@@ -1,8 +1,4 @@
-"""Bounded Telegram membership recovery, separate from sending a message.
-
-The scheduled join-only path prepares a verified group for manual review.
-The already-approved automatic publishing path retains its promotion-policy gate.
-"""
+"""Bounded Telegram membership recovery, separate from sending a message."""
 from __future__ import annotations
 
 import re
@@ -163,7 +159,7 @@ class TelegramAutonomousMembershipRecovery:
             handle=handle, channel_id=channel_id,
         )
 
-    def _review_join_authority(self, project_id: UUID, product_id: UUID) -> tuple[dict, str]:
+    def _review_join_authority(self, project_id: UUID, product_id: UUID) -> tuple[dict, str, str]:
         project = self.store.get("customer_acquisition_projects", str(project_id)) or {}
         grant = self.store.get("customer_telegram_automation_authorization", str(project_id)) or {}
         mandate = self.store.get("growth_mandate", str(product_id)) or {}
@@ -173,7 +169,6 @@ class TelegramAutonomousMembershipRecovery:
             and not project.get("deleted_at")
             and (project.get("channel_preferences") or {}).get("TELEGRAM") == "AUTO"
             and (project.get("channel_publisher_modes") or {}).get("TELEGRAM") == "CLIENT_OWNED"
-            and telegram_review_policy(project) == "REQUIRE_APPROVAL"
             and mandate.get("status") == "ACTIVE"
             and "TELEGRAM" in (mandate.get("allowed_platforms") or [])
             and mandate.get("autonomous_prepare") is True
@@ -183,9 +178,9 @@ class TelegramAutonomousMembershipRecovery:
             and account
         ):
             raise TelegramAutonomousJoinBlocked("REVIEW_JOIN_NOT_AUTHORIZED")
-        return grant, account
+        return grant, account, telegram_review_policy(project)
 
-    def _verified_review_group(self, product_id: UUID, handle: str) -> int:
+    def _verified_review_group(self, product_id: UUID, handle: str, review_policy: str) -> int:
         registry = TelegramCommunityRegistry(self.store)
         matching = [
             row for row in registry.list_for_product(product_id)
@@ -203,6 +198,23 @@ class TelegramAutonomousMembershipRecovery:
             raise TelegramAutonomousJoinBlocked("NATIVE_TARGET_OR_AUDIENCE_NOT_VERIFIED")
         if explicitly_prohibits_promotion(meta.get("about")):
             raise TelegramAutonomousJoinBlocked("COMMUNITY_PROHIBITS_PROMOTION")
+        if review_policy == "AUTOMATIC":
+            rules = meta.get("community_commercial_rules") or {}
+            fit = meta.get("semantic_audience_fit") or {}
+            if not (
+                isinstance(rules, dict)
+                and rules.get("status") == "VERIFIED_ALLOWED"
+                and rules.get("allows_participation") is True
+                and rules.get("allows_promotion") is True
+                and str(rules.get("source_url") or "").rstrip("/").lower() == f"https://t.me/{handle}"
+            ):
+                raise TelegramAutonomousJoinBlocked("COMMERCIAL_COMMUNITY_RULES_UNVERIFIED")
+            if not (meta.get("research_audience_status") == "DIRECT_CONFIRMED" or (
+                isinstance(fit, dict) and fit.get("verdict") == "DIRECT"
+                and isinstance(fit.get("confidence"), (int, float)) and fit["confidence"] >= 0.8
+                and fit.get("evidence")
+            )):
+                raise TelegramAutonomousJoinBlocked("NATIVE_TARGET_OR_AUDIENCE_NOT_VERIFIED")
         try:
             checked = datetime.fromisoformat(str(meta.get("source_checked_at")))
             checked = checked if checked.tzinfo else checked.replace(tzinfo=UTC)
@@ -218,21 +230,21 @@ class TelegramAutonomousMembershipRecovery:
     async def prepare_group_for_review(
         self, *, project_id: UUID, product_id: UUID, target_url: str,
     ) -> str:
-        """Join a known public group for later review; never generate or send text."""
-        grant, account = self._review_join_authority(project_id, product_id)
+        """Join a verified public group under the current grant. This step never sends text."""
+        grant, account, policy = self._review_join_authority(project_id, product_id)
         match = re.fullmatch(r"https://t\.me/([a-zA-Z][a-zA-Z0-9_]{4,31})/?", target_url)
         if not match:
             raise TelegramAutonomousJoinBlocked("PUBLIC_GROUP_TARGET_REQUIRED")
         handle = match[1].lower()
         target = f"https://t.me/{handle}"
-        channel_id = self._verified_review_group(product_id, handle)
+        channel_id = self._verified_review_group(product_id, handle, policy)
         if self.restriction_checker(project_id, handle) is not None:
             raise TelegramAutonomousJoinBlocked("KNOWN_ACCOUNT_COMMUNITY_RESTRICTION")
 
         def recheck_authority():
-            if (grant, account) != self._review_join_authority(project_id, product_id):
+            if (grant, account, policy) != self._review_join_authority(project_id, product_id):
                 raise TelegramAutonomousJoinBlocked("REVIEW_JOIN_AUTHORIZATION_CHANGED")
-            if channel_id != self._verified_review_group(product_id, handle):
+            if channel_id != self._verified_review_group(product_id, handle, policy):
                 raise TelegramAutonomousJoinBlocked("NATIVE_ENTITY_ID_CHANGED")
 
         mode = "STANDALONE_POST"
@@ -293,7 +305,7 @@ class TelegramAutonomousMembershipRecovery:
         }
         if review_product_id:
             record.update(product_id=str(review_product_id), handle=handle, publisher_account_key=account)
-        attempt_key = self._claim_join(project_id, destination_id, record)
+        attempt_key = None
         client = None
         status = "INDETERMINATE"
         try:
@@ -337,19 +349,24 @@ class TelegramAutonomousMembershipRecovery:
                 recheck_authority()
                 if self.restriction_checker(project_id, handle) is not None:
                     raise TelegramAutonomousJoinBlocked("KNOWN_ACCOUNT_COMMUNITY_RESTRICTION")
+            # Local checks and read-only Telegram calls cannot have joined the group.
+            # Claim the write only once we are actually ready to send it.
+            attempt_key = self._claim_join(project_id, destination_id, record)
             await self.joiner(client, join_entity)
             status = "JOIN_ATTEMPTED"
         except Exception as exc:
             status = f"BLOCKED_{type(exc).__name__}"
             raise TelegramAutonomousJoinBlocked(
                 str(exc) if isinstance(exc, TelegramAutonomousJoinBlocked)
-                else "AUTONOMOUS_JOIN_REMOTE_RESULT_UNCERTAIN"
+                else "AUTONOMOUS_JOIN_REMOTE_RESULT_UNCERTAIN" if attempt_key
+                else "AUTONOMOUS_JOIN_PREFLIGHT_RETRYABLE"
             ) from exc
         finally:
             if client is not None:
                 await self.preflight._disconnect_safely(client)
-            record["status"] = status
-            self.store.put(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS, attempt_key, record)
+            if attempt_key is not None:
+                record["status"] = status
+                self.store.put(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS, attempt_key, record)
 
         # New read-only session and target-specific preflight; joining is never
         # enough to automatically conclude that content can be published.

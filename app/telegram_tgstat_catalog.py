@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from app.runtime_store import RuntimeStateStore
-from app.telegram_catalog_import import import_public_catalog
+from app.telegram_catalog_import import MAX_CATALOG_ROWS, import_public_catalog
 
 TGSTAT_CATALOG_RUN_NAMESPACE = "telegram_tgstat_catalog_run"
 TGSTAT_CATALOG_DAILY_CLAIM_NAMESPACE = "telegram_tgstat_catalog_daily_claim"
@@ -106,7 +106,7 @@ def parse_tgstat_category_html(body: str, *, surface: str) -> list[dict]:
     if not rows:
         # A layout change, paywall or challenge is NOT a successful empty search.
         raise TGStatCatalogError("FORMAT_UNKNOWN")
-    return rows[:TGSTAT_MAX_RESULTS]
+    return rows[:MAX_CATALOG_ROWS]
 
 
 class TGStatPublicCatalog:
@@ -241,9 +241,10 @@ class TGStatCatalogExpansion:
                 source="tgstat-public",
                 communities=parsed,
                 commit=True,
+                max_imports=TGSTAT_MAX_RESULTS,
             )
-            state["status"] = "STAGED_UNVERIFIED"
             state["staged_count"] = result["registry_mutations"]
+            state["status"] = "STAGED_UNVERIFIED" if state["staged_count"] else "NO_NEW_COMMUNITIES"
         except TGStatCatalogError as exc:
             state["status"] = exc.status
             state["next_attempt_at"] = (

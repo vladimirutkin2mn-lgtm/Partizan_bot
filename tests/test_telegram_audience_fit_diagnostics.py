@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -61,7 +62,9 @@ async def test_safe_failure_retained_without_verdict_or_budget_bypass(kind, cate
     assert rows[0]["error_phase"] == ("VALIDATE_VERDICT" if kind == "invalid" else "PROVIDER_CALL")
     assert store.list_namespace(AUDIENCE_FIT_CACHE_NAMESPACE) == []
     assert len(store.list_namespace(AUDIENCE_FIT_BUDGET_NAMESPACE)) == 1
-    assert (await fit.evaluate(**args))["status"] == "DAILY_CALL_CAP"
+    repeated = await fit.evaluate(**args)
+    assert repeated["status"] == "PROVIDER_ERROR" and repeated["cache_hit"] is True
+    assert len(store.list_namespace(AUDIENCE_FIT_BUDGET_NAMESPACE)) == 1
 
 
 @pytest.mark.asyncio
@@ -87,10 +90,12 @@ async def test_recovery_replaces_last_failure_and_reserves_new_call():
         title="Native title",
         metadata={"native_research_status": "VERIFIED"},
     )
-    await fit.evaluate(**args)
-    assert (await fit.evaluate(**args))["rejected_fit"] is True
+    now = datetime.now(UTC)
+    await fit.evaluate(**args, now=now)
+    after_backoff = now + timedelta(minutes=15)
+    assert (await fit.evaluate(**args, now=after_backoff))["rejected_fit"] is True
     row = store.list_namespace(AUDIENCE_FIT_DIAGNOSTIC_NAMESPACE)[0]
     assert row["status"] == "EVALUATED" and "error_category" not in row
     assert len(store.list_namespace(AUDIENCE_FIT_BUDGET_NAMESPACE)) == 2
-    assert (await fit.evaluate(**args))["status"] == "CACHED"
+    assert (await fit.evaluate(**args, now=after_backoff))["status"] == "CACHED"
     assert calls == 2

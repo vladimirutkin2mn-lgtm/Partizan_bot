@@ -1,0 +1,61 @@
+"""Public Telegram posts already handled for a product and publishing identity."""
+
+from uuid import UUID, uuid5
+
+from app.customer_telegram_communities import public_telegram_url
+from app.runtime_store import RuntimeStateStore
+from app.telegram_public_post_links import canonical_public_post
+
+_ALL_IDENTITIES = object()
+_POST_MODES = {"COMMENT": "CHANNEL_COMMENT", "REPLY": "GROUP_REPLY"}
+_HANDLED = {"PREPARED", "APPROVED", "EXECUTED", "FAILED"}
+
+
+def telegram_target_key(mode: str, url: object) -> tuple[str, str]:
+    mode = _POST_MODES.get(mode, mode)
+    canonical = public_telegram_url(url) if mode == "STANDALONE_POST" else canonical_public_post(url)
+    normalized = (canonical or str(url or "").strip().split("?", 1)[0].rstrip("/")).casefold()
+    return mode, normalized
+
+
+def _target_history(store: RuntimeStateStore, product_id: UUID, identity_id):
+    for experiment in store.list_namespace("distribution_experiment", match={"product_id": str(product_id)}):
+        action_id = str(experiment.get("action_id"))
+        action = store.get("distribution_action", action_id) or {}
+        if action.get("platform") != "TELEGRAM" or not action.get("target_url"):
+            continue
+        actor = action.get("distribution_identity_id")
+        if identity_id is not _ALL_IDENTITIES and str(actor) != str(identity_id):
+            continue
+        action_type, status = action.get("action_type"), action.get("status")
+        metadata = action.get("operational_metadata") or {}
+        if action_type == "STANDALONE_POST" and not metadata.get("telegram_group_review_only"):
+            handled = status in {"PREPARED", "APPROVED"}
+        elif action_type in _POST_MODES:
+            owner_skipped = status == "SKIPPED" and metadata.get("customer_skipped_target") is True
+            handled = status in _HANDLED or owner_skipped
+        else:
+            continue
+        yield telegram_target_key(action_type, action["target_url"]), action_id, handled
+
+
+def processed_telegram_target_keys(
+    store: RuntimeStateStore, product_id: UUID, *, identity_id=_ALL_IDENTITIES,
+) -> set[tuple[str, str]]:
+    """Pending group drafts reserve a chat. A resolved group message only consumes that action."""
+    return {key for key, _, handled in _target_history(store, product_id, identity_id) if handled}
+
+
+def telegram_draft_id(store: RuntimeStateStore, product_id: UUID, identity_id, action_type, url) -> UUID:
+    """Concurrent workers with the same target history must contend on the same INSERT."""
+    target = telegram_target_key(action_type, url)
+    previous = []
+    for key, action_id, handled in _target_history(store, product_id, identity_id):
+        if key == target:
+            if handled:
+                raise ValueError("This Telegram target has already been prepared or handled")
+            previous.append(action_id)
+    # After an eligible retry or a resolved group message, start a new action.
+    # Older, randomly assigned action IDs participate in this history as well.
+    scope = ":".join(("telegram-draft", str(identity_id), *target, *sorted(previous)))
+    return uuid5(product_id, scope)

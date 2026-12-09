@@ -10,6 +10,7 @@ from app.platform_discovery import TelegramDiscoveryAdapter
 from app.search import DiscoveryQuery, SearchHit, SearchProvider, SourceClass
 from app.telegram_research import (
     SAVED_TELEGRAM_POST_MAX_CHARS,
+    PartialTelegramSnapshots,
     SurfaceAvailability,
     TelegramCommunitySnapshot,
     TelegramRecentContext,
@@ -188,6 +189,57 @@ async def test_connector_deduplicates_entity_and_keeps_freshest_snapshot() -> No
             "recent_message_limit": 3,
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_search_filters_known_public_entities_before_spending_the_peer_inspection_limit(monkeypatch):
+    import telethon
+    from telethon.tl.functions.contacts import SearchRequest
+    from telethon.tl.types import Channel, ChatPhotoEmpty
+
+    entities = [
+        Channel(id=i, title=f"Peer {i}", photo=ChatPhotoEmpty(), date=datetime.now(UTC), username=f"group{i}")
+        for i in range(1, 16)
+    ]
+    search_limits, inspected = [], []
+    failed_ids = set()
+
+    class Client:
+        async def connect(self): pass
+        async def disconnect(self): pass
+        async def is_user_authorized(self): return True
+
+        async def __call__(self, request):
+            if isinstance(request, SearchRequest):
+                search_limits.append(request.limit)
+                return SimpleNamespace(chats=entities[:request.limit])
+            return SimpleNamespace()
+
+        async def get_input_entity(self, entity):
+            inspected.append(entity.id)
+            if entity.id in failed_ids:
+                raise ValueError("unavailable test peer")
+            return entity
+
+        async def get_messages(self, entity, *, limit):
+            return []
+
+    monkeypatch.setattr(telethon, "TelegramClient", lambda *args: Client())
+    monkeypatch.setattr(telethon.sessions, "StringSession", lambda value: None)
+    transport = TelethonTelegramResearchTransport(api_id=1, api_hash="test", session_string="test")
+    monkeypatch.setattr(transport, "_snapshot", lambda entity, *args, **kwargs: entity)
+    snapshots = await transport.discover_public(
+        "group", [], result_limit=5, recent_message_limit=1,
+        excluded_handles={f"group{i}" for i in range(1, 6)},
+    )
+    assert search_limits == [10]
+    assert [row.id for row in snapshots] == inspected == [6, 7, 8, 9, 10]
+    failed_ids.update({1, 2})
+    partial = await transport.discover_public("group", [], result_limit=3, recent_message_limit=1)
+    assert isinstance(partial, PartialTelegramSnapshots)
+    assert [row.id for row in partial] == [3]
+    with pytest.raises(TelegramResearchUnavailableError, match="could not be inspected"):
+        await transport.discover_public("group", [], result_limit=2, recent_message_limit=1)
 
 
 @pytest.mark.asyncio

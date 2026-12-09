@@ -92,7 +92,7 @@ class TelegramPublisherAccessGate:
                 f"Telegram publisher access {access.status}: "
                 f"{access.reason or 'review access before drafting'}"
             )
-        access = await self._service().check_target(selected, target, mode)
+        access = await self._service().check_target(selected, target, mode, require_latest=True)
         if access.status != "READY":
             raise ValueError(
                 f"Telegram publisher access {access.status}: "

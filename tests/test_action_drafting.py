@@ -22,6 +22,7 @@ from app.distribution_types import (
 from app.icp_service import icp_service
 from app.main import app
 from app.product_intake import product_intake_service
+from app.runtime_store import MemoryRuntimeStateStore
 
 client = TestClient(app)
 
@@ -450,7 +451,7 @@ def test_telegram_drafting_requires_native_observation_and_correct_action_mode()
         ActionTargetSelector().select(play, opportunity)
 
 
-def _processed_telegram_target_fixture(monkeypatch, *, status, action_type=None):
+def _processed_telegram_target_fixture(monkeypatch, *, status, action_type=None, customer_skip=False):
     product = SimpleNamespace(id=uuid4())
     identity_id = uuid4()
     action_id = uuid4()
@@ -459,21 +460,17 @@ def _processed_telegram_target_fixture(monkeypatch, *, status, action_type=None)
         action_type=action_type or DistributionActionType.COMMENT,
         selected_identity_id=identity_id,
     )
-    experiment = SimpleNamespace(action_id=action_id)
-    saved = SimpleNamespace(
-        platform=DistributionPlatform.TELEGRAM,
-        action_type=play.action_type,
-        distribution_identity_id=identity_id,
-        target_url="https://t.me/community/147",
-        status=status,
+    store = MemoryRuntimeStateStore()
+    monkeypatch.setattr(distribution_execution_service, "_store", store)
+    store.put(
+        "distribution_experiment", str(uuid4()), {"product_id": str(product.id), "action_id": str(action_id)},
     )
-    monkeypatch.setattr(
-        distribution_execution_service, "list_experiments", lambda product_id: [experiment]
-    )
-    monkeypatch.setattr(
-        distribution_execution_service, "get_action", lambda checked_id: saved
-    )
-    return product, play, saved
+    store.put("distribution_action", str(action_id), {
+        "platform": "TELEGRAM", "action_type": play.action_type, "distribution_identity_id": str(identity_id),
+        "target_url": "https://t.me/community/147", "status": status,
+        "operational_metadata": {"customer_skipped_target": customer_skip},
+    })
+    return product, play, identity_id
 
 
 @pytest.mark.parametrize(
@@ -499,18 +496,17 @@ def test_telegram_target_already_attempted_is_not_drafted_again(
 def test_telegram_repeat_guard_is_scoped_to_identity_action_kind_and_message(
     monkeypatch,
 ) -> None:
-    product, play, saved = _processed_telegram_target_fixture(
+    product, play, identity_id = _processed_telegram_target_fixture(
         monkeypatch, status=DistributionActionStatus.EXECUTED
     )
     service = DistributionActionDraftingService
     target = SelectedActionTarget("https://t.me/community/148", "new context", "native")
     service._require_unprocessed_telegram_target(product, play, target)
-    saved.target_url = "https://t.me/community/147"
     play.selected_identity_id = uuid4()
     service._require_unprocessed_telegram_target(
         product, play, SelectedActionTarget("https://t.me/community/147", "x", "native")
     )
-    play.selected_identity_id = saved.distribution_identity_id
+    play.selected_identity_id = identity_id
     play.action_type = DistributionActionType.REPLY
     service._require_unprocessed_telegram_target(
         product, play, SelectedActionTarget("https://t.me/community/147", "x", "native")
@@ -521,7 +517,7 @@ def test_telegram_repeat_guard_is_scoped_to_identity_action_kind_and_message(
     )
 
 
-def test_skipped_telegram_target_can_be_drafted_again(monkeypatch) -> None:
+def test_non_customer_skipped_telegram_target_can_be_drafted_again(monkeypatch) -> None:
     product, play, _ = _processed_telegram_target_fixture(
         monkeypatch, status=DistributionActionStatus.SKIPPED
     )
@@ -529,6 +525,20 @@ def test_skipped_telegram_target_can_be_drafted_again(monkeypatch) -> None:
         product,
         play,
         SelectedActionTarget("https://t.me/community/147", "context", "native"),
+    )
+
+
+@pytest.mark.parametrize("kind", [DistributionActionType.COMMENT, DistributionActionType.REPLY])
+def test_customer_skip_consumes_only_this_post_for_this_identity(monkeypatch, kind):
+    product, play, _ = _processed_telegram_target_fixture(
+        monkeypatch, status=DistributionActionStatus.SKIPPED, action_type=kind, customer_skip=True,
+    )
+    with pytest.raises(ValueError, match="already has a prepared"):
+        DistributionActionDraftingService._require_unprocessed_telegram_target(
+            product, play, SelectedActionTarget("https://telegram.me/Community/147?single", "text", "native"),
+        )
+    DistributionActionDraftingService._require_unprocessed_telegram_target(
+        product, play, SelectedActionTarget("https://t.me/community/148", "new", "native"),
     )
 
 
