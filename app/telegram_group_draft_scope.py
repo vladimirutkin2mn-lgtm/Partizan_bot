@@ -58,17 +58,23 @@ def current_group_draft_opportunity(
     return target
 
 
-def _group_target(store, product_id, play):
+def _group_target(store, product_id, play, *, executable=False):
     if not (
         play.product_id == product_id
         and play.platform == "TELEGRAM"
         and play.opportunity_kind == "GROUP"
         and play.action_type == "STANDALONE_POST"
         and play.tactic_class == "COMMUNITY"
-        and play.status == "BLOCKED"
         and play.identity_required
-        and play.selected_identity_id is None
-        and play.blockers == [DISTRIBUTION_IDENTITY_REQUIRED]
+    ):
+        return None
+    if executable:
+        if play.status != "READY" or not play.selected_identity_id or play.blockers:
+            return None
+    elif (
+        play.status != "BLOCKED"
+        or play.selected_identity_id
+        or play.blockers != [DISTRIBUTION_IDENTITY_REQUIRED]
     ):
         return None
     try:
@@ -101,10 +107,12 @@ def _group_target(store, product_id, play):
     group = registry.hydrate_metadata(groups[0])
     if group.get("audience_decision") != "CONFIRMED":
         return None
+    if executable and str(group.get("telegram_entity_id")) != str(metadata.get("telegram_entity_id")):
+        return None
     return target_url, preflight
 
 
-def _restricted_binding(store, product_id, project_id, user_id, now):
+def _group_binding(store, product_id, project_id, user_id, now, *, executable):
     active = [slot for slot in store.list_namespace("campaign_slot") if slot.get("status") == "ACTIVE"]
     bound = []
     for slot in active:
@@ -146,9 +154,10 @@ def _restricted_binding(store, product_id, project_id, user_id, now):
     kinds = {str(kind).upper() for kind in kinds}
     actions = {str(action).upper() for action in actions}
     # An empty allowlist in DistributionIdentitySelector means unrestricted.
-    if (kinds and "GROUP" not in kinds) or (actions and "STANDALONE_POST" not in actions):
-        return identity["id"], slot.get("id")
-    return None
+    can_post = (not kinds or "GROUP" in kinds) and (not actions or "STANDALONE_POST" in actions)
+    if can_post != executable:
+        return None
+    return identity["id"], slot.get("id")
 
 
 def _in_window(record, now, start_key, end_key):
@@ -205,10 +214,11 @@ def find_group_draft_scope(
     play: DistributionPlayView,
     *,
     now: datetime | None = None,
+    executable: bool = False,
 ) -> TelegramGroupDraftScope | None:
     """Return the exact customer account, target and mandate eligible for preparation only."""
     now = now or datetime.now(UTC)
-    target = _group_target(store, product_id, play)
+    target = _group_target(store, product_id, play, executable=executable)
     if target is None:
         return None
     projects = [
@@ -251,8 +261,8 @@ def find_group_draft_scope(
         and _checked_for_connection(store, project_id, product_id, connection, *target, now)
     ):
         return None
-    binding = _restricted_binding(store, product_id, project_id, user_id, now)
-    if not binding:
+    binding = _group_binding(store, product_id, project_id, user_id, now, executable=executable)
+    if not binding or (executable and str(play.selected_identity_id) != binding[0]):
         return None
     try:
         identity_id, slot_id = (UUID(value) for value in binding)
@@ -261,3 +271,68 @@ def find_group_draft_scope(
     return TelegramGroupDraftScope(
         project_id, identity_id, slot_id, user_id, target[0], mandate_id, mandate["version"]
     )
+
+
+def publishable_group_review(store, product_id, project_id, action):
+    """Match saved text to the same Telegram peer and account in the active, fresh plan."""
+    meta = action.operational_metadata
+    bound = bool(meta.get("telegram_group_review_previous_play"))
+    if (
+        action.status not in {"PREPARED", "APPROVED"}
+        or action.action_type != "STANDALONE_POST"
+        or action.platform != "TELEGRAM"
+        or not (bound or meta.get("telegram_group_review_only") is True)
+        or meta.get("customer_project_id") != str(project_id)
+    ):
+        return None
+    target_url = _public_group(action.target_url)
+    original_entity = meta.get("telegram_draft_entity_id")
+    if original_entity is None:
+        # Legacy drafts can establish the original peer via their archived opportunity.
+        prior = store.get("audience_distribution_opportunity", str(action.opportunity_id)) or {}
+        if _public_group(prior.get("url")) != target_url:
+            return None
+        prior_meta = prior.get("metadata") or {}
+        checked = timestamp(prior_meta.get("source_checked_at"))
+        if not checked or not action.prepared_at or checked > action.prepared_at:
+            return None
+        original_entity = prior_meta.get("telegram_entity_id")
+    if not target_url or not str(original_entity).isdigit() or int(original_entity) <= 0:
+        return None
+    basis = store.get("distribution_action_basis", str(action.id)) or {}
+    if basis.get("product_id") != str(product_id) or not basis.get("product_revision_id"):
+        return None
+    try:
+        require_current_result(store, product_id, basis["product_revision_id"])
+        generation = InMemoryDistributionPlayService(store).get(product_id)
+    except (KeyError, ValueError):
+        return None
+    mapping = store.get("audience_distribution_map", str(product_id)) or {}
+    target_ids = {
+        row.get("id") for row in mapping.get("opportunities") or []
+        if _public_group(row.get("url")) == target_url
+        and str((row.get("metadata") or {}).get("telegram_entity_id")) == str(original_entity)
+    }
+    matches = []
+    for play in generation.plays:
+        if (
+            str(play.opportunity_id) not in target_ids or play.status != "READY"
+            or play.action_type != "STANDALONE_POST" or play.platform != "TELEGRAM"
+        ):
+            continue
+        scope = find_group_draft_scope(store, product_id, play, executable=True)
+        if scope is None or scope.target_url != target_url or scope.project_id != project_id:
+            continue
+        if str(scope.telegram_user_id) != str(meta.get("telegram_draft_account_id")):
+            continue
+        if bound and (
+            meta.get("distribution_play_id") != str(play.id)
+            or scope.identity_id != action.distribution_identity_id
+            or scope.campaign_slot_id != action.campaign_slot_id
+            or play.opportunity_id != action.opportunity_id
+        ):
+            continue
+        opportunity = current_group_draft_opportunity(store, product_id, play)
+        if str(opportunity.metadata.get("telegram_entity_id")) == str(original_entity):
+            matches.append((play, scope))
+    return matches[0] if len(matches) == 1 else None

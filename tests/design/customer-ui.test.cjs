@@ -1212,6 +1212,10 @@ test('latest Telegram search separates access checks, source coverage and the cu
   const ui = await open('/workspace', {query:'?project=project-1', fixture:data, respond: call => {
     if (call.url.endsWith('/telegram-discovery')) return {
       activity, latest_search:outcome, last_run_complete:true,
+      additional_community_search: {started_at:activity.last_attempt_at, complete:true, stages:[
+        {stage:'registry', linked_community_count:2},
+        {stage:'native', label:'Telegram search', detail:'Telegram returned no new communities', candidate_count:0},
+      ]},
       stages:[{stage:'registry', label:'Saved communities', status:'COMPLETED', candidate_count:10}],
     };
     if (call.url.endsWith('/community-actions')) return [current, {...current, action_id:'previous-draft', saved_from_previous_plan:true}];
@@ -1221,6 +1225,8 @@ test('latest Telegram search separates access checks, source coverage and the cu
   assert.doesNotMatch(d.querySelector('.task-latest-search').textContent, /10 community records|2 drafts/);
   d.querySelector('#growth-dashboard [data-task-search-details]').click(); await flush();
   const summary = d.querySelector('[data-latest-search-result]');
+  assert.match(summary.querySelector('[data-additional-community-search]').textContent,
+    /Additional community search.*2 new community references.*Telegram returned no new communities/);
   assert.equal(d.getElementById('design-page-title').textContent, 'Activity');
   assert.match(summary.textContent, /Targets checked.*5.*Write access confirmed.*1.*Join needed.*1.*Excluded at access check.*3/s);
   assert.match(summary.querySelector('[data-latest-search-drafts]').textContent, /wasn.t recorded/);

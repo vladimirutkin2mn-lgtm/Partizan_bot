@@ -145,6 +145,68 @@ class ForbiddenWeb:
         raise AssertionError("No paid web search may run for a saved Telegram registry")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "grant", "fit_status", "expected_fit", "llm_calls"), [
+    ("JOIN_REQUIRED", True, "EVALUATED", "CONFIRMED", 1),
+    ("JOIN_REQUIRED", False, "EVALUATED", "UNKNOWN", 0),
+    ("PRECHECK_FAILED", True, "EVALUATED", "UNKNOWN", 0),
+    ("NO_WRITE_ACCESS", True, "EVALUATED", "UNKNOWN", 0),
+    ("READY", True, "BUDGET_EXHAUSTED", "UNKNOWN", 1),
+])
+async def test_native_leads_survive_inconclusive_search_without_paid_fallback(
+    monkeypatch, status, grant, fit_status, expected_fit, llm_calls,
+):
+    from app.telegram_opportunity_preflight import TelegramOpportunityPreflightResult
+    from app.telegram_publisher_access import TelegramPublisherAccessGate
+
+    store, product, project = MemoryRuntimeStateStore(), _product(), uuid4()
+    store.put("customer_acquisition_projects", str(project), {
+        "id": str(project), "product_id": str(product.id), "channel_preferences": {"TELEGRAM": "AUTO"},
+        "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+    })
+    store.put("customer_telegram_connection", str(project), {"status": "ACTIVE", "telegram_user_id": 1212})
+    store.put("customer_telegram_automation_authorization", str(project), {
+        "status": "ENABLED", "allow_community_joins": grant,
+    })
+    class Preflight:
+        async def check_community(self, _project, handle):
+            return TelegramOpportunityPreflightResult(status=status, handle=handle)
+
+        async def check_target(self, *_args):
+            return TelegramOpportunityPreflightResult(status="READY")
+
+    calls = []
+
+    async def evaluate(**kwargs):
+        if kwargs.get("cache_only"):
+            return {"status": "CACHE_MISS"}
+        calls.append(kwargs["handle"])
+        return {"status": fit_status, "verdict": "DIRECT", "direct_fit": True,
+                "confidence": 0.96, "evidence": ["FemDom BDSM"]}
+
+    monkeypatch.setattr("app.community_first_audience_engine.get_settings", lambda: SimpleNamespace(
+        telegram_paid_discovery_enabled=True, telegram_paid_discovery_monthly_budget_usd="5",
+        telegram_paid_discovery_query_reservation_usd="0.25",
+    ))
+    web = PaidSearchSpy()
+    engine = _engine(store, product, FakeNative(), web)
+    adapter = next(a for a in engine._all_adapters if isinstance(a, CommunityFirstTelegramDiscoveryAdapter))
+    adapter._publisher_access = TelegramPublisherAccessGate(store, Preflight())
+    monkeypatch.setattr(adapter._semantic_fit, "evaluate", evaluate)
+    await engine.discover(product, [_icp()])
+    state = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+    assert state["last_status"] == "QUALIFICATION_PENDING"
+    assert not state["conclusive_no_fit"] and state["pending_candidate_count"] == 1
+    row, = adapter._registry.list_for_product(product.id)
+    metadata = adapter._registry.hydrate_metadata(row)
+    assert metadata["audience_decision"] == expected_fit
+    if status != "READY":
+        assert metadata["publisher_target_eligible"] is False
+        assert metadata["action_target_url"] is None
+    assert len(calls) == llm_calls
+    assert web.calls == []
+
+
 def _engine(store, product, native, web, **kwargs):
     store.put(
         GROWTH_MANDATE_NAMESPACE,
@@ -565,6 +627,125 @@ async def test_periodic_search_stages_unassessed_native_peers_without_rechecking
 
 
 @pytest.mark.asyncio
+async def test_long_shared_product_context_preserves_segments_and_rotates_beyond_seven_days():
+    store, product, native = MemoryRuntimeStateStore(), _product(), EmptyNative()
+    product.name = "Bright Garden"
+    product.problem_or_desire = (
+        "Help families plan seasonal planting and keep a reliable record of local projects"
+    )
+    adapter = CommunityFirstTelegramDiscoveryAdapter(research_connector=native, store=store)
+    segments = []
+    for title in ("Balcony growers", "Allotment owners", "School gardeners", "Urban farmers"):
+        icp = _icp()
+        icp.title = title
+        icp.alternatives = [title + " clubs"]
+        segments.append(icp)
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    for day in range(12):
+        await adapter.replenish_native(
+            product, segments, now=start + timedelta(days=day), confirmed_count=None, prospect_only=True,
+        )
+    assert len(set(native.search_queries)) == 12
+    assert all(len(query) <= 96 and "Bright Garden" in query for query in native.search_queries)
+    assert all(any(segment.title in q for q in native.search_queries) for segment in segments)
+
+
+@pytest.mark.asyncio
+async def test_hinted_search_reports_only_the_executed_hypothesis():
+    from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
+
+    store, product, native = MemoryRuntimeStateStore(), _product(), EmptyNative()
+    hints = ["local discussion circles", "reading groups", "community fairs", "neighborhood clubs"]
+    adapter = CommunityFirstTelegramDiscoveryAdapter(
+        research_connector=native, store=store, adaptive_hints=hints,
+    )
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    for hours, expected in ((0, hints[0]), (1, None), (24, hints[1])):
+        now = start + timedelta(hours=hours)
+        queue = TelegramDiscoveryStageQueue(store, product.id, now=now)
+        await adapter.replenish_native(product, [_icp()], confirmed_count=None, queue=queue, now=now)
+        stage = next(row for row in queue.snapshot()["stages"] if row["stage"] == "native")
+        assert stage["hypothesis"] == expected
+        if expected is not None:
+            assert expected in stage["query"] == native.search_queries[-1]
+        else:
+            assert stage["query"] is None
+
+
+@pytest.mark.asyncio
+async def test_daily_initial_search_alternates_with_hints_deferred_by_earlier_daily_claims():
+    store, product, native, icp = MemoryRuntimeStateStore(), _product(), EmptyNative(), _icp()
+    hints = ["local reading circles", "neighborhood clubs"]
+    start = datetime(2026, 12, 1, tzinfo=UTC)
+    attempted = []
+    for day in range(4):
+        now = start + timedelta(days=day)
+        regular = CommunityFirstTelegramDiscoveryAdapter(research_connector=native, store=store)
+        await regular.replenish_native(product, [icp], confirmed_count=0, now=now)
+        state = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+        attempted.append(state["last_query_hypothesis"])
+        hinted = CommunityFirstTelegramDiscoveryAdapter(
+            research_connector=native, store=store, adaptive_hints=hints,
+        )
+        await hinted.replenish_native(product, [icp], confirmed_count=None, now=now + timedelta(minutes=1))
+        assert len(native.search_queries) == day + 1
+    assert attempted == [None, hints[0], None, hints[1]]
+
+    product.name = "Different product"
+    await regular.replenish_native(product, [icp], confirmed_count=0, now=start + timedelta(days=4))
+    await regular.replenish_native(product, [icp], confirmed_count=0, now=start + timedelta(days=5))
+    assert not any(hint in query for query in native.search_queries[-2:] for hint in hints)
+
+
+@pytest.mark.asyncio
+async def test_partial_native_search_with_no_usable_returned_peer_never_qualifies_for_paid_search():
+    from app.telegram_research import PartialTelegramSnapshots, TelegramResearchConnector
+
+    class PartialTransport:
+        async def discover_public(self, *args, **kwargs):
+            return PartialTelegramSnapshots([_snapshot("not_a_community_bot", 91)])
+
+    store, product = MemoryRuntimeStateStore(), _product()
+    native = TelegramResearchConnector(PartialTransport())
+    engine = _engine(store, product, native, PaidSearchSpy())
+    await engine.discover(product, [_icp()])
+    state = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+    assert state["last_status"] == "RETRYABLE_FAILED"
+    assert not engine._native_no_fit_confirmed(product.id)
+
+
+@pytest.mark.asyncio
+async def test_prospecting_can_find_the_new_owner_of_a_rejected_peers_username():
+    from app.telegram_community_registry import TelegramCommunityRegistry
+    from app.telegram_research import TelegramResearchConnector
+
+    store, product = MemoryRuntimeStateStore(), _product()
+    handle = "new_femdom_group_1"
+    registry = TelegramCommunityRegistry(store)
+    registry.review(
+        product_id=product.id, canonical_key="telegram:41:community", title="Old group",
+        url=f"https://t.me/{handle}", kind="GROUP", decision="REJECTED", reason="USER_REJECTED",
+        metadata={"handle": handle, "telegram_entity_id": 41, "native_research_status": "VERIFIED",
+                  "source_checked_at": (datetime.now(UTC) - timedelta(days=1)).isoformat()},
+    )
+
+    class Transport:
+        supports_peer_exclusions = True
+        async def discover_public(self, *args, **kwargs):
+            assert 41 in kwargs["excluded_entity_ids"] and handle not in kwargs["excluded_handles"]
+            return [_snapshot(handle, 42)]
+
+    adapter = CommunityFirstTelegramDiscoveryAdapter(
+        research_connector=TelegramResearchConnector(Transport()), store=store,
+    )
+    found, = await adapter.replenish_native(product, [_icp()], confirmed_count=None, prospect_only=True)
+    assert found.metadata["telegram_entity_id"] == 42
+    row, = registry.list_for_product(product.id)
+    assert row["native_snapshot"]["telegram_entity_id"] == 42
+    assert registry.hydrate_metadata(row)["audience_decision"] == "UNKNOWN"
+
+
+@pytest.mark.asyncio
 async def test_empty_periodic_search_never_qualifies_as_a_no_fit_for_paid_fallback():
     store, product = MemoryRuntimeStateStore(), _product()
     native, web = EmptyNative(), PaidSearchSpy()
@@ -615,3 +796,24 @@ async def test_expansion_still_respects_the_mandates_enabled_platforms():
     assert await engine.discover(product, [icp]) == []
     assert native.search_queries == [] and native.inspected == []
     assert web.calls == []
+
+
+@pytest.mark.asyncio
+async def test_selected_saved_post_link_enters_normal_peer_verification_before_web_search():
+    store, product, native, web = MemoryRuntimeStateStore(), _product(), EmptyNative(), ForbiddenWeb()
+    _registered(store, product, "saved_femdom_1", 42)
+    key = f"{product.id}:entity:42"
+    source = store.get(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, key)
+    source["native_snapshot"]["recent_context"] = [
+        {"message_id": 13, "text": "Related community", "linked_post_urls": ["https://t.me/saved_femdom_2/88"]},
+    ]
+    store.put(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, key, source)
+    engine = _engine(store, product, native, web)
+
+    await engine.discover(product, [_icp()])
+
+    assert any("saved_femdom_2" in batch for batch in native.inspected)
+    linked = store.get(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, f"{product.id}:entity:43")
+    assert linked["native_snapshot"]["native_research_status"] == "VERIFIED"
+    assert engine.last_telegram_stage_queue["stages"][0]["linked_community_count"] == 1
+    assert web.calls == 0

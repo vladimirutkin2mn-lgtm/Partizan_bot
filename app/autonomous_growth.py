@@ -579,7 +579,9 @@ class AutonomousGrowthSweepService:
         Use experiment ownership, not the current portfolio: old plays may no
         longer be present after a discovery refresh. Do not mutate old drafts.
         """
-        return {
+        from app.telegram_group_draft_history import pending_group_review_opportunities
+
+        return {UUID(ident) for ident in pending_group_review_opportunities(self._store, product_id)} | {
             experiment.opportunity_id
             for experiment in distribution_execution_service.list_experiments(product_id)
             if experiment.status

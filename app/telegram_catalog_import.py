@@ -125,6 +125,7 @@ def import_public_catalog(
     source: str,
     communities: list[dict],
     commit: bool = False,
+    max_imports: int | None = None,
 ) -> dict:
     """Stage unverified community identities in the canonical registry.
 
@@ -135,6 +136,8 @@ def import_public_catalog(
         raise ValueError(f"Unknown catalog source: {source}")
     if len(communities) > MAX_CATALOG_ROWS:
         raise ValueError("Catalog import batch exceeds the row cap")
+    if max_imports is not None and max_imports < 0:
+        raise ValueError("Catalog import limit must be nonnegative")
     if not commit:
         return {
             "mode": "DRY_RUN",
@@ -148,6 +151,8 @@ def import_public_catalog(
     imported = 0
     timestamp = datetime.now(UTC).isoformat()
     for item in communities:
+        if max_imports is not None and imported >= max_imports:
+            break
         handle = _public_handle(item.get("handle"))
         if not handle:
             continue
@@ -163,12 +168,20 @@ def import_public_catalog(
             "actionability": "RESEARCH_ONLY",
             "access_state": "CATALOG_UNVERIFIED",
         }
+        title = str(item.get("title") or handle)[:160]
+        kind = str(item.get("kind") or "CHANNEL")
+        if source == "tgstat-public":
+            if registry.stage_public_handle_if_new(
+                product_id=product_id, handle=handle, title=title, kind=kind, metadata=metadata,
+            ):
+                imported += 1
+            continue
         registry.upsert(
             product_id=product_id,
             canonical_key=f"telegram:{handle}:community",
-            title=str(item.get("title") or handle)[:160],
+            title=title,
             url=f"https://t.me/{handle}",
-            kind=str(item.get("kind") or "CHANNEL"),
+            kind=kind,
             metadata=metadata,
         )
         imported += 1

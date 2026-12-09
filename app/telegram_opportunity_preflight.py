@@ -93,16 +93,21 @@ class TelegramOpportunityPreflightService:
         project_id: UUID,
         target_url: str,
         action_target_mode: str,
+        *,
+        require_latest: bool = False,
     ) -> TelegramOpportunityPreflightResult:
         mode = str(action_target_mode or "").upper()
         if mode == TelegramParticipationMode.CHANNEL_COMMENT.value:
-            return await self.check_comment_target(project_id, target_url)
+            return await self._observed_check(
+                project_id, self._check_comment_target(project_id, target_url, require_latest=require_latest)
+            )
         if mode in {
             TelegramParticipationMode.GROUP_REPLY.value,
             TelegramParticipationMode.STANDALONE_POST.value,
         }:
             return await self._observed_check(
-                project_id, self._check_group_target(project_id, target_url, mode)
+                project_id,
+                self._check_group_target(project_id, target_url, mode, require_latest=require_latest),
             )
         return TelegramOpportunityPreflightResult(
             status="PRECHECK_FAILED",
@@ -189,6 +194,8 @@ class TelegramOpportunityPreflightService:
         self,
         project_id: UUID,
         target_url: str,
+        *,
+        require_latest: bool = False,
     ) -> TelegramOpportunityPreflightResult:
         mode = TelegramParticipationMode.CHANNEL_COMMENT.value
         target = self.parse_comment_target(target_url)
@@ -230,13 +237,13 @@ class TelegramOpportunityPreflightService:
                     status="PRECHECK_FAILED", handle=target.handle, reason="PUBLISHER_ACCOUNT_CHANGED"
                 )
             entity = await client.get_entity(f"@{target.handle}")
-            message = await client.get_messages(entity, ids=target.post_id)
+            message = await self._post_for_check(client, entity, target.post_id, require_latest)
             if message is None or int(getattr(message, "id", 0) or 0) != target.post_id:
                 return TelegramOpportunityPreflightResult(
                     status="PRECHECK_FAILED",
                     handle=target.handle,
                     post_id=target.post_id,
-                    reason="TARGET_NOT_FOUND",
+                    reason="TARGET_NO_LONGER_LATEST" if require_latest else "TARGET_NOT_FOUND",
                     action_target_mode=mode,
                 )
             if getattr(message, "replies", None) is None:
@@ -271,11 +278,20 @@ class TelegramOpportunityPreflightService:
         finally:
             await self._disconnect_safely(client)
 
+    @staticmethod
+    async def _post_for_check(client, entity, post_id, require_latest):
+        if require_latest:
+            messages = await client.get_messages(entity, limit=1)
+            return messages[0] if messages else None
+        return await client.get_messages(entity, ids=post_id)
+
     async def _check_group_target(
         self,
         project_id: UUID,
         target_url: str,
         mode: str,
+        *,
+        require_latest: bool = False,
     ) -> TelegramOpportunityPreflightResult:
         require_message = mode == TelegramParticipationMode.GROUP_REPLY.value
         parsed = self._parse_public_target(target_url, require_message=require_message)
@@ -327,13 +343,13 @@ class TelegramOpportunityPreflightService:
                 )
 
             if require_message:
-                message = await client.get_messages(entity, ids=post_id)
+                message = await self._post_for_check(client, entity, post_id, require_latest)
                 if message is None or int(getattr(message, "id", 0) or 0) != post_id:
                     return TelegramOpportunityPreflightResult(
                         status="PRECHECK_FAILED",
                         handle=handle,
                         post_id=post_id,
-                        reason="TARGET_NOT_FOUND",
+                        reason="TARGET_NO_LONGER_LATEST" if require_latest else "TARGET_NOT_FOUND",
                         action_target_mode=mode,
                     )
 

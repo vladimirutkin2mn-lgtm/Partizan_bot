@@ -10,6 +10,7 @@ from app.db import get_sync_session_factory
 from app.runtime_models import RuntimeSnapshot
 
 SnapshotRow = tuple[str, str, dict]
+SnapshotChange = tuple[str, str, dict, dict]
 
 class RuntimeStateStore(Protocol):
     ephemeral: bool
@@ -27,6 +28,10 @@ class RuntimeStateStore(Protocol):
     def compare_and_swap(
         self, namespace: str, entity_key: str, expected: dict, replacement: dict
     ) -> bool: ...
+
+    def replace_snapshots(self, changes: list[SnapshotChange]) -> bool:
+        """Replace existing rows together only when every expected value still matches."""
+        ...
 
     def delete(self, namespace: str, entity_key: str) -> None: ...
 
@@ -73,6 +78,14 @@ class MemoryRuntimeStateStore:
             if self._payloads.get(key) != expected:
                 return False
             self._payloads[key] = dict(replacement)
+            return True
+
+    def replace_snapshots(self, changes: list[SnapshotChange]) -> bool:
+        with self._reservation_lock:
+            if any(self._payloads.get((ns, key)) != old for ns, key, old, _ in changes):
+                return False
+            for ns, key, _, new in changes:
+                self._payloads[(ns, key)] = dict(new)
             return True
 
     def delete(self, namespace: str, entity_key: str) -> None:
@@ -166,6 +179,20 @@ class DatabaseRuntimeStateStore:
         with get_sync_session_factory().begin() as session:
             result = session.execute(statement)
             return result.rowcount == 1
+
+    def replace_snapshots(self, changes: list[SnapshotChange]) -> bool:
+        with get_sync_session_factory().begin() as session:
+            for ns, key, old, new in sorted(changes, key=lambda row: row[:2]):
+                result = session.execute(
+                    update(RuntimeSnapshot).where(
+                        RuntimeSnapshot.namespace == ns, RuntimeSnapshot.entity_key == key,
+                        RuntimeSnapshot.payload == old,
+                    ).values(payload=new)
+                )
+                if result.rowcount != 1:
+                    session.rollback()
+                    return False
+        return True
 
     def delete(self, namespace: str, entity_key: str) -> None:
         session_factory = get_sync_session_factory()

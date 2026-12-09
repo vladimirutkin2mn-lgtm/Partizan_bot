@@ -35,13 +35,12 @@ from app.distribution_schemas import (
     DistributionOpportunityView,
 )
 from app.distribution_types import (
-    DistributionActionStatus,
     DistributionActionType,
     DistributionPlatform,
 )
 from app.llm import LLMMessage, LLMProvider, get_llm_provider
 from app.marketing_intelligence import marketing_task_for_action, render_marketing_guidance
-from app.openai_usage import openai_usage_context
+from app.openai_usage import openai_task_options, openai_usage_context
 from app.persisted_voice_writer import (
     PERSISTED_ACTION_SYSTEM_PROMPT,
     PERSISTED_COMMUNITY_PROMPT,
@@ -56,9 +55,10 @@ from app.project_marketing_memory import (
 from app.publication_ratings import rating_examples
 from app.reddit_research import action_target_is_fresh
 from app.schemas import ProductProfileView
-from app.telegram_group_draft_history import TelegramGroupReviewChanged
+from app.telegram_group_draft_history import TelegramGroupReviewChanged, pending_group_review_opportunities
 from app.telegram_group_draft_scope import TelegramGroupDraftScope, current_group_draft_opportunity
 from app.telegram_message_precheck import precheck_telegram_target
+from app.telegram_processed_targets import processed_telegram_target_keys, telegram_target_key
 from app.telegram_review_policy import telegram_review_policy
 from app.telegram_target_excerpt import compact_telegram_target
 from app.telegram_writer_examples import writer_examples
@@ -647,42 +647,55 @@ class DistributionActionComposer:
             LLMMessage(role="system", content=system_prompt),
             LLMMessage(role="user", content=user_context, image_jpeg=photo.jpeg),
         ]
+        task = "action_variant_draft" if variant else "action_auto_prepare"
         cache = None
         reservation = None
-        if use_persisted_voice:
-            # The cache is shared by preview/prepare callers using this
-            # composer. The persisted request manifest includes the EXACT
-            # prompts, selected target, voice, policy and conversion brief.
-            cache = self._voice_cache or VoiceDraftCache(store=profiles._store)
+        if telegram_organic:
+            # Even without a persisted voice, an invalid or ambiguous response
+            # must not trigger the same paid request on each worker sweep.
+            cache = self._voice_cache or VoiceDraftCache(
+                store=profiles._store if use_persisted_voice else getattr(self._execution, "_store", None)
+            )
+            version_id = active_version.id if use_persisted_voice else None
+            voice_hash = active_version.content_hash if use_persisted_voice else None
             reservation = cache.reserve(
                 project_id=project_id, product_id=product.id,
-                voice_version_id=active_version.id,
-                voice_content_hash=active_version.content_hash,
+                voice_version_id=version_id, voice_content_hash=voice_hash,
                 system_prompt=system_prompt, user_context=user_context,
+                request_context=None if use_persisted_voice else {
+                    "identity": str(getattr(play, "selected_identity_id", None)),
+                    # A new standalone opportunity can legitimately need new copy
+                    # in the same group with the same description.
+                    "group_opportunity": (
+                        str(getattr(opportunity, "id", None))
+                        if play.action_type == DistributionActionType.STANDALONE_POST else None
+                    ),
+                    "provider_options": openai_task_options(get_settings().llm_model, task=task),
+                },
             )
             if reservation.cached_draft is not None:
                 cached = DistributionContentDraft.model_validate(
                     reservation.cached_draft
                 )
                 if (
-                    cached.voice_profile_version_id != active_version.id
-                    or cached.voice_profile_content_hash != active_version.content_hash
+                    cached.voice_profile_version_id != version_id
+                    or cached.voice_profile_content_hash != voice_hash
                 ):
                     raise RuntimeError("VOICE_DRAFT_CACHE_PROVENANCE_CONFLICT")
                 # The cache key covers the exact user context, including these rating revisions.
                 cached._rating_references = rating_references
                 return cached
         try:
-            with openai_usage_context(
-                "action_variant_draft" if variant else "action_auto_prepare", product.id
-            ):
+            with openai_usage_context(task, product.id):
                 draft = await self._provider.parse(
                     messages=messages, response_model=DistributionContentDraft
                 )
-        except BaseException:
-            # Timeout/cancellation may still be billed. No implicit retry.
+        except BaseException as exc:
+            # A timeout may already have been billed. Explicit authorization/rate
+            # refusals made before generation can recover without changing the post.
             if reservation is not None:
-                cache.stop(reservation, status="PROVIDER_OUTCOME_UNKNOWN")
+                refused = not use_persisted_voice and getattr(exc, "status_code", None) in {401, 403, 429}
+                cache.stop(reservation, status="PROVIDER_REFUSED" if refused else "PROVIDER_OUTCOME_UNKNOWN")
             raise
         try:
             if use_v18 and draft.creative_plan is None:
@@ -719,7 +732,6 @@ class DistributionActionComposer:
                 "voice_profile_version_id": active_version.id,
                 "voice_profile_content_hash": active_version.content_hash,
             })
-            cache.complete(reservation, draft.model_dump(mode="json"))
         else:
             # Provenance belongs to the server, never to generated text.
             # A model-supplied UUID without its real hash blocked PREPARED
@@ -728,6 +740,8 @@ class DistributionActionComposer:
                 "voice_profile_version_id": None,
                 "voice_profile_content_hash": None,
             })
+        if reservation is not None:
+            cache.complete(reservation, draft.model_dump(mode="json"))
         draft._rating_references = rating_references
         return draft
 
@@ -866,37 +880,22 @@ class DistributionActionDraftingService:
         if (
             play.platform != DistributionPlatform.TELEGRAM
             or play.action_type
-            not in {DistributionActionType.COMMENT, DistributionActionType.REPLY}
+            not in {
+                DistributionActionType.COMMENT, DistributionActionType.REPLY,
+                DistributionActionType.STANDALONE_POST,
+            }
             or not target.url
         ):
             return
 
-        def key(url: object) -> str:
-            return str(url or "").strip().rstrip("/").split("?", 1)[0].casefold()
-
-        target_key = key(target.url)
-        for experiment in distribution_execution_service.list_experiments(product.id):
-            try:
-                action = distribution_execution_service.get_action(experiment.action_id)
-            except KeyError:
-                continue
-            if (
-                action.platform == DistributionPlatform.TELEGRAM
-                and action.action_type == play.action_type
-                and action.distribution_identity_id == play.selected_identity_id
-                and key(action.target_url) == target_key
-                and action.status
-                in {
-                    DistributionActionStatus.PREPARED,
-                    DistributionActionStatus.APPROVED,
-                    DistributionActionStatus.EXECUTED,
-                    DistributionActionStatus.FAILED,
-                }
-            ):
-                raise ValueError(
-                    "Telegram target already has a prepared, attempted or executed "
-                    "action for this identity; reconcile it instead of drafting again"
-                )
+        key = telegram_target_key(play.action_type, target.url)
+        if key in processed_telegram_target_keys(
+            distribution_execution_service._store, product.id, identity_id=play.selected_identity_id,
+        ):
+            raise ValueError(
+                "Telegram target already has a prepared, attempted, skipped or executed "
+                "action for this identity; reconcile it instead of drafting again"
+            )
 
     async def _draft_single(
         self,
@@ -925,6 +924,7 @@ class DistributionActionDraftingService:
         self, product_id: UUID, play: DistributionPlayView, opportunity: DistributionOpportunityView,
     ) -> None:
         from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
+        from app.telegram_client_governance import customer_telegram_governance_service
         from app.telegram_client_publishing import customer_telegram_client_publish_service
 
         project_id = self._publisher_access.project_id(product_id)
@@ -933,6 +933,7 @@ class DistributionActionDraftingService:
         project = self._publisher_access.store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
         if telegram_review_policy(project) != "AUTOMATIC":
             return
+        customer_telegram_governance_service.check_automatic_draft_limit(project_id)
         metadata = opportunity.metadata or {}
         target = metadata.get("action_target_url")
         if target:
@@ -1029,9 +1030,19 @@ class DistributionActionDraftingService:
         project_id: UUID | None = None,
         voice_version_id: UUID | None = None,
     ) -> DistributionExecutionPlanView:
+        if (
+            play.platform == DistributionPlatform.TELEGRAM
+            and play.action_type == DistributionActionType.STANDALONE_POST
+            and str(play.opportunity_id)
+            in pending_group_review_opportunities(self._publisher_access.store, product.id)
+        ):
+            raise TelegramGroupReviewChanged("The saved group message is already waiting for your review.")
         target, draft = await self._draft_single(
-            product=product, play=play, project_id=project_id,
-            voice_version_id=voice_version_id, check_automatic_cadence=project_id is None,
+            product=product,
+            play=play,
+            project_id=project_id,
+            voice_version_id=voice_version_id,
+            check_automatic_cadence=project_id is None,
         )
         return self._save_single(product, play, target, draft, destination_url=destination_url)
 
@@ -1071,6 +1082,7 @@ class DistributionActionDraftingService:
                 creative_plan=draft.creative_plan,
             ),
             telegram_group_review=telegram_group_review,
+            deduplicate_telegram_draft=True,
             **draft.preparation_provenance(),
         )
 
@@ -1135,6 +1147,7 @@ class DistributionActionDraftingService:
                     draft_variant=brief.variant_name,
                     expected_user_next_step=brief.expected_user_next_step,
                 ),
+                deduplicate_telegram_draft=len(briefs) == 1,
                 **draft.preparation_provenance(),
             )
             prepared.append(PreparedDraftVariant(brief=brief, plan=plan))

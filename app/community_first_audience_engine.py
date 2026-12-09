@@ -21,6 +21,7 @@ from app.search import OpenAIWebSearchProvider, SearchProvider
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
 from app.telegram_discovery_strategy import ExpandedAudienceIntelligenceEngine
 from app.telegram_legacy_registry_bootstrap import stage_legacy_telegram_communities
+from app.telegram_linked_community_leads import stage_linked_community_leads
 from app.telegram_paid_discovery_budget import (
     TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE as TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE,
 )
@@ -49,6 +50,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
     ) -> None:
         self._store = store or get_runtime_store()
         self._telegram_only = telegram_only
+        self.native_search_icps = None
         self._writable_deficit = telegram_only and bool(telegram_hints)
         self._catalog_expansion = catalog_expansion or TGStatCatalogExpansion(
             self._store,
@@ -122,6 +124,8 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             # Stage only public handles, never legacy scores as native fit.
             legacy_reuse = stage_legacy_telegram_communities(self._store, product.id)
             self.last_legacy_reuse = legacy_reuse
+            # Stage references before the observed post can be replaced by a fresh native snapshot.
+            linked_count = stage_linked_community_leads(self._store, product.id)
             registered = await telegram_adapter.refresh_registered(product, icps)
             if queue is not None:
                 self._record_registry_stage(queue, registered)
@@ -137,7 +141,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             registry_coverage = None if self._writable_deficit else confirmed_count
             new_communities, catalog_result = await self._free_telegram_sources(
                 telegram_adapter, product, icps, queue, confirmed_count=registry_coverage,
-                staged_legacy=bool(legacy_reuse["staged_research_only"]),
+                staged_legacy=bool(legacy_reuse["staged_research_only"]), linked_count=linked_count,
             )
             registry_raw = [
                 self._candidate_to_seed(icp, candidate)
@@ -149,7 +153,8 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 )
                 for icp in icps
             ]
-            if self._writable_deficit or registered or new_communities or catalog_result["staged_count"]:
+            if (self._writable_deficit or registered or new_communities
+                    or catalog_result["staged_count"] or catalog_result.get("linked_count")):
                 eligible = [
                     adapter
                     for adapter in eligible
@@ -166,7 +171,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 settings = get_settings()
                 if not native_completed_empty:
                     self.last_paid_fallback_gate = "NATIVE_SEARCH_NOT_COMPLETED"
-                elif catalog_result["status"] not in {"DISABLED", "NO_CATEGORY"}:
+                elif catalog_result["status"] not in {"DISABLED", "NO_CATEGORY", "NO_NEW_COMMUNITIES"}:
                     self.last_paid_fallback_gate = "CATALOG_NOT_EXHAUSTED"
                 elif not settings.telegram_paid_discovery_enabled:
                     self.last_paid_fallback_gate = "PAID_SEARCH_DISABLED"
@@ -324,8 +329,13 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         self.last_telegram_stage_queue = queue.snapshot()
 
     async def _free_telegram_sources(
-        self, adapter, product, icps, queue, *, confirmed_count, staged_legacy=False, prospect_only=False,
+        self, adapter, product, icps, queue, *, confirmed_count, staged_legacy=False,
+        prospect_only=False, linked_count=None,
     ):
+        if linked_count is None:
+            linked_count = stage_linked_community_leads(self._store, product.id)
+        if queue is not None:
+            queue.record_linked_leads(linked_count)
         if staged_legacy and confirmed_count is not None:
             candidates = []
             if queue is not None:
@@ -333,10 +343,13 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                            source="TELETHON_NATIVE")
         else:
             candidates = await adapter.replenish_native(
-                product, icps, confirmed_count=confirmed_count, queue=queue, prospect_only=prospect_only,
+                product, self.native_search_icps or icps, confirmed_count=confirmed_count,
+                queue=queue, prospect_only=prospect_only,
             )
         enough = confirmed_count is not None and confirmed_count >= TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES
-        if enough or candidates:
+        if linked_count:
+            catalog = {"status": "LINKED_COMMUNITIES_STAGED", "staged_count": 0}
+        elif enough or candidates:
             reason = "NATIVE_LEADS_STAGED" if prospect_only and candidates else "NATIVE_COVERAGE"
             catalog = {"status": reason, "staged_count": 0}
         else:
@@ -344,7 +357,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         self.last_catalog_status = str(catalog["status"])
         if queue is not None:
             self._record_catalog_stage(queue, catalog)
-        return candidates, catalog
+        return candidates, {**catalog, "linked_count": linked_count}
 
     def _record_catalog_stage(
         self, queue: TelegramDiscoveryStageQueue, result: dict
@@ -363,8 +376,10 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             "DISABLED": "SKIPPED_DISABLED",
             "NATIVE_COVERAGE": "SKIPPED_SUFFICIENT",
             "NATIVE_LEADS_STAGED": "SKIPPED_OTHER_SOURCE",
+            "LINKED_COMMUNITIES_STAGED": "SKIPPED_OTHER_SOURCE",
             "SUFFICIENT_REGISTRY": "SKIPPED_SUFFICIENT",
             "NO_CATEGORY": "SKIPPED_NO_CANDIDATES",
+            "NO_NEW_COMMUNITIES": "SKIPPED_NO_CANDIDATES",
         }.get(source_status, "NOT_APPLICABLE")
         source_state = self._store.get(TGSTAT_CATALOG_RUN_NAMESPACE, queue.product_id) or {}
         queue.mark(
@@ -426,7 +441,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         if product_id is None:
             return False
         state = self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product_id)) or {}
-        if state.get("last_status") != "NO_FIT_MATCH":
+        if state.get("last_status") != "NO_FIT_MATCH" or state.get("conclusive_no_fit") is not True:
             return False
         try:
             completed = datetime.fromisoformat(str(state.get("last_attempt_at") or ""))

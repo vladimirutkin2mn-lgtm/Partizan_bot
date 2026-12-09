@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -336,3 +338,43 @@ def test_customer_can_reject_fresh_review_without_creating_execution_state(monke
     assert "Nothing has been approved" in draft["execution_requirement"]
     assert get_runtime_store().list_namespace(DISTRIBUTION_ACTION_NAMESPACE) == []
     assert get_runtime_store().list_namespace(DISTRIBUTION_EXPERIMENT_NAMESPACE) == []
+
+
+def test_concurrent_prepare_and_repeat_preserve_reviewed_text(monkeypatch) -> None:
+    client, preview = _registered_client()
+    _make_ready_move(client, preview, monkeypatch)
+    monkeypatch.setattr(
+        customer_starting_move_draft_module.product_intake_service, "get_product", lambda _: _product()
+    )
+    service = customer_starting_move_draft_service
+    project = get_runtime_store().get(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id))
+    original = service._composer.compose
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def delayed(**args):
+        entered.set()
+        await finish.wait()
+        return await original(**args)
+
+    compose = AsyncMock(side_effect=delayed)
+    monkeypatch.setattr(service._composer, "compose", compose)
+
+    async def concurrent():
+        first = asyncio.create_task(service.prepare(project))
+        await entered.wait()
+        try:
+            with pytest.raises(ValueError, match="being prepared"):
+                await service.prepare(project)
+        finally:
+            finish.set()
+        await first
+
+    asyncio.run(concurrent())
+    path = f"/customer/workspace/{preview.project_id}/starting-move/draft"
+    edited = client.patch(path, json={"content_text": "The owner's edited content to retain."})
+    assert edited.status_code == 200
+    assert client.post(path).json() == edited.json()
+    accepted = client.post(path + "/accept")
+    assert accepted.status_code == 200
+    assert client.post(path).json() == accepted.json()
+    compose.assert_awaited_once()

@@ -1,11 +1,13 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from pydantic import SecretStr
 
 import app.telegram_client_governance as governance
+from app.action_drafting import DistributionActionDraftingService
 from app.channel_execution import PublisherMode
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
 from app.distribution_types import DistributionPlatform
@@ -26,6 +28,7 @@ from app.telegram_client_publishing import (
     TelegramClientPublishOutcome,
     TelegramClientPublishReceipt,
     TelegramConnectionStatus,
+    TelegramPublishCadenceError,
     TelegramPublishRequest,
 )
 
@@ -549,3 +552,41 @@ async def test_legacy_grant_or_resuming_automation_does_not_bypass_exact_manual_
         else:
             await service.automated_publish(project_id, "customer-token", action.id, TelegramPublishRequest())
     assert publish_service.publish_calls == []
+
+@pytest.mark.parametrize("kind", ["COMMENT", "REPLY", "STANDALONE_POST"])
+async def test_project_quota_blocks_automatic_writer_only_within_the_rolling_window(monkeypatch, kind):
+    product, project = SimpleNamespace(id=uuid4()), uuid4()
+    store = MemoryRuntimeStateStore()
+    gate = SimpleNamespace(store=store, project_id=lambda _: project, require_target=AsyncMock())
+    writer = DistributionActionDraftingService(publisher_access_gate=gate)
+    compose = AsyncMock(return_value=("target", "draft"))
+    monkeypatch.setattr(writer, "_compose_single", compose)
+    monkeypatch.setattr(governance, "customer_telegram_governance_service", _service(store))
+    opportunity = SimpleNamespace(metadata={"action_target_url": "https://t.me/another/100"})
+    monkeypatch.setattr(
+        "app.action_drafting.audience_intelligence_service.find_opportunity", lambda _: opportunity,
+    )
+    play = SimpleNamespace(status="READY", platform="TELEGRAM", action_type=kind, opportunity_id=uuid4())
+    store.put(
+        CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project),
+        {"status": "ENABLED", "max_publishes_per_day": 1},
+    )
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project), {"telegram_review_policy": "AUTOMATIC"})
+
+    def last_published(hours):
+        store.put(CUSTOMER_TELEGRAM_PUBLISH_GUARD_NAMESPACE, str(project), {
+            "history": [{"published_at": (datetime.now(UTC) - timedelta(hours=hours)).isoformat()}],
+        })
+
+    last_published(2)
+    with pytest.raises(TelegramPublishCadenceError, match="limited to 1"):
+        await writer._draft_single(product=product, play=play, check_automatic_cadence=True)
+    gate.require_target.assert_not_awaited()
+    compose.assert_not_awaited()
+    last_published(25)
+    await writer._draft_single(product=product, play=play, check_automatic_cadence=True)
+    compose.assert_awaited_once()
+    last_published(2)
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project), {"telegram_review_policy": "REQUIRE_APPROVAL"})
+    await writer._draft_single(product=product, play=play, check_automatic_cadence=True)
+    assert compose.await_count == 2

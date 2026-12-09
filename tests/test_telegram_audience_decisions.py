@@ -168,7 +168,7 @@ async def test_insufficient_evidence_and_provider_errors_are_not_negative_decisi
     await instance.refresh_registered(product, icps)
     await instance.refresh_registered(product, icps)
     assert len(native.calls) == 2
-    assert len(calls) == (2 if failure else 1)
+    assert len(calls) == 1
     assert (
         TelegramCommunityRegistry(store).list_for_product(product.id)[0]["audience_fit"]["status"]
         == "UNKNOWN"

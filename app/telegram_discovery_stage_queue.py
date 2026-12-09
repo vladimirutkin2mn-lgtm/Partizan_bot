@@ -17,6 +17,7 @@ from app.runtime_store import RuntimeStateStore, get_runtime_store
 
 TELEGRAM_DISCOVERY_STAGE_NAMESPACE = "telegram_discovery_stage"
 TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE = "telegram_discovery_latest_run"
+TELEGRAM_DISCOVERY_PROSPECTING_NAMESPACE = "telegram_discovery_latest_prospecting"
 TELEGRAM_DISCOVERY_RETENTION_NAMESPACE = "telegram_discovery_retention"
 TELEGRAM_DISCOVERY_MAX_HISTORY_RUNS = 64
 TELEGRAM_DISCOVERY_MAX_HISTORY_DAYS = 30
@@ -139,7 +140,8 @@ class TelegramDiscoveryStageQueue:
         checked = checked.replace(tzinfo=UTC) if checked.tzinfo is None else checked.astimezone(UTC)
         cutoff = checked - timedelta(days=TELEGRAM_DISCOVERY_MAX_HISTORY_DAYS)
         pointer = self._store.get(TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE, self.product_id) or {}
-        latest_run_id = str(pointer.get("run_id") or "")
+        prospecting = self._store.get(TELEGRAM_DISCOVERY_PROSPECTING_NAMESPACE, self.product_id) or {}
+        retained_runs = {pointer.get("run_id"), prospecting.get("run_id")}
         groups: dict[str, list[dict]] = {}
         for row in self._store.list_namespace(TELEGRAM_DISCOVERY_STAGE_NAMESPACE):
             if str(row.get("product_id")) != self.product_id:
@@ -170,7 +172,7 @@ class TelegramDiscoveryStageQueue:
                 ),
                 default=datetime.min.replace(tzinfo=UTC),
             )
-            if run_id == latest_run_id or (index < TELEGRAM_DISCOVERY_MAX_HISTORY_RUNS and started >= cutoff):
+            if run_id in retained_runs or (index < TELEGRAM_DISCOVERY_MAX_HISTORY_RUNS and started >= cutoff):
                 continue
             for row in groups[run_id]:
                 expected_id = f"{self.product_id}:{run_id}:{row['stage']}"
@@ -191,6 +193,7 @@ class TelegramDiscoveryStageQueue:
         error_type: str | None = None,
         source: str | None = None,
         query: str | None = None,
+        hypothesis: str | None = None,
         gate: str | None = None,
     ) -> dict:
         if status not in TERMINAL_STATUSES:
@@ -209,11 +212,42 @@ class TelegramDiscoveryStageQueue:
                 "error_type": error_type,
                 "source": str(source or "")[:60] or None,
                 "query": str(query or "")[:220] or None,
+                "hypothesis": hypothesis if query else None,
                 "gate": str(gate or "")[:100] or None,
             }
         )
         self._store.put(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, self._key(stage), row)
+        if self._supplemental and stage == "paid":
+            self._record_prospecting()
         return row
+
+    def record_linked_leads(self, count: int) -> None:
+        self.start()
+        key = self._key("registry")
+        row = self._store.get(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, key)
+        row["linked_community_count"] = count
+        self._store.put(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, key, row)
+
+    def _record_prospecting(self) -> None:
+        # Keep the last actual source check visible through frequent cooldown-only ticks.
+        stages = self.snapshot()["stages"]
+        attempted = any(
+            stage.get("linked_community_count") or
+            (stage.get("query") and stage["status"] in {
+                "COMPLETED", "NO_FIT", "STAGED_UNVERIFIED", "FAILED_RETRYABLE", "DEFERRED_RATE_LIMIT",
+            }) for stage in stages
+        )
+        pointer = {"product_id": self.product_id, "run_id": self.run_id,
+                   "started_at": self.started_at.isoformat(), "source_attempted": attempted}
+        namespace = TELEGRAM_DISCOVERY_PROSPECTING_NAMESPACE
+        while not self._store.put_if_absent(namespace, self.product_id, pointer):
+            last = self._store.get(namespace, self.product_id)
+            if last is None:
+                continue
+            if (bool(last.get("source_attempted")), last["started_at"]) >= (attempted, pointer["started_at"]):
+                return
+            if self._store.compare_and_swap(namespace, self.product_id, last, pointer):
+                return
 
     def snapshot(self) -> dict:
         rows = []
@@ -231,8 +265,18 @@ class TelegramDiscoveryStageQueue:
         }
 
     @classmethod
-    def latest(cls, store: RuntimeStateStore, product_id: object) -> dict | None:
-        pointer = store.get(TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE, str(product_id))
+    def latest(cls, store: RuntimeStateStore, product_id: object, *, supplemental=False) -> dict | None:
+        namespace = (
+            TELEGRAM_DISCOVERY_PROSPECTING_NAMESPACE if supplemental
+            else TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE
+        )
+        pointer = store.get(namespace, str(product_id))
+        if supplemental and not pointer:
+            # Previous versions retained the stages without writing a supplemental pointer.
+            prior = store.list_namespace(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, match={
+                "product_id": str(product_id), "stage": "registry", "reason": "PERIODIC_PROSPECTING",
+            })
+            pointer = max(prior, key=lambda row: row["started_at"], default=None)
         if not pointer:
             return None
         queue = cls(

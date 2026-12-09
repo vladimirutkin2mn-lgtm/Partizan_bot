@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -60,11 +61,31 @@ class TelegramCommunityRegistry:
         self._store = store or get_runtime_store()
 
     def list_for_product(self, product_id: object) -> list[dict]:
-        return [
+        rows = [
             row
             for row in self._store.list_namespace(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE)
             if str(row.get("product_id") or "") == str(product_id)
         ]
+        # A username can move to another numeric Telegram peer. Keep each peer's
+        # decision for its own identity, and expose only the current owner of the URL.
+        owners = {}
+        for row in rows:
+            meta = self._row_metadata(row)
+            handle = str(meta.get("handle") or "").casefold()
+            if handle and meta.get("native_research_status") == "VERIFIED" and meta.get("telegram_entity_id"):
+                rank = (
+                    self._timestamp_value(meta.get("source_checked_at")), str(row.get("updated_at") or "")
+                )
+                if handle not in owners or rank > owners[handle][0]:
+                    owners[handle] = rank, str(meta["telegram_entity_id"])
+        current = []
+        for row in rows:
+            meta = self._row_metadata(row)
+            owner = owners.get(str(meta.get("handle") or "").casefold())
+            if owner and meta.get("telegram_entity_id") and str(meta["telegram_entity_id"]) != owner[1]:
+                continue
+            current.append(row)
+        return current
 
     def hydrate_metadata(self, row: dict) -> dict:
         metadata = dict(row.get("metadata") or {})
@@ -191,6 +212,34 @@ class TelegramCommunityRegistry:
                 applied += 1
         return applied
 
+    def stage_public_handle_if_new(
+        self, *, product_id, handle: str, title: str, kind: str, metadata: dict,
+    ) -> bool:
+        """Reserve a research-only identity and its reverse handle index together."""
+        handle = handle.casefold()
+        if not re.fullmatch(r"[a-z][a-z0-9_]{4,31}", handle) or handle.endswith("bot"):
+            return False
+        incoming = {
+            "product_id": str(product_id),
+            "canonical_key": f"telegram:{handle}:community",
+            "title": title, "kind": kind, "url": f"https://t.me/{handle}",
+            "metadata": {
+                **metadata, "handle": handle, "audience_decision": "UNKNOWN",
+                "community_fit_pass": False, "native_research_status": "NOT_CHECKED",
+                "actionability": "RESEARCH_ONLY", "action_target_url": None,
+                "action_target_specific": False, "publisher_permission_verified": False,
+            },
+        }
+        if self._matching_rows(product_id, incoming):
+            return False
+        row = self._merge_rows(product_id, [], incoming)
+        alias = f"handle:{handle}"
+        return self._store.insert_snapshots([
+            (TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, row["id"], row),
+            (TELEGRAM_COMMUNITY_ALIAS_NAMESPACE, self._alias_index_key(product_id, alias),
+             {"product_id": str(product_id), "alias": alias, "registry_id": row["id"]}),
+        ])
+
     def upsert(
         self,
         *,
@@ -228,6 +277,7 @@ class TelegramCommunityRegistry:
     def _matching_rows(self, product_id: object, incoming: dict) -> list[dict]:
         """Resolve rows through stable keys and reverse aliases without a namespace scan."""
         aliases = set(self._aliases(incoming))
+        entity_id = self._row_metadata(incoming).get("telegram_entity_id")
         matched_by_id: dict[str, dict] = {}
         checked_storage_keys: set[str] = set()
         checked_aliases: set[str] = set()
@@ -257,6 +307,11 @@ class TelegramCommunityRegistry:
                 )
                 if not isinstance(row, dict):
                     continue
+                saved_entity = self._row_metadata(row).get("telegram_entity_id")
+                if entity_id is not None and saved_entity is not None and str(saved_entity) != str(entity_id):
+                    continue
+                if entity_id is None and saved_entity is not None:
+                    entity_id = saved_entity
                 row_id = str(row.get("id") or storage_key)
                 if row_id in matched_by_id:
                     continue

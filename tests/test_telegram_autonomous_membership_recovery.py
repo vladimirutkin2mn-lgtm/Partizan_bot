@@ -205,6 +205,53 @@ async def test_manual_review_membership_joins_once_and_rechecks_exact_group():
 
 
 @pytest.mark.asyncio
+async def test_automatic_group_preparation_requires_direct_audience_and_verified_rules():
+    store, recovery, kwargs, client, _ = review_group_fixture()
+    project_id, product_id = kwargs["project_id"], kwargs["product_id"]
+    project = store.get("customer_acquisition_projects", str(project_id))
+    project["telegram_review_policy"] = "AUTOMATIC"
+    store.put("customer_acquisition_projects", str(project_id), project)
+    with pytest.raises(TelegramAutonomousJoinBlocked, match="COMMERCIAL_COMMUNITY_RULES_UNVERIFIED"):
+        await recovery.prepare_group_for_review(**kwargs)
+    registry = TelegramCommunityRegistry(store)
+    row, = registry.list_for_product(product_id)
+    metadata = registry.hydrate_metadata(row)
+    metadata["community_commercial_rules"] = {
+        "status": "VERIFIED_ALLOWED", "allows_participation": True, "allows_promotion": True,
+        "source_url": row["url"],
+    }
+    group = dict(product_id=product_id, canonical_key=row["canonical_key"], title=row["title"],
+                 url=row["url"], kind="GROUP")
+    registry.upsert(**group, metadata=metadata)
+    with pytest.raises(TelegramAutonomousJoinBlocked, match="NATIVE_TARGET_OR_AUDIENCE_NOT_VERIFIED"):
+        await recovery.prepare_group_for_review(**kwargs)
+    assert client.joins == 0
+    registry.upsert(**group, metadata={**metadata, "research_audience_status": "DIRECT_CONFIRMED"})
+    assert await recovery.prepare_group_for_review(**kwargs) == "JOINED_AND_READY"
+    assert client.joins == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_connection_before_join_is_retryable_but_ambiguous_write_keeps_claim(monkeypatch):
+    store, recovery, kwargs, client, _ = review_group_fixture()
+    connect = client.connect
+    async def offline():
+        raise ConnectionError()
+    monkeypatch.setattr(client, "connect", offline)
+    with pytest.raises(TelegramAutonomousJoinBlocked, match="PREFLIGHT_RETRYABLE"):
+        await recovery.prepare_group_for_review(**kwargs)
+    assert store.list_namespace(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS) == []
+    monkeypatch.setattr(client, "connect", connect)
+    async def uncertain_join(*_args):
+        raise ConnectionError()
+    monkeypatch.setattr(recovery, "joiner", uncertain_join)
+    with pytest.raises(TelegramAutonomousJoinBlocked, match="REMOTE_RESULT_UNCERTAIN"):
+        await recovery.prepare_group_for_review(**kwargs)
+    with pytest.raises(TelegramAutonomousJoinBlocked, match="PREVIOUS_JOIN_ATTEMPT"):
+        await recovery.prepare_group_for_review(**kwargs)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("grant", [
     {"status": "ENABLED"},
     {"status": "PAUSED", "allow_community_joins": True},
@@ -371,7 +418,7 @@ async def test_known_ban_or_restricted_target_never_joins():
 
 
 @pytest.mark.asyncio
-async def test_native_linked_group_id_drift_never_joins_and_never_retries(monkeypatch):
+async def test_native_linked_group_id_drift_blocks_without_consuming_a_join(monkeypatch):
     async def mismatched(client, _entity):
         return TelegramCommentAccess(
             status="JOIN_REQUIRED", linked_chat_id=99999,
@@ -388,7 +435,8 @@ async def test_native_linked_group_id_drift_never_joins_and_never_retries(monkey
             action=action, allow_community_joins=True,
         )
     assert client.joins == 0
-    with pytest.raises(TelegramAutonomousJoinBlocked, match="PREVIOUS_JOIN_ATTEMPT"):
+    assert store.list_namespace(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS) == []
+    with pytest.raises(TelegramAutonomousJoinBlocked, match="LINKED_DISCUSSION_CHANGED"):
         await service.ensure_ready(
             project_id=project, product_id=product,
             action=action, allow_community_joins=True,

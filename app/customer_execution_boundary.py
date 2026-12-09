@@ -20,8 +20,8 @@ _CUSTOMER_EXECUTION_UNSUPPORTED_ACTION_TYPES = {
 
 
 TELEGRAM_GROUP_REVIEW_NOTICE = (
-    "You can edit or skip this group draft. Sending requires a new draft prepared "
-    "with a Telegram account eligible to post in groups."
+    "Your group draft is saved. Sending becomes available after a fresh check confirms "
+    "that the same Telegram account is eligible to post in groups."
 )
 
 
@@ -30,9 +30,9 @@ def is_telegram_group_review_only(action: DistributionActionView) -> bool:
 
 
 def telegram_group_draft_visible(metadata: dict, project_id: UUID | str) -> bool:
-    return metadata.get("telegram_group_review_only") is not True or (
-        metadata.get("customer_project_id") == str(project_id)
-    )
+    if metadata.get("telegram_group_review_only") or metadata.get("telegram_group_review_previous_play"):
+        return metadata.get("customer_project_id") == str(project_id)
+    return True
 
 
 def customer_execution_request_id(action: DistributionActionView) -> str | None:

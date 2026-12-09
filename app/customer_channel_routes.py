@@ -51,11 +51,13 @@ from app.telegram_client_publishing import (
     TelegramPublishRequest,
     customer_telegram_client_publish_service,
 )
+from app.telegram_group_draft_scope import publishable_group_review
 from app.telegram_native_attribution import (
     TelegramNativeAttributionError,
     TelegramNativeAttributionView,
     telegram_native_attribution_service,
 )
+from app.telegram_opportunity_preflight import telegram_opportunity_preflight_service
 from app.telegram_profile_conversion_pack import (
     TelegramProfilePackApplyRequest,
     TelegramProfilePackApprovalRequest,
@@ -158,7 +160,12 @@ def _telegram_review_blocker(project_id: UUID, project: dict, action) -> str | N
     """Local review readiness only; approval/publisher still enforce their own checks."""
     if action.status.value not in {"PREPARED", "APPROVED"}:
         return "This action is no longer waiting for publication."
-    if is_telegram_group_review_only(action):
+    group_review = is_telegram_group_review_only(action) or action.operational_metadata.get(
+        "telegram_group_review_previous_play"
+    )
+    if group_review and not publishable_group_review(
+        get_runtime_store(), UUID(str(project["product_id"])), project_id, action,
+    ):
         return TELEGRAM_GROUP_REVIEW_NOTICE
     metadata = action.operational_metadata
     if metadata.get("customer_execution_request_id") or metadata.get(
@@ -282,7 +289,7 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
             if profile_pack is not None:
                 profile_pack_id = profile_pack.id
                 profile_pack_status = profile_pack.status.value
-                if profile_pack.status != TelegramProfilePackStatus.APPLIED and not review_only:
+                if profile_pack.status != TelegramProfilePackStatus.APPLIED and review_blocker is None:
                     review_blocker = "Apply the reviewed Telegram profile before publishing."
 
         published = confirmed_publication_at(
@@ -1206,7 +1213,6 @@ async def publish_customer_telegram_action(
     if is_telegram_group_review_only(action):
         if not telegram_group_draft_visible(action.operational_metadata, project_id):
             raise HTTPException(status_code=404, detail="Telegram action not found")
-        raise HTTPException(status_code=409, detail=TELEGRAM_GROUP_REVIEW_NOTICE)
     reviewed = next(
         (item for item in _community_actions(project_id, customer_token) if item.action_id == action_id),
         None,
@@ -1260,6 +1266,27 @@ async def publish_customer_telegram_action(
                 )
             # A single explicit customer send authorizes normal policy-checked approval.
             # Never rewrite publisher provenance or enter the operator-request scope.
+            if is_telegram_group_review_only(action):
+                if payload.expected_telegram_user_id is None:
+                    raise CustomerTelegramClientPublishError(
+                        "Confirm the account for this saved group draft."
+                    )
+                access = await telegram_opportunity_preflight_service.check_target(
+                    project_id,
+                    payload.expected_target_url,
+                    "STANDALONE_POST",
+                )
+                if access.status != "READY":
+                    raise CustomerTelegramClientPublishError(
+                        "The connected account cannot currently post in this group."
+                    )
+                distribution_execution_service.bind_group_review_for_publish(
+                    project_id,
+                    action_id,
+                    expected_target_url=payload.expected_target_url,
+                    expected_content_text=payload.expected_content_text,
+                    expected_account_id=payload.expected_telegram_user_id,
+                )
             distribution_execution_service.approve(
                 action_id,
                 expected_target_url=payload.expected_target_url,

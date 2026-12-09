@@ -14,6 +14,7 @@ from app.autonomous_opportunity_refresh import (
 from app.autonomy_schemas import GrowthMandateStatus, GrowthMandateView
 from app.autonomy_service import GROWTH_MANDATE_NAMESPACE
 from app.customer_live_opportunities import CUSTOMER_PROJECT_NAMESPACE
+from app.distribution_schemas import AudienceDistributionMapView, DistributionOpportunityView
 from app.distribution_types import DistributionActionType, DistributionPlatform
 from app.runtime_store import MemoryRuntimeStateStore
 from app.telegram_opportunity_preflight import TelegramOpportunityPreflightResult
@@ -24,11 +25,30 @@ class AdaptiveAudienceService:
         self.discover_calls = 0
         self.adaptive_calls: list[list[str]] = []
         self.opportunities: dict[str, object] = {}
+        self.live = lambda: []
+        self.native_attempted = False
+        self.pending_native_hint = None
+
+    def snapshot(self, product_id, hint=None):
+        items = [
+            DistributionOpportunityView(
+                id=uuid4(), icp_id=uuid4(), platform="TELEGRAM", kind="CHANNEL",
+                canonical_key=item.url, title=item.url, metadata={
+                    "audience_decision": "CONFIRMED", "native_research_status": "VERIFIED",
+                    "action_target_mode": "CHANNEL_COMMENT", "action_target_url": item.url,
+                    "action_target_specific": True, "surface_capabilities": {"comment": "AVAILABLE"},
+                },
+            )
+            for item in self.live()
+        ]
+        return AudienceDistributionMapView(
+            product_id=product_id, top_icp_count=1, opportunity_count=len(items), opportunities=items,
+            diagnostics={"telegram_discovery": {"native_hypothesis_attempted": hint}},
+        )
 
     async def discover(self, product, icps):
-        del product, icps
         self.discover_calls += 1
-        return SimpleNamespace(opportunity_count=2, opportunities=[])
+        return self.snapshot(product.id, self.pending_native_hint)
 
     async def discover_with_hints(
         self,
@@ -38,12 +58,8 @@ class AdaptiveAudienceService:
         telegram_hints,
         merge_existing=True,
     ):
-        del product, icps, merge_existing
         self.adaptive_calls.append(list(telegram_hints))
-        return SimpleNamespace(
-            opportunity_count=2 + len(self.adaptive_calls) * 3,
-            opportunities=[],
-        )
+        return self.snapshot(product.id, telegram_hints[0] if self.native_attempted else None)
 
     def find_opportunity(self, opportunity_id):
         key = str(opportunity_id)
@@ -145,6 +161,15 @@ def adaptive_refresh(monkeypatch):
         lambda *args, **kwargs: SimpleNamespace(play_count=8, ready_count=5),
     )
 
+    audience.identity_id = uuid4()
+    monkeypatch.setattr(
+        "app.autonomous_opportunity_refresh.distribution_play_service.plan",
+        lambda product, distribution, **kwargs: [
+            SimpleNamespace(status="READY", action_type=DistributionActionType.COMMENT,
+                            opportunity_id=item.id, selected_identity_id=audience.identity_id)
+            for item in distribution.opportunities
+        ],
+    )
     store.put("customer_telegram_connection", str(project_id), {"status": "ACTIVE", "telegram_user_id": 41})
     return service, audience, project_id, product_id
 
@@ -173,6 +198,7 @@ async def test_refresh_counts_current_ready_separately_from_all_observed(
                         live)
     monkeypatch.setattr(service, "_preflight_target", inspect)
 
+    audience.live = lambda: live(None)
     result = await service.run_once(interval_seconds=21600, prospect_telegram=True)
 
     assert result[0]["status"] == "REFRESHED"
@@ -182,7 +208,8 @@ async def test_refresh_counts_current_ready_separately_from_all_observed(
     assert result[0]["adaptive_stop_reason"] == expected_stop
     assert result[0]["telegram_preflight_current_ready"] == (2 if vanished else 5)
     assert len(set(calls)) == len(calls) == 6
-    assert result[0]["adaptive_hypothesis_count"] > 0
+    assert result[0]["adaptive_hypothesis_count"] == 0  # No native query was issued by the test source.
+    assert result[0]["adaptive_proposed_hypothesis_count"] > 0
     assert audience.discover_calls == 1
     assert len(audience.adaptive_calls) == 2
     assert audience.adaptive_calls[0] != audience.adaptive_calls[1]
@@ -207,6 +234,8 @@ async def test_initial_ready_pool_stays_available_after_optional_prospecting(
     monkeypatch.setattr(service, "_preflight_target", AsyncMock(
         return_value=TelegramOpportunityPreflightResult(status="READY"),
     ))
+    audience.live = lambda: targets
+    audience.pending_native_hint = "peer education"
     error = RuntimeError("prospect unavailable") if failure else None
     audience.prospect_telegram = AsyncMock(side_effect=error)
 
@@ -218,7 +247,41 @@ async def test_initial_ready_pool_stays_available_after_optional_prospecting(
     assert result["telegram_preflight_current_ready"] == result["telegram_preflight_ready"] == 5
     assert result["adaptive_stop_reason"] == "TARGET_READY_REACHED"
     assert result["adaptive_discovery_rounds"] == 1
+    assert result["adaptive_hypothesis_count"] == 1
+    assert result["adaptive_proposed_hypothesis_count"] == 0
     assert not audience.adaptive_calls and audience.prospect_telegram.await_count == expected_calls
+
+
+@pytest.mark.asyncio
+async def test_processed_posts_cannot_fill_five_draftable_slots(monkeypatch, adaptive_refresh):
+    service, audience, _, product_id = adaptive_refresh
+    store = service._store
+    channels = ("alpha", "bravo", "charlie", "delta", "echoo")
+    targets = [SimpleNamespace(status="ACTIVE", freshness="FRESH", platform="TELEGRAM", kind="COMMENT",
+                               url=f"https://t.me/{name}/1") for name in channels]
+    for i, item in enumerate(targets):
+        action_id, experiment_id = str(uuid4()), str(uuid4())
+        store.put("distribution_experiment", experiment_id,
+                  {"id": experiment_id, "product_id": str(product_id), "action_id": action_id})
+        store.put("distribution_action", action_id, {
+            "id": action_id, "platform": "TELEGRAM", "action_type": "COMMENT",
+            "status": "PREPARED" if i % 2 else "EXECUTED", "target_url": item.url,
+            "distribution_identity_id": str(audience.identity_id),
+        })
+    audience.live = lambda: targets
+    audience.native_attempted = True
+    monkeypatch.setattr("app.autonomous_opportunity_refresh.customer_live_opportunity_service.list_for_project",
+                        lambda _: targets)
+    monkeypatch.setattr(service, "_preflight_target", AsyncMock(
+        return_value=TelegramOpportunityPreflightResult(status="READY"),
+    ))
+
+    result, = await service.run_once(interval_seconds=21600, prospect_telegram=True)
+
+    assert result["telegram_preflight_current_ready"] == 5
+    assert result["telegram_draftable_target_count"] == 0
+    assert result["adaptive_stop_reason"] == "ROUND_BUDGET_EXHAUSTED"
+    assert result["adaptive_hypothesis_count"] == 2 < result["adaptive_proposed_hypothesis_count"]
 
 
 def test_positive_growth_learning_becomes_next_discovery_hypothesis() -> None:
@@ -259,3 +322,64 @@ def test_positive_growth_learning_becomes_next_discovery_hypothesis() -> None:
     assert "education beginners questions" in joined
     assert "consent boundaries advice" in joined
     assert "trusted peer education" in joined
+
+
+@pytest.mark.parametrize("scope,expected", [("same", 0), ("other_account", 5), ("other_project", 5)])
+def test_draftable_count_reserves_pending_group_reviews_across_regenerated_ids(
+    monkeypatch, adaptive_refresh, scope, expected,
+):
+    service, audience, project_id, product_id = adaptive_refresh
+    store = service._store
+    review_project = str(uuid4() if scope == "other_project" else project_id)
+    review_account = 99 if scope == "other_account" else 41
+    identity = SimpleNamespace(
+        id=audience.identity_id,
+        profile_config={"customer_project_id": str(project_id), "telegram_user_id": 41},
+    )
+    current, ready = [], {}
+    for i, handle in enumerate(("alpha", "bravo", "charlie", "delta", "echoo")):
+        approved = i % 2 == 1
+        url = f"https://t.me/{handle}"
+        old_id, exp_id, action_id = (str(uuid4()) for _ in range(3))
+        store.put("distribution_experiment", exp_id, {
+            "id": exp_id, "action_id": action_id, "product_id": str(product_id),
+            "opportunity_id": old_id, "status": "APPROVED" if approved else "DRAFT",
+        })
+        store.put("distribution_action", action_id, {
+            "id": action_id, "experiment_id": exp_id, "opportunity_id": old_id, "platform": "TELEGRAM",
+            "action_type": "STANDALONE_POST", "status": "APPROVED" if approved else "PREPARED",
+            "distribution_identity_id": None,
+            "target_url": f"https://telegram.me/{handle.upper()}/",
+            "operational_metadata": {
+                "telegram_group_review_only": not approved, "customer_project_id": review_project,
+                "telegram_group_review_previous_play": str(uuid4()) if approved else None,
+                "telegram_draft_account_id": review_account,
+            },
+        })
+        current.append(DistributionOpportunityView(
+            id=uuid4(), icp_id=uuid4(), platform="TELEGRAM", kind="GROUP", canonical_key=url, title=handle,
+            url=url, metadata={
+                "audience_decision": "CONFIRMED", "native_research_status": "VERIFIED",
+                "action_target_mode": "STANDALONE_POST", "action_target_url": url,
+            },
+        ))
+        key = service._preflight_key(url, "STANDALONE_POST")
+        ready[key] = TelegramOpportunityPreflightResult(status="READY")
+
+    distribution = AudienceDistributionMapView(
+        product_id=product_id, top_icp_count=1, opportunity_count=5, opportunities=current,
+    )
+    standalone = DistributionActionType.STANDALONE_POST
+    mandate = _mandate(product_id).model_copy(update={"allowed_actions": [standalone]})
+    monkeypatch.setattr(
+        "app.autonomous_opportunity_refresh.distribution_play_service.plan",
+        lambda product, distribution, **inputs: [
+            SimpleNamespace(status="READY", action_type=standalone, opportunity_id=opportunity.id,
+                            selected_identity_id=identity.id)
+            for opportunity in distribution.opportunities
+        ],
+    )
+    assert service._draftable_count(
+        _product(product_id), mandate, distribution, SimpleNamespace(current=ready),
+        {"identities": [identity]},
+    ) == expected

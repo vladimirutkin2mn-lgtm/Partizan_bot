@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -15,6 +17,7 @@ from app.customer_channel_schemas import (
     CustomerStartingMoveView,
 )
 from app.customer_starting_move import customer_starting_move_service
+from app.database_advisory_lock import postgres_session_advisory_lock
 from app.llm import LLMMessage, LLMProvider, get_llm_provider
 from app.openai_usage import openai_usage_context, workspace_llm_cost_context
 from app.product_intake import product_intake_service
@@ -106,10 +109,16 @@ class CustomerStartingMoveDraftService:
         source_url = self._source_url(move)
         if source_url is None:
             return None
-        payload = self._store.get(
-            CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE,
-            self._draft_key(project, move),
-        )
+        return self._saved(project, move, source_url)
+
+    def _saved(self, project, move, source_url):
+        key = self._draft_key(project, move)
+        payload = self._store.get(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, key)
+        if payload is None:
+            # Until drafts were scoped to their source, there was one row per channel.
+            payload = self._store.get(
+                CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, f"{project['id']}:{move.platform.value}",
+            )
         if not isinstance(payload, dict):
             return None
         try:
@@ -117,7 +126,8 @@ class CustomerStartingMoveDraftService:
         except ValueError:
             return None
         if (
-            draft.platform != move.platform
+            str(draft.project_id) != str(project["id"])
+            or draft.platform != move.platform
             or str(draft.source_url) != source_url
             or draft.source_title != move.title
         ):
@@ -135,6 +145,35 @@ class CustomerStartingMoveDraftService:
         if source_url is None:
             raise ValueError("A concrete source URL is required before preparing a test draft.")
 
+        existing = self._saved(project, move, source_url)
+        if existing is not None:
+            return existing
+        key = self._draft_key(project, move)
+        with self._preparation_lock(key):
+            existing = self._saved(project, move, source_url)
+            if existing is not None:
+                return existing
+            return await self._generate(project, move, source_url)
+
+    @contextmanager
+    def _preparation_lock(self, key: str):
+        busy = "This review draft is being prepared. Open it again shortly."
+        if self._store.ephemeral:
+            namespace = "customer_starting_move_inflight"
+            if not self._store.put_if_absent(namespace, key, {}):
+                raise ValueError(busy)
+            try:
+                yield
+            finally:
+                self._store.delete(namespace, key)
+            return
+        lock_id = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big", signed=True)
+        with postgres_session_advisory_lock(lock_id) as acquired:
+            if not acquired:
+                raise ValueError(busy)
+            yield
+
+    async def _generate(self, project, move, source_url):
         product_id_raw = project.get("product_id")
         if not product_id_raw:
             raise ValueError("Review the product understanding before preparing a test draft.")
@@ -175,7 +214,12 @@ class CustomerStartingMoveDraftService:
             created_at=now,
             updated_at=now,
         )
-        self._persist(project, move, draft)
+        if not self._store.put_if_absent(
+            CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE,
+            self._draft_key(project, move),
+            draft.model_dump(mode="json"),
+        ):
+            raise ValueError("This review draft changed. Open the saved draft again.")
         return draft
 
     def edit(
@@ -195,7 +239,7 @@ class CustomerStartingMoveDraftService:
                 "updated_at": datetime.now(UTC),
             }
         )
-        self._persist(project, move, updated)
+        self._update(project, move, draft, updated)
         return updated
 
     def accept(self, project: dict) -> CustomerStartingMoveDraftView:
@@ -224,7 +268,7 @@ class CustomerStartingMoveDraftService:
                 "updated_at": datetime.now(UTC),
             }
         )
-        self._persist(project, move, updated)
+        self._update(project, move, draft, updated)
         return updated
 
     def _reviewable(
@@ -241,17 +285,15 @@ class CustomerStartingMoveDraftService:
             raise ValueError("Only a DRAFT starting-move review can be changed or decided.")
         return move, draft
 
-    def _persist(
-        self,
-        project: dict,
-        move: CustomerStartingMoveView,
-        draft: CustomerStartingMoveDraftView,
-    ) -> None:
-        self._store.put(
-            CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE,
-            self._draft_key(project, move),
-            draft.model_dump(mode="json"),
-        )
+    def _update(self, project, move, previous, updated) -> None:
+        key = self._draft_key(project, move)
+        before = previous.model_dump(mode="json")
+        after = updated.model_dump(mode="json")
+        if self._store.get(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, key) is None:
+            # Migrate a legacy draft with the exact current text and review status.
+            self._store.put_if_absent(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, key, before)
+        if not self._store.compare_and_swap(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, key, before, after):
+            raise ValueError("This review draft changed. Open it again before editing or deciding.")
 
     def reset(self) -> None:
         if self._store.ephemeral:
@@ -288,7 +330,11 @@ class CustomerStartingMoveDraftService:
 
     @staticmethod
     def _draft_key(project: dict, move: CustomerStartingMoveView) -> str:
-        return f"{project['id']}:{move.platform.value}"
+        source = (
+            f"{project.get('product_id')}|{CustomerStartingMoveDraftService._source_url(move)}|{move.title}"
+        )
+        digest = hashlib.sha256(source.encode()).hexdigest()
+        return f"{project['id']}:{move.platform.value}:{digest}"
 
 
 customer_starting_move_draft_service = CustomerStartingMoveDraftService()

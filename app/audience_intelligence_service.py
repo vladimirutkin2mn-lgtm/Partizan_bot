@@ -41,7 +41,7 @@ class InMemoryAudienceIntelligenceService:
         self,
         product: ProductProfileView,
         icp_result: ICPGenerationResponse,
-        top_icp_count: int = 3,
+        top_icp_count: int | None = None,
     ) -> AudienceDistributionMapView:
         """Run discovery only on platforms enabled by the product's active mandate."""
         engine = self._build_engine(get_search_provider())
@@ -59,7 +59,7 @@ class InMemoryAudienceIntelligenceService:
         icp_result: ICPGenerationResponse,
         *,
         telegram_hints: list[str],
-        top_icp_count: int = 3,
+        top_icp_count: int | None = None,
         merge_existing: bool = True,
     ) -> AudienceDistributionMapView:
         """Run a Telegram-only adaptive pass and merge it into the current map.
@@ -88,6 +88,7 @@ class InMemoryAudienceIntelligenceService:
         assert_source_current(self._store, product)
         require_current_result(self._store, product.id, getattr(icp_result, "product_revision_id", None))
         engine = self._build_engine(get_search_provider())
+        engine.native_search_icps = list(icp_result.icps)
         await engine.prospect_telegram(product, icp_result.icps[:3])
 
     def _build_engine(self, provider, **kwargs):
@@ -106,12 +107,14 @@ class InMemoryAudienceIntelligenceService:
         icp_result: ICPGenerationResponse,
         *,
         engine: AudienceIntelligenceEngine,
-        top_icp_count: int,
+        top_icp_count: int | None,
         merge_existing: bool,
     ) -> AudienceDistributionMapView:
         revision = assert_source_current(self._store, product)
         require_current_result(self._store, product.id, getattr(icp_result, "product_revision_id", None))
-        top_icps = icp_result.icps[:top_icp_count]
+        top_icps = icp_result.icps[:3 if top_icp_count is None else top_icp_count]
+        # Wider native query rotation does not expand the paid or cross-platform plan.
+        engine.native_search_icps = list(icp_result.icps if top_icp_count is None else top_icps)
         if not top_icps:
             raise ValueError("ICP generation must contain at least one segment")
 
@@ -297,6 +300,10 @@ class InMemoryAudienceIntelligenceService:
                 if attempt.enrichment_error_type is not None
             }
         )
+        queue = getattr(engine, "last_telegram_stage_queue", None) or {}
+        native_stage = next(
+            (stage for stage in queue.get("stages", []) if stage.get("stage") == "native"), {},
+        )
         return {
             "query_count": len(attempts),
             "search_hit_count": sum(item.search_hit_count for item in attempts),
@@ -319,6 +326,7 @@ class InMemoryAudienceIntelligenceService:
                 "query_budget_per_icp": COMMUNITY_FIRST_TELEGRAM_QUERY_BUDGET,
                 "target_ready_opportunities": TARGET_READY_TELEGRAM_OPPORTUNITIES,
                 "max_adaptive_rounds": MAX_ADAPTIVE_DISCOVERY_ROUNDS,
+                "native_hypothesis_attempted": native_stage.get("hypothesis"),
                 "community_first": True,
                 "dedupe_by_community": True,
                 "freshness_is_hard_gate": False,

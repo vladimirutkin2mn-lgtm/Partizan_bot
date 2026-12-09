@@ -117,3 +117,23 @@ def test_parse_requires_exact_message_target() -> None:
     assert service.parse_comment_target("https://t.me/Bizarre_afisha/794") is not None
     assert service.parse_comment_target("https://t.me/Bizarre_afisha") is None
     assert service.parse_comment_target("https://example.com/Bizarre_afisha/794") is None
+
+
+@pytest.mark.parametrize("mode", ["CHANNEL_COMMENT", "GROUP_REPLY"])
+@pytest.mark.parametrize("latest", [794, 795])
+async def test_live_draft_checks_the_actual_latest_message(mode, latest):
+    from unittest.mock import AsyncMock
+
+    client = FakeClient(message=None)
+    client.get_entity = AsyncMock(return_value=SimpleNamespace(megagroup=mode == "GROUP_REPLY"))
+    client.get_messages = AsyncMock(return_value=[SimpleNamespace(id=latest, replies=object())])
+    service = TelegramOpportunityPreflightService(
+        session_provider=lambda _: "test", client_factory=lambda _: client,
+        access_checker=AsyncMock(return_value=SimpleNamespace(status="READY")),
+    )
+    service._group_write_status = AsyncMock(return_value=("READY", None))
+    result = await service.check_target(uuid4(), "https://t.me/example_group/794", mode, require_latest=True)
+    assert result.execution_ready is (latest == 794)
+    assert result.reason == (None if latest == 794 else "TARGET_NO_LONGER_LATEST")
+    assert client.get_messages.await_args.kwargs == {"limit": 1}
+    assert not client.connected

@@ -2,10 +2,12 @@
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from telethon.tl.types import Channel
 
 from app.action_drafting import DistributionContentDraft, distribution_action_drafting_service
 from app.audience_intelligence_service import AUDIENCE_MAP_NAMESPACE, AUDIENCE_OPPORTUNITY_NAMESPACE
@@ -38,9 +40,13 @@ from app.telegram_client_publishing import (
     CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE,
     customer_telegram_client_publish_service,
 )
+from app.telegram_client_publishing_impl import TelegramPublishTarget, TelethonClientPublishTransport
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
-from app.telegram_opportunity_preflight import TelegramOpportunityPreflightService
+from app.telegram_opportunity_preflight import (
+    TelegramOpportunityPreflightResult,
+    TelegramOpportunityPreflightService,
+)
 
 GROUP_URL = "https://t.me/fixture_review_group"
 GROUP_CONTEXT = "Здесь обсуждают тематические встречи и знакомятся с участниками сообщества."
@@ -296,3 +302,163 @@ def test_comment_only_account_gets_one_group_draft_in_real_review_queue(monkeypa
         assert telegram.get_receipt(prepared.action.id) is None
         native_access.assert_not_awaited()
         native_send.assert_not_awaited()
+
+        # Fresh discovery may grant the same account an executable plan for the
+        # same peer, with new plan/opportunity IDs. Keep the customer's edits.
+        authorized = identity.model_copy(
+            update={
+                "eligibility": {
+                    "allowed_opportunity_kinds": ["GROUP"],
+                    "allowed_actions": ["STANDALONE_POST"],
+                }
+            }
+        )
+        distribution_control_plane_service._persist_identity(authorized)
+        refreshed = _save_plan_generation(store, product, fresh_group, authorized, slot)
+        [current] = [p for p in refreshed.plays if p.status == "READY" and p.action_type == "STANDALONE_POST"]
+        monkeypatch.setattr(telegram, "readiness_blocker", lambda: None)
+        monkeypatch.setattr(telegram, "is_connected", lambda _: True)
+        again = asyncio.run(sweep.run_once(product_id=product.id))
+        assert not again.executed_count
+        composer.assert_awaited_once()
+
+        def current_review():
+            return next(
+                row for row in client.get(queue_url).json() if row["action_id"] == str(prepared.action.id)
+            )
+
+        saved_refresh = store.get(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product.id))
+        store.put(
+            AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
+            str(product.id),
+            {
+                **saved_refresh,
+                "next_attempt_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
+            },
+        )
+        assert not current_review()["review_publish_allowed"]
+        store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product.id), saved_refresh)
+        # Reassignment of the public @handle to another peer invalidates the old text's destination.
+        changed = fresh_group.model_copy(
+            update={"metadata": {**fresh_group.metadata, "telegram_entity_id": 990099}}
+        )
+        _save_plan_generation(store, product, changed, authorized, slot)
+        assert not current_review()["review_publish_allowed"]
+        restored = _save_plan_generation(store, product, fresh_group, authorized, slot)
+        [current] = [p for p in restored.plays if p.status == "READY" and p.action_type == "STANDALONE_POST"]
+        review = current_review()
+        assert review["review_publish_allowed"], review["review_publish_blocker"]
+        owner_text = "Вот исправленный владельцем текст для отправки в выбранную группу."
+        assert (
+            client.patch(
+                publish_url.removesuffix("/publish") + "/draft",
+                json={
+                    "expected_content_text": DRAFT_TEXT,
+                    "expected_target_url": GROUP_URL,
+                    "edited_text": owner_text,
+                },
+            ).status_code
+            == 200
+        )
+        confirmed = dict(
+            confirm_publish=True,
+            confirm_approval=True,
+            expected_target_url=GROUP_URL,
+            expected_content_text=owner_text,
+            expected_telegram_user_id=ACCOUNT_ID,
+        )
+        assert (
+            client.post(publish_url, json={**confirmed, "expected_content_text": DRAFT_TEXT}).status_code
+            == 409
+        )
+        assert client.post(publish_url, json={**confirmed, "confirm_approval": False}).status_code == 409
+        assert (
+            client.post(
+                publish_url, json={**confirmed, "expected_telegram_user_id": ACCOUNT_ID + 1}
+            ).status_code
+            == 409
+        )
+        native_access.assert_not_awaited()
+
+        check_group = AsyncMock(
+            return_value=TelegramOpportunityPreflightResult(
+                status="NO_WRITE_ACCESS",
+                handle="fixture_review_group",
+                action_target_mode="STANDALONE_POST",
+            )
+        )
+        monkeypatch.setattr(TelegramOpportunityPreflightService, "check_target", check_group)
+        assert client.post(publish_url, json=confirmed).status_code == 409
+        assert distribution_execution_service.get_action(prepared.action.id).distribution_identity_id is None
+        check_group.return_value = TelegramOpportunityPreflightResult(
+            status="READY",
+            handle="fixture_review_group",
+            action_target_mode="STANDALONE_POST",
+        )
+        publisher = AsyncMock(
+            return_value={
+                "action_id": prepared.action.id,
+                "outcome": "EXECUTED",
+                "message": "Synthetic delivery",
+                "created_at": datetime.now(UTC),
+            }
+        )
+        original_publish = telegram.publish
+        monkeypatch.setattr(telegram, "publish", publisher)
+        sent = client.post(publish_url, json=confirmed)
+        assert sent.status_code == 200, sent.text
+        approved = distribution_execution_service.get_plan(prepared.action.id)
+        assert approved.action.content_text == owner_text
+        assert approved.action.status == "APPROVED"
+        assert approved.action.distribution_identity_id == authorized.id
+        assert approved.action.opportunity_id == current.opportunity_id
+        assert approved.experiment.distribution_play_id == current.id
+        assert approved.experiment.id == prepared.experiment.id
+        publisher.assert_awaited_once()
+        composer.assert_awaited_once()
+
+        # An approved action can be retried after a send failure. Revoke group
+        # eligibility after approval without altering the plan or the saved text.
+        distribution_control_plane_service._persist_identity(identity)
+        assert not current_review()["review_publish_allowed"]
+        assert client.post(publish_url, json=confirmed).status_code == 409
+        publisher.assert_awaited_once()
+
+
+        # Telegram may accept the send before the transport loses the response.
+        # An explicit retry returns a conflict and never dispatches a second time.
+        distribution_control_plane_service._persist_identity(authorized)
+        monkeypatch.setattr(telegram, "publish", original_publish)
+        monkeypatch.setattr(telegram._secret_store, "get", lambda _: "synthetic-session")
+        ambiguous = AsyncMock(side_effect=TimeoutError("Transport acknowledgement lost"))
+        monkeypatch.setattr(telegram._transport, "publish", ambiguous)
+        uncertain = client.post(publish_url, json=confirmed)
+        assert uncertain.status_code == 200, uncertain.text
+        assert uncertain.json()["outcome"] == "IN_PROGRESS"
+        assert uncertain.json()["metadata"]["delivery_unconfirmed"]
+        retry = client.post(publish_url, json={**confirmed, "retry": True})
+        assert retry.status_code == 409 and "reconcile" in retry.text
+        ambiguous.assert_awaited_once()
+        actual = ambiguous.await_args.kwargs
+        assert actual["text"] == owner_text
+        assert actual["target"].literal_review_text
+
+
+def test_reviewed_group_text_reaches_telethon_verbatim(monkeypatch):
+    transport = TelethonClientPublishTransport()
+    entity = MagicMock(spec=Channel)
+    entity.id = 991042
+    message = SimpleNamespace(id=32, date=datetime.now(UTC), peer_id=None)
+    client = SimpleNamespace(
+        connect=AsyncMock(), disconnect=AsyncMock(), is_user_authorized=AsyncMock(return_value=True),
+        get_entity=AsyncMock(return_value=entity), send_message=AsyncMock(return_value=message),
+    )
+    monkeypatch.setattr(transport, "_client", lambda _: client)
+    text = "Keep **these** and [this text](https://example.test/) verbatim."
+    target = TelegramPublishTarget("fixture_review_group", None, expected_source_community_id=entity.id,
+                                  literal_review_text=True)
+    from app.distribution_types import DistributionActionType
+
+    asyncio.run(transport.publish(session="test-only", target=target,
+                                  action_type=DistributionActionType.STANDALONE_POST, text=text))
+    client.send_message.assert_awaited_once_with(entity, text, parse_mode=None)

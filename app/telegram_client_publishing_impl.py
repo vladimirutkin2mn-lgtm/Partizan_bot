@@ -236,6 +236,7 @@ class TelegramPublishTarget:
     reply_to_message_id: int | None
     previous_channel_post_id: int | None = None
     expected_source_community_id: int | None = None
+    literal_review_text: bool = False
 
 
 class TelegramClientPublishTransport(Protocol):
@@ -673,6 +674,7 @@ class TelethonClientPublishTransport:
         text: str,
     ) -> TelegramPublishResult:
         client = self._client(session)
+        send_started = False
         try:
             await client.connect()
             if not await client.is_user_authorized():
@@ -686,11 +688,11 @@ class TelethonClientPublishTransport:
             ):
                 raise TelegramClientPublishTransportError("COMMUNITY_TARGET_CHANGED")
             await self._require_latest_reply_target(client, entity, action_type, target)
-            message = await client.send_message(
-                entity,
-                text,
-                **self._send_message_thread_kwargs(action_type, target),
-            )
+            send_options = self._send_message_thread_kwargs(action_type, target)
+            if target.literal_review_text:
+                send_options["parse_mode"] = None
+            send_started = True
+            message = await client.send_message(entity, text, **send_options)
             published_at = message.date
             if published_at.tzinfo is None:
                 published_at = published_at.replace(tzinfo=UTC)
@@ -704,7 +706,12 @@ class TelethonClientPublishTransport:
         except TelegramClientPublishTransportError:
             raise
         except Exception as exc:
-            raise self._safe_error(exc, "PUBLISH_FAILED") from None
+            fallback = (
+                "PUBLISH_PRECHECK_FAILED"
+                if target.literal_review_text and not send_started
+                else "PUBLISH_FAILED"
+            )
+            raise self._safe_error(exc, fallback) from None
         finally:
             await client.disconnect()
 
@@ -1431,14 +1438,24 @@ class CustomerTelegramClientPublishService:
             raise CustomerTelegramClientPublishError(
                 "The connected Telegram account changed; review the message again"
             )
+        saved_group = action.operational_metadata
+        if saved_group.get("telegram_group_review_previous_play") and (
+            saved_group.get("customer_project_id") != str(project_id)
+            or str(saved_group.get("telegram_draft_account_id")) != str(connection.get("telegram_user_id"))
+        ):
+            raise CustomerTelegramClientPublishError(
+                "The reviewed Telegram account changed. Review the draft again."
+            )
         session_reference = str(connection.get("secret_reference") or "")
         session = self._secret_store.get(session_reference) if session_reference else None
         if session is None:
             raise CustomerTelegramClientPublishError(
                 "The authorised Telegram session is no longer available"
             )
-        text = str(action.content_text or "").strip()
-        if not text:
+        text = str(action.content_text or "")
+        if not saved_group.get("telegram_group_review_previous_play"):
+            text = text.strip()
+        if not text.strip():
             raise CustomerTelegramClientPublishError("Telegram action has no approved content")
         if len(text) > _MAX_CONTENT_LENGTH:
             raise CustomerTelegramClientPublishError(
@@ -1458,6 +1475,19 @@ class CustomerTelegramClientPublishService:
                         "The previous Telegram publish outcome is unknown; reconcile before retrying"
                     )
             source_id = self._native_community_id(action, target)
+            if saved_group.get("telegram_group_review_previous_play"):
+                from app.telegram_group_draft_scope import publishable_group_review
+
+                if not publishable_group_review(self._store, experiment.product_id, project_id, action):
+                    raise CustomerTelegramClientPublishError(
+                        "The reviewed group is no longer available for this account."
+                    )
+                target = replace(target, literal_review_text=True)
+                if not source_id or source_id != saved_group.get("telegram_draft_entity_id"):
+                    raise CustomerTelegramClientPublishError(
+                        "The reviewed Telegram group changed. Review the draft again."
+                    )
+
             target = self._cadence_target(account_id, target, action.action_type, source_id=source_id)
             self._enforce_publish_guard(project_id, fingerprint)
             in_progress = TelegramClientPublishReceipt(
@@ -1482,6 +1512,8 @@ class CustomerTelegramClientPublishService:
                     text=text,
                 )
             except TelegramClientPublishTransportError as exc:
+                if target.literal_review_text and exc.code == "PUBLISH_FAILED":
+                    return self._unconfirmed_group_delivery(in_progress)
                 if exc.code in {"CHANNEL_POST_GAP", "CHANNEL_POST_GAP_CHECK_FAILED"}:
                     # This gate runs before send. Keep an existing receipt, if any,
                     # but do not treat an intentionally skipped post as a failed send.
@@ -1511,6 +1543,8 @@ class CustomerTelegramClientPublishService:
                 self._persist_receipt(failed)
                 return failed
             except Exception as exc:
+                if target.literal_review_text:
+                    return self._unconfirmed_group_delivery(in_progress)
                 failed = TelegramClientPublishReceipt(
                     action_id=action.id,
                     outcome=TelegramClientPublishOutcome.FAILED,
@@ -1655,6 +1689,20 @@ class CustomerTelegramClientPublishService:
             previous_channel_post_id=last_post_id,
             expected_source_community_id=source_id,
         )
+
+    def _unconfirmed_group_delivery(
+        self, started: TelegramClientPublishReceipt
+    ) -> TelegramClientPublishReceipt:
+        # Telegram may already have delivered this exact owner-reviewed message.
+        # Keep the existing in-flight guard until the remote outcome is reconciled.
+        unknown = started.model_copy(
+            update={
+                "message": "Telegram delivery is unconfirmed. Check the group before retrying.",
+                "metadata": {**started.metadata, "delivery_unconfirmed": True},
+            }
+        )
+        self._persist_receipt(unknown)
+        return unknown
 
     def get_receipt(self, action_id: UUID) -> TelegramClientPublishReceipt | None:
         payload = self._store.get(CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE, str(action_id))

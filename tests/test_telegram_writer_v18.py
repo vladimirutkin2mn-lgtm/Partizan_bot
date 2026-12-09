@@ -159,6 +159,62 @@ async def test_missing_creative_plan_is_rejected_after_one_call(enabled):
         await DistributionActionComposer(provider=provider).compose(
             product=product, play=play, opportunity=opportunity, target=target, policy=None,
         )
+    # A worker restart repeats the same request without a paid call, even when
+    # the persisted voice feature is off. New source text has its own budget.
+    with pytest.raises(RuntimeError, match="ALREADY_RESERVED"):
+        await DistributionActionComposer(provider=provider).compose(
+            product=product, play=play, opportunity=opportunity, target=target, policy=None,
+        )
+    assert len(provider.calls) == 1
+    target = type(target)(target.url, "Changed caption from the author", target.source)
+    with pytest.raises(ValueError, match="TELEGRAM_CREATIVE_PLAN_REQUIRED"):
+        await DistributionActionComposer(provider=provider).compose(
+            product=product, play=play, opportunity=opportunity, target=target, policy=None,
+        )
+    assert len(provider.calls) == 2
+
+
+async def test_plain_writer_cache_tracks_only_effective_provider_options(enabled, monkeypatch):
+    play, opportunity, target = case(Action.COMMENT, "A public invitation to discuss a new event.")
+    product = SimpleNamespace(id=uuid4(), model_dump=lambda mode: {"name": "Example"})
+    provider = Recorder()
+    composer = DistributionActionComposer(provider=provider)
+    args = {"product": product, "play": play, "opportunity": opportunity, "target": target, "policy": None}
+    await composer.compose(**args)
+    monkeypatch.setattr(get_settings(), "openai_task_reasoning_effort", "other=high")
+    await composer.compose(**args)
+    assert len(provider.calls) == 1
+    monkeypatch.setattr(get_settings(), "openai_task_models", "action_auto_prepare=replacement-model")
+    await composer.compose(**args)
+    assert len(provider.calls) == 2
+
+
+async def test_new_standalone_opportunity_can_get_new_copy_in_the_same_group(enabled):
+    play, opportunity, target = case(Action.STANDALONE_POST, "The same introduction.")
+    product = SimpleNamespace(id=uuid4(), model_dump=lambda mode: {"name": "Example"})
+    provider = Recorder()
+    composer = DistributionActionComposer(provider=provider)
+    args = {"product": product, "play": play, "opportunity": opportunity, "target": target, "policy": None}
+    opportunity.id = uuid4()
+    await composer.compose(**args)
+    await composer.compose(**args)
+    opportunity.id = uuid4()
+    await composer.compose(**args)
+    assert len(provider.calls) == 2
+
+
+async def test_writer_recovers_after_provider_rejected_request_before_generation(enabled):
+    class RateLimit(RuntimeError):
+        status_code = 429
+
+    play, opportunity, target = case(Action.COMMENT, "A public invitation to discuss a new event.")
+    product = SimpleNamespace(id=uuid4(), model_dump=lambda mode: {"name": "Example"})
+    refused = SimpleNamespace(parse=AsyncMock(side_effect=RateLimit()))
+    args = {"product": product, "play": play, "opportunity": opportunity, "target": target, "policy": None}
+    with pytest.raises(RateLimit):
+        await DistributionActionComposer(provider=refused).compose(**args)
+    provider = Recorder()
+    await DistributionActionComposer(provider=provider).compose(**args)
     assert len(provider.calls) == 1
 
 

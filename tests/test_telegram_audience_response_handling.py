@@ -128,7 +128,9 @@ async def test_real_sdk_envelope_validation_usage_and_single_reserved_request(
         if category:
             assert result["status"] == "PROVIDER_ERROR" and result["error_category"] == category
             assert store.list_namespace(AUDIENCE_FIT_CACHE_NAMESPACE) == []
-            assert (await fit.evaluate(**args))["status"] == "DAILY_CALL_CAP"
+            repeated = await fit.evaluate(**args)
+            assert repeated["cache_hit"] and repeated["error_category"] == category
+            assert len(store.list_namespace(AUDIENCE_FIT_BUDGET_NAMESPACE)) == 1
             if kind != "http_error":
                 assert result["output_tokens"] == 400 and result["reasoning_tokens"] == 350
         else:

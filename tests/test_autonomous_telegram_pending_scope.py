@@ -425,3 +425,103 @@ async def test_send_cadence_only_releases_the_unchanged_automatic_draft(env, mon
         DistributionExperimentStatus.CANCELLED if race == "none" else DistributionExperimentStatus.APPROVED
     )
     assert env.execution.get_plan(env.old_plan.action.id).model_dump() == old_snapshot
+
+
+@pytest.mark.parametrize("kind", ["COMMENT", "REPLY", "STANDALONE_POST"])
+def test_consumed_targets_distinguish_owner_skip_from_temporary_send_block(kind):
+    from pydantic import HttpUrl
+
+    from app.telegram_processed_targets import processed_telegram_target_keys, telegram_target_key
+
+    store = MemoryRuntimeStateStore()
+    product, identity = uuid4(), uuid4()
+    executor = InMemoryDistributionExecutionService(store)
+    candidate = play(product, action=kind)
+    plan = seed_plan(store, candidate)
+    target = "https://t.me/synthetic" if kind == "STANDALONE_POST" else "https://t.me/synthetic/123"
+    action = plan.action.model_copy(update={
+        "distribution_identity_id": identity, "operational_metadata": {}, "target_url": HttpUrl(target),
+    })
+    store.put("distribution_action", str(action.id), action.model_dump(mode="json"))
+    key = telegram_target_key(kind, action.target_url)
+    alias = str(action.target_url).replace("t.me/synthetic", "telegram.me/Synthetic")
+    assert telegram_target_key(kind, alias) == key
+    assert processed_telegram_target_keys(store, product, identity_id=identity) == {key}
+    assert processed_telegram_target_keys(store, product, identity_id=uuid4()) == set()
+
+    executor.update_customer_telegram_draft(
+        action.id, expected_target_url=str(action.target_url), expected_content_text=action.content_text,
+        edited_text=None,
+    )
+    remaining = processed_telegram_target_keys(store, product, identity_id=identity)
+    assert remaining == (set() if kind == "STANDALONE_POST" else {key})
+
+    other = seed_plan(store, play(product, action=kind))
+    other_url = "https://t.me/elsewhere" if kind == "STANDALONE_POST" else "https://t.me/elsewhere/5"
+    before = other.action.model_copy(update={
+        "distribution_identity_id": identity, "operational_metadata": {}, "target_url": HttpUrl(other_url),
+    })
+    store.put("distribution_action", str(before.id), before.model_dump(mode="json"))
+    executor.skip(before.id)
+    assert telegram_target_key(kind, before.target_url) not in processed_telegram_target_keys(store, product)
+
+
+@pytest.mark.parametrize("kind", ["COMMENT", "REPLY", "STANDALONE_POST"])
+def test_concurrent_cached_auto_prepares_save_only_one_action_and_experiment(monkeypatch, kind):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    import app.action_drafting as drafting
+
+    store = MemoryRuntimeStateStore()
+    executor = InMemoryDistributionExecutionService(store)
+    monkeypatch.setattr(drafting, "distribution_execution_service", executor)
+    product = SimpleNamespace(
+        id=uuid4(), reference_links=["https://example.test/"], model_dump=lambda **_: {"name": "Demo"},
+    )
+    identity = uuid4()
+
+    def next_play():
+        return play(product.id, action=kind).model_copy(update={"selected_identity_id": identity})
+
+    url = "https://t.me/example_group" if kind == "STANDALONE_POST" else "https://t.me/example_group/22"
+    opp = SimpleNamespace(url=url, metadata={}, rationale="Observed discussion")
+    monkeypatch.setattr(drafting.audience_intelligence_service, "find_opportunity", lambda _: opp)
+    service = drafting.DistributionActionDraftingService(publisher_access_gate=SimpleNamespace(store=store))
+
+    async def cached_draft(**_):
+        target = drafting.SelectedActionTarget(url, "Synthetic context", "native")
+        draft = drafting.DistributionContentDraft(
+            context_text="Synthetic context", content_text="Same cached text", rationale="On topic",
+        )
+        return target, draft
+
+    monkeypatch.setattr(service, "_draft_single", cached_draft)
+    committed = store.insert_snapshots
+    ready = Barrier(2)
+
+    def synchronized_insert(rows):
+        ready.wait(timeout=10)
+        return committed(rows)
+
+    monkeypatch.setattr(store, "insert_snapshots", synchronized_insert)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [
+            pool.submit(asyncio.run, service.auto_prepare(product=product, play=next_play()))
+            for _ in range(2)
+        ]
+    successes = [r.result() for r in results if r.exception() is None]
+    failures = [r.exception() for r in results if r.exception() is not None]
+    assert len(successes) == len(failures) == 1
+    assert isinstance(failures[0], ValueError) and "prepared concurrently" in str(failures[0])
+    for namespace in ("distribution_action", "distribution_experiment", "distribution_action_basis"):
+        assert len(store.list_namespace(namespace)) == 1
+    assert successes[0].action.id == successes[0].experiment.action_id
+
+    # A later eligible attempt retains the previous action intact.
+    monkeypatch.setattr(store, "insert_snapshots", committed)
+    executor.skip(successes[0].action.id)
+    retried = asyncio.run(service.auto_prepare(product=product, play=next_play()))
+    assert retried.action.id != successes[0].action.id
+    assert executor.get_plan(successes[0].action.id).action.status == "SKIPPED"
