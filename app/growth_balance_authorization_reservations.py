@@ -9,12 +9,15 @@ from uuid import UUID
 
 from app.database_advisory_lock import postgres_session_advisory_lock
 from app.growth_balance import (
+    GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE,
     GROWTH_BALANCE_LOCK_NAMESPACE,
     GROWTH_BALANCE_RAIL_NAMESPACE,
     GROWTH_BALANCE_TRANSACTION_NAMESPACE,
     GrowthBalanceService,
     growth_balance_service,
 )
+from app.growth_balance_budget_lock import growth_balance_budget_lock
+from app.runtime_store import RuntimeStateStore
 from app.stripe_objects import stripe_field
 
 _AUTHORIZATION_HOLD_PREFIX = "issuing_authorization_hold:"
@@ -24,6 +27,45 @@ _ACTIVE_HOLD_STATES = {
     "EXPIRED_RECONCILIATION_REQUIRED",
 }
 _memory_lock = RLock()
+
+
+def validate_provider_launch_limit(store: RuntimeStateStore, project_id: UUID) -> None:
+    """Only unused, inactive cards can switch to campaign-level commitments.
+
+    An Issuing authorization is a merchant's collection request. Delivery and
+    the obligation to pay may already exist before the first hold or capture.
+    """
+    key = str(project_id)
+    rail = store.get(GROWTH_BALANCE_RAIL_NAMESPACE, key) or {}
+    if rail.get("card_id") and (
+        rail.get("binding_status") != "UNBOUND" or rail.get("card_status") != "inactive"
+        or rail.get("bound_at") or rail.get("bound_provider_account_id")
+    ):
+        raise ValueError("Project limits are unavailable for an existing Issuing rail")
+    locks = store.list_namespace(GROWTH_BALANCE_LOCK_NAMESPACE, match={"project_id": key})
+    has_obligation = any(
+        row.get("kind") == "ISSUING_BINDING_STARTED"
+        or (row.get("kind") == "ISSUING_AUTHORIZATION_HOLD" and row.get("state") in _ACTIVE_HOLD_STATES)
+        or (row.get("kind") == "ISSUING_AUTHORIZATION_FALLBACK"
+            and row.get("state") == "RECONCILIATION_REQUIRED")
+        for row in locks
+    )
+    transactions = store.list_namespace(GROWTH_BALANCE_TRANSACTION_NAMESPACE, match={"project_id": key})
+    if has_obligation or transactions:
+        raise ValueError("Project limits are unavailable for projects with legacy Issuing commitments")
+
+
+def begin_issuing_binding(store: RuntimeStateStore, project_id: UUID) -> None:
+    # Serialize the *intent* with cap creation. Never hold a database lock
+    # during the provider call. An unknown provider outcome retains the intent.
+    key = str(project_id)
+    with growth_balance_budget_lock(store):
+        if store.get(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, key) is not None:
+            raise ValueError("Projects with a launch limit require a campaign-level spending cap")
+        store.put_if_absent(GROWTH_BALANCE_LOCK_NAMESPACE, f"issuing_binding_started:{key}", {
+            "kind": "ISSUING_BINDING_STARTED", "project_id": key,
+            "created_at": datetime.now(UTC).isoformat(),
+        })
 
 
 class GrowthBalanceAuthorizationReservationService:
@@ -51,6 +93,10 @@ class GrowthBalanceAuthorizationReservationService:
 
         with self._project_lock(project_id) as acquired:
             if not acquired:
+                return False
+            if self._store.get(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(project_id)) is not None:
+                # Decline initial and incremental requests. Settled transactions
+                # still flow through record_transaction, including late captures.
                 return False
             # Re-run every existing policy check inside the same serialization scope.
             if not self._balance.authorize_request(authorization):

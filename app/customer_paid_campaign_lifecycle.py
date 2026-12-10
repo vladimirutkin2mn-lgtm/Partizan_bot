@@ -23,6 +23,7 @@ from app.execution_adapters import (
     ExecutionAdapterReceipt,
     SecretResolver,
 )
+from app.launch_limit_delivery import legacy_paid_delivery
 from app.meta_direct_billing import META_DIRECT_BILLING_EXECUTION_BLOCKER
 from app.meta_marketing_api import (
     HttpxMetaMarketingApiClient,
@@ -145,6 +146,10 @@ class MetaCustomerPaidProviderController:
                     "Meta campaign drifted from the confirmed customer pause before resume",
                     now,
                 )
+            # A crash during ENABLE must not leave the old confirmed pause as current evidence.
+            self._persist(previous.model_copy(update={
+                "pause_state": "UNKNOWN", "requires_reconciliation": True, "synced_at": now,
+            }), spend_state="UNKNOWN")
             self._client.set_status(
                 connection=connection,
                 access_token=access_token,
@@ -305,6 +310,10 @@ class TikTokCustomerPaidProviderController:
                     "TikTok campaign drifted from the confirmed customer pause before resume",
                     now,
                 )
+            # A crash during ENABLE must not leave the old confirmed pause as current evidence.
+            self._persist(previous.model_copy(update={
+                "pause_state": "UNKNOWN", "requires_reconciliation": True, "synced_at": now,
+            }), spend_state="UNKNOWN")
             self._client.set_campaign_status(
                 connection=connection,
                 access_token=access_token,
@@ -520,7 +529,10 @@ class CustomerPaidCampaignLifecycleService:
         mutations = 0
         for action, _receipt, controller in resume_targets:
             try:
-                with paid_control_resume_scope(action.id):
+                with (
+                    legacy_paid_delivery(self._store, product_id, action.id),
+                    paid_control_resume_scope(action.id),
+                ):
                     updated = controller.resume_customer_pause(
                         action.id,
                         expected_reason=expected_reason,

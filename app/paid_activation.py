@@ -22,6 +22,7 @@ from app.growth_balance_execution_safety import (
     SettlementReadiness,
     require_customer_growth_balance_execution_ready,
 )
+from app.launch_limit_delivery import legacy_paid_delivery
 from app.meta_marketing_api import (
     HttpxMetaMarketingApiClient,
     MetaMarketingApiClient,
@@ -123,6 +124,20 @@ class PaidActivationService:
     ) -> DistributionAdapterExecutionView:
         action = distribution_execution_service.get_action(action_id)
         require_customer_bound_mutation_scope(action, "paid activation")
+        if action.status != DistributionActionStatus.APPROVED:
+            raise ValueError("Only APPROVED paid actions can be activated")
+        authorization = self._get_authorization(payload.authorization_id)
+        if authorization.action_id != action_id:
+            raise ValueError("Activation authorization belongs to a different action")
+        with legacy_paid_delivery(self._store, authorization.product_id, action_id):
+            return self._activate_authorized(action_id, payload)
+
+    def _activate_authorized(
+        self,
+        action_id: UUID,
+        payload: PaidActivationRequest,
+    ) -> DistributionAdapterExecutionView:
+        action = distribution_execution_service.get_action(action_id)
         if action.status != DistributionActionStatus.APPROVED:
             raise ValueError("Only APPROVED paid actions can be activated")
         authorization = self._get_authorization(payload.authorization_id)

@@ -82,6 +82,7 @@ async function open(route, options = {}) {
   scripts.filter(s => !s.src).forEach(s => w.eval(s.textContent));
   for (const s of scripts.filter(s => s.src)) {
     const filename = path.basename(new URL(s.src).pathname);
+    if (options.deferFirstLaunch && filename === 'workspace.first-launch.v4.js') continue;
     if(options.lateChannelAdapter && filename==='workspace.channels.v1.js') await flush();
     if(options.lateAdapters && filename==='workspace.design.v1.js') await flush();
     w.eval(fs.readFileSync(path.join(root, 'app/web', filename), 'utf8'));
@@ -1417,6 +1418,60 @@ function acquisitionFixture(kind = 'WORK') {
   return data;
 }
 
+test('late first-launch adapter restores completed discovery and action reads for the selected project', async t => {
+  const data = acquisitionFixture();
+  data.autopilot = {...data.autopilot, autopilot_status:'RESEARCHING', paid_customers:0,
+    growth_balance:{...data.autopilot.growth_balance, funded_usd:0, available_usd:0, used_usd:0, reserved_usd:0}};
+  data.performance.all_time_spent_usd = 0;
+  for (const p of Object.values(data.performance.periods)) {
+    p.publication_count = 0; p.publications = []; p.acquisition.count = 0;
+  }
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:data, deferFirstLaunch:true,
+    respond(call) {
+      if (call.url.endsWith('/telegram-discovery')) return {status:'NOT_RUN', activity:{state:'RESEARCH_ONLY'}};
+      if (call.url.endsWith('/channels')) return channels.map(c => ({...c, experiment_count:0}));
+    }});
+  t.after(ui.close);
+  assert.ok(ui.calls.some(c => c.url.endsWith('/community-actions')));
+  ui.w.eval(fs.readFileSync(path.join(root, 'app/web/workspace.first-launch.v4.js'), 'utf8'));
+  const panel = ui.d.getElementById('workspace-first-launch');
+  assert.equal(panel.hidden, false);
+  assert.match(panel.textContent, /Where to start/);
+  assert.equal(mutations(ui).length, 0);
+});
+
+test('Overview uses the period’s exact publication receipt and falls back to the saved record', async t => {
+  const data = acquisitionFixture();
+  const recent = data.performance.periods['7'].publications[0];
+  recent.target_url = 'https://t.me/community/42';
+  recent.published_url = 'https://t.me/community/42?comment=7';
+  const other = data.performance.periods['30'].publications[0];
+  other.title = 'Separate retained record';
+  other.published_url = 'javascript:alert(1)';
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:data});
+  t.after(ui.close);
+  const {d, w} = ui, receipt = d.getElementById('workspace-outcome-receipt');
+  assert.equal(receipt.querySelector('a').href, recent.published_url);
+  assert.equal(receipt.querySelector('strong').textContent, recent.title);
+  assert.equal(receipt.querySelector('script'), null);
+  const select = d.getElementById('growth-period-select');
+  select.value = '30';
+  select.dispatchEvent(new w.Event('change', {bubbles:true}));
+  await flush();
+  assert.equal(receipt.querySelector('a'), null);
+  receipt.querySelector('button').click();
+  await flush();
+  assert.equal(d.getElementById('workspace-evidence-title').textContent, other.title);
+  d.querySelector('[data-v3-close]').click();
+  await flush();
+  d.querySelector('[data-outcome-tracking]').click();
+  await flush();
+  assert.equal(d.getElementById('results-connection').open, true);
+  assert.equal(d.getElementById('results-period').value, '30');
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
 test('Results stays complete through a delayed or failed refresh of the open project', async t => {
   const data = acquisitionFixture();
   data.project.name = 'Saved project name';
@@ -1579,6 +1634,40 @@ test('Results groups its period, selects a publication day and keeps the dates i
   assert.deepEqual(ui.errors, []);
 });
 
+test('Overview opens the publication chart independently of customer attribution and steps through UTC days', async t => {
+  const data = acquisitionFixture('VISIT');
+  for (const p of Object.values(data.performance.periods)) {
+    p.daily.forEach(row => { row.confirmed_publications = row.day === '2026-11-25' ? 12 : 0; });
+  }
+  const ui = await open('/workspace', {fixture:data}); t.after(ui.close);
+  const {d, w} = ui;
+  const period = d.getElementById('growth-period-select');
+  period.value = '30'; period.dispatchEvent(new w.Event('change', {bubbles:true}));
+  const trend = d.querySelector('[data-v3-publications-trend]');
+  assert.equal(trend.querySelectorAll('.workspace-mini-bars i').length, 30);
+  trend.click(); await flush();
+  assert.equal(w.location.hash, '#/results?period=30');
+  assert.equal(d.getElementById('results-chart-publications').getAttribute('aria-pressed'),'true');
+  const readout = d.getElementById('results-day-readout');
+  assert.match(readout.textContent, /25 Nov · 12 publications · \$0.00 spent/);
+  d.getElementById('results-day-next').click();
+  assert.match(readout.textContent, /26 Nov · 0 publications/);
+  d.getElementById('results-day-next').click();
+  assert.equal(d.getElementById('results-day-next').disabled,true);
+  d.getElementById('results-chart-spend').click();
+  assert.match(readout.textContent,/27 Nov · \$38.40 · 0 publications/);
+  d.getElementById('results-chart-customers').click();
+  assert.match(readout.textContent,/27 Nov · 24 visit events/);
+  const language = d.getElementById('partizan-ui-language');
+  language.value = 'ru'; language.dispatchEvent(new w.Event('change', {bubbles:true})); await flush();
+  assert.equal(d.getElementById('results-chart-title').textContent,'Переходы по дням');
+  assert.match(readout.textContent,/24 перехода · 0 публикаций/);
+  assert.equal(d.getElementById('results-day-previous').getAttribute('aria-label'),'Предыдущий день');
+  language.value = 'en'; language.dispatchEvent(new w.Event('change', {bubbles:true})); await flush();
+  assert.match(readout.textContent,/27 Nov · 24 visit events/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
 test('v3 publication uses its preserved basis, escapes sources and clears on project change',async t=>{
   const data=acquisitionFixture();const ui=await open('/workspace',{query:'?project=project-1',fixture:data});t.after(ui.close);
   ui.d.querySelector('.ws-nav [data-tab=activity]').click();await flush();
@@ -1611,6 +1700,52 @@ test('v3 balance is read only, shows reservations separately and exposes native 
   modal.querySelector('[data-v3-fund]').click();await flush();
   assert.equal(modal.open,false);assert.equal(ui.d.getElementById('design-budget').open,true);
   assert.equal(mutations(ui).length,0);assert.deepEqual(ui.errors,[]);
+});
+
+test('wallet funding and ongoing paid advertising require distinct intentional actions', async t => {
+  const data = acquisitionFixture();
+  data.autonomous_spend_confirmed = false;
+  data.target_max_cac = null;
+  const ui = await open('/workspace', {fixture: data, respond: call => {
+    if (call.method === 'PUT' && call.url === '/customer/workspace/project-1/autopilot') {
+      data.autonomous_spend_confirmed = call.body.confirm_autonomous_spend;
+      data.target_max_cac = call.body.target_max_cac;
+      return {};
+    }
+  }});
+  t.after(ui.close);
+  const {d, w} = ui;
+  const wallet = d.getElementById('workspace-evidence-dialog');
+  const target = d.getElementById('max-cac');
+  const confirmation = d.getElementById('spend-confirm');
+  const form = d.getElementById('guardrail-form');
+  assert.equal(d.getElementById('fund-amount').value, '');
+  assert.equal(target.value, '');
+  d.getElementById('growth-balance-details').click(); await flush();
+  assert.match(wallet.textContent, /Automatic advertising needs separate permission/);
+  wallet.querySelector('[data-v3-permission]').click(); await flush();
+  assert.equal(form.closest('details').open, true);
+  assert.equal(d.activeElement, target);
+  confirmation.checked = true;
+  target.value = '15.25';
+  target.dispatchEvent(new w.Event('input', {bubbles:true}));
+  assert.equal(confirmation.checked, false);
+  assert.equal(form.checkValidity(), false);
+  assert.deepEqual(mutations(ui), []);
+  confirmation.checked = true;
+  form.requestSubmit(form.querySelector('[type=submit]')); await flush(); await flush();
+  assert.deepEqual(mutations(ui).map(c => [c.method, c.url, c.body]), [
+    ['PUT', '/customer/workspace/project-1/autopilot', {target_max_cac:15.25, confirm_autonomous_spend:true}],
+  ]);
+  assert.equal(confirmation.checked, false);
+  assert.equal(d.getElementById('paid-permission-state').textContent, 'Permission granted');
+  d.getElementById('workspace-balance-entry').click(); await flush();
+  assert.match(wallet.textContent, /saved paid-test permission covers this deposit/);
+  assert.match(wallet.textContent, /\$15\.25/);
+  wallet.querySelector('[data-v3-fund]').click(); await flush();
+  assert.equal(d.getElementById('fund-amount').value, '');
+  assert.equal(mutations(ui).length, 1);
+  assert.deepEqual(ui.errors, []);
 });
 
 test('v3 primary Telegram toggle means AUTO and advanced research remains separate',async t=>{
@@ -2206,4 +2341,219 @@ test('publication rating keeps conflicts explicit and ignores late replies after
   assert.equal(form.elements.comment.value, '');
   assert.equal(mutations(ui).length, 2);
   assert.deepEqual(ui.errors, []);
+});
+
+test('channel cards distinguish saved approval mode, account permission and current project activity', async t => {
+  const grant = { ...managePermission, max_publishes_per_day: 4, allow_community_joins: true };
+  const rows = manageChannels();
+  const ui = await open('/workspace', {query:'?project=project-1', respond:manageRespond(rows, call => {
+    if (call.url.endsWith('/telegram/automation')) return grant;
+  })}); t.after(ui.close);
+  const card = () => ui.d.querySelector('#channel-snapshot article[data-platform="TELEGRAM"]');
+  const facts = () => Object.fromEntries([...card().querySelectorAll('dt')].map(dt =>
+    [dt.textContent, dt.nextElementSibling.textContent]));
+  assert.equal(card().querySelector('.channel-live-status').textContent, 'Project paused');
+  assert.deepEqual(facts(), {'Selected mode':'After approval', Sender:'@demo_profile', 'Joining groups':'Up to 3 per day', 'Publish limit per 24 hours':'4'});
+  const language = ui.d.getElementById('partizan-ui-language');
+  language.value = 'ru'; language.dispatchEvent(new ui.w.Event('change', {bubbles:true}));
+  await flush();
+  assert.equal(card().querySelector('.channel-live-status').textContent, 'Проект на паузе');
+  assert.equal(facts()['Выбранный режим'], 'После согласования');
+  assert.equal(facts()['Отправитель'], '@demo_profile');
+  language.value = 'en'; language.dispatchEvent(new ui.w.Event('change', {bubbles:true}));
+  await flush();
+  const data = {...fixture, autopilot:{...fixture.autopilot, autopilot_status:'ACTIVE'}};
+  const refresh = async () => {
+    ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-snapshot', {detail:{projectId:'project-1', data}}));
+    await flush(); await flush();
+  };
+  await refresh();
+  assert.equal(card().querySelector('.channel-live-status').textContent, 'Draft preparation enabled');
+  grant.status = 'PAUSED'; grant.allow_community_joins = false;
+  await refresh();
+  assert.equal(card().querySelector('.channel-live-status').textContent, 'Permission paused');
+  assert.equal(facts()['Selected mode'], 'After approval');
+  await enterTelegram(ui);
+  assert.equal(ui.d.querySelector('[data-telegram-automation-enable] [name=allow_community_joins]').checked, false);
+  assert.equal(ui.d.querySelector('[data-telegram-automation-enable] [name=max_publishes_per_day]').value, '4');
+  assert.equal(mutations(ui).length, 0);
+});
+
+test('direct Meta feedback opens the saved creative and sends notes against its exact version', async t => {
+  const meta = {...channels[0], platform:'INSTAGRAM', label:'Instagram & Facebook', meta_ad_preview_available:true,
+    mode:'OFF', meta_account_mode:'PARTIZAN_MANAGED', meta_ad_preview_enabled:false};
+  const preview = {project_id:'project-1', version:'saved-v2', primary_text:'Ad body', headline:'Creative',
+    destination_url:'https://example.test/product', image_url:'/v1/public/creative-blobs/test', cta_type:'LEARN_MORE'};
+  const ui = await open('/workspace', {query:'?project=project-1', respond:call => {
+    if (call.url.endsWith('/channels')) return [meta];
+    if (call.url.endsWith('/meta/ad-preview')) return preview;
+    if (call.url.endsWith('/meta/ad-preview/feedback')) return {version:preview.version, feedback:call.body.feedback};
+  }}); t.after(ui.close);
+  const button = ui.d.querySelector('#channel-snapshot [data-preview-feedback]');
+  button.click(); await flush();
+  const dialog = ui.d.getElementById('meta-ad-preview');
+  assert.ok(dialog.open); assert.ok(dialog.querySelector('details').open);
+  const note = dialog.querySelector('textarea');
+  assert.equal(ui.d.activeElement, note);
+  assert.deepEqual(mutations(ui), []);
+  note.value = 'Use the product name.'; note.dispatchEvent(new ui.w.Event('input', {bubbles:true}));
+  dialog.querySelector('form').dispatchEvent(new ui.w.Event('submit', {bubbles:true,cancelable:true}));
+  await flush();
+  assert.deepEqual(mutations(ui).map(call => [call.url, call.body]), [
+    ['/customer/workspace/project-1/meta/ad-preview/feedback',{version:'saved-v2',feedback:'Use the product name.'}]
+  ]);
+});
+
+test('editing an enabled Telegram permission requires confirmation and saves only the two scopes', async t => {
+  const grant = {...managePermission, max_publishes_per_day:4, allow_community_joins:false};
+  const ui = await open('/workspace', {query:'?project=project-1', respond:manageRespond(manageChannels(), call => {
+    if (!call.url.endsWith('/telegram/automation')) return;
+    if (call.method === 'PUT') Object.assign(grant, {max_publishes_per_day:call.body.max_publishes_per_day,
+      allow_community_joins:call.body.allow_community_joins});
+    return grant;
+  })}); t.after(ui.close);
+  await enterTelegram(ui);
+  const form = ui.d.querySelector('.telegram-grant-edit [data-telegram-automation-enable]');
+  assert.equal(form.elements.max_publishes_per_day.value, '4');
+  assert.equal(form.elements.allow_community_joins.checked, false);
+  form.elements.allow_community_joins.checked = true;
+  form.elements.max_publishes_per_day.value = '3';
+  const save = () => form.dispatchEvent(new ui.w.Event('submit', {bubbles:true, cancelable:true}));
+  save(); await flush();
+  assert.deepEqual(mutations(ui), []);
+  form.elements.confirm_client_owned_execution.checked = true;
+  save(); save(); await flush(); await flush();
+  assert.deepEqual(mutations(ui).map(call => [call.method, call.url, call.body]), [
+    ['PUT','/customer/workspace/project-1/telegram/automation',{
+      confirm_client_owned_execution:true, allow_community_joins:true, max_publishes_per_day:3,
+    }],
+  ]);
+  assert.equal(ui.d.querySelector('.telegram-grant-edit [name=allow_community_joins]').checked, true);
+});
+
+test('workspace language switch preserves authored data, updates new controls, and restores English', async t => {
+  const item = {
+    action_id: 'localized-ui-draft', platform: 'TELEGRAM', action_type: 'STANDALONE_POST', action_status: 'PREPARED',
+    opportunity_title: 'Review draft', target_url: 'https://t.me/example_group', content_text: 'Overview',
+    review_only: true, review_queue_eligible: true, review_edit_allowed: true, review_publish_allowed: false,
+  };
+  const ui = await open('/workspace', {query: '?project=project-1', fixture: acquisitionFixture(), respond: call => {
+    if (call.url.endsWith('/channels')) return activityChannels();
+    if (call.url.endsWith('/community-actions')) return [item];
+  }});
+  t.after(ui.close);
+  const {d, w} = ui;
+  const picker = d.getElementById('partizan-ui-language');
+  const switchTo = async language => {
+    picker.value = language;
+    picker.dispatchEvent(new w.Event('change', {bubbles:true}));
+    await flush();
+  };
+  assert.equal(picker.value, 'en');
+  await switchTo('ru');
+  assert.equal(d.documentElement.lang, 'ru');
+  const changedLimit = 'The launch limit changed. Refresh and review the current amount.';
+  assert.equal(w.PartizanLocale.copy(changedLimit), 'Лимит уже изменился. Загрузите текущие настройки и проверьте сумму.');
+  assert.equal(w.PartizanLocale.copy('The proposed paid action exceeds the remaining launch limit including fees.'),
+    'Стоимость предложенного действия с комиссией превышает остаток лимита запуска.');
+  assert.equal(w.PartizanLocale.copy('Overview'), 'Overview', 'a supplied title stays in the source language');
+  assert.equal(picker.getAttribute('aria-label'), 'Язык интерфейса');
+  assert.equal(w.localStorage.getItem('partizan-workspace-ui-language'), 'ru');
+  const overview = d.querySelector('.ws-nav [data-tab="overview"]');
+  assert.equal(overview.textContent, 'Обзор');
+  assert.equal(w.PartizanLocale.originalText(overview), 'Overview');
+  d.querySelector('.ws-nav [data-workspace-section=review]').click();
+  await flush();
+  const opener = d.querySelector('#workspace-review-queue [data-review-community-action]');
+  assert.equal(opener.textContent, 'Посмотреть черновик');
+  opener.click();
+  await flush();
+  const draft = d.getElementById('community-action-edit');
+  assert.equal(draft.value, 'Overview');
+  assert.equal(draft.getAttribute('aria-label'), 'Текст сообщения');
+  assert.equal(d.querySelector('.community-action-destination > strong').textContent, 'Review draft');
+  draft.value = 'My unsaved edit';
+  await switchTo('en');
+  assert.equal(overview.textContent, 'Overview');
+  assert.equal(opener.textContent, 'Review draft');
+  assert.equal(draft.value, 'My unsaved edit');
+  assert.equal(picker.getAttribute('aria-label'), 'Interface language');
+  assert.deepEqual(ui.errors, []);
+});
+
+test('wallet spending limit previews a separate ceiling and changes only after the server confirms the exact amount', async t => {
+  const data = acquisitionFixture();
+  const b = data.autopilot.growth_balance;
+  Object.assign(b, {launch_limit_usd:null, launch_limit_remaining_usd:null, spendable_usd:61.6});
+  let release;
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:data, respond:call => {
+    if (call.url.endsWith('/spending-limit')) return new Promise(resolve => {
+      release = () => resolve({...b, launch_limit_usd:50.25, launch_limit_remaining_usd:11.85, spendable_usd:11.85});
+    });
+  }}); t.after(ui.close);
+  ui.d.getElementById('workspace-balance-entry').click(); await flush();
+  const wallet = ui.d.getElementById('workspace-evidence-dialog');
+  assert.match(wallet.querySelector('.launch-limit-wallet').textContent,/Not set/);
+  wallet.querySelector('[data-v3-edit-limit]').click();
+  const editor = ui.d.getElementById('workspace-spending-limit');
+  const submitLimit = () => editor.querySelector('form').dispatchEvent(new ui.w.Event('submit',{bubbles:true,cancelable:true}));
+  editor.querySelector('[name=amount]').value='38.39'; submitLimit();
+  assert.match(editor.querySelector('[role=status]').textContent,/38.40/);
+  editor.querySelector('[name=amount]').value='50,25'; submitLimit();
+  assert.equal(editor.querySelector('[type=submit]').disabled,true);
+  submitLimit(); assert.deepEqual(mutations(ui),[]);
+  editor.querySelector('[name=confirm]').click();
+  submitLimit(); submitLimit();
+  await flush(); assert.equal(mutations(ui).length,1);
+  assert.match(wallet.querySelector('.launch-limit-wallet').textContent,/Not set/);
+  assert.deepEqual(mutations(ui)[0].body,{limit_usd:50.25,previous_limit_usd:null,confirm_limit:true});
+  release(); await flush();
+  assert.match(editor.textContent,/Spending limit saved/);
+  assert.match(wallet.querySelector('.launch-limit-wallet').textContent,/\$50\.25/);
+  assert.match(wallet.querySelector('.launch-limit-wallet').textContent,/\$11\.85/);
+  assert.match(wallet.querySelector('.v3-metrics').textContent,/\$61\.60/);
+  assert.match(ui.d.getElementById('funding-scope').textContent, /Adding funds keeps the launch spending limit at \$50\.25/);
+  assert.match(ui.d.getElementById('spend-confirm').parentElement.textContent, /subject to any launch spending limit/);
+  assert.equal(mutations(ui).length,1); assert.deepEqual(ui.errors,[]);
+});
+
+test('a concurrent limit change must be reread and explicitly confirmed against the new previous amount', async t => {
+  const data=acquisitionFixture();
+  Object.assign(data.autopilot.growth_balance,{launch_limit_usd:50,launch_limit_remaining_usd:11.6,spendable_usd:11.6});
+  const failures={};
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:data,fail:failures,respond:call=>{
+    if(call.url.endsWith('/spending-limit'))return {...data.autopilot.growth_balance,launch_limit_usd:65,launch_limit_remaining_usd:26.6,spendable_usd:26.6};
+  }});t.after(ui.close);
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:open-spending-limit',{detail:{projectId:'project-1'}}));
+  const editor=ui.d.getElementById('workspace-spending-limit');
+  const submitLimit=()=>editor.querySelector('form').dispatchEvent(new ui.w.Event('submit',{bubbles:true,cancelable:true}));
+  const lang=ui.d.getElementById('partizan-ui-language');
+  lang.value='ru';lang.dispatchEvent(new ui.w.Event('change',{bubbles:true}));
+  assert.match(editor.textContent,/Лимит расходов на запуск/);
+  editor.querySelector('[name=amount]').value='65';submitLimit();
+  const path='/customer/workspace/project-1/spending-limit';
+  failures[path]=409;editor.querySelector('[name=confirm]').click();submitLimit();await flush();
+  assert.equal(editor.querySelector('[type=submit]'),null);
+  assert.equal(mutations(ui)[0].body.previous_limit_usd,50);
+  data.autopilot.growth_balance.launch_limit_usd=60;delete failures[path];
+  editor.querySelector('[data-limit-reload]').click();await flush();
+  assert.equal(editor.querySelector('[name=amount]').value,'65');
+  submitLimit();assert.equal(editor.querySelector('[name=confirm]').checked,false);
+  editor.querySelector('[name=confirm]').click();submitLimit();await flush();
+  assert.match(editor.textContent,/Лимит расходов сохранён/);
+  assert.deepEqual(mutations(ui).map(c=>c.body.previous_limit_usd),[50,60]);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('budget settings keep the launch limit accessible when the results view is unavailable', async t => {
+  const b={...balance,reserved_usd:0,launch_limit_usd:70,launch_limit_remaining_usd:23.8,spendable_usd:23.8};
+  const data={...fixture,autopilot:{...fixture.autopilot,growth_balance:b}};
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:data});t.after(ui.close);
+  const controls=ui.d.querySelector('.balance-card .launch-limit-wallet');
+  assert.equal(controls.hidden,false);assert.match(controls.textContent,/\$23\.80/);
+  controls.querySelector('button').click();
+  const editor=ui.d.getElementById('workspace-spending-limit');
+  assert.equal(editor.open,true);assert.equal(editor.querySelector('[name=amount]').value,'70');
+  editor.querySelector('[data-limit-close]').click();
+  assert.equal(editor.open,false);assert.deepEqual(mutations(ui),[]);
 });

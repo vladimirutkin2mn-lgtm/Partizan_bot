@@ -15,6 +15,8 @@ from app.distribution_types import (
     DistributionIdentityStatus,
     DistributionPlatform,
 )
+from app.growth_balance_budget_lock import growth_balance_budget_lock
+from app.launch_limit_delivery import has_project_launch_limit
 from app.managed_distribution_schemas import (
     CustomerManagedAssignmentView,
     ManagedAssignmentCreateRequest,
@@ -249,7 +251,7 @@ class ManagedDistributionService:
         product_id: UUID,
         payload: ManagedAssignmentCreateRequest,
     ) -> ManagedAssignmentView:
-        with self._reservation_lock:
+        with self._reservation_lock, growth_balance_budget_lock(self._store):
             return self._reserve_unlocked(product_id, payload)
 
     def _reserve_unlocked(
@@ -317,6 +319,7 @@ class ManagedDistributionService:
             message_strategy=self._optional_text(payload.message_strategy),
             experiment_arm=self._optional_text(payload.experiment_arm),
             status=ManagedAssignmentStatus.RESERVED,
+            requires_zero_cost=has_project_launch_limit(self._store, product_id),
             reserved_at=datetime.now(UTC),
         )
         self._assignments[assignment.id] = assignment
@@ -328,9 +331,21 @@ class ManagedDistributionService:
         assignment_id: UUID,
         payload: ManagedFulfillmentRequest,
     ) -> ManagedAssignmentView:
+        with growth_balance_budget_lock(self._store):
+            return self._fulfill(assignment_id, payload)
+
+    def _fulfill(
+        self,
+        assignment_id: UUID,
+        payload: ManagedFulfillmentRequest,
+    ) -> ManagedAssignmentView:
         assignment = self.get_assignment(assignment_id)
         if assignment.status != ManagedAssignmentStatus.RESERVED:
             raise ManagedDistributionError("Only RESERVED managed assignments can be fulfilled")
+        if any(
+            (payload.distribution_spend_usd, payload.operational_cost_usd, payload.management_fee_usd)
+        ) and (assignment.requires_zero_cost or has_project_launch_limit(self._store, assignment.product_id)):
+            raise ManagedDistributionError("This placement was reserved for zero-cost fulfillment only.")
         try:
             action = distribution_execution_service.get_action(payload.action_id)
         except KeyError as exc:
@@ -402,6 +417,10 @@ class ManagedDistributionService:
         return updated
 
     def release(self, assignment_id: UUID) -> ManagedAssignmentView:
+        with growth_balance_budget_lock(self._store):
+            return self._release(assignment_id)
+
+    def _release(self, assignment_id: UUID) -> ManagedAssignmentView:
         assignment = self.get_assignment(assignment_id)
         if assignment.status != ManagedAssignmentStatus.RESERVED:
             raise ManagedDistributionError("Only RESERVED managed assignments can be released")
@@ -420,9 +439,6 @@ class ManagedDistributionService:
         return updated
 
     def get_assignment(self, assignment_id: UUID) -> ManagedAssignmentView:
-        cached = self._assignments.get(assignment_id)
-        if cached is not None:
-            return cached
         payload = self._store.get(MANAGED_ASSIGNMENT_NAMESPACE, str(assignment_id))
         if payload is None:
             raise KeyError(assignment_id)

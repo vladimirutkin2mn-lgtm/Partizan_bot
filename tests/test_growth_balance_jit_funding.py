@@ -92,6 +92,21 @@ def test_zero_cost_research_move_never_enters_paid_funding() -> None:
         _plan(cost=0, funded=0)
 
 
+def test_capped_quote_counts_holds_and_subcent_usage_before_another_topup() -> None:
+    arguments = dict(
+        required_acquisition_usd=10, project_budget_usd=100, funded_usd=50,
+        acquisition_spend_usd=0, remaining_acquisition_capacity_usd=9.09,
+        management_fee_pct=10, available_usd=9.999, launch_limit_remaining_usd=11,
+    )
+    plan = GrowthBalanceJitFundingService().plan(**arguments)
+    assert plan.topup_amount_usd == 1.01
+    with pytest.raises(ValueError, match="reconciled"):
+        GrowthBalanceJitFundingService().plan(**arguments, launch_limit_reconciliation_required=True)
+    arguments.update(available_usd=99, launch_limit_remaining_usd=10.999999)
+    with pytest.raises(ValueError, match="remaining launch limit"):
+        GrowthBalanceJitFundingService().plan(**arguments)
+
+
 def _registered_workspace() -> tuple[TestClient, object]:
     client = TestClient(app)
     preview = customer_funnel_service.create_preview(

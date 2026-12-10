@@ -53,6 +53,7 @@ class CheckoutFirstGrowthBalanceSettlementService(GrowthBalanceSettlementService
         if acquisition_capacity_cents <= 0:
             raise ValueError("Growth Balance acquisition capacity must be positive")
 
+        self._require_issuing_allowed(project_id)
         settings = self._require_configured()
         controls = self._spending_controls(acquisition_capacity_cents)
         rail = self._store.get(GROWTH_BALANCE_RAIL_NAMESPACE, str(project_id))
@@ -108,6 +109,8 @@ class CheckoutFirstGrowthBalanceSettlementService(GrowthBalanceSettlementService
         return payload
 
     def confirm_meta_binding(self, project_id: UUID, ad_account_id: str) -> dict:
+        from app.growth_balance_authorization_reservations import begin_issuing_binding
+
         if self._settings().growth_balance_settlement_provider != "stripe_issuing":
             return super().confirm_meta_binding(project_id, ad_account_id)
         rail = self._store.get(GROWTH_BALANCE_RAIL_NAMESPACE, str(project_id))
@@ -117,6 +120,7 @@ class CheckoutFirstGrowthBalanceSettlementService(GrowthBalanceSettlementService
             raise ValueError("Fund the Growth Balance before binding provider billing")
         self._require_configured()
         target_status = "inactive" if rail.get("paused_reason") else "active"
+        begin_issuing_binding(self._store, project_id)
         try:
             card = self._modify_card(
                 str(rail["card_id"]),
@@ -159,6 +163,7 @@ class CheckoutFirstGrowthBalanceSettlementService(GrowthBalanceSettlementService
         self._store.put(GROWTH_BALANCE_RAIL_NAMESPACE, str(project_id), rail)
 
     def activate(self, project_id: UUID) -> None:
+        self._require_issuing_allowed(project_id)
         if self._settings().growth_balance_settlement_provider != "stripe_issuing":
             return super().activate(project_id)
         rail = self._store.get(GROWTH_BALANCE_RAIL_NAMESPACE, str(project_id))

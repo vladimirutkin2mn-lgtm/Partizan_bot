@@ -17,7 +17,7 @@
   let busy = false;
 
   const projectId = () => activeProjectId || new URLSearchParams(window.location.search).get('project');
-  const money = (value) => `$${Number(value || 0).toLocaleString(undefined, {
+  const money = (value) => `$${Number(value || 0).toLocaleString('en-US', {
     minimumFractionDigits: 0,
     maximumFractionDigits: 2,
   })}`;
@@ -42,7 +42,7 @@
     return payload;
   };
 
-  const legacyPaidFundingAction = () => /^Set up this /.test(button.textContent || '');
+  const legacyPaidFundingAction = () => /^Set up this /.test((window.PartizanLocale?.originalText(button) ?? button.textContent) || '');
   const ownsAction = () => (
     pendingProposal !== null
     || recommendationMode === 'paid'
@@ -68,6 +68,14 @@
     button.disabled = false;
   };
 
+  // Keep the two service fields separate. Unknown recommendation or signal text is authored data.
+  const recommendationText = value => {
+    const span = document.createElement('span');
+    span.setAttribute('data-service-copy', '');
+    span.textContent = value || '';
+    return span;
+  };
+
   const renderRecommendation = (recommendation, currentProjectId) => {
     if (currentProjectId !== projectId() || card.classList.contains('hidden')) return;
     resetProposal();
@@ -75,9 +83,13 @@
     channelTitle.textContent = recommendation.opportunity_title
       ? `Do this next · ${recommendation.platform}`
       : 'Recommended first move';
-    channelCopy.textContent = recommendation.signal_to_watch
-      ? `${recommendation.recommended_action} Watch: ${recommendation.signal_to_watch}`
-      : recommendation.recommended_action;
+    channelCopy.replaceChildren(recommendationText(recommendation.recommended_action));
+    if (recommendation.signal_to_watch) {
+      const label = document.createElement('span');
+      label.dataset.i18n = ' Сигнал для проверки: ';
+      label.textContent = ' Watch: ';
+      channelCopy.append(label, recommendationText(recommendation.signal_to_watch));
+    }
 
     if (recommendation.state !== 'ACTIONABLE') {
       recommendationMode = null;
@@ -154,7 +166,7 @@
     event.stopImmediatePropagation();
 
     const currentProjectId = projectId();
-    const originalLabel = button.textContent;
+    const originalLabel = (window.PartizanLocale?.originalText(button) ?? button.textContent);
     if (!currentProjectId) {
       failClosed('Open a customer project before taking the recommended move.', originalLabel);
       return;
@@ -201,9 +213,11 @@
       reviewProposal(proposal, currentProjectId);
     } catch (error) {
       if (error.status === 409 && resolvingProposal) {
-        failClosed(
-          'The current ranked move no longer needs paid funding. Refreshing the recommendation without charging anything.',
-        );
+        const recommendationChanged = ['The current recommended action does not require paid funding',
+          'No recommended paid play is ready'].includes(error.message);
+        failClosed(recommendationChanged
+          ? 'The current ranked move no longer needs paid funding. Refreshing the recommendation without charging anything.'
+          : error.message || 'Could not prepare the exact paid-test funding amount.');
         loadRecommendation(currentProjectId).catch(() => {});
       } else {
         failClosed(
@@ -214,7 +228,7 @@
       }
     } finally {
       busy = false;
-      if (button.textContent === 'Checking exact test budget…' || button.textContent === 'Opening secure checkout…') {
+      if ((window.PartizanLocale?.originalText(button) ?? button.textContent) === 'Checking exact test budget…' || (window.PartizanLocale?.originalText(button) ?? button.textContent) === 'Opening secure checkout…') {
         button.textContent = originalLabel;
         button.disabled = false;
       }

@@ -65,15 +65,17 @@ class MetaBudgetService:
 
     def project_totals(self, project_id: UUID, *, rows: list[dict] | None = None) -> dict:
         from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
+        from app.growth_balance import GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE
 
         rows = self.project_rows(project_id) if rows is None else rows
         project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
         # Observed non-managed spend + authoritative direct ledger. The analytics
         # projection can lag/retry without either hiding other spend or double billing Meta.
+        product_id = project.get("product_id")
         experiments = {
             r["id"]
             for r in self._store.list_namespace("distribution_experiment")
-            if r.get("product_id") == project.get("product_id")
+            if product_id and r.get("product_id") == product_id
         }
         campaigns = {r.get("campaign_id") for r in rows if r.get("campaign_id")}
         other_spend_usd = 0.0
@@ -92,20 +94,33 @@ class MetaBudgetService:
                 continue
             other_spend_usd += float(entry["amount"])
         other_cents = self._balance._usd_to_cents(round(other_spend_usd, 3), allow_zero=True)
-        spent = other_cents + sum(r["spent_cents"] for r in rows)
-        committed = other_cents + sum(
-            r["spent_cents"] if r["state"] == "RECONCILED" else max(r["media_cap_cents"], r["spent_cents"])
-            for r in rows
-        )
-        actual_fee = fee_cents(spent)
-        reserved = committed + fee_cents(committed) - spent - actual_fee
+        limit = self._store.get(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(project_id)) or {}
+        # A capped project's future campaign costs must have a per-action reservation.
+        # Keep already-booked legacy debits even if an old analytics projection disappears.
+        authorized_other = int(limit.get("historical_media_cents", other_cents))
+        spent = authorized_other
+        committed = authorized_other
+        provider_excess = max(other_cents - authorized_other, 0)
+        for row in rows:
+            debit = row.get("customer_spent_cents", row["spent_cents"])
+            spent += debit
+            provider_excess += row["spent_cents"] - debit
+            committed += debit if row["state"] == "RECONCILED" else max(row["media_cap_cents"], debit)
+        # A later tariff change cannot retroactively add to the customer's
+        # historical debit. New direct campaigns retain their cumulative 10% fee.
+        historical_fee = int(limit.get("historical_fee_cents", fee_cents(authorized_other)))
+        actual_fee = historical_fee + fee_cents(spent) - fee_cents(authorized_other)
+        reserved = committed - spent + fee_cents(committed) - fee_cents(spent)
         available_micros = (
             self._balance._funded_cents(project_id) * 10_000
             - self._balance._service_charge_micros(project_id)
+            - self._balance._fee_hold_micros(project_id)
             - (spent + actual_fee + reserved) * 10_000
         )
         return {
             "spent_cents": spent,
+            "provider_excess_cents": provider_excess,
+            "observed_other_cents": other_cents,
             "fee_cents": actual_fee,
             "reserved_cents": reserved,
             "available_micros": available_micros,
@@ -259,7 +274,12 @@ class MetaBudgetService:
                 return existing
             rail = self._store.get(GROWTH_BALANCE_RAIL_NAMESPACE, str(project_id)) or {}
             transactions = self._store.list_namespace("customer_growth_balance_transactions")
-            if rail.get("card_id") or any(r.get("project_id") == str(project_id) for r in transactions):
+            limit_cents = self._balance._launch_limit_cents(project_id)
+            if limit_cents is not None:
+                from app.growth_balance_authorization_reservations import validate_provider_launch_limit
+
+                validate_provider_launch_limit(self._store, project_id)
+            elif rail.get("card_id") or any(r.get("project_id") == str(project_id) for r in transactions):
                 raise ValueError("Reconcile the existing Issuing rail before direct Meta billing")
             rows = self.project_rows(project_id)
             if any(r.get("issue") for r in rows):
@@ -285,6 +305,13 @@ class MetaBudgetService:
             totals = self.project_totals(project_id, rows=[*rows, payload])
             if totals["available_micros"] < 0:
                 raise ValueError("Growth Balance cannot cover the media cap and 10% fee")
+            if limit_cents is not None:
+                if totals["provider_excess_cents"]:
+                    raise ValueError("Project provider spending requires reconciliation")
+                funded_micros = self._balance._funded_cents(project_id) * 10_000
+                committed_micros = funded_micros - totals["available_micros"]
+                if committed_micros > limit_cents * 10_000:
+                    raise ValueError("The launch limit cannot cover the media cap and management fee")
             self._put(payload)
             return payload
 
@@ -300,8 +327,17 @@ class MetaBudgetService:
                 or treasury["available_cents"] < 0
             ):
                 raise ValueError("Meta treasury requires current verification and reconciliation")
-            if self.project_totals(UUID(row["project_id"]))["available_micros"] < 0:
+            project_id = UUID(row["project_id"])
+            rows = self.project_rows(project_id)
+            totals = self.project_totals(project_id, rows=rows)
+            if totals["available_micros"] < 0:
                 raise ValueError("Growth Balance no longer covers the reserved media and fee")
+            limit = self._balance._launch_limit_cents(project_id)
+            if limit is not None:
+                funded = self._balance._funded_cents(project_id) * 10_000
+                uncovered = funded - totals["available_micros"] > limit * 10_000
+                if totals["provider_excess_cents"] or any(r.get("issue") for r in rows) or uncovered:
+                    raise ValueError("Reconcile project commitments before starting another paid campaign")
             if datetime.fromisoformat(row["end_time"]) <= self._now():
                 raise ValueError("Reserved Meta campaign has expired; reconcile before retry")
             row["state"] = "CREATING"
@@ -366,6 +402,14 @@ class MetaBudgetService:
             else:
                 if row["state"] == "RECONCILED" and spent != row["spent_cents"]:
                     row["issue"] = "SPEND_AFTER_RECONCILIATION"
+                if self._balance._launch_limit_cents(UUID(row["project_id"])) is not None:
+                    # The provider's statement remains authoritative for treasury.
+                    # A released reservation cannot be charged again on a late report.
+                    previous = row.get("customer_spent_cents", row["spent_cents"])
+                    ceiling = max(previous, row["media_cap_cents"])
+                    if row["state"] == "RECONCILED":
+                        ceiling = previous
+                    row["customer_spent_cents"] = max(previous, min(spent, ceiling))
                 row["spent_cents"] = spent
                 if spent > row["media_cap_cents"]:
                     row["issue"] = "MEDIA_CAP_EXCEEDED"
@@ -487,7 +531,7 @@ class MetaBudgetService:
             {
                 "spend_id": spend_id,
                 "experiment_id": row["experiment_id"],
-                "amount": row["spent_cents"] / 100,
+                "amount": row.get("customer_spent_cents", row["spent_cents"]) / 100,
                 "category": "DISTRIBUTION_SPEND",
                 "evidence_kind": "OBSERVED",
                 "publisher_mode": None,
@@ -499,6 +543,8 @@ class MetaBudgetService:
                     "ad_account_id": row["account_id"],
                     "account_currency": "USD",
                     "budget_action_id": row["action_id"],
+                    "provider_spend_cents": row["spent_cents"],
+                    "customer_spend_cents": row.get("customer_spent_cents", row["spent_cents"]),
                     "cumulative_projection": True,
                 },
             },

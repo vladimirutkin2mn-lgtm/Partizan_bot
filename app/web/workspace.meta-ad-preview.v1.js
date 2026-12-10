@@ -72,6 +72,10 @@
     note.disabled = false;
     save.disabled = true;
     status.textContent = '';
+    if (record.opener.hasAttribute('data-preview-feedback')) {
+      notes.open = true;
+      note.focus();
+    }
   }
 
   async function load(record) {

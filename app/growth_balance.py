@@ -20,7 +20,10 @@ GROWTH_BALANCE_TOPUP_NAMESPACE = "customer_growth_balance_topups"
 GROWTH_BALANCE_RAIL_NAMESPACE = "customer_growth_balance_rails"
 GROWTH_BALANCE_TRANSACTION_NAMESPACE = "customer_growth_balance_transactions"
 GROWTH_BALANCE_SERVICE_CHARGE_NAMESPACE = "customer_growth_balance_service_charges"
+GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE = "customer_growth_balance_launch_limits"
+GROWTH_BALANCE_FEE_HOLD_NAMESPACE = "customer_growth_balance_fee_holds"
 GROWTH_BALANCE_LOCK_NAMESPACE = "customer_growth_balance_locks"
+ISSUING_LAUNCH_LIMIT_BLOCKER = "PROJECT_LIMIT_REQUIRES_CAMPAIGN_BUDGET"
 ADVERTISING_MERCHANT_CATEGORY = "advertising_services"
 _PENDING_LIQUIDITY_HOLD = timedelta(minutes=31)
 _LIQUIDITY_LOCK_TTL = timedelta(seconds=60)
@@ -44,6 +47,11 @@ class GrowthBalanceSummary:
     settlement_ready: bool
     settlement_status: str
     reserved_usd: float = 0.0
+    launch_limit_usd: float | None = None
+    launch_limit_remaining_usd: float | None = None
+    spendable_usd: float = 0.0
+    provider_excess_usd: float = 0.0
+    launch_limit_reconciliation_required: bool = False
 
 
 class GrowthBalanceSettlementService:
@@ -68,7 +76,13 @@ class GrowthBalanceSettlementService:
         self._store = store or get_runtime_store()
         self._settings_override = settings
 
+    def _require_issuing_allowed(self, project_id: UUID) -> None:
+        if self._store.get(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(project_id)) is not None:
+            raise ValueError(ISSUING_LAUNCH_LIMIT_BLOCKER)
+
     def readiness(self, project_id: UUID) -> tuple[bool, str]:
+        if self._store.get(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(project_id)) is not None:
+            return False, ISSUING_LAUNCH_LIMIT_BLOCKER
         configured, status = self._configuration_readiness()
         if not configured:
             return False, status
@@ -85,7 +99,10 @@ class GrowthBalanceSettlementService:
         *,
         required_liquidity_cents: int,
     ) -> tuple[bool, str]:
-        del project_id
+        if self._store.get(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(project_id)) is not None:
+            if self._settings().stripe_secret_key is None:
+                return False, "STRIPE_CHECKOUT_NOT_CONFIGURED"
+            return True, "STRIPE_CHECKOUT_READY_SPEND_RAIL_DEFERRED"
         configured, status = self._configuration_readiness()
         if not configured:
             return False, status
@@ -109,6 +126,7 @@ class GrowthBalanceSettlementService:
         return True, "READY_FOR_FUNDING"
 
     def provision_or_update(self, project_id: UUID, acquisition_capacity_cents: int) -> dict:
+        self._require_issuing_allowed(project_id)
         if acquisition_capacity_cents <= 0:
             raise ValueError("Growth Balance acquisition capacity must be positive")
         settings = self._require_configured()
@@ -166,12 +184,15 @@ class GrowthBalanceSettlementService:
         return payload
 
     def confirm_meta_binding(self, project_id: UUID, ad_account_id: str) -> dict:
+        from app.growth_balance_authorization_reservations import begin_issuing_binding
+
         rail = self._store.get(GROWTH_BALANCE_RAIL_NAMESPACE, str(project_id))
         if rail is None or not rail.get("card_id"):
             raise ValueError("Partizan-funded Stripe Issuing card is not provisioned")
         if int(rail.get("acquisition_limit_cents") or 0) <= 0:
             raise ValueError("Fund the Growth Balance before binding provider billing")
         self._require_configured()
+        begin_issuing_binding(self._store, project_id)
         try:
             card = self._modify_card(
                 str(rail["card_id"]),
@@ -217,6 +238,7 @@ class GrowthBalanceSettlementService:
         self._store.put(GROWTH_BALANCE_RAIL_NAMESPACE, str(project_id), rail)
 
     def activate(self, project_id: UUID) -> None:
+        self._require_issuing_allowed(project_id)
         rail = self._store.get(GROWTH_BALANCE_RAIL_NAMESPACE, str(project_id))
         if rail is None or rail.get("binding_status") != "BOUND" or not rail.get("card_id"):
             raise ValueError("Partizan-funded card must be bound to Meta before activation")
@@ -288,6 +310,8 @@ class GrowthBalanceSettlementService:
             return False
         rail = self._rail_for_card(card_id)
         if rail is None:
+            return False
+        if self._store.get(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(rail["project_id"])) is not None:
             return False
         if rail.get("binding_status") != "BOUND" or rail.get("card_status") != "active":
             return False
@@ -712,7 +736,72 @@ class GrowthBalanceService:
         )
         return record
 
+    def _launch_limit_cents(self, project_id: UUID) -> int | None:
+        record = self._store.get(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(project_id))
+        return int(record["limit_cents"]) if record is not None else None
+
+    def set_launch_limit(
+        self, project_id: UUID, *, limit_usd: Decimal, previous_limit_usd: Decimal | None,
+    ) -> GrowthBalanceSummary:
+        from app.distribution_analytics_service import distribution_analytics_service
+        from app.growth_balance_authorization_reservations import validate_provider_launch_limit
+        from app.growth_balance_budget_lock import growth_balance_budget_lock
+        from app.launch_limit_delivery import validate_existing_provider_commitments
+        from app.meta_budget import MetaBudgetService
+
+        limit_cents = self._usd_to_cents(limit_usd)
+        previous_cents = None if previous_limit_usd is None else self._usd_to_cents(previous_limit_usd)
+        with growth_balance_budget_lock(self._store):
+            project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
+            if project is None:
+                raise CustomerProjectNotFoundError(project_id)
+            saved = self._store.get(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(project_id)) or {}
+            current = saved.get("limit_cents")
+            if current != previous_cents and current != limit_cents:
+                raise ValueError("The launch limit changed. Refresh and review the current amount.")
+            validate_provider_launch_limit(self._store, project_id)
+            if current is None:
+                validate_existing_provider_commitments(self._store, project_id)
+            spend = 0.0
+            historical_media = saved.get("historical_media_cents", 0)
+            if project.get("product_id"):
+                analytics = distribution_analytics_service.product_analytics(UUID(project["product_id"]))
+                spend = float(analytics.total_costs.distribution_spend)
+                budgets = MetaBudgetService(self._store, balance_service=self)
+                ledger = budgets.project_totals(project_id, rows=[])
+                cents = self._usd_to_cents(spend, allow_zero=True)
+                if cents > ledger["observed_other_cents"]:
+                    raise ValueError(
+                        "Reconcile historical provider spending before changing the launch limit."
+                    )
+                spend = self._cents_to_usd(ledger["observed_other_cents"])
+                if current is None:
+                    historical_media = budgets.project_totals(project_id)["observed_other_cents"]
+            before = self._summary_for_limit(project_id, spend, limit_cents)
+            if current == limit_cents:
+                return before
+            committed = self._usd_to_micros(before.used_usd, allow_zero=True) + self._usd_to_micros(
+                before.reserved_usd, allow_zero=True
+            )
+            if limit_cents * _MICROS_PER_CENT < committed:
+                raise ValueError("The launch limit must cover all recorded spending and reservations.")
+            historical_fee = saved.get("historical_fee_cents", self._fee_cents(
+                historical_media, before.management_fee_pct
+            ))
+            self._store.put(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(project_id), {
+                "project_id": str(project_id), "limit_cents": limit_cents,
+                "historical_media_cents": historical_media, "historical_fee_cents": historical_fee,
+                "confirmed_at": datetime.now(UTC).isoformat(),
+            })
+            return self.summary(project_id, spend)
+
     def summary(self, project_id: UUID, acquisition_spend_usd: float) -> GrowthBalanceSummary:
+        limit_cents = self._launch_limit_cents(project_id)
+        return self._summary_for_limit(project_id, acquisition_spend_usd, limit_cents)
+
+    def _summary_for_limit(
+        self, project_id: UUID, acquisition_spend_usd: float, limit_cents: int | None,
+    ) -> GrowthBalanceSummary:
         from app.meta_budget import MetaBudgetService
 
         settings = get_settings()
@@ -721,30 +810,47 @@ class GrowthBalanceService:
         uses_ledger = getattr(self._settlement, "uses_ledger", lambda _project_id: False)(
             project_id
         )
-        if uses_ledger:
-            spend_cents = max(
-                int(self._settlement.settled_spend_cents(project_id)),
-                0,
-            )
-        else:
-            spend_cents = max(
-                self._usd_to_cents(acquisition_spend_usd, allow_zero=True),
-                0,
-            )
+        issuing_spend = max(int(self._settlement.settled_spend_cents(project_id)), 0) if uses_ledger else 0
+        caller_spend = self._usd_to_cents(acquisition_spend_usd, allow_zero=True)
+        spend_cents = issuing_spend if uses_ledger else caller_spend
         budgets = MetaBudgetService(self._store, balance_service=self)
         direct_rows = budgets.project_rows(project_id)
         reserved_cents = 0
+        provider_excess_cents = issuing_spend if limit_cents is not None else 0
+        fee_cents = self._fee_cents(spend_cents, fee_pct)
         if direct_rows:
             fee_pct = 10
             direct = budgets.project_totals(project_id, rows=direct_rows)
             spend_cents = direct["spent_cents"]
+            fee_cents = direct["fee_cents"]
             reserved_cents = direct["reserved_cents"]
-        fee_cents = self._fee_cents(spend_cents, fee_pct)
+            provider_excess_cents += direct["provider_excess_cents"]
+        elif limit_cents is not None:
+            # Previously unused Issuing cards can coexist with a capped project.
+            # Historical provider debits survive even when a caller passes no analytics.
+            ledger = budgets.project_totals(project_id, rows=[])
+            spend_cents = ledger["spent_cents"]
+            provider_excess_cents += ledger["provider_excess_cents"]
+            saved = self._store.get(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(project_id)) or {}
+            fee_cents = int(saved.get("historical_fee_cents", self._fee_cents(spend_cents, fee_pct)))
         execution_fee_micros = self._service_charge_micros(project_id)
         funded_micros = funded_cents * _MICROS_PER_CENT
         provider_cost_micros = (spend_cents + fee_cents) * _MICROS_PER_CENT
         used_micros = provider_cost_micros + execution_fee_micros
-        available_micros = max(funded_micros - used_micros - reserved_cents * _MICROS_PER_CENT, 0)
+        reserved_micros = reserved_cents * _MICROS_PER_CENT + self._fee_hold_micros(project_id)
+        committed_micros = used_micros + reserved_micros
+        available_micros = max(funded_micros - committed_micros, 0)
+        remaining_limit_micros = (
+            max(limit_cents * _MICROS_PER_CENT - committed_micros, 0) if limit_cents is not None else None
+        )
+        spendable_micros = available_micros
+        if remaining_limit_micros is not None:
+            spendable_micros = min(available_micros, remaining_limit_micros)
+        reconciliation = limit_cents is not None and (
+            provider_excess_cents > 0 or any(r.get("issue") for r in direct_rows)
+        )
+        if reconciliation:
+            spendable_micros = 0
         effective_funded_cents = max(
             funded_cents - (execution_fee_micros // _MICROS_PER_CENT),
             0,
@@ -757,7 +863,20 @@ class GrowthBalanceService:
                 available_micros // _MICROS_PER_CENT, fee_pct,
             )
             settlement_ready, settlement_status = False, "META_DIRECT_BILLING_LAUNCH_PREFLIGHT_PENDING"
+        if limit_cents is not None:
+            capacity_cents = min(capacity_cents, self._max_acquisition_cents(limit_cents, fee_pct))
+            remaining_capacity_cents = min(
+                remaining_capacity_cents,
+                self._max_acquisition_cents(spendable_micros // _MICROS_PER_CENT, fee_pct),
+            )
         return GrowthBalanceSummary(
+            launch_limit_usd=self._cents_to_usd(limit_cents) if limit_cents is not None else None,
+            launch_limit_remaining_usd=(
+                self._micros_to_usd(remaining_limit_micros) if remaining_limit_micros is not None else None
+            ),
+            spendable_usd=self._micros_to_usd(spendable_micros),
+            provider_excess_usd=self._cents_to_usd(provider_excess_cents),
+            launch_limit_reconciliation_required=reconciliation,
             funded_usd=self._cents_to_usd(funded_cents),
             acquisition_spend_usd=self._cents_to_usd(spend_cents),
             management_fee_pct=fee_pct,
@@ -769,8 +888,66 @@ class GrowthBalanceService:
             remaining_acquisition_capacity_usd=self._cents_to_usd(remaining_capacity_cents),
             settlement_ready=settlement_ready,
             settlement_status=settlement_status,
-            reserved_usd=self._cents_to_usd(reserved_cents),
+            reserved_usd=self._micros_to_usd(reserved_micros),
         )
+
+    def _fee_hold_micros(self, project_id: UUID) -> int:
+        return sum(
+            int(hold["amount_micros"])
+            for hold in self._store.list_namespace(GROWTH_BALANCE_FEE_HOLD_NAMESPACE)
+            if hold.get("project_id") == str(project_id)
+            and self._store.get(GROWTH_BALANCE_SERVICE_CHARGE_NAMESPACE, hold["storage_key"]) is None
+        )
+
+    def fee_already_committed(self, project_id: UUID, charge_key: str) -> bool:
+        key = f"{project_id}:{charge_key}"
+        return (
+            self._store.get(GROWTH_BALANCE_SERVICE_CHARGE_NAMESPACE, key) is not None
+            or self._store.get(GROWTH_BALANCE_FEE_HOLD_NAMESPACE, key) is not None
+        )
+
+    def reserve_service_charge(
+        self, project_id: UUID, *, charge_key: str, amount_usd: float, category: str,
+        acquisition_spend_usd: float,
+    ) -> str | None:
+        from app.growth_balance_budget_lock import growth_balance_budget_lock
+
+        amount = self._usd_to_micros(amount_usd)
+        key = f"{project_id}:{charge_key}"
+        with growth_balance_budget_lock(self._store):
+            settled = self._store.get(GROWTH_BALANCE_SERVICE_CHARGE_NAMESPACE, key)
+            hold = self._store.get(GROWTH_BALANCE_FEE_HOLD_NAMESPACE, key)
+            existing = settled or hold
+            if existing and (existing["amount_micros"] != amount or existing["category"] != category):
+                raise ValueError("Growth Balance service charge key was reused")
+            if settled:
+                return None
+            if hold is None:
+                before = self.summary(project_id, acquisition_spend_usd)
+                if self._usd_to_micros(before.spendable_usd, allow_zero=True) < amount:
+                    raise ValueError("Growth Balance or launch limit cannot cover the execution fee")
+                hold = {"project_id": str(project_id), "storage_key": key, "amount_micros": amount,
+                        "category": category, "attempts": []}
+            token = str(uuid4())
+            hold["attempts"] = [*hold["attempts"], token]
+            self._store.put(GROWTH_BALANCE_FEE_HOLD_NAMESPACE, key, hold)
+            return token
+
+    def release_service_charge_hold(self, project_id: UUID, charge_key: str, token: str | None) -> None:
+        from app.growth_balance_budget_lock import growth_balance_budget_lock
+
+        if token is None:
+            return
+        key = f"{project_id}:{charge_key}"
+        with growth_balance_budget_lock(self._store):
+            hold = self._store.get(GROWTH_BALANCE_FEE_HOLD_NAMESPACE, key)
+            if not hold or token not in hold["attempts"]:
+                return
+            hold["attempts"].remove(token)
+            if hold["attempts"]:
+                self._store.put(GROWTH_BALANCE_FEE_HOLD_NAMESPACE, key, hold)
+            else:
+                self._store.delete(GROWTH_BALANCE_FEE_HOLD_NAMESPACE, key)
 
     def record_service_charge(
         self,
@@ -811,9 +988,16 @@ class GrowthBalanceService:
                 raise ValueError("Growth Balance service charge key was reused")
             return False
 
-        before = self.summary(project_id, acquisition_spend_usd)
-        if self._usd_to_micros(before.available_usd, allow_zero=True) < amount_micros:
-            raise ValueError("Growth Balance does not have enough available funds")
+        hold = self._store.get(GROWTH_BALANCE_FEE_HOLD_NAMESPACE, storage_key)
+        if hold:
+            if hold["amount_micros"] != amount_micros or hold["category"] != category:
+                raise ValueError("Growth Balance service charge key was reused")
+        else:
+            before = self.summary(project_id, acquisition_spend_usd)
+            if self._usd_to_micros(before.spendable_usd, allow_zero=True) < amount_micros:
+                raise ValueError(
+                    "Growth Balance does not have enough available funds within the launch limit"
+                )
 
         payload = {
             "project_id": str(project_id),
@@ -828,6 +1012,8 @@ class GrowthBalanceService:
             storage_key,
             payload,
         ):
+            if hold:
+                self._store.delete(GROWTH_BALANCE_FEE_HOLD_NAMESPACE, storage_key)
             return True
         existing = self._store.get(GROWTH_BALANCE_SERVICE_CHARGE_NAMESPACE, storage_key)
         if existing is None:
@@ -903,9 +1089,15 @@ class GrowthBalanceService:
             self._store.clear_namespace(GROWTH_BALANCE_RAIL_NAMESPACE)
             self._store.clear_namespace(GROWTH_BALANCE_TRANSACTION_NAMESPACE)
             self._store.clear_namespace(GROWTH_BALANCE_SERVICE_CHARGE_NAMESPACE)
+            self._store.clear_namespace(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE)
+            self._store.clear_namespace(GROWTH_BALANCE_FEE_HOLD_NAMESPACE)
             self._store.clear_namespace(GROWTH_BALANCE_LOCK_NAMESPACE)
 
     def _sync_project_rail(self, project_id: UUID) -> None:
+        # A capped project's funded wallet can exceed its launch limit. Never
+        # issue or expand a merchant card against that wallet on a later top-up.
+        if self._launch_limit_cents(project_id) is not None:
+            return
         provision = getattr(self._settlement, "provision_or_update", None)
         if provision is None:
             return
@@ -926,10 +1118,14 @@ class GrowthBalanceService:
         funded_by_project: dict[str, int] = {}
         pending_capacity = 0
         now = datetime.now(UTC)
+        campaign_funded_projects = {
+            str(limit.get("project_id"))
+            for limit in self._store.list_namespace(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE)
+        }
         for item in self._store.list_namespace(GROWTH_BALANCE_TOPUP_NAMESPACE):
             project_id = str(item.get("project_id") or "")
             amount = int(item.get("amount_cents") or 0)
-            if not project_id or amount <= 0:
+            if not project_id or amount <= 0 or project_id in campaign_funded_projects:
                 continue
             state = item.get("state")
             if state == "PAID":

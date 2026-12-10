@@ -413,6 +413,38 @@ def test_active_assignment_prevents_same_publisher_from_serving_conflicting_clie
     assert retry.status_code == 201
 
 
+def test_customer_limit_allows_only_zero_cost_managed_fulfillment():
+    from uuid import uuid4
+
+    from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
+    from app.growth_balance import GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE
+    from app.runtime_store import get_runtime_store
+
+    managed_distribution_service._settings.managed_distribution_public_ready = True
+    identity = _identity()
+    _register(identity["id"], capacity=1)
+    product_id, project_id = _product(), str(uuid4())
+    store = get_runtime_store()
+    store.put(CUSTOMER_PROJECT_NAMESPACE, project_id, {"id": project_id, "product_id": str(product_id)})
+    store.put(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, project_id, {"limit_cents": 1000})
+    try:
+        result = client.post(
+            f"/v1/products/{product_id}/managed-distribution/assignments", json=_selection_payload()
+        )
+        assert result.status_code == 201 and result.json()["requires_zero_cost"]
+        assignment = result.json()["id"]
+        payload = {
+            "action_id": _prepare_approved_comment(product_id, identity["id"]),
+            "external_reference": "managed-1",
+        }
+        path = f"/v1/managed-distribution/assignments/{assignment}/fulfill"
+        assert client.post(path, json={**payload, "management_fee_usd": 1}).status_code == 409
+        assert client.post(path, json=payload).status_code == 200
+    finally:
+        store.delete(CUSTOMER_PROJECT_NAMESPACE, project_id)
+        store.delete(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, project_id)
+
+
 def test_fulfillment_records_separate_costs_internal_audit_and_capacity() -> None:
     managed_distribution_service._settings.managed_distribution_public_ready = True
     identity = _identity()

@@ -1,12 +1,16 @@
 from uuid import UUID
 
+import pytest
+
 from app.growth_balance import (
+    GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE,
     GROWTH_BALANCE_LOCK_NAMESPACE,
     GROWTH_BALANCE_RAIL_NAMESPACE,
     GROWTH_BALANCE_TRANSACTION_NAMESPACE,
 )
 from app.growth_balance_authorization_reservations import (
     GrowthBalanceAuthorizationReservationService,
+    validate_provider_launch_limit,
 )
 from app.runtime_store import MemoryRuntimeStateStore
 
@@ -116,6 +120,32 @@ def test_second_parallel_authorization_cannot_ignore_first_pending_hold() -> Non
     assert first["amount_cents"] == 7000
     assert first["state"] == "HELD"
     assert _hold(store, "iauth_2") is None
+
+
+def test_launch_limit_declines_new_and_incremental_requests_but_reconciles_late_captures() -> None:
+    store, balance, service = _service()
+    with pytest.raises(ValueError, match="existing Issuing rail"):
+        validate_provider_launch_limit(store, PROJECT_ID)
+    assert service.authorize_request(_request("before-limit", 200)) is True
+    store.put(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(PROJECT_ID), {"limit_cents": 1000})
+    assert service.authorize_request(_request("new-request", 100)) is False
+    assert service.authorize_request(_request("before-limit", 75, already_authorized=200)) is False
+    assert _hold(store, "before-limit")["amount_cents"] == 200
+    assert _hold(store, "new-request") is None
+    assert len(balance.authorize_calls) == 1
+    assert service.record_transaction(_transaction("late-capture", "before-limit", -200))
+    assert store.get(GROWTH_BALANCE_TRANSACTION_NAMESPACE, "late-capture")["spend_delta_cents"] == 200
+
+
+def test_unbound_card_metadata_does_not_hide_an_outstanding_authorization() -> None:
+    store, _, service = _service()
+    assert service.authorize_request(_request("pending-before-unbind", 500))
+    rail = store.get(GROWTH_BALANCE_RAIL_NAMESPACE, str(PROJECT_ID))
+    store.put(GROWTH_BALANCE_RAIL_NAMESPACE, str(PROJECT_ID), {
+        **rail, "card_status": "inactive", "binding_status": "UNBOUND",
+    })
+    with pytest.raises(ValueError, match="legacy Issuing commitments"):
+        validate_provider_launch_limit(store, PROJECT_ID)
 
 
 def test_incremental_authorization_replaces_total_hold_and_duplicate_is_idempotent() -> None:

@@ -59,6 +59,7 @@
 
   const showNotice = (message, error = false) => {
     const node = $('notice');
+    node.toggleAttribute('data-service-copy', error);
     node.textContent = message;
     node.classList.toggle('error', error);
     node.classList.remove('hidden');
@@ -549,6 +550,69 @@
     $('research-button').classList.toggle('hidden', !researchEntitled);
   };
 
+  const financeText = (en, ru) => window.PartizanLocale?.t(en, ru) ?? en;
+  const renderFinanceSettings = (data) => {
+    const confirmed = data.autonomous_spend_confirmed;
+    const validTarget = Number.isFinite(data.target_max_cac) && data.target_max_cac > 0;
+    const allowed = confirmed === true && validTarget;
+    const status = $('paid-permission-state');
+    status.textContent = allowed ? financeText('Permission granted', 'Разрешено')
+      : confirmed === false ? financeText('Permission required', 'Требуется разрешение')
+      : financeText('Status unavailable', 'Статус недоступен');
+    status.classList.toggle('good', allowed);
+    $('funding-scope').textContent = allowed
+      ? financeText('The saved paid-test permission covers this deposit as well. Eligible automatic advertising can use the added funds.', 'Разрешение на рекламные тесты распространяется и на это пополнение. Добавленные деньги могут пойти на автоматическую рекламу.')
+      : confirmed === false
+      ? financeText('A deposit adds funds to the project. Automatic advertising needs separate permission. Other work can use funds under its existing settings.', 'Пополнение добавит деньги на баланс проекта. Для автоматической рекламы нужно отдельное разрешение. Другие работы могут использовать средства по действующим настройкам.')
+      : financeText('A deposit adds funds under the project’s existing permissions. The paid-test permission could not be verified.', 'Пополнение добавит деньги на баланс проекта с действующими разрешениями. Проверить разрешение на рекламные тесты не удалось.');
+    const balance = data.autopilot.growth_balance;
+    const currency = new Intl.NumberFormat(document.documentElement.lang === 'ru' ? 'ru-RU' : 'en-US',
+      {style:'currency', currency:'USD', maximumFractionDigits:6});
+    const amount = value => Number.isFinite(value) ? currency.format(value) : '—';
+    const cap = balance.launch_limit_usd;
+    if (Number.isFinite(cap)) {
+      $('funding-scope').textContent += ' ' + financeText(
+        `Adding funds keeps the launch spending limit at ${amount(cap)}.`,
+        `При пополнении лимит расходов на запуск останется равным ${amount(cap)}.`);
+    }
+    const confirmation = $('spend-confirm');
+    if (confirmation.dataset.cap !== String(cap ?? '')) {
+      confirmation.checked = false;
+      confirmation.dataset.cap = String(cap ?? '');
+    }
+    $('balance-available').textContent = amount(balance.available_usd);
+    $('balance-available').title = balance.reserved_usd > 0
+      ? financeText(`${amount(balance.reserved_usd)} reserved for pending expenses and fees`,
+        `${amount(balance.reserved_usd)} в резерве на предстоящие расходы и комиссии`) : '';
+    $('balance-capacity').textContent = amount(balance.remaining_acquisition_capacity_usd);
+    $('balance-used').textContent = amount(balance.used_usd);
+    const settlementPending = balance.funded_usd > 0 && balance.settlement_ready === false;
+    $('balance-note').textContent = settlementPending
+      ? financeText('The payment system is not ready for automated advertising yet.', 'Платёжная система пока не готова к автоматической оплате рекламы.')
+      : '';
+    $('balance-note').classList.toggle('warning', settlementPending);
+    const cac = $('max-cac');
+    const saved = validTarget ? String(data.target_max_cac) : '';
+    if (cac.dataset.project !== String(data.project.project_id)) $('fund-amount').value = '';
+    if (cac.dataset.project !== String(data.project.project_id) || cac.dataset.saved !== saved) {
+      cac.value = saved;
+      cac.dataset.project = String(data.project.project_id);
+      cac.dataset.saved = saved;
+      $('spend-confirm').checked = false;
+    }
+  };
+  window.addEventListener('partizan:languagechange', () => {
+    if (workspace) renderFinanceSettings(workspace);
+  });
+
+  const acceptBudget = event => {
+    if (projectId !== event.detail?.projectId || workspace?.project?.project_id !== projectId || !event.detail.balance) return;
+    workspace.autopilot.growth_balance = event.detail.balance;
+    renderFinanceSettings(workspace);
+  };
+  window.addEventListener('partizan:spending-limit-saved', acceptBudget);
+  window.addEventListener('partizan:spending-limit-read', acceptBudget);
+
   const renderWorkspace = (data) => {
     workspace = data;
     account = data.account;
@@ -575,13 +639,6 @@
       ? `${balance.management_fee_pct}% of paid media + ${money(balance.execution_fee_usd)} channel execution`
       : `${balance.management_fee_pct}% of actual paid-media spend`;
 
-    $('balance-available').textContent = money(balance.available_usd);
-    $('balance-available').title = balance.reserved_usd > 0
-      ? `${money(balance.reserved_usd)} reserved for prepared campaigns, including the fee`
-      : '';
-    $('balance-capacity').textContent = money(balance.remaining_acquisition_capacity_usd);
-    $('balance-used').textContent = money(balance.used_usd);
-    $('fund-amount').value = String(project.budget_usd || 1000);
     const funded = balance.funded_usd > 0;
     $('growth-balance-metric').classList.toggle('is-funded', funded);
     $('overview-fund-label').textContent = 'Add funds';
@@ -589,25 +646,21 @@
     const balanceBenefitText = balanceBenefit ? balanceBenefit.querySelector('span') : null;
     if (balanceBenefitText) {
       balanceBenefitText.textContent = balance.reserved_usd > 0
-        ? `${money(balance.reserved_usd)} reserved for prepared campaigns`
+        ? financeText(`${money(balance.reserved_usd)} reserved for pending expenses and fees`,
+          `${money(balance.reserved_usd)} в резерве на предстоящие расходы и комиссии`)
         : funded
         ? 'Available for recommended paid tests'
         : 'Fund a recommended paid test when needed';
     }
     $('balance-state').textContent = funded ? 'Funded' : 'Not funded';
     $('balance-state').classList.toggle('good', funded);
-    $('fund-button').textContent = 'Add funds for a paid test →';
-    $('balance-note').textContent = funded
-      ? `${money(balance.funded_usd)} added. Unused money remains in your acquisition budget.${balance.settlement_ready ? ' Paid execution is available when a recommended action and permission are ready.' : ' Paid tests are still paused until the payment path is ready.'}`
-      : 'Add money only when a recommended action needs paid budget. Partizan charges its fee only on acquisition money actually spent.';
-    $('balance-note').classList.toggle('warning', funded && !balance.settlement_ready);
+
 
     $('work-state').textContent = 'Saved';
     $('work-state').classList.remove('good');
     $('blockers').textContent = friendlyBlockers(overview, data);
 
-    if (data.target_max_cac != null) $('max-cac').value = String(data.target_max_cac);
-    $('spend-confirm').checked = Boolean(data.autonomous_spend_confirmed);
+    renderFinanceSettings(data);
 
     $('meta-state').textContent = overview.meta.connected ? 'Connected' : 'Not connected';
     $('meta-state').classList.toggle('good', overview.meta.connected);
@@ -990,9 +1043,9 @@
   $('fund-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const button = $('fund-button');
-    const original = button.textContent;
+    const original = (window.PartizanLocale?.originalText(button) ?? button.textContent);
     button.disabled = true;
-    button.textContent = 'Opening secure checkout…';
+    button.textContent = financeText('Opening checkout…', 'Открываем страницу оплаты…');
     try {
       const result = await api(`/customer/workspace/${projectId}/growth-balance/checkout`, {
         method: 'POST',
@@ -1006,9 +1059,11 @@
     }
   });
 
+  $('max-cac').addEventListener('input', () => { $('spend-confirm').checked = false; });
   $('guardrail-form').addEventListener('submit', async (event) => {
     event.preventDefault();
-    const button = event.submitter;
+    if (!event.currentTarget.reportValidity()) return;
+    const button = event.submitter || event.currentTarget.querySelector('[type=submit]');
     button.disabled = true;
     try {
       await api(`/customer/workspace/${projectId}/autopilot`, {
@@ -1018,7 +1073,8 @@
           confirm_autonomous_spend: $('spend-confirm').checked,
         }),
       });
-      showNotice('Maximum cost per customer saved.');
+      $('spend-confirm').checked = false;
+      showNotice(financeText('Paid-test permission saved.', 'Разрешение на рекламные тесты сохранено.'));
       await loadWorkspace();
     } catch (error) {
       showNotice(error.message, true);
@@ -1044,8 +1100,8 @@
   const retryPreviewResearch = async () => {
     const button = $('research-button');
     const activationButton = $('activation-primary');
-    const originalResearch = button.textContent;
-    const originalActivation = activationButton.textContent;
+    const originalResearch = (window.PartizanLocale?.originalText(button) ?? button.textContent);
+    const originalActivation = (window.PartizanLocale?.originalText(activationButton) ?? activationButton.textContent);
     button.disabled = true;
     activationButton.disabled = true;
     button.textContent = 'Researching public evidence…';
@@ -1136,6 +1192,9 @@
     account = null;
     workspace = null;
     projectId = null;
+    $('guardrail-form').reset();
+    $('fund-form').reset();
+    delete $('max-cac').dataset.project;
     lastResearchResult = null;
     window.history.replaceState({}, '', '/workspace');
     showLoginGate();

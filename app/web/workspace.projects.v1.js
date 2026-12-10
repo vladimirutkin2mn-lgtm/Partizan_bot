@@ -40,7 +40,7 @@
     const body = channelStep.querySelector(':scope > div') || channelStep.querySelector('div');
     if (!body) return;
     const actionable = channelStep.classList.contains('current')
-      && channelTitle.textContent.trim() === 'Do this now';
+      && (window.PartizanLocale?.originalText(channelTitle) ?? channelTitle.textContent).trim() === 'Do this now';
     let inline = document.getElementById('activation-inline-primary');
 
     if (!actionable) {
@@ -60,9 +60,10 @@
       body.appendChild(inline);
     }
 
-    if (inline.textContent !== primary.textContent) inline.textContent = primary.textContent;
+    const primaryLabel = (window.PartizanLocale?.originalText(primary) ?? primary.textContent);
+    if ((window.PartizanLocale?.originalText(inline) ?? inline.textContent) !== primaryLabel) inline.textContent = primaryLabel;
     if (inline.disabled !== primary.disabled) inline.disabled = primary.disabled;
-    inline.setAttribute('aria-label', `Next step: ${primary.textContent.replace(/→/g, '').trim()}`);
+    inline.setAttribute('aria-label', `Next step: ${primaryLabel.replace(/→/g, '').trim()}`);
   };
 
   const installRecommendedMoveCta = () => {
@@ -453,6 +454,7 @@
     for (const name of ['Product', 'Sources', 'History']) {
       const button = document.createElement('button');
       button.type = 'button'; button.textContent = name;
+      button.dataset.projectView = name.toLowerCase();
       button.addEventListener('click', () => {
         card.dataset.projectView = name.toLowerCase();
         evidenceNav.querySelectorAll('button').forEach(node => {

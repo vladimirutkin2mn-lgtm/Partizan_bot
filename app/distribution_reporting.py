@@ -3,13 +3,20 @@
 from app.customer_telegram_activity import timestamp
 
 
-def confirmed_publication_at(store, action_id, platform, status, executed_at):
+def confirmed_publication(store, action_id, platform, status, executed_at):
+    """Read the completion time and exact output URL from the same saved receipt."""
     receipt = store.get(f"customer_{platform.lower()}_publish_receipt", str(action_id))
     if receipt is not None:
         if receipt.get("action_id") and str(receipt["action_id"]) != str(action_id):
-            return None
-        return timestamp(receipt.get("published_at")) if receipt.get("outcome") == "EXECUTED" else None
-    return timestamp(executed_at) if status == "EXECUTED" else None
+            return None, None
+        if receipt.get("outcome") != "EXECUTED":
+            return None, None
+        return timestamp(receipt.get("published_at")), receipt.get("executed_url")
+    return (timestamp(executed_at) if status == "EXECUTED" else None), None
+
+
+def confirmed_publication_at(store, action_id, platform, status, executed_at):
+    return confirmed_publication(store, action_id, platform, status, executed_at)[0]
 
 
 def reporting_experiments(store, product_id):

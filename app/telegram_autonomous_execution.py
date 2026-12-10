@@ -31,6 +31,7 @@ from app.telegram_client_publishing import (
     TelegramClientPublishOutcome,
     TelegramPublishRequest,
 )
+from app.telegram_message_cadence import CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE
 from app.telegram_review_policy import telegram_review_policy
 
 
@@ -78,10 +79,13 @@ class CustomerTelegramAutonomousExecutionService:
         provider_spend = float(analytics.total_costs.distribution_spend)
         execution_fee = float(get_settings().partizan_telegram_execution_fee_usd)
         balance = self._balance.summary(project_id, provider_spend)
-        if balance.available_usd < execution_fee:
+        charge_key = f"telegram-execution:{action_id}"
+        if balance.spendable_usd < execution_fee and not self._balance.fee_already_committed(
+            project_id, charge_key
+        ):
             raise CustomerTelegramClientPublishError(
                 "Growth Balance does not have enough available funds for the "
-                f"${execution_fee:.3f} Telegram execution fee"
+                f"${execution_fee:.3f} Telegram execution fee within the launch limit"
             )
 
         # Discovery remains read-only. An authorized, already APPROVED
@@ -109,13 +113,25 @@ class CustomerTelegramAutonomousExecutionService:
                     f"Telegram autonomous publisher preflight blocked: {exc}"
                 ) from exc
 
-        receipt = await customer_telegram_governance_service.automated_publish_internal(
-            project_id,
-            action_id,
-            TelegramPublishRequest(retry=retry),
-        )
+        try:
+            token = self._balance.reserve_service_charge(
+                project_id, charge_key=charge_key, amount_usd=execution_fee,
+                category="TELEGRAM_EXECUTION_FEE", acquisition_spend_usd=provider_spend,
+            )
+        except ValueError as exc:
+            raise CustomerTelegramClientPublishError(str(exc)) from exc
+        try:
+            receipt = await customer_telegram_governance_service.automated_publish_internal(
+                project_id, action_id, TelegramPublishRequest(retry=retry),
+            )
+        except CustomerTelegramClientPublishError:
+            saved = self._store.get(CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE, str(action_id)) or {}
+            if saved.get("outcome") not in {"IN_PROGRESS", "EXECUTED"}:
+                self._balance.release_service_charge_hold(project_id, charge_key, token)
+            raise
+        if receipt.outcome in {TelegramClientPublishOutcome.FAILED, TelegramClientPublishOutcome.UNAVAILABLE}:
+            self._balance.release_service_charge_hold(project_id, charge_key, token)
         if receipt.outcome == TelegramClientPublishOutcome.EXECUTED:
-            charge_key = f"telegram-execution:{action_id}"
             self._balance.record_service_charge(
                 project_id,
                 charge_key=charge_key,

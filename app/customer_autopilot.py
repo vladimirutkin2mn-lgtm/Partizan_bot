@@ -594,9 +594,10 @@ class CustomerAutopilotService:
             daily = round(min(remaining, max(per_experiment, total_cap / 7)), 2)
         else:
             execution_fee = self._telegram_execution_fee_usd()
-            if balance.available_usd < execution_fee:
+            if getattr(balance, "spendable_usd", balance.available_usd) < execution_fee:
                 return existing
-            total_cap = round(balance.funded_usd, 6)
+            limit = getattr(balance, "launch_limit_usd", None)
+            total_cap = round(min(balance.funded_usd, limit) if limit is not None else balance.funded_usd, 6)
             per_experiment = execution_fee
             daily = total_cap
 
@@ -828,6 +829,13 @@ class CustomerAutopilotService:
             used_usd=balance.used_usd,
             available_usd=balance.available_usd,
             reserved_usd=getattr(balance, "reserved_usd", 0.0),
+            launch_limit_usd=getattr(balance, "launch_limit_usd", None),
+            launch_limit_remaining_usd=getattr(balance, "launch_limit_remaining_usd", None),
+            spendable_usd=getattr(balance, "spendable_usd", balance.available_usd),
+            provider_excess_usd=getattr(balance, "provider_excess_usd", 0.0),
+            launch_limit_reconciliation_required=getattr(
+                balance, "launch_limit_reconciliation_required", False
+            ),
             acquisition_capacity_usd=balance.acquisition_capacity_usd,
             remaining_acquisition_capacity_usd=balance.remaining_acquisition_capacity_usd,
             settlement_ready=balance.settlement_ready,

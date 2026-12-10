@@ -72,7 +72,7 @@ class MeasurementProjection:
             )
         self.kind = next((kind for kind, rows in self.records.items() if rows), "WORK")
 
-    def period(self, *, start, days, publications, costs, complete) -> AcquisitionSummary:
+    def period(self, *, start, days, publications, publication_days, costs, complete) -> AcquisitionSummary:
         labels = {
             "PAID": "Attributed paying customers",
             "SIGNUP": "Attributed first signups",
@@ -81,7 +81,6 @@ class MeasurementProjection:
         }
         destinations = [self._community(p.target_url, p.platform) for p in publications]
         communities = len(set(destinations)) if all(destinations) else None
-        publication_days = Counter(p.published_at.date() for p in publications)
         if self.kind == "WORK":
             return AcquisitionSummary(
                 count=len(publications),

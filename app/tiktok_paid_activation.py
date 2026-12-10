@@ -18,6 +18,7 @@ from app.execution_adapters import (
     SecretResolver,
     distribution_execution_adapter_service,
 )
+from app.launch_limit_delivery import legacy_paid_delivery
 from app.paid_campaign import PaidCampaignSpecService, paid_campaign_spec_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.tiktok_marketing_api import (
@@ -116,6 +117,20 @@ class TikTokPaidActivationService:
     ) -> DistributionAdapterExecutionView:
         action = distribution_execution_service.get_action(action_id)
         require_customer_bound_mutation_scope(action, "paid activation")
+        if action.status != DistributionActionStatus.APPROVED:
+            raise ValueError("Only APPROVED paid actions can be activated")
+        authorization = self._get_authorization(payload.authorization_id)
+        if authorization.action_id != action_id:
+            raise ValueError("Activation authorization belongs to a different action")
+        with legacy_paid_delivery(self._store, authorization.product_id, action_id):
+            return self._activate_authorized(action_id, payload)
+
+    def _activate_authorized(
+        self,
+        action_id: UUID,
+        payload: TikTokPaidActivationRequest,
+    ) -> DistributionAdapterExecutionView:
+        action = distribution_execution_service.get_action(action_id)
         if action.status != DistributionActionStatus.APPROVED:
             raise ValueError("Only APPROVED paid actions can be activated")
         authorization = self._get_authorization(payload.authorization_id)

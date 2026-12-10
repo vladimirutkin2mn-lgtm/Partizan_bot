@@ -14,7 +14,7 @@ from app.customer_growth_results import CustomerGrowthResultsService
 from app.customer_placement_explanation import placement_explanation
 from app.customer_telegram_activity import timestamp
 from app.distribution_analytics_service import DISTRIBUTION_ANALYTICS_EVENT_NAMESPACE
-from app.distribution_reporting import confirmed_publication_at, reporting_experiments
+from app.distribution_reporting import confirmed_publication, reporting_experiments
 from app.meta_bot_results import MetaBotPeriod, meta_bot_periods
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.workspace_measurement import AcquisitionSummary, MeasurementProjection
@@ -34,6 +34,7 @@ class PerformanceDay(BaseModel):
     day: date
     customers: int | None
     spent_usd: float | None
+    confirmed_publications: int | None = None
 
 
 class PerformanceChannel(BaseModel):
@@ -48,6 +49,7 @@ class PerformancePublication(BaseModel):
     platform: str
     title: str
     published_at: datetime
+    published_url: str | None = None
     target_url: str | None = None
     content_text: str | None = None
     customers: int | None
@@ -185,7 +187,7 @@ class CustomerPerformanceService:
             # or an in-progress/failed receipt to a successful action.
             for action_id, action in actions.items():
                 platform = str(action.get("platform") or "OTHER")
-                published = confirmed_publication_at(
+                published, published_url = confirmed_publication(
                     self._store, action_id, platform, action.get("status"), action.get("executed_at")
                 )
                 if not published or published > now or published.date() < start:
@@ -199,6 +201,7 @@ class CustomerPerformanceService:
                         platform=platform,
                         title=str(opportunity.get("title") or f"{platform.title()} publication"),
                         published_at=published,
+                        published_url=published_url,
                         target_url=action.get("target_url"),
                         content_text=action.get("content_text"),
                         customers=sum(
@@ -220,6 +223,7 @@ class CustomerPerformanceService:
                     cost_per_customer_usd=None,
                 ))
             publications.sort(key=lambda row: (row.published_at, row.action_id), reverse=True)
+            publication_days = Counter(row.published_at.date() for row in publications)
             shown = publications[:200]
             result.periods[str(days)] = PerformancePeriod(
                 days=days,
@@ -235,6 +239,7 @@ class CustomerPerformanceService:
                         day=start + timedelta(days=i),
                         customers=customer_days[start + timedelta(days=i)] if payments else None,
                         spent_usd=spend_days[start + timedelta(days=i)] / 1e6 if complete else None,
+                        confirmed_publications=publication_days[start + timedelta(days=i)],
                     )
                     for i in range(days)
                 ],
@@ -245,7 +250,7 @@ class CustomerPerformanceService:
                 publication_customers=sum(p.customers or 0 for p in shown),
                 meta_bot=meta_bot.get(days),
                 acquisition=measurement.period(
-                    start=start, days=days, publications=publications,
+                    start=start, days=days, publications=publications, publication_days=publication_days,
                     costs=dated_costs, complete=complete,
                 ),
             )

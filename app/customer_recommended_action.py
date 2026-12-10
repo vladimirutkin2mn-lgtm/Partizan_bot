@@ -14,7 +14,7 @@ from app.distribution_growth_manager_service import distribution_growth_manager_
 from app.distribution_play_schemas import DistributionPlayView, DistributionTacticClass
 from app.distribution_types import DistributionActionType
 from app.growth_balance import growth_balance_service
-from app.growth_balance_jit_funding import growth_balance_jit_funding_service
+from app.growth_balance_jit_funding import LaunchFundingBlocked, growth_balance_jit_funding_service
 
 
 class CustomerRecommendedActionState(StrEnum):
@@ -93,6 +93,7 @@ class CustomerRecommendedActionService:
             for channel in self._channels.list(project_id, customer_token)
         }
         portfolio = self._growth_manager.portfolio(project.product_id, max_items=50)
+        funding_block_reason = None
         for item in portfolio.items:
             play = item.play
             channel = channels.get(play.platform)
@@ -117,16 +118,25 @@ class CustomerRecommendedActionService:
                     continue
                 analytics = self._analytics.product_analytics(project.product_id)
                 balance = self._balance.summary(project_id, analytics.total_spend)
-                plan = self._funding.plan(
-                    required_acquisition_usd=required,
-                    project_budget_usd=float(project.budget_usd),
-                    funded_usd=float(balance.funded_usd),
-                    acquisition_spend_usd=float(balance.acquisition_spend_usd),
-                    remaining_acquisition_capacity_usd=float(
-                        balance.remaining_acquisition_capacity_usd
-                    ),
-                    management_fee_pct=int(balance.management_fee_pct),
-                )
+                try:
+                    plan = self._funding.plan(
+                        required_acquisition_usd=required,
+                        project_budget_usd=float(project.budget_usd),
+                        funded_usd=float(balance.funded_usd),
+                        acquisition_spend_usd=float(balance.acquisition_spend_usd),
+                        remaining_acquisition_capacity_usd=float(
+                            balance.remaining_acquisition_capacity_usd
+                        ),
+                        management_fee_pct=int(balance.management_fee_pct),
+                        launch_limit_remaining_usd=getattr(balance, "launch_limit_remaining_usd", None),
+                        available_usd=getattr(balance, "available_usd", None),
+                        launch_limit_reconciliation_required=getattr(
+                            balance, "launch_limit_reconciliation_required", False
+                        ),
+                    )
+                except LaunchFundingBlocked as exc:
+                    funding_block_reason = str(exc)
+                    continue
                 permission_state = (
                     CustomerRecommendedPermission.NEEDS_FUNDING
                     if plan.funding_required
@@ -192,6 +202,8 @@ class CustomerRecommendedActionService:
                 play=play,
             )
 
+        if funding_block_reason:
+            return self._research_only(funding_block_reason)
         return self._research_only(
             "No ranked action is executable or concrete enough yet. Keep free research going; "
             "Partizan will not ask for acquisition funding until a current action is ready."

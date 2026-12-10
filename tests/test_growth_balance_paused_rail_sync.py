@@ -1,7 +1,18 @@
 from uuid import UUID
 
+import pytest
+
 from app.config import Settings
-from app.growth_balance import GROWTH_BALANCE_RAIL_NAMESPACE
+from app.growth_balance import (
+    GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE,
+    GROWTH_BALANCE_RAIL_NAMESPACE,
+    GROWTH_BALANCE_TOPUP_NAMESPACE,
+    GrowthBalanceService,
+)
+from app.growth_balance_authorization_reservations import (
+    begin_issuing_binding,
+    validate_provider_launch_limit,
+)
 from app.growth_balance_funding_policy import CheckoutFirstGrowthBalanceSettlementService
 from app.runtime_store import MemoryRuntimeStateStore
 
@@ -38,6 +49,38 @@ class FakeIssuingRail(CheckoutFirstGrowthBalanceSettlementService):
             "last4": "4242",
             "status": kwargs.get("status", "inactive"),
         }
+
+
+def test_capped_wallet_can_be_funded_without_provisioning_or_binding_an_issuing_card() -> None:
+    store = MemoryRuntimeStateStore()
+    settlement = FakeIssuingRail(store)
+    settlement.provision_or_update(PROJECT_ID, 5000)  # Existing but unused, inactive card.
+    validate_provider_launch_limit(store, PROJECT_ID)
+    store.put(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(PROJECT_ID), {
+        "project_id": str(PROJECT_ID), "limit_cents": 1000,
+    })
+    balance = GrowthBalanceService(store, settlement_service=settlement)
+    store.put(GROWTH_BALANCE_TOPUP_NAMESPACE, "topup", {
+        "project_id": str(PROJECT_ID), "state": "PAID", "amount_cents": 100000,
+    })
+    assert settlement.funding_readiness(PROJECT_ID, required_liquidity_cents=90000)[0]
+    assert not settlement.readiness(PROJECT_ID)[0]
+    assert balance._outstanding_acquisition_cents() == 0
+    balance._sync_project_rail(PROJECT_ID)
+    with pytest.raises(ValueError, match="campaign-level"):
+        settlement.confirm_meta_binding(PROJECT_ID, "act_meta")
+    with pytest.raises(ValueError, match="PROJECT_LIMIT"):
+        settlement.activate(PROJECT_ID)
+    assert len(settlement.created) == 1
+    assert settlement.modified == []
+
+
+def test_binding_already_in_progress_prevents_installing_a_conflicting_limit() -> None:
+    store = MemoryRuntimeStateStore()
+    FakeIssuingRail(store).provision_or_update(PROJECT_ID, 5000)
+    begin_issuing_binding(store, PROJECT_ID)
+    with pytest.raises(ValueError, match="Issuing commitments"):
+        validate_provider_launch_limit(store, PROJECT_ID)
 
 
 def test_paused_issuing_rail_stays_inactive_when_capacity_syncs() -> None:
