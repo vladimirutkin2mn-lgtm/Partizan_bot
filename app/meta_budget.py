@@ -106,8 +106,11 @@ class MetaBudgetService:
             spent += debit
             provider_excess += row["spent_cents"] - debit
             committed += debit if row["state"] == "RECONCILED" else max(row["media_cap_cents"], debit)
-        actual_fee = fee_cents(spent)
-        reserved = committed + fee_cents(committed) - spent - actual_fee
+        # A later tariff change cannot retroactively add to the customer's
+        # historical debit. New direct campaigns retain their cumulative 10% fee.
+        historical_fee = int(limit.get("historical_fee_cents", fee_cents(authorized_other)))
+        actual_fee = historical_fee + fee_cents(spent) - fee_cents(authorized_other)
+        reserved = committed - spent + fee_cents(committed) - fee_cents(spent)
         available_micros = (
             self._balance._funded_cents(project_id) * 10_000
             - self._balance._service_charge_micros(project_id)

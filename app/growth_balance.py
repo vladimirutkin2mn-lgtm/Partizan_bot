@@ -785,9 +785,12 @@ class GrowthBalanceService:
             )
             if limit_cents * _MICROS_PER_CENT < committed:
                 raise ValueError("The launch limit must cover all recorded spending and reservations.")
+            historical_fee = saved.get("historical_fee_cents", self._fee_cents(
+                historical_media, before.management_fee_pct
+            ))
             self._store.put(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(project_id), {
                 "project_id": str(project_id), "limit_cents": limit_cents,
-                "historical_media_cents": historical_media,
+                "historical_media_cents": historical_media, "historical_fee_cents": historical_fee,
                 "confirmed_at": datetime.now(UTC).isoformat(),
             })
             return self.summary(project_id, spend)
@@ -814,10 +817,12 @@ class GrowthBalanceService:
         direct_rows = budgets.project_rows(project_id)
         reserved_cents = 0
         provider_excess_cents = issuing_spend if limit_cents is not None else 0
+        fee_cents = self._fee_cents(spend_cents, fee_pct)
         if direct_rows:
             fee_pct = 10
             direct = budgets.project_totals(project_id, rows=direct_rows)
             spend_cents = direct["spent_cents"]
+            fee_cents = direct["fee_cents"]
             reserved_cents = direct["reserved_cents"]
             provider_excess_cents += direct["provider_excess_cents"]
         elif limit_cents is not None:
@@ -826,7 +831,8 @@ class GrowthBalanceService:
             ledger = budgets.project_totals(project_id, rows=[])
             spend_cents = ledger["spent_cents"]
             provider_excess_cents += ledger["provider_excess_cents"]
-        fee_cents = self._fee_cents(spend_cents, fee_pct)
+            saved = self._store.get(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(project_id)) or {}
+            fee_cents = int(saved.get("historical_fee_cents", self._fee_cents(spend_cents, fee_pct)))
         execution_fee_micros = self._service_charge_micros(project_id)
         funded_micros = funded_cents * _MICROS_PER_CENT
         provider_cost_micros = (spend_cents + fee_cents) * _MICROS_PER_CENT
