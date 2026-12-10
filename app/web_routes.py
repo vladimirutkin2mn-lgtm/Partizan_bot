@@ -90,6 +90,10 @@ _START_ASSETS = {
 
 _START_ASSET_REVISION = _content_revision("start.v2.html", *_START_ASSETS)
 _CUSTOMER_WORKSPACE_ASSETS = {
+    "workspace.locale.v1.js": "text/javascript; charset=utf-8",
+    "workspace.locale.v1.css": "text/css; charset=utf-8",
+    "workspace.first-launch.v4.js": "text/javascript; charset=utf-8",
+    "workspace.first-launch.v4.css": "text/css; charset=utf-8",
     "design.v1.css": "text/css; charset=utf-8",
     "design.native.v1.css": "text/css; charset=utf-8",
     "workspace.design.v1.js": "text/javascript; charset=utf-8",

@@ -176,7 +176,7 @@
     return `Excluded: ${reasons.join(' · ')}.`;
   };
 
-  const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
+  const setText = (node, text) => { if ((window.PartizanLocale?.originalText(node) ?? node.textContent) !== text) node.textContent = text; };
   const setOptionalText = (node, text) => { node.hidden = !text; setText(node, text); };
   const renderSearchResult = (root, cached, value, readState) => {
     const record = cached?.latestSearch;
@@ -264,7 +264,7 @@
     for (const [root, prefix] of [[document.querySelector('#growth-dashboard .growth-run-state, #growth-dashboard .telegram-activity-card'), 'growth-run'], [document.getElementById('discovery-activity-status'), 'discovery-run']]) {
       if (!root) continue;
       ensureStatusCard(root, prefix); root.dataset.projectId = projectId || ''; root.dataset.activityState = state;
-      const put = (field, text) => { const node = root.querySelector(`[data-activity-field="${field}"]`); if (node.textContent !== text) node.textContent = text; };
+      const put = (field, text) => { const node = root.querySelector(`[data-activity-field="${field}"]`); if ((window.PartizanLocale?.originalText(node) ?? node.textContent) !== text) node.textContent = text; };
       let next = value?.next_at ? scheduleLabel(value.next_at) : 'Not confirmed';
       if (state === 'PAUSED') next = 'Paused · Waiting for resume';
       if (state === 'OFF' || state === 'RESEARCH_ONLY') next = 'Automatic search is not enabled';
@@ -660,6 +660,7 @@
     const panel = ensureDiscoveryPanel();
     if (!panel) return;
     const generation = ++discoveryGeneration;
+    let hasNoSearchHistory = null;
     discoveryReadState = { projectId, status: 'LOADING' }; renderActivityStatus();
     try {
       const response = await fetch(`/customer/workspace/${encodeURIComponent(projectId)}/telegram-discovery`, {
@@ -679,6 +680,8 @@
       if (currentProjectId() !== projectId) return;
       if (generation !== discoveryGeneration) return;
       discoveryReadState = { projectId, status: 'READY' };
+      hasNoSearchHistory = payload?.status === 'NOT_RUN' && !payload.latest_search && !payload.last_run_at
+        && !payload.additional_community_search && !['SEARCHING','SCHEDULED','RETRY_SCHEDULED'].includes(payload.activity?.state);
       renderDiscovery(payload);
     } catch (error) {
       if (currentProjectId() !== projectId) return;
@@ -686,6 +689,11 @@
       discoveryReadState = { projectId, status: 'FAILED' };
       activitySnapshot = null; renderActivityStatus();
       renderError(panel, 'Telegram discovery progress is temporarily unavailable.');
+    } finally {
+      if (projectId === currentProjectId() && generation === discoveryGeneration) {
+        discoveryReadState.hasNoSearchHistory = hasNoSearchHistory;
+        window.dispatchEvent(new CustomEvent('partizan:discovery-launch-state', {detail:{projectId, hasNoSearchHistory}}));
+      }
     }
   };
 
@@ -732,6 +740,15 @@
     if (event.detail?.data) workspaceSnapshot = { projectId, data: event.detail.data };
     renderActivityStatus();
     loadDiscovery(projectId).catch(() => {});
+  });
+
+  window.addEventListener('partizan:launch-state-request', event => {
+    const id = event.detail?.projectId;
+    if (id && id === currentProjectId() && discoveryReadState?.projectId === id) {
+      window.dispatchEvent(new CustomEvent('partizan:discovery-launch-state', {
+        detail:{projectId:id, hasNoSearchHistory:discoveryReadState.hasNoSearchHistory ?? null},
+      }));
+    }
   });
 
   window.addEventListener('beforeunload', () => {

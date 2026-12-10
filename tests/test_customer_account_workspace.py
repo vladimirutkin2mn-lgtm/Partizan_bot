@@ -53,6 +53,25 @@ def _register(client: TestClient, *, email: str = "founder@example.com"):
     return preview, response
 
 
+def test_workspace_paid_permission_round_trip_leaves_balance_unchanged() -> None:
+    client = TestClient(app)
+    preview, registration = _register(client)
+    assert registration.status_code == 200
+    path = f"/customer/workspace/{preview.project_id}"
+    before = client.get(path).json()
+    assert before["autonomous_spend_confirmed"] is False
+    assert before["target_max_cac"] is None
+    target = {"target_max_cac": 15.25, "confirm_autonomous_spend": False}
+    assert client.put(f"{path}/autopilot", json=target).status_code == 409
+    assert client.get(path).json()["autonomous_spend_confirmed"] is False
+    target["confirm_autonomous_spend"] = True
+    assert client.put(f"{path}/autopilot", json=target).status_code == 200
+    saved = client.get(path).json()
+    assert saved["autonomous_spend_confirmed"] is True
+    assert saved["target_max_cac"] == 15.25
+    assert saved["autopilot"]["growth_balance"] == before["autopilot"]["growth_balance"]
+
+
 def test_registration_claims_project_rotates_browser_token_and_sets_http_only_session() -> None:
     client = TestClient(app)
     preview, response = _register(client)
@@ -521,7 +540,8 @@ def test_customer_workspace_page_is_separate_from_internal_operator_app() -> Non
     assert "Acquisition budget" in page.text
     assert "Saved actions & reviews" in page.text
     assert "Account access" in page.text
-    assert "What's the most you'd pay for one new customer?" in page.text
+    assert "Target cost per acquired customer, USD" in page.text
+    assert "including future deposits" in page.text
     assert "Let's find your first users." in page.text
     assert "Your next step" in page.text
     assert page.text.index("Your next step") < page.text.index("From your product analysis")

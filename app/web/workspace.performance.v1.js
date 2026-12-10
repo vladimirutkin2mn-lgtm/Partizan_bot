@@ -130,6 +130,8 @@
   const render = () => {
     const payload = snapshot?.projectId === currentProject() ? snapshot.data : null;
     if (window.PartizanWorkspaceV3?.renderResults(payload, metric, visible)) return;
+    $('results-chart-publications').hidden = true;
+    if (metric === 'publications') metric = 'customers';
     const data = payload?.periods?.[$('results-period').value];
     const observed = data?.payment_state === 'OBSERVED';
     const costKnown = data?.spend_state === 'OBSERVED';
@@ -179,7 +181,9 @@
   };
   $('results-period').addEventListener('change', () => { visible = 10; render(); showCostReport(); });
   $('results-chart-customers').addEventListener('click', () => { metric = 'customers'; render(); });
+  $('results-chart-publications').addEventListener('click', () => { metric = 'publications'; render(); });
   $('results-chart-spend').addEventListener('click', () => { metric = 'spend'; render(); });
+  window.addEventListener('partizan:languagechange', render);
   $('results-more-publications').addEventListener('click', () => { visible += 10; render(); });
   root.addEventListener('click', event => {
     const button = event.target.closest('[data-performance-detail]');

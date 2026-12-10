@@ -42,7 +42,7 @@
     return payload;
   };
 
-  const legacyPaidFundingAction = () => /^Set up this /.test(button.textContent || '');
+  const legacyPaidFundingAction = () => /^Set up this /.test((window.PartizanLocale?.originalText(button) ?? button.textContent) || '');
   const ownsAction = () => (
     pendingProposal !== null
     || recommendationMode === 'paid'
@@ -154,7 +154,7 @@
     event.stopImmediatePropagation();
 
     const currentProjectId = projectId();
-    const originalLabel = button.textContent;
+    const originalLabel = (window.PartizanLocale?.originalText(button) ?? button.textContent);
     if (!currentProjectId) {
       failClosed('Open a customer project before taking the recommended move.', originalLabel);
       return;
@@ -214,7 +214,7 @@
       }
     } finally {
       busy = false;
-      if (button.textContent === 'Checking exact test budget…' || button.textContent === 'Opening secure checkout…') {
+      if ((window.PartizanLocale?.originalText(button) ?? button.textContent) === 'Checking exact test budget…' || (window.PartizanLocale?.originalText(button) ?? button.textContent) === 'Opening secure checkout…') {
         button.textContent = originalLabel;
         button.disabled = false;
       }

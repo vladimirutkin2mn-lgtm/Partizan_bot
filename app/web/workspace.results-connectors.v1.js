@@ -73,7 +73,7 @@
       node.setAttribute('aria-busy', 'true');
       try {
         await action();
-        if (current() && notice.textContent === 'Reading connection…') notice.textContent = '';
+        if (current() && (window.PartizanLocale?.originalText(notice) ?? notice.textContent) === 'Reading connection…') notice.textContent = '';
       } catch (error) {
         if (current()) {
           if (!content.childElementCount) content.append(button('Try again', 'reload'));

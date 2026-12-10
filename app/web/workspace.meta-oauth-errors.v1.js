@@ -309,7 +309,7 @@
     if (setup.can_check_again) {
       actions.appendChild(button('Check again', async (event) => {
         const control = event.currentTarget;
-        const original = control.textContent;
+        const original = (window.PartizanLocale?.originalText(control) ?? control.textContent);
         control.disabled = true;
         control.textContent = 'Checking Meta…';
         try {

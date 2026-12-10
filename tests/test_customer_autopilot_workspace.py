@@ -78,7 +78,8 @@ def test_autonomous_execution_controls_live_in_customer_workspace_not_start() ->
     assert 'id="activation-preview-directions"' in workspace.text
     assert 'id="activation-preview-label"' in workspace.text
     assert "Research evidence" in workspace.text
-    assert "What's the most you'd pay for one new customer?" in workspace.text
+    assert "Target cost per acquired customer, USD" in workspace.text
+    assert "including future deposits" in workspace.text
     assert 'id="autopilot-budget"' not in workspace.text
     assert "$149" not in workspace.text
     assert "Creators</span>" not in workspace.text

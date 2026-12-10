@@ -399,7 +399,7 @@
       button.addEventListener('click', async () => {
         const platform = button.getAttribute('data-channel-choice');
         if (!platform) return;
-        const original = button.textContent;
+        const original = (window.PartizanLocale?.originalText(button) ?? button.textContent);
         button.disabled = true;
         button.textContent = 'Saving choice…';
         try {
@@ -425,7 +425,7 @@
     $('channel-choice-research')?.addEventListener('click', async () => {
       const button = $('channel-choice-research');
       if (!button) return;
-      const original = button.textContent;
+      const original = (window.PartizanLocale?.originalText(button) ?? button.textContent);
       button.disabled = true;
       button.textContent = 'Researching selected channel…';
       try {
@@ -449,7 +449,7 @@
     $('channel-choice-draft')?.addEventListener('click', async () => {
       const button = $('channel-choice-draft');
       if (!button) return;
-      const original = button.textContent;
+      const original = (window.PartizanLocale?.originalText(button) ?? button.textContent);
       button.disabled = true;
       button.textContent = 'Preparing review draft…';
       try {
@@ -472,7 +472,7 @@
       const content = $('starting-move-draft-content');
       const title = $('starting-move-draft-title');
       if (!button || !content) return;
-      const original = button.textContent;
+      const original = (window.PartizanLocale?.originalText(button) ?? button.textContent);
       button.disabled = true;
       button.textContent = 'Saving…';
       try {

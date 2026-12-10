@@ -1,0 +1,54 @@
+.workspace-task-layout .workspace-before-launch #growth-dashboard,
+#workspace-first-launch[hidden] { display: none; }
+#workspace-first-launch {
+  color: var(--task-ink);
+  overflow-wrap: anywhere;
+  margin-bottom: 24px;
+}
+.first-launch-intro { margin: 0 0 20px; }
+#workspace-first-launch h2 {
+  margin: 5px 0 14px;
+  color: var(--task-ink);
+  font-size: clamp(26px, 3vw, 39px);
+  line-height: 1.12;
+  letter-spacing: -.035em;
+}
+.first-launch-kicker {
+  color: var(--task-muted);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .075em;
+  text-transform: uppercase;
+}
+.first-launch-brief summary { cursor: pointer; font-weight: 600; width: fit-content; }
+.first-launch-brief p { max-width: 68ch; white-space: pre-line; }
+.first-launch-brief a { margin-inline-end: 14px; }
+.first-launch-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(270px, 2fr); gap: 16px; align-items: start; }
+.first-launch-evidence, .first-launch-setup {
+  padding: clamp(18px, 2.2vw, 30px);
+  border: 1px solid var(--task-border);
+  border-radius: 14px;
+  background: var(--task-paper);
+  min-width: 0;
+}
+.first-launch-setup { background: #edf3e6; }
+#workspace-first-launch h3 { font-size: 23px; line-height: 1.2; margin: 5px 0 12px; }
+#workspace-first-launch h4, #workspace-first-launch dt { color: var(--task-ink); margin: 14px 0 4px; font-size: 14px; font-weight: 650; }
+#workspace-first-launch p, #workspace-first-launch dd, .first-launch-sources blockquote {
+  color: var(--task-muted); font-size: 15px; line-height: 1.55; margin: 6px 0 12px;
+}
+.first-launch-sources { margin: 16px 0; border-inline-start: 3px solid #a9bf99; padding-inline-start: 14px; }
+.first-launch-sources > div + div { margin-block-start: 12px; }
+#workspace-first-launch a { color: #35593e; text-decoration: underline; text-underline-offset: .15em; }
+#workspace-first-launch .button { white-space: normal; }
+#workspace-first-launch dl { margin: 13px 0; }
+#workspace-first-launch dt, #workspace-first-launch dd { margin-inline: 0; }
+.first-launch-buttons { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+@media (max-width: 800px) {
+  .first-launch-grid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
+.first-launch-jump { display: none; }
+@media (max-width: 800px) {
+  .first-launch-jump { display: block; margin-top: 12px; }
+  .first-launch-setup { scroll-margin-block: 1.5rem 5rem; }
+}

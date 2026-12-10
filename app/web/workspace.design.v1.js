@@ -64,16 +64,15 @@
   const pauseNotice = document.createElement('div'); pauseNotice.className = 'workspace-global-pause';
   pauseNotice.hidden = true;
   const pauseText = document.createElement('span'); pauseText.textContent = 'Acquisition is paused. Previous results remain available.';
-  const resume = document.createElement('button'); resume.type = 'button'; resume.className = 'button button-primary';
-  resume.textContent = 'Resume Partizan'; resume.addEventListener('click', () => $('resume-button').click());
-  pauseNotice.append(pauseText, resume); workspace.prepend(pauseNotice);
+  pauseNotice.append(pauseText, $('resume-button'));
+  document.querySelector('.ws-page-heading').after(pauseNotice);
   const money = (value) => typeof value === 'number' && Number.isFinite(value)
     ? `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: value > 0 && value < 0.01 ? 3 : 2 })}` : '—';
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   }[c]));
   const setText = (node, value) => {
-    if (node && node.textContent !== value) node.textContent = value;
+    if (node && (window.PartizanLocale?.originalText(node) ?? node.textContent) !== value) node.textContent = value;
   };
   const closeReview = () => { if (dialog.open) dialog.close(); };
   const revealControl = (node) => {
@@ -142,9 +141,10 @@
     node.before(details); details.append(summary, node);
   };
   fold(document.querySelector('.balance-card'), 'Budget', 'design-budget');
-  fold(document.querySelector('.guardrail-card'), 'Spending limits');
+  fold(document.querySelector('.guardrail-card'), 'Paid-test permission', 'design-paid-permission');
+  $('design-paid-permission').querySelector('summary').dataset.i18n = 'Разрешение на рекламные тесты';
   fold(document.querySelector('.integrations-card'), 'Connected accounts', 'design-accounts');
-  $('growth-run-controls').append(...document.querySelectorAll('.hero-actions .ws-run-state'));
+
 
   const organize = () => {
     // Keep native funding handlers and metric sources available for Home mirrors,
@@ -233,7 +233,7 @@
       ? ({ results: 'Results', activity: 'Activity', strategy: 'Strategy', review: 'Review queue' })[workspaceSection]
       : ({ overview: growthData?.performance?.periods?.['7']?.acquisition ? 'Overview' : 'Overview', channels: 'Channels', settings: 'Project settings' })[tab] || 'Your growth');
     $('workspace-status').hidden = true;
-    document.querySelector('.hero-actions').hidden = tab !== 'overview';
+    document.querySelector('.hero-actions').hidden = !signedIn;
     $('design-page-subtitle').hidden = false;
     setText($('design-page-subtitle'), projectMode ? 'Your product, sources and saved versions.' : onResults ? ({results:'Recorded outcomes, work and spending.',activity:'Searches, decisions and confirmed deliveries.',review:'Messages waiting for your decision.',strategy:'Who we are looking for, how we write, and the evidence behind the approach.'})[workspaceSection] : ({ overview: '', channels: 'Choose what Partizan can do on each platform.', settings: 'Your budget, accounts and project.' })[tab] || '');
     if (tab === 'experiments') resultSection = 'tests';
@@ -293,7 +293,7 @@
     document.querySelectorAll('[data-mirror]').forEach((target) => {
       const source = $(target.dataset.mirror);
       if (!source) return;
-      const value = source.textContent.trim();
+      const value = (window.PartizanLocale?.originalText(source) ?? source.textContent).trim();
       setText(target, target.hasAttribute('data-currency') && !value.startsWith('$') && value !== '—' ? `$${value}` : value);
     });
     const choice = [$('execution-request-card'), $('channel-choice-card'), $('activation-card')]
@@ -317,7 +317,14 @@
     const published = [...document.querySelectorAll('#community-action-inbox .community-action-card[data-action-status="EXECUTED"]')]
       .sort((a, b) => (b.dataset.executedAt || '').localeCompare(a.dataset.executedAt || ''))[0];
     setText($('design-recent-title'), published ? (published.dataset.actionType === 'COMMENT' ? 'Comment published' : 'Message published') : 'No confirmed publications yet');
-    setText($('design-recent-copy'), published ? published.querySelector('strong').textContent : 'Published messages will appear in Activity.');
+    const recentCopy = $('design-recent-copy');
+    recentCopy.toggleAttribute('data-i18n-ignore', Boolean(published));
+    if (published) {
+      const title = published.querySelector('strong').textContent;
+      if (recentCopy.textContent !== title) recentCopy.textContent = title;
+    } else {
+      setText(recentCopy, 'Published messages will appear in Activity.');
+    }
     document.querySelector('.ws-recent-check').hidden = !published;
     $('home-review-tools').hidden = !choice || Boolean(actionRead.items.length);
     syncGrowth();

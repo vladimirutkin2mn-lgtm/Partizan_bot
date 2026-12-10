@@ -151,7 +151,9 @@ def test_work_count_uses_confirmed_executions_and_known_communities_not_drafts()
         "id": action, "platform": "TELEGRAM", "status": "EXECUTED",
         "target_url": "https://t.me/example/11", "executed_at": NOW.isoformat(),
     })
-    result = read(data).periods["7"].acquisition
+    period = read(data).periods["7"]
+    assert period.publications[0].published_url is None
+    result = period.acquisition
     assert (result.kind, result.count, result.community_count) == ("WORK", 1, 1)
     assert result.cost_per_result_usd is None
 
@@ -311,14 +313,23 @@ def test_publications_require_confirmation_and_use_separate_publication_and_firs
     store.put(
         "customer_telegram_publish_receipt",
         action,
-        {"outcome": "EXECUTED", "published_at": (NOW - timedelta(days=10)).isoformat()},
+        {
+            "outcome": "EXECUTED", "published_at": (NOW - timedelta(days=10)).isoformat(),
+            "executed_url": "https://t.me/example/1?comment=22",
+        },
     )
     put_payment(store, exp, "new", days=1)
     result = read(data)
     assert result.periods["7"].customers == 1
     assert result.periods["7"].publication_count == 0  # payment from an older publication
+    assert sum(day.confirmed_publications for day in result.periods["7"].daily) == 0
+    days = {row.day: row for row in result.periods["30"].daily}
+    assert days[(NOW - timedelta(days=10)).date()].confirmed_publications == 1
+    assert days[(NOW - timedelta(days=1)).date()].confirmed_publications == 0
     pub = result.periods["30"].publications[0]
     assert pub.title == "Community"
+    assert pub.published_url == "https://t.me/example/1?comment=22"
+    assert pub.target_url == "https://t.me/example/1"
     assert pub.customers == 1 and pub.content_text == "Saved exact text"
     store.locked = False
     store.put(
@@ -328,6 +339,23 @@ def test_publications_require_confirmation_and_use_separate_publication_and_firs
     )
     assert read(data).periods["30"].publication_count == 0
     assert CustomerGrowthResultsService(store).for_product(product, now=NOW).paid_customers == 1
+
+
+def test_daily_publications_include_actions_beyond_the_retained_detail_limit():
+    data = setup()
+    store, _, product, _, _, _ = data
+    for i in range(201):
+        action, experiment = f"action-{i}", f"experiment-{i}"
+        store.put("distribution_experiment", experiment, {
+            "id": experiment, "product_id": str(product), "action_id": action,
+        })
+        store.put("distribution_action", action, {
+            "id": action, "experiment_id": experiment, "platform": "TELEGRAM",
+            "status": "EXECUTED", "executed_at": (NOW - timedelta(days=1) if i == 0 else NOW).isoformat(),
+        })
+    period = read(data).periods["7"]
+    assert len(period.publications) == 200 and period.publication_count == 201
+    assert [row.confirmed_publications for row in period.daily] == [0, 0, 0, 0, 0, 1, 200]
 
 
 def test_many_subcent_provider_costs_allocate_canonical_rounding_without_negative_daily_values():

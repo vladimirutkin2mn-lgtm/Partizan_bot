@@ -3,15 +3,26 @@
   const $ = id => document.getElementById(id);
   if (!$('workspace')) return;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const money = value => typeof value === 'number' && value > 0 && value < .000001 ? '<$0.000001' : typeof value === 'number' && Number.isFinite(value)
-    ? `$${value.toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 6})}` : '—';
+  const localized = (en, ru) => window.PartizanLocale?.t(en, ru) ?? (document.documentElement.lang === 'ru' ? ru : en);
+  const russianNumbers = () => document.documentElement.lang === 'ru';
+  const dollars = {
+    en: new Intl.NumberFormat('en-US', {style:'currency', currency:'USD', maximumFractionDigits:6}),
+    ru: new Intl.NumberFormat('ru-RU', {style:'currency', currency:'USD', maximumFractionDigits:6}),
+  };
+  const money = value => {
+    if (!Number.isFinite(value)) return '—';
+    const formatter = russianNumbers() ? dollars.ru : dollars.en;
+    return value > 0 && value < .000001 ? '<' + formatter.format(.000001) : formatter.format(value);
+  };
   const isDetailRoute = path => /^(publication|channel|balance|measurement|profile)(?:\/|\?|$)/.test(path.replace(/^#\//,''));
-  const text = (id, value) => { if ($(id) && $(id).textContent !== String(value)) $(id).textContent = value; };
+  const text = (id, value) => { if ($(id) && (window.PartizanLocale?.originalText($(id)) ?? $(id).textContent) !== String(value)) $(id).textContent = value; };
   const name = platform => ({TELEGRAM:'Telegram', INSTAGRAM:'Meta', REDDIT:'Reddit', TIKTOK:'TikTok', UNASSIGNED:'Unassigned'}[platform] || platform);
   const date = (value, {utc = false} = {}) => {
     const d = new Date(value);
     const timeZone = utc ? 'UTC' : 'Europe/Moscow';
-    return value && Number.isFinite(d.getTime()) ? d.toLocaleString('en-GB', {dateStyle:'medium', timeStyle:'short', timeZone}) + (utc ? ' UTC' : ' MSK') : 'Date not recorded';
+    if (!value || !Number.isFinite(d.getTime())) return russianNumbers() ? 'Дата неизвестна' : 'Date not recorded';
+    return d.toLocaleString(russianNumbers() ? 'ru-RU' : 'en-GB', {dateStyle:'medium', timeStyle:'short', timeZone})
+      + (utc ? ' UTC' : russianNumbers() ? ' МСК' : ' MSK');
   };
   const resultDate = value => date(value, {utc: true});
   const day = value => value ? String(value).slice(0, 10) : 'Unknown date';
@@ -24,7 +35,17 @@
   const selected = () => current()?.performance?.periods?.[period];
   const enabled = () => Boolean(selected()?.acquisition);
   const costLabel = a => a.kind === 'VISIT' ? 'Cost per recorded visit' : 'Cost per attributed result';
-  const measurementText = a => `${a.definition} ${a.coverage_note}`;
+  const measurementText = a => {
+    const source = `${a.definition} ${a.coverage_note}`;
+    if (a.kind === 'WORK') return localized(source, 'Учитываются подтверждённые публикации. Данных о переходах и действиях клиентов пока нет.');
+    const definition = a.kind === 'VISIT'
+      ? 'Считаем зарегистрированные переходы. Один человек может перейти по ссылке несколько раз.'
+      : 'Для каждого аккаунта учитывается первое событие этого типа с атрибуцией к проекту.';
+    const coverage = 'Ноль означает, что за период нет записанных событий. Атрибуция сама по себе не подтверждает, что событие произошло благодаря публикации.';
+    const costs = a.coverage_note?.includes('Costs and measurement coverage differ')
+      ? ' Стоимость результата недоступна: расходы и события относятся к разным наборам каналов.' : '';
+    return localized(source, definition + ' ' + coverage + costs);
+  };
   const navigate = (section, extra = {}) => window.dispatchEvent(new CustomEvent('partizan:workspace-navigate', {detail:{section, ...extra}}));
   const setHash = path => {
     if (!enabled() || applyingRoute) return;
@@ -55,9 +76,10 @@
     const p = selected()?.publications?.find(row => row.action_id === id);
     if (!p) {show('Record unavailable', '<p>This publication is not in the retained results for this period. Open Activity for the saved action history.</p>'); return;}
     activePublication = id;
-    const basis = p.preparation_basis, target = url(p.target_url), a = selected().acquisition;
+    const basis = p.preparation_basis, target = url(p.target_url), output = url(p.published_url), a = selected().acquisition;
     show(p.title, `<p class="v3-meta">${esc(name(p.platform))} · Confirmed publication · ${esc(resultDate(p.published_at))}</p>
       <section class="v3-published-content"><h3>Published content</h3><blockquote>${esc(p.content_text || 'No saved text')}</blockquote>
+      ${output ? `<p><a href="${esc(output)}" target="_blank" rel="noopener noreferrer">${esc(localized('Open publication ↗', 'Открыть публикацию ↗'))}</a></p>` : ''}
       ${target ? `<a href="${esc(target)}" target="_blank" rel="noopener noreferrer">Original discussion or destination ↗</a>` : '<p>No original destination link was saved.</p>'}</section>
       ${p.content_text?.trim() ? `<button class="text-button" type="button" data-rate-publication="${esc(p.action_id)}" data-rating-project="${esc(project())}">Rate publication</button>` : ''}
       <h3>Why this placement</h3><dl class="v3-facts">${definition('Original context', p.context_text)}
@@ -69,6 +91,7 @@
       <h3>Measured results</h3><p>${a.kind === 'PAID' && p.customers != null ? `${esc(p.customers)} first attributed paying customers in the selected period. Attribution does not establish incremental impact.` : 'No publication-level acquisition result is established by these records. Channel events are not assigned to this publication.'}</p>
       <h3>Costs</h3><p>Shared research and channel costs are not arbitrarily assigned to a comment. Open the channel or spending history for the available breakdown.</p>
       <div class="v3-actions"><button class="text-button" data-v3-channel="${esc(p.platform)}">Channel results →</button><button class="text-button" data-v3-balance>Spending history →</button></div>`);
+    $('workspace-evidence-title').setAttribute('data-i18n-ignore', '');
   };
   const channel = platform => {
     const p = selected(), a = p?.acquisition;
@@ -85,18 +108,49 @@
   const balance = () => {
     const data = current(); if (!data) return;
     const b = data.autopilot?.growth_balance || {}, performance = data.performance;
-    const finite = v => typeof v === 'number' && Number.isFinite(v);
-    const reconcile = [b.funded_usd,b.used_usd,b.reserved_usd ?? 0,b.available_usd].every(finite)
-      && Math.abs(b.funded_usd - b.used_usd - (b.reserved_usd || 0) - b.available_usd) < .000001;
-    show('Growth balance', `<div class="v3-metrics">${metric('Available',money(b.available_usd))}${metric('Reserved · not spent',money(b.reserved_usd ?? 0))}${metric('Spent · all time',money(b.used_usd))}</div>
-      <p>${reconcile ? `${money(b.funded_usd)} added = ${money(b.used_usd)} spent + ${money(b.reserved_usd ?? 0)} reserved + ${money(b.available_usd)} available.` : 'The canonical available, reserved and spent amounts are shown separately. A reconciliation is not established.'}</p>
-      <p>Channel choices determine where new work is allowed. Adding funds does not change those choices. A reservation is not a settled charge.</p>
-      <button class="button button-primary" type="button" data-v3-fund>Add funds</button><h3>Recorded transactions</h3>
-      ${performance?.spending_history_reconciled ? '<p class="v3-meta">Dated costs reconcile to all-time spend. Provider costs include their proportional management fee allocation.</p>' : '<p class="v3-unknown">The available dated records do not fully reconcile to total spend. Missing transactions or dates are not invented; the canonical total remains above.</p>'}
-      ${(performance?.spending_records || []).map(r => `<div class="v3-transaction"><div><strong>${esc(r.description)}</strong><small>${esc(date(r.occurred_at))}${r.platform?' · '+esc(name(r.platform)):''}</small></div><span>${r.kind === 'TOPUP'?'+':'−'}${esc(money(r.amount_usd))}</span></div>`).join('') || '<p>No matching transaction records are available.</p>'}
-      ${performance?.spending_history_truncated ? '<p>Showing the 200 most recent available records.</p>' : ''}
-      <details><summary>More budget and payment controls</summary><button class="text-button" data-v3-native-budget>Open budget settings →</button></details>`);
+    const t = (en, ru) => window.PartizanLocale?.t(en, ru) ?? en;
+    const reconcile = [b.funded_usd, b.used_usd, b.reserved_usd, b.available_usd].every(Number.isFinite)
+      && Math.abs(b.funded_usd - b.used_usd - b.reserved_usd - b.available_usd) < .000001;
+    const target = Number.isFinite(data.target_max_cac) && data.target_max_cac > 0
+      ? definition(t('Target cost per acquired customer', 'Целевая стоимость привлечения клиента'), money(data.target_max_cac)) : '';
+    const receiptLabels = new Map([
+      ['Confirmed funds added', 'Пополнение баланса'],
+      ['Recorded service charge', 'Оплата услуг'],
+      ['Settled dated cost, including allocated management fees where applicable', 'Подтверждённый расход с учётом применимой комиссии'],
+    ]);
+    const feeLabel = Number.isFinite(b.management_fee_pct)
+      ? t(`Management fee · ${b.management_fee_pct}% of advertising spend`, `Комиссия за управление · ${b.management_fee_pct}% расходов на рекламу`)
+      : t('Management fee', 'Комиссия за управление');
+    const records = (performance?.spending_records || []).map(r => `<div class="v3-transaction"><div><strong>${esc(t(r.description, receiptLabels.get(r.description) ?? r.description))}</strong><small>${esc(date(r.occurred_at))}${r.platform?' · '+esc(name(r.platform)):''}</small></div><span>${r.kind === 'TOPUP'?'+':'−'}${esc(money(r.amount_usd))}</span></div>`).join('');
+    show(t('Growth balance', 'Баланс проекта'), `<div class="v3-metrics">
+      ${metric(t('Available', 'Доступно'),money(b.available_usd))}
+      ${metric(t('Reserved · not spent', 'В резерве'),money(b.reserved_usd))}
+      ${metric(t('Spent · all time', 'Потрачено за всё время'),money(b.used_usd))}</div>
+      <p>${reconcile
+        ? esc(t(`${money(b.funded_usd)} added = ${money(b.used_usd)} spent + ${money(b.reserved_usd)} reserved + ${money(b.available_usd)} available.`,
+          `Внесено ${money(b.funded_usd)} = потрачено ${money(b.used_usd)} + в резерве ${money(b.reserved_usd)} + доступно ${money(b.available_usd)}.`))
+        : `${t('Total deposits', 'Всего внесено')} · ${esc(money(b.funded_usd))}. ${t('The balance breakdown could not be reconciled.', 'Сверить итоговый баланс с расходами и резервом не удалось.')}`}</p>
+      <h3>${t('Paid-test permission', 'Разрешение на рекламные тесты')}</h3>
+      <dl>${definition(t('Status', 'Статус'), $('paid-permission-state').textContent)}${target}</dl>
+      <p>${esc($('funding-scope').textContent)}</p>
+      <div class="v3-actions"><button class="button button-primary" type="button" data-v3-fund>${t('Add funds', 'Пополнить баланс')}</button>
+      <button class="text-button" type="button" data-v3-permission>${t('Review permission →', 'Проверить разрешение →')}</button></div>
+      <details><summary>${t('What the project paid for', 'Из чего складываются расходы')}</summary><dl>
+        ${definition(t('Advertising spend', 'Расходы на рекламу'), money(b.acquisition_spend_usd))}
+        ${definition(feeLabel, money(b.management_fee_usd))}
+        ${definition(t('Channel execution fees', 'Плата за действия в каналах'), money(b.execution_fee_usd))}</dl></details>
+      <h3>${t('Recorded transactions', 'История операций')}</h3>
+      <p class="${performance?.spending_history_reconciled ? 'v3-meta' : 'v3-unknown'}">${performance?.spending_history_reconciled
+        ? t('Dated expenses match total spend. Advertising costs include the allocated management fee.', 'Расходы по датам совпадают с итоговой суммой. В расходы на рекламу входит комиссия за управление.')
+        : t('Dated transactions could not be reconciled with total spend.', 'Сверить операции с известной датой и общую сумму расходов не удалось.')}</p>
+      ${records || `<p>${t('No matching transaction records are available.', 'Записей об операциях пока нет.')}</p>`}
+      ${performance?.spending_history_truncated ? `<p>${t('Showing the 200 most recent available records.', 'Показаны 200 последних доступных записей.')}</p>` : ''}
+      <details><summary>${t('More budget and payment controls', 'Бюджет и оплата')}</summary><button class="text-button" data-v3-native-budget>${t('Open budget settings →', 'Открыть настройки бюджета →')}</button></details>`);
   };
+
+  window.addEventListener('partizan:languagechange', () => {
+    if (dialog.open && dialog.querySelector('[data-v3-permission]')) balance();
+  });
 
   const profile = async () => {
     const requested=project();if(!current())return;
@@ -160,11 +214,11 @@
       <p class="v3-meta">${reviewed ? 'Saved product understanding' : pending ? 'Proposed understanding · waiting for your review' : 'Product understanding needs review'}${saved?.product_revision_id ? ' · revision '+esc(saved.product_revision_id.slice(0,12)) : ''}</p>
       ${!reviewed || saved?.dependent_research_status === 'REFRESH_REQUIRED' ? '<p class="v3-unknown">Review the product basis before treating the audience or approach below as current. Historical actions keep their own saved basis.</p>' : ''}
       ${detail('Product & value',`<p>${esc(legacy && !pending ? current()?.project?.brief || 'The saved legacy description needs review.' : facts.description || 'No product description is available yet.')}</p>`)}
-      ${detail('Who we are looking for',hypotheses.length ? '<ul>'+hypotheses.map(h=>`<li>${esc(h)}</li>`).join('')+'</ul><p class="v3-meta">Product-derived hypotheses; customer response has not validated these segments.</p>' : '<p>No specific audience hypothesis is saved. Review the product details to establish the basis for future research.</p>')}
-      ${detail('Approach recorded for the latest available publication',basis ? `<p>${esc(basis.approach?.hypothesis || 'No hypothesis recorded')}</p><p class="v3-meta">Historical preparation · ${esc(date(basis.prepared_at))}. This is not proof of today’s active strategy.</p>` : '<p>No preparation approach was retained for these historical publications. A new strategy or learning is not inferred from their existence.</p>')}
-      ${detail('Character & tone',voice ? `<p>${esc(voice.character?.character_summary)}</p><p>${esc(voice.character?.default_tone)}</p>` : '<p>No current assigned writing style is recorded. Saved candidates and previous versions can be inspected in the product settings.</p>')}
-      ${detail('Recorded learning decisions',decisions.length ? decisions.slice(0,5).map(d=>`<p><strong>${esc(d.decision || d.outcome || 'Saved decision')}</strong> · ${esc((d.reasons || []).join('; '))}</p>`).join('') : '<p>No retained learning decision explains a change of approach yet. Operational checks are shown in Activity.</p>')}
-      ${detail('Still unknown',`<p>${esc(selected().acquisition.kind === 'WORK' ? 'Customer response is not measured. Publications do not establish visits, bot starts or customers.' : 'Recorded attribution does not prove incremental impact or identify which audience hypothesis works best.')}</p>`)}
+      ${detail('Who we are looking for',hypotheses.length ? '<ul>'+hypotheses.map(h=>`<li>${esc(h)}</li>`).join('')+'</ul><p class="v3-meta">Product-derived hypotheses; customer response has not validated these segments.</p>' : '<p data-ui-copy>No specific audience hypothesis is saved. Review the product details to establish the basis for future research.</p>')}
+      ${detail('Approach recorded for the latest available publication',basis ? `<p>${esc(basis.approach?.hypothesis || 'No hypothesis recorded')}</p><p class="v3-meta">Historical preparation · ${esc(date(basis.prepared_at))}. This is not proof of today’s active strategy.</p>` : '<p data-ui-copy>No preparation approach was retained for these historical publications. A new strategy or learning is not inferred from their existence.</p>')}
+      ${detail('Character & tone',voice ? `<p>${esc(voice.character?.character_summary)}</p><p>${esc(voice.character?.default_tone)}</p>` : '<p data-ui-copy>No current assigned writing style is recorded. Saved candidates and previous versions can be inspected in the product settings.</p>')}
+      ${detail('Recorded learning decisions',decisions.length ? decisions.slice(0,5).map(d=>`<p><strong>${esc(d.decision || d.outcome || 'Saved decision')}</strong> · ${esc((d.reasons || []).join('; '))}</p>`).join('') : '<p data-ui-copy>No retained learning decision explains a change of approach yet. Operational checks are shown in Activity.</p>')}
+      ${detail('Still unknown',`<p data-ui-copy>${esc(selected().acquisition.kind === 'WORK' ? 'Customer response is not measured. Publications do not establish visits, bot starts or customers.' : 'Recorded attribution does not prove incremental impact or identify which audience hypothesis works best.')}</p>`)}
       <div class="v3-actions"><button class="text-button" data-v3-product>Review product & sources →</button><button class="text-button" data-v3-tests>Tests & learning →</button></div>`;
     for (const [node,label] of [[$('telegram-communities-panel'),'Saved communities & access evidence'],[document.querySelector('.research-card'),'Research archive · hypotheses and source diagnostics']]) {
       if (!node) continue;
@@ -183,6 +237,73 @@
     evidence=event.detail;renderStrategy();
   });
   window.addEventListener('partizan:communities-rendered',renderStrategy);
+  function outcomeMoney(value) {
+    if (document.documentElement.lang !== 'ru' || !Number.isFinite(value)) return money(value);
+    if (value > 0 && value < .000001) return '<0,000001 $';
+    return new Intl.NumberFormat('ru-RU', {
+      style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 6
+    }).format(value);
+  }
+  function renderOutcome(p) {
+    const hero = $('workspace-outcome-hero'), tracking = $('workspace-outcome-tracking');
+    const a = p.acquisition;
+    hero.dataset.metricKind = a.kind;
+    text('workspace-outcome-heading', localized(`Summary for the last ${period} days`, `Итоги за последние ${period} дней`));
+    const format = new Intl.DateTimeFormat(document.documentElement.lang === 'ru' ? 'ru-RU' : 'en-GB', {
+      day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'
+    });
+    const first = new Date(p.start + 'T00:00:00Z'), last = new Date(p.end + 'T00:00:00Z');
+    if (Number.isFinite(first.getTime()) && Number.isFinite(last.getTime())) {
+      const range = format.formatRange ? format.formatRange(first, last) : format.format(first) + ' – ' + format.format(last);
+      text('growth-period-label', range + ' · UTC');
+    }
+    const row = p.publications?.[0], receipt = $('workspace-outcome-receipt');
+    const output = url(row?.published_url);
+    const latestLabel = localized('Latest publication', 'Последняя публикация');
+    const linkLabel = localized('Open publication ↗', 'Открыть публикацию ↗');
+    const recordLabel = localized('Publication details →', 'Подробнее о публикации →');
+    const stamp = row && new Date(row.published_at);
+    const when = stamp && Number.isFinite(stamp.getTime()) ? format.format(stamp) + ' · UTC' : '';
+    const receiptHtml = row
+      ? `<div><span>${esc(latestLabel)} · ${esc(name(row.platform))} · ${esc(when)}</span><strong data-i18n-ignore>${esc(row.title)}</strong></div>` +
+        (output ? `<a href="${esc(output)}" rel="noopener noreferrer" target="_blank">${esc(linkLabel)}</a>`
+          : `<button type="button" data-v3-publication="${esc(row.action_id)}">${esc(recordLabel)}</button>`)
+      : `<div><strong>${esc(p.publication_count > 0
+        ? localized('Publication details unavailable', 'Подробности публикаций недоступны')
+        : localized('No confirmed publications in this period', 'За этот период подтверждённых публикаций нет'))}</strong></div>`;
+    if (receipt.dataset.rendered !== receiptHtml) {
+      receipt.innerHTML = receiptHtml;
+      receipt.dataset.rendered = receiptHtml;
+    }
+    receipt.hidden = false;
+    tracking.hidden = false;
+    const label = a.kind === 'WORK'
+      ? localized('Customer results have no recorded events yet.', 'Событий от клиентов пока нет.')
+      : localized('Attributed events are recorded for this project.', 'По проекту учитываются события с атрибуцией.');
+    if (tracking.firstElementChild.textContent !== label) tracking.firstElementChild.textContent = label;
+  }
+  function clearOutcome() {
+    const hero = $('workspace-outcome-hero');
+    if (!hero.hasAttribute('data-metric-kind')) return;
+    delete hero.dataset.metricKind;
+    for (const [field, label] of [['growth-customers','Paying customers'],['growth-spend','Total spent'],['growth-cac','Cost per customer']]) {
+      $(field).previousElementSibling.textContent = label;
+      text(field, '—');
+    }
+    text('growth-customers-note', 'No data yet');
+    text('growth-cac-note', 'No data yet');
+    text('growth-budget-value', '—');
+    text('design-recent-title', 'No confirmed publications yet');
+    text('design-recent-copy', 'Published messages will appear in Activity.');
+    const receipt = $('workspace-outcome-receipt');
+    receipt.hidden = true;
+    receipt.replaceChildren();
+    delete receipt.dataset.rendered;
+    $('workspace-outcome-tracking').hidden = true;
+    $('workspace-overview-chart-slot').replaceChildren();
+    text('workspace-outcome-heading', localized('Performance', 'Показатели'));
+    $('growth-measurement-summary')?.remove();
+  }
   function renderHome(data) {
     const id = data?.project?.project_id;
     if (!id || id !== project()) return false;
@@ -193,16 +314,24 @@
     if (lastProject && lastProject !== id) {period='7'; close(); history.replaceState({},'',location.pathname+location.search+'#/overview?period=7');}
     lastProject=id; latest={projectId:id,data};
     const p = selected(), a = p.acquisition, b = data.autopilot?.growth_balance || {};
-    homePeriod(); text('growth-period-label', `${p.start}–${p.end} · UTC`);
+    homePeriod(); renderOutcome(p);
     const primary = $('growth-customers'), secondary = $('growth-cac');
-    primary.previousElementSibling.textContent = a.label;
+    const labels = {WORK:'Подтверждённые публикации', VISIT:'Зарегистрированные переходы', PAID:'Платящие клиенты с атрибуцией',
+      SIGNUP:'Первые регистрации с атрибуцией', BOT_START:'Первые запуски бота с атрибуцией'};
+    primary.previousElementSibling.textContent = localized(a.label, labels[a.kind] || a.label);
     text('growth-customers', a.count); text('growth-customers-note', a.kind === 'WORK' ? 'Confirmed work, not acquired customers' : 'Recorded attributed events');
-    $('growth-spend').previousElementSibling.textContent='Spent in this period'; text('growth-spend',money(p.spent_usd));
+    $('growth-spend').previousElementSibling.textContent = localized('Spent in this period', 'Расходы за период');
+    text('growth-spend',outcomeMoney(p.spent_usd));
     secondary.previousElementSibling.textContent = a.kind === 'WORK' ? 'Communities with publications' : costLabel(a);
     text('growth-cac',a.kind === 'WORK' ? a.community_count ?? '—' : money(a.cost_per_result_usd));
     text('growth-cac-note',a.kind === 'WORK' ? 'Only identifiable community destinations' : 'Period spend ÷ recorded results');
     text('growth-tracking-note',measurementText(a));
-    text('growth-balance-note',b.reserved_usd > 0 ? `${money(b.reserved_usd)} reserved; not yet spent.` : 'Unused funds remain available.');
+    text('growth-budget-value',outcomeMoney(b.available_usd));
+    text('growth-balance-note', b.reserved_usd > 0
+      ? localized(`${outcomeMoney(b.reserved_usd)} reserved for pending work.`, `В резерве на начатые работы: ${outcomeMoney(b.reserved_usd)}.`)
+      : localized('Available in your project balance.', 'Доступно на балансе проекта.'));
+    text('growth-budget-title', localized('Available balance', 'Доступный баланс'));
+    text('growth-balance-details', localized('Balance and transactions →', 'Баланс и операции →'));
     text('growth-trend-title',a.label);
     let measured = $('growth-measurement-summary');
     if (!measured) {
@@ -211,9 +340,10 @@
       document.querySelector('.growth-summary').append(measured);
     }
     const lacksCustomerResults = a.kind === 'WORK';
-    measured.querySelector('span').textContent = lacksCustomerResults ? 'Customers acquired' : 'Confirmed publications';
+    measured.querySelector('span').textContent = lacksCustomerResults ? localized('Customers acquired', 'Привлечённые клиенты') : localized('Confirmed publications', 'Подтверждённые публикации');
     measured.querySelector('strong').textContent = lacksCustomerResults ? '—' : String(p.publication_count ?? '—');
     measured.querySelector('small').textContent = lacksCustomerResults ? 'Customers and CAC not measured' : 'Delivered';
+    renderPublicationsTrend(p);
     const bars = a.daily || [], peak=Math.max(1,...bars.map(x=>x.count));
     $('growth-daily').dataset.days=String(bars.length);
     const trendPeriod=document.querySelector('.growth-trend .growth-section-head > span');if(trendPeriod)trendPeriod.textContent=`Last ${period} days · UTC`;
@@ -251,13 +381,50 @@
 
   const resultsPlot = $('results-chart-bars');
   const resultsDaySelection = $('results-day-selection');
-  const resultsDayFormat = new Intl.DateTimeFormat('en-GB', {day:'numeric', month:'short', timeZone:'UTC'});
+  const chartLocale = () => document.documentElement.lang === 'ru' ? 'ru-RU' : 'en-GB';
+  const parseChartDay = iso => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
+    const parsed = new Date(iso + 'T00:00:00Z');
+    return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0,10) === iso ? parsed : null;
+  };
+  const chartDateFormat = () => new Intl.DateTimeFormat(chartLocale(), {day:'numeric', month:'short', timeZone:'UTC'});
+  const publicationSeries = p => {
+    if (p.daily?.length && p.daily.every(row => Number.isInteger(row.confirmed_publications))) {
+      return p.daily.map(row => ({day:row.day, count:row.confirmed_publications}));
+    }
+    // Older reports have a complete publication series only when work is the primary measure.
+    return p.acquisition.kind === 'WORK' ? p.acquisition.daily || [] : [];
+  };
+  function renderPublicationsTrend(p) {
+    const slot = $('workspace-overview-chart-slot');
+    if (!slot) return;
+    const rows = publicationSeries(p).filter(row => Number.isInteger(row.count) && row.count >= 0 && parseChartDay(row.day));
+    slot.hidden = rows.length === 0;
+    if (!rows.length) { slot.replaceChildren(); slot.trendMarkup = ''; return; }
+    const peak = Math.max(1, ...rows.map(row => row.count));
+    const dates = chartDateFormat();
+    const title = localized('Daily publications', 'Публикации по дням');
+    const label = localized(`Open the ${period}-day publications chart`, `Открыть график публикаций за ${period} дней`);
+    const bars = rows.map(row => `<i class="${row.count ? '' : 'zero'}" style="height:${row.count / peak * 100}%"></i>`).join('');
+    const markup = `<button type="button" class="workspace-mini-trend" data-v3-publications-trend aria-label="${esc(label)}"><span>${esc(title)} <b aria-hidden="true">→</b></span><span class="workspace-mini-bars" aria-hidden="true">${bars}</span><span class="workspace-mini-ticks" aria-hidden="true"><small>${esc(dates.format(parseChartDay(rows[0].day)))}</small><small>${esc(dates.format(parseChartDay(rows.at(-1).day)))}</small></span></button>`;
+    if (!slot.firstElementChild || slot.trendMarkup !== markup) {
+      slot.innerHTML = markup;
+      slot.trendMarkup = markup;
+    }
+  }
   const resultsMeasures = {
-    WORK: {title:'Publications over time', unit:'publication'},
-    PAID: {title:'Attributed paying customers over time', unit:'paying customer'},
-    SIGNUP: {title:'Attributed signups over time', unit:'signup'},
-    BOT_START: {title:'Attributed bot starts over time', unit:'bot start'},
-    VISIT: {title:'Recorded visits over time', unit:'visit event'},
+    WORK: {title:'Publications over time', heading:'Публикации по дням', tab:'Публикации', unit:'publication', forms:['публикация','публикации','публикаций']},
+    PAID: {title:'Attributed paying customers over time', heading:'Платящие клиенты по дням', tab:'Платящие клиенты', unit:'paying customer', forms:['платящий клиент','платящих клиента','платящих клиентов']},
+    SIGNUP: {title:'Attributed signups over time', heading:'Регистрации по дням', tab:'Регистрации', unit:'signup', forms:['регистрация','регистрации','регистраций']},
+    BOT_START: {title:'Attributed bot starts over time', heading:'Запуски бота по дням', tab:'Запуски бота', unit:'bot start', forms:['запуск бота','запуска бота','запусков бота']},
+    VISIT: {title:'Recorded visits over time', heading:'Переходы по дням', tab:'Переходы', unit:'visit event', forms:['переход','перехода','переходов']},
+  };
+  const russianForms = new Intl.PluralRules('ru');
+  const measureCount = (measure, count) => {
+    if (!Number.isFinite(count)) return localized('No data','Нет данных');
+    const form = russianForms.select(count);
+    const ru = measure.forms[form === 'one' ? 0 : form === 'few' ? 1 : 2];
+    return count + ' ' + localized(measure.unit + (count === 1 ? '' : 's'), ru);
   };
   let selectedResultsDay = null;
   const plotDays = () => [...resultsPlot.querySelectorAll('button[data-results-day]')];
@@ -270,17 +437,27 @@
   const selectPlotDay = (button, {focus = false, reveal = true} = {}) => {
     if (!button) return;
     selectedResultsDay = button.dataset.resultsDay;
-    plotDays().forEach(choice => {
+    const days = plotDays();
+    days.forEach(choice => {
       choice.tabIndex = choice === button ? 0 : -1;
       choice.setAttribute('aria-checked', String(choice === button));
     });
     text('results-day-readout', button.getAttribute('aria-label'));
+    $('results-day-previous').disabled = button === days[0];
+    $('results-day-next').disabled = button === days.at(-1);
     if (focus) button.focus({preventScroll:true});
     if (reveal) revealPlotDay(button);
   };
   resultsPlot.addEventListener('click', event => {
     const button = event.target.closest('button[data-results-day]');
     if (button) selectPlotDay(button);
+  });
+  resultsDaySelection.addEventListener('click', event => {
+    const step = event.target.closest('button');
+    if (!step) return;
+    const days = plotDays();
+    const index = days.findIndex(choice => choice.dataset.resultsDay === selectedResultsDay);
+    selectPlotDay(days[index + (step.id === 'results-day-next' ? 1 : -1)]);
   });
   resultsPlot.addEventListener('keydown', event => {
     const days = plotDays();
@@ -298,6 +475,7 @@
     selectPlotDay(days[next], {focus:true});
   });
   const resetResultsPlot = () => {
+    $('results-chart-scale').hidden = true;
     resultsPlot.classList.remove('results-chart-interactive','results-chart-dense');
     resultsPlot.setAttribute('role','img');
     resultsPlot.removeAttribute('aria-label');
@@ -313,10 +491,9 @@
   };
   const renderResultsPlot = (rows, measure, label, emptyMessage) => {
     const values = rows.flatMap(row => {
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(row?.day)) return [];
-      const date = new Date(`${row.day}T00:00:00Z`);
-      if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== row.day) return [];
-      return [{day:row.day, date, count:Number.isFinite(row.count) ? row.count : null}];
+      const date = parseChartDay(row?.day);
+      if (!date) return [];
+      return [{...row, date, count:Number.isFinite(row.count) ? row.count : null}];
     });
     const restoreFocus = resultsPlot.contains(document.activeElement);
     const oldScroll = resultsPlot.scrollLeft;
@@ -333,23 +510,32 @@
     resultsPlot.classList.add('results-chart-interactive');
     resultsPlot.classList.toggle('results-chart-dense',dense);
     resultsPlot.setAttribute('role','radiogroup');
-    resultsPlot.setAttribute('aria-label',`${label} by day, UTC`);
+    resultsPlot.setAttribute('aria-label',localized(`${label} by day, UTC`, `${label} по дням, UTC`));
     resultsPlot.setAttribute('aria-describedby','results-day-hint');
-    const max = Math.max(.000001, ...values.map(row => row.count || 0));
-    resultsPlot.innerHTML = values.map(row => {
+    const max = Math.max(...values.map(row => row.count || 0)) || 1;
+    const scale = $('results-chart-scale');
+    scale.hidden = false;
+    scale.firstElementChild.textContent = measure ? String(max) : money(max);
+    scale.lastElementChild.textContent = measure ? '0' : money(0);
+    resultsPlot.dataset.measure = measure ? 'count' : 'spend';
+    const dates = chartDateFormat();
+    resultsPlot.innerHTML = values.map((row, i) => {
       const {day, date, count} = row;
-      const dateLabel = resultsDayFormat.format(date);
-      const value = count === null ? 'No data' : measure
-        ? `${count} ${measure.unit}${count === 1 ? '' : 's'}`
-        : money(count);
+      const dateLabel = dates.format(date);
+      const value = measure ? measureCount(measure,count) : money(count);
+      const detail = [dateLabel, value];
+      if (measure !== resultsMeasures.WORK && Number.isFinite(row.publications)) detail.push(measureCount(resultsMeasures.WORK,row.publications));
+      if (measure && Number.isFinite(row.spend)) detail.push(localized(`${money(row.spend)} spent`,`расходы ${money(row.spend)}`));
       const visibleValue = dense ? '' : `<b>${esc(measure ? count ?? '—' : value)}</b>`;
-      const bar = count === null ? '' : `<i style="height:${Math.max(0, count / max * 120)}px"></i>`;
-      return `<button type="button" class="results-chart-day" role="radio" data-results-day="${esc(day)}" aria-label="${esc(`${dateLabel} · ${value}`)}" aria-checked="false" tabindex="-1"><span class="results-day-plot" aria-hidden="true">${visibleValue}${bar}</span><span class="results-chart-tick" aria-hidden="true">${esc(day.slice(5))}</span></button>`;
+      const bar = count === null ? '' : `<i class="${count === 0 ? 'zero' : ''}" style="height:${Math.max(0, count / max * 120)}px"></i>`;
+      const tick = !dense ? dateLabel : i === 0 || i === values.length - 1 || (i % 7 === 0 && i < values.length - 3) ? String(date.getUTCDate()) : '';
+      return `<button type="button" class="results-chart-day" role="radio" data-results-day="${esc(day)}" aria-label="${esc(detail.join(' · '))}" aria-checked="false" tabindex="-1"><span class="results-day-plot" aria-hidden="true">${visibleValue}${bar}</span><span class="results-chart-tick" data-day-number="${date.getUTCDate()}" aria-hidden="true">${esc(tick)}</span></button>`;
     }).join('');
     resultsPlot.scrollLeft = oldScroll;
     const choices = plotDays();
     const selected = choices.find(button => button.dataset.resultsDay === selectedResultsDay);
-    selectPlotDay(selected || choices.at(-1), {focus:restoreFocus});
+    const lastActive = values.findLastIndex(row => row.count > 0);
+    selectPlotDay(selected || choices.at(lastActive), {focus:restoreFocus});
   };
 
   function renderResults(payload, metricName, visible) {
@@ -357,16 +543,37 @@
     if (!a) { clearResultsPlot(); return false; }
     period=$('results-period').value;
     if(current())renderHome(current());
-    const spent=p.spend_state==='OBSERVED', count=a.count, primary=metricName==='customers';
-    const measure=resultsMeasures[a.kind] || {title:`${a.label} over time`, unit:'result'};
+    const spent=p.spend_state==='OBSERVED', count=a.count;
+    const publications=publicationSeries(p);
+    const separatePublications=a.kind!=='WORK' && publications.length>0;
+    const showWork=a.kind==='WORK' || (metricName==='publications' && separatePublications);
+    const showSpend=metricName==='spend';
+    const measure=resultsMeasures[showWork?'WORK':a.kind] || {title:`${a.label} over time`, heading:'Результаты по дням', tab:'Результаты', unit:'result', forms:['результат','результата','результатов']};
+    const primaryLabel=localized(a.kind==='WORK'?'Publications':a.label, resultsMeasures[a.kind]?.tab || 'Результаты');
+    const chartLabel=showSpend?localized('Spend, USD','Расходы, USD'):showWork?localized('Publications','Публикации'):primaryLabel;
     $('results-period').disabled=false;
     text('results-period-dates',`${p.start}–${p.end} · UTC`);
-    text('results-chart-title',primary?measure.title:'Spend over time');
-    text('results-chart-customers',a.kind==='WORK'?'Publications':a.label);
-    $('results-chart-customers').setAttribute('aria-pressed',String(primary));
-    $('results-chart-spend').setAttribute('aria-pressed',String(!primary));
-    text('results-chart-total',primary?`${count} ${a.kind==='WORK'?'confirmed publications':a.label.toLowerCase()}`:money(p.spent_usd));
-    text('results-chart-companion',primary?`${money(p.spent_usd)} spent in this period`:`${count} ${a.label.toLowerCase()}`);
+    text('results-chart-title',showSpend?localized('Spend over time','Расходы по дням'):localized(measure.title,measure.heading));
+    text('results-chart-customers',primaryLabel);
+    text('results-chart-spend',localized('Spend','Расходы'));
+    text('results-chart-publications',localized('Publications','Публикации'));
+    text('results-day-hint',localized('Select a day on the chart','Выберите день на графике'));
+    $('results-chart-customers').parentElement.setAttribute('aria-label',localized('Chart measure','Показатель графика'));
+    $('results-day-previous').setAttribute('aria-label',localized('Previous day','Предыдущий день'));
+    $('results-day-next').setAttribute('aria-label',localized('Next day','Следующий день'));
+    $('results-chart-publications').hidden=!separatePublications;
+    $('results-chart-customers').setAttribute('aria-pressed',String(!showSpend && !(showWork && separatePublications)));
+    $('results-chart-publications').setAttribute('aria-pressed',String(!showSpend && showWork && separatePublications));
+    $('results-chart-spend').setAttribute('aria-pressed',String(showSpend));
+    const workCount=a.kind==='WORK' ? a.count : p.publication_count ?? a.publication_count;
+    const total=showWork
+      ? localized(`${workCount} confirmed publication${workCount === 1 ? '' : 's'}`,measureCount(measure,workCount))
+      : localized(`${count} ${a.label.toLowerCase()}`,measureCount(measure,count));
+    const periodSpend=spent
+      ? localized(`${money(p.spent_usd)} spent in this period`,`Расходы за период · ${money(p.spent_usd)}`)
+      : localized('Period spend unavailable','Данные о расходах за период недоступны');
+    text('results-chart-total',showSpend?money(p.spent_usd):total);
+    text('results-chart-companion',showSpend?measureCount(resultsMeasures.WORK,workCount):periodSpend);
     let totals=$('results-acquisition-summary');
     if(!totals){totals=document.createElement('div');totals.id='results-acquisition-summary';totals.className='v3-metrics';$('results-performance').querySelector('.results-performance-head').after(totals);}
     totals.innerHTML=metric(a.label,count)+metric('Spent',money(p.spent_usd))+metric(a.kind==='WORK'?'Communities with publications':costLabel(a),a.kind==='WORK'?a.community_count??'—':money(a.cost_per_result_usd));
@@ -375,11 +582,16 @@
         metric('Meta link visits', p.meta_bot.link_visits, 'Recorded by Partizan campaign links.')
         + metric('Bot starts from Meta', p.meta_bot.confirmed_bot_starts ?? 'Not connected', 'Confirmed by the Telegram bot.'));
     }
-    const values=primary?(a.daily||[]):(spent?(p.daily||[]).map(row=>({day:row.day,count:row.spent_usd})):[]);
-    const emptyMessage=spent||primary?'No daily results were recorded in this period.'
-      :'Daily costs are unavailable because the dated records do not reconcile to the canonical total.';
-    renderResultsPlot(values,primary?measure:null,primary?a.label:'Spend, USD',emptyMessage);
-    text('results-chart-note',primary?measurementText(a):'Dated used funds, including management fees allocated to provider costs.');
+    const dailySpend=new Map(spent?(p.daily||[]).map(row=>[row.day,row.spent_usd]):[]);
+    const dailyWork=new Map(publications.map(row=>[row.day,row.count]));
+    const series=showSpend?Array.from(dailySpend,([day,count])=>({day,count})):showWork?publications:a.daily||[];
+    const values=series.map(row=>({...row, publications:dailyWork.get(row.day), spend:dailySpend.get(row.day)}));
+    const noActivity=spent && values.length>0 && publications.length>0 && p.spent_usd===0 && workCount===0 && (showSpend || showWork);
+    const emptyMessage=noActivity?localized('No publications or charges in this period yet.','За выбранный период публикаций и списаний пока нет.')
+      :showSpend && !spent?localized('Daily costs are unavailable because the dated records do not reconcile to the canonical total.','Расходы по дням недоступны: сумма записей расходится с общим итогом.')
+      :localized('No daily results were recorded in this period.','За выбранный период нет данных по дням.');
+    renderResultsPlot(noActivity?[]:values,showSpend?null:measure,chartLabel,emptyMessage);
+    text('results-chart-note',showSpend?localized('Dated used funds, including management fees allocated to provider costs.','Списания по датам с учётом комиссии Partizan.'):showWork?localized('Publications by confirmed publication date.','Публикации по дате подтверждённой отправки.'):measurementText(a));
     const headers=$('results-channel-rows').closest('table').querySelectorAll('thead th');headers[2].textContent=a.label;headers[3].textContent=a.kind==='WORK'?'Acquisition cost':'Cost per result';
     $('results-channel-rows').innerHTML=p.channels.map(c=>{
       const measured=a.kind==='WORK'||a.measured_platforms.includes(c.platform), n=measured?a.channel_counts[c.platform]||0:null;
@@ -445,7 +657,7 @@
   entry.addEventListener('click', () => {
     if (!enabled()) $('growth-balance-details').click();
   });
-  function clear(){latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();delete $('growth-channels').dataset.channelCards;historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('growth-period-control').hidden=true;text('growth-period-label','All-time results · Recorded payments');$('results-acquisition-summary')?.remove();clearResultsPlot();}
+  function clear(){clearOutcome();latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();delete $('growth-channels').dataset.channelCards;historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('growth-period-control').hidden=true;text('growth-period-label','All-time results · Recorded payments');$('results-acquisition-summary')?.remove();clearResultsPlot();}
   window.PartizanWorkspaceV3={renderHome,renderResults,clear,compactStatus};
   function applyRoute(){
     if(!enabled())return;
@@ -455,7 +667,7 @@
     applyingRoute=true;
     if(['overview','review','results','activity','strategy','channels','project','settings'].includes(parts[0])){
       close();navigate(parts[0],{view:parts[1]});
-      if(parts[0]==='project'&&parts[1])document.querySelectorAll('.project-evidence-nav button').forEach(b=>{if(b.textContent.toLowerCase()===parts[1])b.click();});
+      if(parts[0]==='project'&&parts[1])document.querySelectorAll('.project-evidence-nav button').forEach(b=>{if(b.dataset.projectView===parts[1])b.click();});
     }
     if(parts[0]==='publication')publication(parts[1]);
     if(parts[0]==='channel')channel(parts[1]);
@@ -469,6 +681,21 @@
   }
   document.addEventListener('click',event=>{
     const el=event.target.closest('button');if(!el||!enabled())return;
+    if(el.matches('[data-v3-publications-trend]')){
+      navigate('results');setHash('results');
+      selectedResultsDay=null;
+      $(selected().acquisition.kind==='WORK'?'results-chart-customers':'results-chart-publications').click();
+      const heading=$('results-chart-title');
+      heading.focus({preventScroll:true});heading.scrollIntoView?.({block:'center'});
+      return;
+    }
+    if(el.matches('[data-outcome-tracking]')){
+      navigate('results');setHash('results');
+      const connection = $('results-connection');
+      connection.open = true;
+      connection.querySelector('summary').focus();
+      return;
+    }
     if(el.matches('[data-task-search-details]')){navigate('activity',{view:'progress'});setHash('activity/progress');return;}
     if(el.matches('[data-task-llm]')){const costs=$('results-llm-costs');costs.open=true;costs.querySelector('summary').focus();return;}
     if(el.matches('[data-v3-close]')){if(isDetailRoute(location.hash)){closeRoute();}else close();return;}
@@ -480,12 +707,20 @@
     if(el.matches('[data-v3-balance],#growth-balance-details')){event.preventDefault();setHash('balance');balance();return;}
     if(el.matches('[data-v3-profile]')){if(location.hash.startsWith('#/profile?'))profile();else setHash('profile');return;}
     if(el.matches('[data-v3-measurement]')){setHash('measurement');measurement();return;}
+    if(el.matches('[data-v3-permission]')){
+      close();
+      navigate('settings');
+      setHash('settings');
+      window.dispatchEvent(new CustomEvent('partizan:reveal-control', {detail:{id:'guardrail-form'}}));
+      $('max-cac').focus();
+      return;
+    }
     if(el.matches('[data-v3-fund],[data-v3-native-budget]')){close();navigate('settings');setHash('settings');$('design-budget').open=true;if(el.matches('[data-v3-fund]'))$('overview-fund-button').click();else $('design-budget').querySelector('summary').focus();return;}
     if(el.matches('[data-v3-manage]')){close();navigate('channels');window.dispatchEvent(new CustomEvent('partizan:manage-channel',{detail:{platform:el.dataset.v3Manage}}));setHash('channels');return;}
     if(el.matches('[data-v3-strategy]')){navigate('strategy');setHash('strategy');return;}
     if(el.id==='workspace-project-entry'){ $('project-menu').open=false;setHash('project/product'); }
     if(el.matches('.tab-button[data-tab="settings"]')&&!el.dataset.projectNavigation){ $('project-menu').open=false;setHash('settings'); }
-    if(el.closest('.project-evidence-nav'))setHash('project/'+el.textContent.toLowerCase());
+    if(el.closest('.project-evidence-nav') && el.dataset.projectView)setHash('project/'+el.dataset.projectView);
     if(el.matches('.ws-nav [data-tab=overview]'))setHash('overview');
     if(el.matches('.ws-nav [data-tab=activity]')&&!el.dataset.workspaceInternalNavigation)setHash('results');
     if(el.dataset.designResult){const view=el.dataset.designResult;setHash(['history','progress'].includes(view)?'activity/'+view:view==='tests'?'strategy/tests':'strategy');}
@@ -502,6 +737,7 @@
   });
   dialog.addEventListener('cancel',event=>{event.preventDefault();if(isDetailRoute(location.hash))closeRoute();else close();});
   window.addEventListener('hashchange',applyRoute);
+  window.addEventListener('partizan:languagechange',()=>{if(current())renderHome(current());});
   window.addEventListener('partizan:workspace-loading', event => {
     if (!current() || latest.projectId !== event.detail?.projectId) clear();
   });

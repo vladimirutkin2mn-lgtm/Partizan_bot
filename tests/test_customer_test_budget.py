@@ -36,7 +36,7 @@ def test_budget_inputs_follow_funnel_and_workspace_ownership() -> None:
     workspace_html = Path("app/web/workspace.v1.html").read_text(encoding="utf-8")
 
     assert 'id="budget" type="number" min="1" max="100000" step="1"' in start_html
-    assert 'id="fund-amount" type="number" min="1" max="100000" step="1"' in workspace_html
+    assert 'id="fund-amount" type="number" min="1" max="100000" step="0.01"' in workspace_html
     assert 'id="fund-amount"' not in start_html
     assert 'id="autopilot-budget"' not in start_html
     assert 'id="autopilot-budget"' not in workspace_html
@@ -44,6 +44,7 @@ def test_budget_inputs_follow_funnel_and_workspace_ownership() -> None:
 
 def test_growth_balance_topup_accepts_small_all_in_amounts_without_restoring_budget_field() -> None:
     assert CustomerGrowthBalanceTopUpRequest(amount_usd=1).amount_usd == 1
+    assert CustomerGrowthBalanceTopUpRequest(amount_usd=1.25).amount_usd == 1.25
     with pytest.raises(ValidationError):
         CustomerGrowthBalanceTopUpRequest(amount_usd=0)
 

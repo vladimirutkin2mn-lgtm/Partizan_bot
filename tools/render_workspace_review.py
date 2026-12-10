@@ -682,7 +682,7 @@ with sync_playwright() as p:
     mobile.locator("#growth-channels [role=status]").wait_for()
     mobile.locator("#growth-run-title").filter(has_text="Next search").wait_for()
     period_control = mobile.locator("#growth-period-select")
-    recent = mobile.locator(".growth-latest")
+    recent = mobile.locator("#workspace-outcome-receipt")
     nav = mobile.locator("#workspace-navigation")
     summary = mobile.locator("#growth-dashboard .growth-summary")
     control_x = period_control.bounding_box()["x"]
@@ -790,6 +790,8 @@ with sync_playwright() as p:
     # Reloading the same workspace in the background must not dismantle Results,
     # hide the LLM entry, or briefly claim a failed read.
     chart.wait_for()
+    # Let the narrow-to-wide breakpoint settle before measuring background refresh.
+    mobile.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
     chart_top = chart.bounding_box()["y"]
     result_total = mobile.locator("#results-chart-total")
     total_text = result_total.inner_text()
@@ -831,6 +833,23 @@ with sync_playwright() as p:
     back.click()
     assert not back.is_visible()
     assert mobile.evaluate("scrollY") == 0
+    nav.locator('[data-tab="overview"]').click()
+    mobile.locator("#partizan-ui-language").select_option("ru")
+    mobile.get_by_role("heading", name="Обзор", exact=True).wait_for()
+    trend = mobile.locator("[data-v3-publications-trend]")
+    trend.wait_for()
+    mobile.screenshot(path=str(OUT / "68-overview-ru.png"))
+    trend.tap()
+    mobile.get_by_role("heading", name="Результаты", exact=True).wait_for()
+    mobile.locator("#results-period").select_option("30")
+    days = mobile.locator("#results-chart-bars [role=radio]")
+    assert days.count() == 30
+    days.nth(1).tap()
+    assert days.nth(1).get_attribute("aria-checked") == "true"
+    mobile.screenshot(path=str(OUT / "69-results-month-ru.png"))
+    mobile.reload()
+    mobile.wait_for_function("document.documentElement.lang === 'ru'")
+    assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth")
     mobile.close()
 
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
