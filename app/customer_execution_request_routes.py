@@ -116,6 +116,10 @@ def request_customer_execution_preparation(
 ) -> CustomerExecutionRequestView:
     project, draft, setup = _request_context(session_token, project_id)
     try:
+        if payload.expected_product_revision_id is not None and (
+            draft is None or draft.product_revision_id != payload.expected_product_revision_id
+        ):
+            raise ValueError("The product changed. Open the current draft before requesting preparation.")
         return customer_execution_request_service.request(
             project=project,
             draft=draft,
@@ -155,6 +159,7 @@ def confirm_customer_prepared_action(
             project=project,
             draft=draft,
             creative_asset_id=payload.creative_asset_id,
+            expected_request_id=payload.expected_request_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

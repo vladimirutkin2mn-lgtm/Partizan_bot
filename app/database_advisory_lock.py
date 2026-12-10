@@ -1,11 +1,28 @@
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterator
 from contextlib import contextmanager
 
 from sqlalchemy import text
 
 from app.db import get_sync_engine
+from app.runtime_store import RuntimeStateStore
+
+
+@contextmanager
+def runtime_advisory_lock(store: RuntimeStateStore, namespace: str, key: str) -> Iterator[bool]:
+    if store.ephemeral:
+        acquired = store.put_if_absent(namespace, key, {})
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                store.delete(namespace, key)
+        return
+    lock_hash = hashlib.sha256(f"{namespace}:{key}".encode()).digest()
+    with postgres_session_advisory_lock(int.from_bytes(lock_hash[:8], "big", signed=True)) as acquired:
+        yield acquired
 
 
 @contextmanager

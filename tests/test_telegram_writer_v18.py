@@ -130,6 +130,9 @@ async def test_selected_intent_and_attention_reach_both_preparation_paths(varian
     monkeypatch.setattr(
         "app.action_drafting.audience_intelligence_service.find_opportunity", lambda *args: opportunity,
     )
+    monkeypatch.setattr(
+        "app.action_drafting.distribution_execution_service.require_active_slot", lambda *_: None,
+    )
     prepared = []
 
     def prepare(product, play, request, **kwargs):

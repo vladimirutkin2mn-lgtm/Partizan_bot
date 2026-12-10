@@ -15,6 +15,7 @@ from app.distribution_execution_schemas import (
 from app.distribution_play_schemas import DistributionPlayStatus, DistributionPlayView
 from app.distribution_schemas import DistributionOpportunityView
 from app.distribution_types import DistributionActionStatus
+from app.product_revisions import starting_move_result_current, starting_move_scope
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 
 CUSTOMER_EXECUTION_REQUEST_NAMESPACE = "customer_execution_request"
@@ -32,10 +33,15 @@ class CustomerExecutionRequestService:
     ) -> CustomerExecutionRequestView | None:
         if draft is None or draft.review_status != "ACCEPTED":
             return None
+        scope = starting_move_scope(self._store, project)
+        if not scope.matches(draft.product_revision_id):
+            return None
         rows = [
             row
             for row in self.list_requests()
             if row.project_id == UUID(str(project["id"]))
+            and str(row.product_id) == str(project.get("product_id"))
+            and scope.matches(row.product_revision_id)
             and row.platform == draft.platform
             and str(row.source_url) == str(draft.source_url)
             and row.draft_title == draft.title
@@ -55,6 +61,8 @@ class CustomerExecutionRequestService:
     ) -> CustomerExecutionRequestView:
         if draft is None or draft.review_status != "ACCEPTED":
             raise ValueError("Accept the starting-move draft before requesting preparation.")
+        if not starting_move_result_current(self._store, project, draft.product_revision_id):
+            raise ValueError("The product changed. Review the current draft before requesting preparation.")
         if setup is None or setup.platform != draft.platform:
             raise ValueError("Review execution setup before requesting preparation.")
         if setup.state != "READY_FOR_HANDOFF":
@@ -72,6 +80,7 @@ class CustomerExecutionRequestService:
             id=uuid4(),
             project_id=UUID(str(project["id"])),
             product_id=UUID(str(product_id_raw)),
+            product_revision_id=draft.product_revision_id,
             platform=draft.platform,
             publisher_mode=setup.publisher_mode,
             source_title=draft.source_title,
@@ -90,7 +99,18 @@ class CustomerExecutionRequestService:
         payload = self._store.get(CUSTOMER_EXECUTION_REQUEST_NAMESPACE, str(request_id))
         if payload is None:
             raise KeyError(request_id)
-        return CustomerExecutionRequestView.model_validate(payload)
+        request = CustomerExecutionRequestView.model_validate(payload)
+        self._require_current_request(request)
+        return request
+
+    def _require_current_request(self, request: CustomerExecutionRequestView) -> None:
+        project = self._store.get("customer_acquisition_projects", str(request.project_id)) or {
+            "id": str(request.project_id), "product_id": str(request.product_id),
+        }
+        if str(project.get("product_id")) != str(request.product_id) or not starting_move_result_current(
+            self._store, project, request.product_revision_id
+        ):
+            raise ValueError("The product changed. Review its current draft and request preparation again.")
 
     def link_preparation(
         self,
@@ -290,6 +310,7 @@ class CustomerExecutionRequestService:
             raise ValueError("Newly prepared customer action cannot already be publish-confirmed.")
 
     def _persist(self, request: CustomerExecutionRequestView) -> None:
+        self._require_current_request(request)
         self._store.put(
             CUSTOMER_EXECUTION_REQUEST_NAMESPACE,
             str(request.id),

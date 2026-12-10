@@ -5,7 +5,12 @@ from uuid import UUID, uuid4
 from app.llm import get_llm_provider
 from app.models import ProductProfileStatus
 from app.product_agent import ProductAnalysis, ProductIntakeAgent
-from app.product_revisions import invalidate_project_results, product_revision, record_revision
+from app.product_revisions import (
+    carry_forward_product_change,
+    invalidate_project_results,
+    product_revision,
+    record_revision,
+)
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import (
     ClarificationAnswerRequest,
@@ -291,6 +296,7 @@ class InMemoryProductIntakeService:
             "answered_fields": sorted(state.answered_fields),
         }
         previous = state.baseline
+        carry_forward_product_change(previous, payload)
         if previous is None:
             changed = self._store.put_if_absent(PRODUCT_INTAKE_NAMESPACE, str(state.product.id), payload)
         else:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from urllib.parse import urlparse
 from uuid import UUID, uuid5
@@ -24,6 +25,8 @@ from app.search import (
 )
 
 BROAD_RESEARCH_NAMESPACE = "broad_research_maps"
+PLATFORM_PREVIEW_ATTEMPTS_NAMESPACE = "customer_starting_move_search_attempts"
+_PLATFORM_QUERY_COOLDOWN = timedelta(days=1)
 _BROAD_RESEARCH_UUID_NAMESPACE = UUID("5aa1e843-17ee-45b2-99bb-30e91d6efe28")
 
 
@@ -44,6 +47,12 @@ class ResearchExecutionStatus(StrEnum):
 
 class PreviewResearchUnavailableError(RuntimeError):
     """Raised when real public-web research cannot run at all."""
+
+
+class PreviewSearchCooldown(Exception):
+    def __init__(self, retry_at: datetime):
+        super().__init__(retry_at.isoformat())
+        self.retry_at = retry_at
 
 
 class BroadResearchEvidenceView(BaseModel):
@@ -236,6 +245,8 @@ class BroadResearchService:
         product: ProductProfileView,
         icp_result: ICPGenerationResponse,
         platform: DistributionPlatform,
+        *,
+        attempt_scope: str | None = None,
     ) -> BroadResearchOpportunityView | None:
         """Research only the selected customer channel using real public-web evidence."""
         if not icp_result.icps:
@@ -245,13 +256,13 @@ class BroadResearchService:
             raise PreviewResearchUnavailableError("Public-web research is not configured.")
 
         surface, kind, source_class, suffix, allowed_hosts = _PLATFORM_RESEARCH[platform]
-        icp = icp_result.icps[0]
-        query = self._query(
-            surface,
-            kind,
-            icp,
-            source_class,
-            f"{self._context(product, icp)} {suffix}",
+        candidates = [
+            self._query(surface, kind, icp, source_class, f"{self._context(product, icp)} {suffix}")
+            for icp in (icp_result.icps if attempt_scope else icp_result.icps[:1])
+        ]
+        query = (
+            self._reserve_preview_query(attempt_scope, candidates)
+            if attempt_scope else candidates[0]
         )
         try:
             with openai_usage_context("selected_channel_research", product.id):
@@ -267,6 +278,31 @@ class BroadResearchService:
         if not matching_hits:
             return None
         return self._hit_opportunity(product, query, matching_hits[0])
+
+    def _reserve_preview_query(self, scope: str, candidates: list[_ResearchQuery]) -> _ResearchQuery:
+        """The starting-move lock serializes selection and reservation across clients."""
+        now = datetime.now(UTC)
+        history = self._store.get(PLATFORM_PREVIEW_ATTEMPTS_NAMESPACE, scope) or {}
+        queries = {}
+        for candidate in candidates:
+            text = candidate.discovery_query.query.casefold()
+            digest = hashlib.sha256(text.encode()).hexdigest()
+            queries.setdefault(digest, candidate)
+        # Try unsearched segments first, then the least recently attempted query.
+        selected = min(queries, key=lambda digest: history.get(digest, 0))
+        cooldown = _PLATFORM_QUERY_COOLDOWN.total_seconds()
+        available_at = history.get(selected, 0) + cooldown
+        if available_at > now.timestamp():
+            raise PreviewSearchCooldown(datetime.fromtimestamp(available_at, UTC))
+
+        # Record before the network call. A timeout may already have incurred a charge.
+        history = {
+            key: timestamp for key, timestamp in history.items()
+            if key in queries or timestamp + cooldown > now.timestamp()
+        }
+        history[selected] = now.timestamp()
+        self._store.put(PLATFORM_PREVIEW_ATTEMPTS_NAMESPACE, scope, history)
+        return queries[selected]
 
     async def discover(
         self,

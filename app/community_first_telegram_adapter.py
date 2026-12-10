@@ -35,7 +35,10 @@ from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
 from app.telegram_discovery_strategy import _PROMOTIONAL_PATTERNS, ExpandedTelegramDiscoveryAdapter
 from app.telegram_native_flood_wait import record_research_flood_wait, research_flood_wait_until
-from app.telegram_participation_target import select_telegram_participation_target
+from app.telegram_participation_target import (
+    latest_linked_comment_target,
+    select_telegram_participation_target,
+)
 from app.telegram_research import (
     PartialTelegramSnapshots,
     TelegramFloodWaitError,
@@ -43,6 +46,7 @@ from app.telegram_research import (
     TelegramResearchUnavailableError,
     TelegramSurfaceKind,
 )
+from app.telegram_review_policy import telegram_review_policy
 from app.telegram_saved_target_bridge import sync_verified_telegram_opportunity
 
 COMMUNITY_FIRST_TELEGRAM_QUERY_BUDGET = 3
@@ -249,20 +253,28 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             in {f"https://t.me/{handle}", f"https://telegram.me/{handle}"}
         )
 
-    def _may_research_group_before_join(self, handle, url, kind, access=None):
+    def _may_research_before_join(self, handle, url, kind, access=None):
         if not self._is_public_group_url(url, handle):
-            return False
-        # A linked handle can have no saved type yet. Only the publisher's
-        # megagroup participant check yields USER_NOT_PARTICIPANT.
-        if kind != OpportunityKind.GROUP and not (
-            kind == "UNKNOWN" and (access is None or access.get("reason") == "USER_NOT_PARTICIPANT")
-        ):
             return False
         project = self._publisher_access.project_id(self._product_id)
         if project is None or self._publisher_access.restrictions.account_key(project) is None:
             return False
         grant = self._store.get("customer_telegram_automation_authorization", str(project)) or {}
         owner = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project)) or {}
+        linked = (access or {}).get("linked_chat_id")
+        if kind == OpportunityKind.CHANNEL or (kind == "UNKNOWN" and linked):
+            mandate = self._store.get("growth_mandate", str(self._product_id)) or {}
+            if not (
+                (access is None or (type(linked) is int and linked > 0))
+                and mandate.get("status") == "ACTIVE" and mandate.get("autonomous_prepare") is True
+                and "TELEGRAM" in (mandate.get("allowed_platforms") or [])
+                and "COMMENT" in (mandate.get("allowed_actions") or [])
+            ):
+                return False
+        elif kind != OpportunityKind.GROUP and not (
+            kind == "UNKNOWN" and (access is None or access.get("reason") == "USER_NOT_PARTICIPANT")
+        ):
+            return False
         return (
             (owner.get("channel_preferences") or {}).get("TELEGRAM") == "AUTO"
             and grant.get("status") == "ENABLED"
@@ -270,17 +282,17 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             and self._publisher_access.restrictions.get(project, handle) is None
         )
 
-    def _joined_group_for_refresh(
+    def _joined_source_for_refresh(
         self, project_id: UUID | None, account_key: str | None, row: dict, metadata: dict,
         handle: str, now: datetime,
     ) -> tuple[str, datetime] | None:
         if (
             project_id is None
             or account_key is None
-            or row.get("kind") != OpportunityKind.GROUP.value
+            or row.get("kind") not in {OpportunityKind.GROUP.value, OpportunityKind.CHANNEL.value}
             or metadata.get("audience_decision") != "CONFIRMED"
             or metadata.get("native_research_status") != "VERIFIED"
-            or metadata.get("surface_kind") != TelegramSurfaceKind.GROUP.value
+            or metadata.get("surface_kind") != row.get("kind")
             or not self._is_public_group_url(row.get("url"), handle)
         ):
             return None
@@ -289,15 +301,18 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             return None
         from app.telegram_autonomous_membership_recovery import AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS
 
+        channel = row.get("kind") == OpportunityKind.CHANNEL.value
+        destination_id = str(metadata.get("linked_discussion_id") or "") if channel else entity_id
         attempt = self._store.get(
-            AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS, f"{project_id}:{entity_id}"
+            AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS, f"{project_id}:{destination_id}"
         ) or {}
         if (
             attempt.get("status") != "JOINED_AND_READY"
             or str(attempt.get("product_id")) != str(self._product_id)
             or attempt.get("publisher_account_key") != account_key
             or attempt.get("handle") != handle
-            or str(attempt.get("target_id")) != entity_id
+            or str(attempt.get("target_id")) != destination_id
+            or (channel and str(attempt.get("source_channel_id")) != entity_id)
         ):
             return None
         ready_at = self._replenishment_timestamp(attempt.get("ready_at"))
@@ -355,11 +370,11 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             handle = str(stored.get("handle") or "").strip().lstrip("@").casefold()
             if not handle or handle in by_handle:
                 continue
-            receipt = self._joined_group_for_refresh(project, account_key, row, stored, handle, checked_at)
+            receipt = self._joined_source_for_refresh(project, account_key, row, stored, handle, checked_at)
             if receipt is None and any(
                 str(source.get("access_state") or "").upper() == "JOIN_REQUIRED"
                 for source in (stored, original)
-            ) and not self._may_research_group_before_join(handle, row.get("url"), row.get("kind")):
+            ) and not self._may_research_before_join(handle, row.get("url"), row.get("kind")):
                 continue
             by_handle[handle] = row
             if receipt is not None:
@@ -423,7 +438,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             if not await self._writable_for_research(metadata, handle):
                 row = by_handle[handle]
                 if (metadata.get("publisher_community_access") or {}).get("status") == "JOIN_REQUIRED" and (
-                    self._may_research_group_before_join(
+                    self._may_research_before_join(
                         handle, row.get("url"), row.get("kind"), metadata["publisher_community_access"]
                     )
                 ):
@@ -486,7 +501,13 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             snapshot = getattr(results.get(handle), "snapshot", None)
             if handle in joined and snapshot is not None and (
                 str(snapshot.entity_id) != joined[handle][0]
-                or snapshot.kind != TelegramSurfaceKind.GROUP
+                or snapshot.kind != by_handle[handle].get("kind")
+                or (snapshot.kind == TelegramSurfaceKind.CHANNEL and (
+                    snapshot.linked_discussion_id != self._registry.hydrate_metadata(
+                        by_handle[handle]
+                    ).get("linked_discussion_id")
+                    or snapshot.linked_discussion_id != checked_access.get(handle, {}).get("linked_chat_id")
+                ))
                 or str(snapshot.username or "").casefold() != handle
                 or not self._is_public_group_url(snapshot.url, handle)
                 or self._replenishment_timestamp(snapshot.source_checked_at) < joined[handle][1]
@@ -1030,6 +1051,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 "model",
                 "checked_at",
                 "prompt_version",
+                "audience_segments_evaluated",
             )
         }
         confident = float(semantic.get("confidence") or 0) >= 0.85
@@ -1116,13 +1138,34 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             if not (
                 allow_join_research
                 and (metadata.get("publisher_community_access") or {}).get("status") == "JOIN_REQUIRED"
-                and metadata.get("surface_kind") == TelegramSurfaceKind.GROUP.value
+                and metadata.get("surface_kind") in {TelegramSurfaceKind.GROUP, TelegramSurfaceKind.CHANNEL}
                 and metadata.get("native_research_status") == "VERIFIED"
                 and type(metadata.get("telegram_entity_id")) is int
                 and metadata["telegram_entity_id"] > 0
                 and not explicitly_prohibits_promotion(metadata.get("about"))
             ):
                 return
+            if metadata.get("surface_kind") == TelegramSurfaceKind.CHANNEL.value:
+                target = latest_linked_comment_target(metadata, handle)
+                linked = metadata.get("linked_discussion_id")
+                access = metadata["publisher_community_access"]
+                if not (
+                    target and linked == access.get("linked_chat_id")
+                    and self._may_research_before_join(
+                        handle, f"https://t.me/{handle}", OpportunityKind.CHANNEL, access
+                    )
+                ):
+                    return
+                project = self._publisher_access.project_id(self._product_id)
+                owner = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project)) or {}
+                rules = metadata.get("community_commercial_rules") or {}
+                if telegram_review_policy(owner) == "AUTOMATIC" and rules.get("status") != "VERIFIED_ALLOWED":
+                    return
+                check = await self._publisher_access.target(
+                    self._product_id, target, "CHANNEL_COMMENT", require_latest=True
+                )
+                if check is None or check.status != "JOIN_REQUIRED" or check.linked_chat_id != linked:
+                    return
         product = self._fit_product
         scope = self._source_audience_revision
         semantic = await self._semantic_fit.evaluate(
@@ -1164,7 +1207,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 access = candidate.metadata.get("publisher_community_access") or {}
                 if not (
                     access.get("status") == "JOIN_REQUIRED"
-                    and self._may_research_group_before_join(handle, candidate.url, candidate.kind, access)
+                    and self._may_research_before_join(handle, candidate.url, candidate.kind, access)
                 ):
                     if candidate.metadata.get("native_research_status") == "VERIFIED":
                         self._remember_community(candidate)
@@ -1268,7 +1311,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             read_before_join = (
                 not writable
                 and (metadata.get("publisher_community_access") or {}).get("status") == "JOIN_REQUIRED"
-                and self._may_research_group_before_join(
+                and self._may_research_before_join(
                     handle, candidate.url, candidate.kind, metadata["publisher_community_access"]
                 )
             )

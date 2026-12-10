@@ -85,8 +85,11 @@ class CustomerPublishConfirmationService:
         project: dict,
         draft: CustomerStartingMoveDraftView | None,
         creative_asset_id: UUID | None = None,
+        expected_request_id: UUID | None = None,
     ) -> CustomerPreparedActionView:
         request, plan = self._current_plan(project=project, draft=draft)
+        if expected_request_id is not None and request.id != expected_request_id:
+            raise ValueError("The prepared action changed. Open the current draft before confirming.")
         self._validate_exact(
             request=request,
             plan=plan,

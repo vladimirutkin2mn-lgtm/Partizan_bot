@@ -199,6 +199,7 @@ class AutonomousGrowthSweepService:
                 ],
                 excluded_play_ids=pending_play_ids,
                 excluded_telegram_opportunity_ids=pending_opportunity_ids,
+                exclude_processed_telegram_targets=True,
             )
         except KeyError:
             return [

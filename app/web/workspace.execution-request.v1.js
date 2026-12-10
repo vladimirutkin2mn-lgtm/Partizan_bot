@@ -132,6 +132,7 @@
             method: 'POST',
             body: JSON.stringify({
               confirm_publish: true,
+              expected_request_id: preparedAction.request_id,
               creative_asset_id: preparedAction.creative_asset_id || null,
             }),
           },
@@ -219,7 +220,13 @@
       try {
         const created = await requestJson(
           `/customer/workspace/${encodeURIComponent(projectId)}/starting-move/execution-request`,
-          { method: 'POST', body: JSON.stringify({ confirm_request: true }) },
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              confirm_request: true,
+              expected_product_revision_id: draft.product_revision_id,
+            }),
+          },
         );
         render(draft, setup, created);
       } catch (error) {

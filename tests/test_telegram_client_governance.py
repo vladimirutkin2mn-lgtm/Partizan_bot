@@ -561,6 +561,9 @@ async def test_project_quota_blocks_automatic_writer_only_within_the_rolling_win
     writer = DistributionActionDraftingService(publisher_access_gate=gate)
     compose = AsyncMock(return_value=("target", "draft"))
     monkeypatch.setattr(writer, "_compose_single", compose)
+    monkeypatch.setattr(
+        "app.action_drafting.distribution_execution_service.require_active_slot", lambda *_: None,
+    )
     monkeypatch.setattr(governance, "customer_telegram_governance_service", _service(store))
     opportunity = SimpleNamespace(metadata={"action_target_url": "https://t.me/another/100"})
     monkeypatch.setattr(

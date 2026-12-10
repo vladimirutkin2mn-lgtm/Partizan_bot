@@ -22,6 +22,7 @@ CustomerExecutionRequestStatus = Literal[
 
 class CustomerExecutionRequestCreate(BaseModel):
     confirm_request: Literal[True]
+    expected_product_revision_id: str | None = None
 
 
 class CustomerExecutionPreparationLinkRequest(BaseModel):
@@ -37,6 +38,7 @@ class CustomerExecutionPublishConfirmationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     confirm_publish: Literal[True]
+    expected_request_id: UUID | None = None
     creative_asset_id: UUID | None = None
 
 
@@ -93,6 +95,7 @@ class CustomerExecutionRequestView(BaseModel):
     id: UUID
     project_id: UUID
     product_id: UUID
+    product_revision_id: str | None = None
     platform: DistributionPlatform
     publisher_mode: PublisherMode
     status: CustomerExecutionRequestStatus = "REQUESTED"

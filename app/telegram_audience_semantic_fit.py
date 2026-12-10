@@ -21,7 +21,7 @@ from app.config import get_settings
 from app.openai_usage import capture_openai_usage_rows, log_openai_usage
 from app.product_revisions import product_revision
 from app.runtime_store import RuntimeStateStore, get_runtime_store
-from app.telegram_audience_decisions import _audience_fingerprint
+from app.telegram_audience_decisions import _audience_fingerprint, incomplete_semantic_coverage
 
 AUDIENCE_FIT_CACHE_NAMESPACE = "telegram_audience_semantic_fit_v1"
 AUDIENCE_FIT_BUDGET_NAMESPACE = "telegram_audience_semantic_budget_v1"
@@ -175,7 +175,11 @@ def _fingerprint(product, icp, *, title: str, about: str, version: str = PROMPT_
             product.model_dump(mode="json") if hasattr(product, "model_dump") else vars(product)
         ),
         "audience_revision": getattr(icp, "audience_revision_id", None) or _audience_fingerprint([icp]),
-        "audience_profiles": getattr(icp, "audience_profiles", None),
+        # The audience revision above already covers every segment. Keep this
+        # component stable so older DIRECT verdicts still hit the cache.
+        "audience_profiles": getattr(
+            icp, "legacy_audience_profiles", getattr(icp, "audience_profiles", None)
+        ),
         "product_name": _str(product, "name"),
         "product_problem": _str(product, "problem_or_desire"),
         "product_description": _str(product, "description"),
@@ -205,6 +209,15 @@ def _cached(row: dict | None, fingerprint: str, now: datetime, version: str = PR
     return dict(row)
 
 
+def _excerpt(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    if limit < 8:
+        return text[:limit]
+    head = limit * 3 // 5
+    return text[:head] + " … " + text[-(limit - head - 3):]
+
+
 def _native_messages(metadata: dict) -> list[str]:
     """Preserve the opening AND ending of long native messages.
 
@@ -213,11 +226,15 @@ def _native_messages(metadata: dict) -> list[str]:
     extra Telegram reads or separate LLM calls.
     """
     result = []
-    for item in list(metadata.get("recent_context") or [])[:2]:
-        if isinstance(item, dict):
-            text = str(item.get("text") or "").strip()
-            if text:
-                result.append(text if len(text) <= 400 else text[:240] + " … " + text[-157:])
+    for item in metadata.get("recent_context") or []:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text") or "").strip()
+        excerpt = _excerpt(text, 400)
+        if excerpt and excerpt not in result:
+            result.append(excerpt)
+            if len(result) == 2:
+                break
     return result
 
 
@@ -345,6 +362,12 @@ class TelegramAudienceSemanticFit:
         digest = _fingerprint(product, icp, title=title, about=about, version=self.prompt_version)
         old = self.store.get(AUDIENCE_FIT_CACHE_NAMESPACE, key)
         previous = _cached(old, digest, now, self.prompt_version) if not force else None
+        profiles = getattr(icp, "audience_profiles", None)
+        segment_count = len(profiles) if profiles else 1
+        if previous and previous.get("rejected_fit") and incomplete_semantic_coverage(
+            previous, segment_count
+        ):
+            previous = None
         entity_id = metadata.get("telegram_entity_id")
         if previous and entity_id is not None:
             cached_entity = previous.get("telegram_entity_id") or metadata.get("previous_telegram_entity_id")
@@ -373,21 +396,37 @@ class TelegramAudienceSemanticFit:
                 "example_messages": _native_messages(metadata),
             },
         }
-        if getattr(icp, "audience_profiles", None):
-            facts["ideal_audience"] = {"segments": icp.audience_profiles}
+        if profiles:
+            facts["ideal_audience"] = {"segments": profiles}
         # Bound individual fields above; never truncate serialized JSON and
         # accidentally remove late community evidence or corrupt the input.
         prompt = json.dumps(facts, ensure_ascii=False, default=str)
         if len(prompt) > MAX_INPUT_CHARS:
             facts["telegram_community"]["description"] = about[:240]
             facts["telegram_community"]["example_messages"] = [
-                value[:260] for value in _native_messages(metadata)
+                _excerpt(value, 260) for value in facts["telegram_community"]["example_messages"]
             ]
             prompt = json.dumps(facts, ensure_ascii=False, default=str)
         if len(prompt) > MAX_INPUT_CHARS:
             facts["product"]["description"] = facts["product"]["description"][:160]
             facts["product"]["known_audience"] = facts["product"]["known_audience"][:1]
             prompt = json.dumps(facts, ensure_ascii=False, default=str)
+        # Wide audiences and JSON-escaped source text can exhaust the character
+        # budget. Retain every segment and both native samples as fields.
+        if profiles and len(prompt) > MAX_INPUT_CHARS:
+            for limit in (160, 96, 64, 40, 24, 12, 6):
+                compact = {
+                    section: {
+                        key: [_excerpt(item, limit) for item in value]
+                        if isinstance(value, list)
+                        else _excerpt(value, limit)
+                        for key, value in fields.items()
+                    }
+                    for section, fields in facts.items()
+                }
+                prompt = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+                if len(prompt) <= MAX_INPUT_CHARS:
+                    break
         if len(prompt) > MAX_INPUT_CHARS:
             return {"status": "CONTEXT_TOO_LARGE"}
         # Compare exactly what the model sees. New message IDs, timestamps and
@@ -525,6 +564,7 @@ class TelegramAudienceSemanticFit:
             "prompt_version": self.prompt_version,
             "fingerprint": digest,
             "request_digest": request_digest,
+            "audience_segments_evaluated": segment_count,
             "telegram_entity_id": entity_id,
             "evidence_rechecked_at": now.isoformat() if previous else None,
             "verdict": verdict.verdict,

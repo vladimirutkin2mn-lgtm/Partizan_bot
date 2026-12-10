@@ -23,7 +23,7 @@ from app.distribution_play_schemas import (
     DistributionPlayView,
     DistributionTacticClass,
 )
-from app.distribution_policy import DistributionExecutionPolicy
+from app.distribution_policy import TELEGRAM_SLOT_REQUIRED, DistributionExecutionPolicy, current_telegram_slot
 from app.distribution_schemas import DistributionActionView
 from app.distribution_types import (
     DistributionActionStatus,
@@ -179,7 +179,7 @@ class InMemoryDistributionExecutionService:
             else audience_intelligence_service.find_opportunity(play.opportunity_id)
         )
         # A reviewed candidate has no execution identity or sending slot assigned.
-        slot = None if telegram_group_review is not None else self._require_active_slot(product.id, play)
+        slot = None if telegram_group_review is not None else self.require_active_slot(product.id, play)
         meta_preview = None
         if (
             play.platform == DistributionPlatform.INSTAGRAM
@@ -365,7 +365,7 @@ class InMemoryDistributionExecutionService:
         play, scope = match
         if scope.telegram_user_id != expected_account_id:
             raise ValueError("The connected Telegram account changed. Review the saved message again.")
-        slot = self._require_active_slot(experiment.product_id, play)
+        slot = self.require_active_slot(experiment.product_id, play)
         if slot is None or slot.id != scope.campaign_slot_id:
             raise ValueError(TELEGRAM_GROUP_REVIEW_NOTICE)
         opportunity = current_group_draft_opportunity(self._store, experiment.product_id, play)
@@ -515,7 +515,7 @@ class InMemoryDistributionExecutionService:
         play_id = UUID(str(action.operational_metadata["distribution_play_id"]))
         play = self._find_play(experiment.product_id, play_id)
         opportunity = audience_intelligence_service.find_opportunity(action.opportunity_id)
-        self._require_active_slot(experiment.product_id, play)
+        self.require_active_slot(experiment.product_id, play)
         self._validate_action_ready_for_approval(action)
 
         identity = None
@@ -831,7 +831,7 @@ class InMemoryDistributionExecutionService:
 
         return distribution_play_service.find(product_id, play_id)
 
-    def _require_active_slot(
+    def require_active_slot(
         self,
         product_id: UUID,
         play: DistributionPlayView,
@@ -841,7 +841,7 @@ class InMemoryDistributionExecutionService:
         if play.selected_identity_id is None:
             raise ValueError("Identity-backed play has no selected Distribution Identity")
         try:
-            return distribution_control_plane_service.find_active_slot(
+            slot = distribution_control_plane_service.find_active_slot(
                 play.selected_identity_id,
                 product_id,
             )
@@ -849,6 +849,11 @@ class InMemoryDistributionExecutionService:
             raise ValueError(
                 "Activate a CampaignSlot for the selected Distribution Identity before execution"
             ) from exc
+        if play.platform == DistributionPlatform.TELEGRAM and not current_telegram_slot(
+            slot, product_id, datetime.now(UTC),
+        ):
+            raise ValueError(TELEGRAM_SLOT_REQUIRED)
+        return slot
 
     def _resolve_destination(
         self,
