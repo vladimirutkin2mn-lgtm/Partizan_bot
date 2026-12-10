@@ -5,6 +5,7 @@ from app.distribution_play_schemas import DistributionPlayStatus
 from app.distribution_play_service import InMemoryDistributionPlayService
 from app.distribution_schemas import (
     AudienceDistributionMapView,
+    CampaignSlotView,
     DistributionIdentityView,
     DistributionOpportunityView,
 )
@@ -92,10 +93,15 @@ def test_ready_standalone_preflight_promotes_verified_publisher_permission() -> 
     assert capabilities["standalone_post"] == "AVAILABLE"
     assert capabilities["publisher_permission_verified"] is True
 
+    identity = _identity()
+    slot = CampaignSlotView(
+        id=uuid4(), product_id=product.id, distribution_identity_id=identity.id,
+        platform="TELEGRAM", status="ACTIVE",
+    )
     response = service.generate(
         product,
         normalized,
-        identities=[_identity()],
+        identities=[identity], campaign_slots=[slot],
     )
     post = next(play for play in response.plays if play.tactic_id == "telegram_group_post")
     assert post.status == DistributionPlayStatus.READY
@@ -118,10 +124,15 @@ def test_failed_standalone_preflight_revokes_stale_publisher_permission() -> Non
     assert capabilities["standalone_post"] == "UNAVAILABLE"
     assert capabilities["publisher_permission_verified"] is False
 
+    identity = _identity()
+    slot = CampaignSlotView(
+        id=uuid4(), product_id=product.id, distribution_identity_id=identity.id,
+        platform="TELEGRAM", status="ACTIVE",
+    )
     response = service.generate(
         product,
         normalized,
-        identities=[_identity()],
+        identities=[identity], campaign_slots=[slot],
     )
     post = next(play for play in response.plays if play.tactic_id == "telegram_group_post")
     assert post.status == DistributionPlayStatus.BLOCKED

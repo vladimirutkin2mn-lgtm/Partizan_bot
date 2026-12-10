@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from uuid import uuid4
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,6 +10,7 @@ from app.action_drafting import (
     ActionTargetSelector,
     DistributionActionDraftingService,
     SelectedActionTarget,
+    distribution_action_drafting_service,
 )
 from app.audience_intelligence_service import audience_intelligence_service
 from app.distribution_control_plane_service import distribution_control_plane_service
@@ -161,6 +163,27 @@ def _allow_reddit_comments(opportunity_id: str) -> None:
         },
     )
     assert policy.status_code == 200
+
+
+async def test_retained_telegram_play_cannot_purchase_copy_after_slot_closes(monkeypatch):
+    product_id = _product()
+    identity = _identity("TELEGRAM", "CHANNEL", ["COMMENT"])
+    slot = _slot(product_id, identity["id"])
+    row = next(
+        play for play in _plays(product_id)
+        if play["tactic_id"] == "telegram_channel_comment" and play["status"] == "READY"
+    )
+    closed = client.patch(f"/v1/campaign-slots/{slot['id']}/status", json={"status": "COMPLETED"})
+    assert closed.status_code == 200
+    writer = AsyncMock(side_effect=AssertionError("Slot check should precede drafting"))
+    monkeypatch.setattr(distribution_action_drafting_service._composer, "compose", writer)
+    failed = _auto_prepare(product_id, row["id"])
+    assert failed.status_code == 409 and "CampaignSlot" in failed.json()["detail"]
+    product = product_intake_service.get_product(UUID(product_id))
+    play = distribution_play_service.find(product.id, UUID(row["id"]))
+    with pytest.raises(ValueError, match="CampaignSlot"):
+        await distribution_action_drafting_service.auto_prepare_variants(product=product, play=play)
+    writer.assert_not_awaited()
 
 
 def test_instagram_comment_selects_enriched_reel_and_creates_prepared_draft() -> None:

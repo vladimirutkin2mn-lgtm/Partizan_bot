@@ -480,7 +480,7 @@
           `/customer/workspace/${encodeURIComponent(projectId)}/starting-move/draft`,
           {
             method: 'PATCH',
-            body: JSON.stringify({ title: title?.value || null, content_text: content.value }),
+            body: JSON.stringify({ title: title?.value || null, content_text: content.value, product_revision_id: startingMoveDraft.product_revision_id }),
           },
         );
         renderChoice();
@@ -500,7 +500,7 @@
       try {
         startingMoveDraft = await requestJson(
           `/customer/workspace/${encodeURIComponent(projectId)}/starting-move/draft/accept`,
-          { method: 'POST' },
+          { method: 'POST', body: JSON.stringify({ product_revision_id: startingMoveDraft.product_revision_id }) },
         );
         startingMoveSetup = await requestJson(
           `/customer/workspace/${encodeURIComponent(projectId)}/starting-move/setup`,
@@ -522,7 +522,7 @@
       try {
         startingMoveDraft = await requestJson(
           `/customer/workspace/${encodeURIComponent(projectId)}/starting-move/draft/reject`,
-          { method: 'POST' },
+          { method: 'POST', body: JSON.stringify({ product_revision_id: startingMoveDraft.product_revision_id }) },
         );
         startingMoveSetup = null;
         renderChoice();

@@ -1,39 +1,15 @@
 """Coordinate legacy provider delivery with the owner's first launch-limit confirmation."""
 
 from contextlib import contextmanager
-from hashlib import blake2b
-from threading import Lock
 from uuid import UUID
 
-from app.database_advisory_lock import postgres_session_advisory_lock
+from app.database_advisory_lock import runtime_advisory_lock
 from app.growth_balance_budget_lock import growth_balance_budget_lock
 from app.runtime_store import RuntimeStateStore
 
-_memory_mutex = Lock()
-_memory_deliveries: set[tuple[int, str]] = set()
+_DELIVERY_LOCK = "launch_limit_provider_delivery"
 _UNSUPPORTED = "This provider cannot guarantee the project's launch limit before paid delivery."
 _UNSETTLED = "Reconcile the existing paid campaign before setting a project launch limit."
-
-
-@contextmanager
-def _action_lock(store, action_id):
-    """Keep transactions and the wallet lock out of remote provider calls."""
-    if store.ephemeral:
-        key = (id(store), str(action_id))
-        with _memory_mutex:
-            acquired = key not in _memory_deliveries
-            if acquired:
-                _memory_deliveries.add(key)
-        try:
-            yield acquired
-        finally:
-            if acquired:
-                with _memory_mutex:
-                    _memory_deliveries.discard(key)
-    else:
-        key = blake2b(f"launch-delivery:{action_id}".encode(), digest_size=8).digest()
-        with postgres_session_advisory_lock(int.from_bytes(key, "big", signed=True)) as acquired:
-            yield acquired
 
 
 def has_project_launch_limit(store: RuntimeStateStore, product_id: UUID) -> bool:
@@ -48,7 +24,7 @@ def has_project_launch_limit(store: RuntimeStateStore, product_id: UUID) -> bool
 
 @contextmanager
 def legacy_paid_delivery(store, product_id, action_id):
-    with _action_lock(store, action_id) as acquired:
+    with runtime_advisory_lock(store, _DELIVERY_LOCK, str(action_id)) as acquired:
         if not acquired:
             raise ValueError("A paid delivery check is in progress. Retry after reconciliation.")
         with growth_balance_budget_lock(store):
@@ -102,7 +78,7 @@ def validate_existing_provider_commitments(store: RuntimeStateStore, project_id:
             and action.get("action_type", experiment.get("action_type")) != "PAID_CAMPAIGN"
         ):
             continue
-        with _action_lock(store, action_id) as acquired:
+        with runtime_advisory_lock(store, _DELIVERY_LOCK, str(action_id)) as acquired:
             if not acquired:
                 raise ValueError(_UNSETTLED)
             receipt = store.get(EXECUTION_ADAPTER_RECEIPT_NAMESPACE, action_id) or {}

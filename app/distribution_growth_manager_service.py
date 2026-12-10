@@ -21,6 +21,7 @@ from app.distribution_types import DistributionActionType, DistributionPlatform
 from app.growth_planning import growth_planning_engine
 from app.product_intake import product_intake_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_processed_targets import processed_telegram_targets_by_identity, telegram_target_key
 
 MIN_SCALE_PAID_USERS = 3
 DISTRIBUTION_DECISION_NAMESPACE = "distribution_growth_decision"
@@ -159,6 +160,7 @@ class InMemoryDistributionGrowthManagerService:
         allowed_actions: Collection[DistributionActionType] | None = None,
         excluded_play_ids: Collection[UUID] = (),
         excluded_telegram_opportunity_ids: Collection[UUID] = (),
+        exclude_processed_telegram_targets: bool = False,
     ) -> DistributionPortfolioView:
         product = product_intake_service.get_product(product_id)
         play_result = distribution_play_service.get(product_id)
@@ -187,9 +189,22 @@ class InMemoryDistributionGrowthManagerService:
             if experiment.status == DistributionExperimentStatus.RUNNING
         }
         ready = [play for play in ready if play.id not in running_play_ids]
+        handled_targets = {}
+        if exclude_processed_telegram_targets and any(
+            play.platform == DistributionPlatform.TELEGRAM for play in ready
+        ):
+            handled_targets = processed_telegram_targets_by_identity(self._store, product_id)
 
         scored: list[tuple[float, DistributionPlayView, list[str]]] = []
         for play in ready:
+            metadata = self._opportunity_metadata(play)
+            if play.platform == DistributionPlatform.TELEGRAM:
+                # Comments and replies use the native post. Standalone messages use the group URL.
+                target_url = metadata.get("action_target_url")
+                used = handled_targets.get(str(play.selected_identity_id))
+                if used and target_url and telegram_target_key(play.action_type, target_url) in used:
+                    continue
+            signals = metadata.get("research_signals")
             learning_adjustment, learning_reason = self._learning_adjustment(
                 play,
                 product.max_cac,
@@ -198,7 +213,7 @@ class InMemoryDistributionGrowthManagerService:
             planning = growth_planning_engine.assess(
                 play,
                 budget_remaining=budget_remaining,
-                research_signals=self._research_signals(play),
+                research_signals=signals if isinstance(signals, dict) else {},
             )
             if not planning.feasible:
                 continue
@@ -331,15 +346,14 @@ class InMemoryDistributionGrowthManagerService:
         selected.sort(key=self._portfolio_sort_key)
         return selected
 
-    def _research_signals(self, play: DistributionPlayView) -> dict:
+    def _opportunity_metadata(self, play: DistributionPlayView) -> dict:
         try:
             opportunity = audience_intelligence_service.find_opportunity(
                 play.opportunity_id
             )
         except KeyError:
             return {}
-        signals = opportunity.metadata.get("research_signals", {})
-        return signals if isinstance(signals, dict) else {}
+        return opportunity.metadata
 
     def _hydrate_decision_state(self, experiment_id: UUID) -> None:
         if experiment_id in self._latest_fingerprint:

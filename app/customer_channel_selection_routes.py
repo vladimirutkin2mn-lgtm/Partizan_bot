@@ -15,6 +15,7 @@ from app.customer_channel_schemas import (
     CustomerChannelSelectionRequest,
     CustomerChannelView,
     CustomerStartingMoveDraftEditRequest,
+    CustomerStartingMoveDraftReviewRequest,
     CustomerStartingMoveDraftView,
     CustomerStartingMoveSetupView,
     CustomerStartingMoveView,
@@ -134,11 +135,14 @@ def edit_customer_starting_move_draft(
 )
 def accept_customer_starting_move_draft(
     project_id: UUID,
+    payload: CustomerStartingMoveDraftReviewRequest | None = None,
     session_token: Annotated[str | None, Depends(_session_cookie)] = None,
 ) -> CustomerStartingMoveDraftView:
     project = _project(session_token, project_id)
     try:
-        return customer_starting_move_draft_service.accept(project)
+        return customer_starting_move_draft_service.accept(
+            project, payload.product_revision_id if payload else None,
+        )
     except (ValueError, KeyError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -149,11 +153,14 @@ def accept_customer_starting_move_draft(
 )
 def reject_customer_starting_move_draft(
     project_id: UUID,
+    payload: CustomerStartingMoveDraftReviewRequest | None = None,
     session_token: Annotated[str | None, Depends(_session_cookie)] = None,
 ) -> CustomerStartingMoveDraftView:
     project = _project(session_token, project_id)
     try:
-        return customer_starting_move_draft_service.reject(project)
+        return customer_starting_move_draft_service.reject(
+            project, payload.product_revision_id if payload else None,
+        )
     except (ValueError, KeyError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

@@ -93,8 +93,9 @@ def test_confirmation_endpoint_returns_only_prepared_non_published_action(monkey
     assert payload["operator_approval_required"] is True
     assert payload["published"] is False
     assert len(calls) == 1
-    assert set(calls[0]) == {"project", "draft", "creative_asset_id"}
+    assert set(calls[0]) == {"project", "draft", "creative_asset_id", "expected_request_id"}
     assert calls[0]["creative_asset_id"] is None
+    assert calls[0]["expected_request_id"] is None
 
 
 def test_confirmation_endpoint_forwards_exact_reviewed_creative_asset_id(monkeypatch) -> None:
@@ -121,9 +122,11 @@ def test_confirmation_endpoint_forwards_exact_reviewed_creative_asset_id(monkeyp
         json={
             "confirm_publish": True,
             "creative_asset_id": str(CREATIVE_ASSET_ID),
+            "expected_request_id": str(REQUEST_ID),
         },
     )
 
     assert response.status_code == 200
     assert len(calls) == 1
     assert calls[0]["creative_asset_id"] == CREATIVE_ASSET_ID
+    assert calls[0]["expected_request_id"] == REQUEST_ID

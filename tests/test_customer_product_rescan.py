@@ -182,3 +182,129 @@ def test_rescan_public_source_prepares_evidence_without_auto_confirm(monkeypatch
     assert draft["proposed"]["description"].startswith("A curated membership")
     assert not draft["proposed"]["value_proposition"]
     assert get_runtime_store().get(CUSTOMER_PROJECT_NAMESPACE, project_id) == project
+
+
+def test_starting_move_and_approval_follow_reviewed_product_rescans(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.customer_starting_move import (
+        CUSTOMER_STARTING_MOVE_RESEARCH_NAMESPACE,
+        customer_starting_move_service,
+    )
+    from app.customer_starting_move_draft import (
+        CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE,
+        CustomerStartingMoveDraftComposer,
+        customer_starting_move_draft_service,
+    )
+    from app.icp_service import icp_service
+
+    client = account_client()
+    project_id = new_project(client)
+    rescan_url = f"/customer/account/projects/{project_id}/product/rescan"
+    move_url = f"/customer/workspace/{project_id}/starting-move"
+    draft_url = move_url + "/draft"
+    store = get_runtime_store()
+
+    def confirm(**changes):
+        scan = client.post(rescan_url)
+        assert scan.status_code == 200, scan.text
+        response = client.post(rescan_url + "/confirm", json=approval(scan.json()["scan_id"], **changes))
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    first = confirm()
+    revision = first["product_revision_id"]
+    selected = client.put(
+        f"/customer/workspace/{project_id}/channel-selection", json={"platform": "TELEGRAM"},
+    )
+    assert selected.status_code == 200
+    # Deliberately use the same channel and title after the product changes.
+    evidence = SimpleNamespace(
+        title="Community discussion", url="https://t.me/community_discussion",
+        rationale="A public discussion with the intended audience.",
+        execution_requirement="Review the public opportunity before any action.", provenance=[],
+    )
+    discover = AsyncMock(return_value=evidence)
+    monkeypatch.setattr(customer_starting_move_service._broad_research, "discover_platform_preview", discover)
+    monkeypatch.setattr(icp_service, "get", lambda product_id: object())
+    composer = CustomerStartingMoveDraftComposer(None)
+    monkeypatch.setattr(customer_starting_move_draft_service, "_composer", composer)
+
+    assert client.post(move_url + "/research").json()["product_revision_id"] == revision
+    original = client.post(draft_url).json()
+    assert original["product_revision_id"] == revision
+    accepted = client.post(draft_url + "/accept", json={"product_revision_id": revision})
+    assert accepted.json()["review_status"] == "ACCEPTED"
+
+    unchanged = confirm()
+    assert unchanged["facts_changed"] is False
+    assert client.post(move_url + "/research").json()["state"] == "READY"
+    assert client.get(draft_url).json()["review_status"] == "ACCEPTED"
+    assert discover.await_count == 1
+
+    # These are the previous deployment's real project/platform and source-only keys.
+    legacy_key = f"{project_id}:TELEGRAM"
+    old_move = client.get(move_url).json()
+    old_move.pop("product_revision_id")
+    store.put(CUSTOMER_STARTING_MOVE_RESEARCH_NAMESPACE, legacy_key, {
+        "platform": "TELEGRAM", "status": "FOUND", "move": old_move,
+    })
+    old_draft = client.get(draft_url).json()
+    old_draft.pop("product_revision_id")
+    store.put(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, legacy_key, old_draft)
+
+    greenhouse = {
+        "name": "Greenhouse planning",
+        "description": "Tools for growers planning greenhouse maintenance and crop schedules.",
+        "value_proposition": "Growers can coordinate watering and greenhouse equipment maintenance.",
+        "known_audience": "Commercial greenhouse growers and horticulture teams.",
+    }
+    changed = confirm(**greenhouse)
+    current = changed["product_revision_id"]
+    assert current != revision and changed["facts_changed"]
+    assert client.get(move_url).json()["state"] == "NEEDS_RESEARCH"
+    assert client.get(draft_url).json() is None
+    assert client.get(move_url + "/setup").json() is None
+    assert client.post(draft_url + "/accept", json={"product_revision_id": revision}).status_code == 409
+    assert client.post(move_url + "/research").json()["product_revision_id"] == current
+    assert discover.await_count == 2
+
+    # Simulate a pre-upgrade rescan where only the immutable product history survives.
+    intake = store.get("product_intake", first["product_id"])
+    intake.pop("starting_move_legacy_invalidated")
+    store.put("product_intake", first["product_id"], intake)
+    project = store.get(CUSTOMER_PROJECT_NAMESPACE, project_id)
+    project.pop("research_requires_refresh", None)
+    store.put(CUSTOMER_PROJECT_NAMESPACE, project_id, project)
+    assert client.get(draft_url).json() is None
+
+    fresh = client.post(draft_url).json()
+    assert fresh["review_status"] == "DRAFT"
+    assert "Greenhouse planning" in fresh["content_text"]
+    assert store.get(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, legacy_key)["review_status"] == "ACCEPTED"
+    for endpoint in ("/accept", "/reject"):
+        assert client.post(draft_url + endpoint, json={"product_revision_id": revision}).status_code == 409
+        assert client.post(draft_url + endpoint).status_code == 409
+    assert client.patch(draft_url, json={
+        "product_revision_id": revision, "content_text": "Editing from a stale browser tab.",
+    }).status_code == 409
+    accepted = client.post(draft_url + "/accept", json={"product_revision_id": current})
+    assert accepted.json()["review_status"] == "ACCEPTED"
+
+    # The source stays the same while an in-flight composition crosses another confirmation.
+    confirm(**{**greenhouse, "name": "Orchard planning"})
+    assert client.post(move_url + "/research").json()["state"] == "READY"
+    draft_scope = {"project_id": project_id}
+    before_drafts = store.list_namespace(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, match=draft_scope)
+    original_compose = composer.compose
+
+    async def confirm_while_composing(**kwargs):
+        confirm(**{**greenhouse, "name": "Nursery planning"})
+        return await original_compose(**kwargs)
+
+    monkeypatch.setattr(composer, "compose", confirm_while_composing)
+    stale = client.post(draft_url)
+    assert stale.status_code == 409, stale.text
+    assert client.get(draft_url).json() is None
+    assert store.list_namespace(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, match=draft_scope) == before_drafts

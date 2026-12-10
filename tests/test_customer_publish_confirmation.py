@@ -221,6 +221,9 @@ def test_exact_confirmation_is_idempotent_and_keeps_action_prepared(
         monkeypatch
     )
 
+    with pytest.raises(ValueError, match="prepared action changed"):
+        confirmation_service.confirm(project=project, draft=draft, expected_request_id=UUID(int=0))
+    assert not confirmation_service.view(project=project, draft=draft).customer_publish_confirmed
     first = confirmation_service.confirm(project=project, draft=draft)
     first_request = request_service.get_request(first.request_id)
     second = confirmation_service.confirm(project=project, draft=draft)

@@ -337,6 +337,41 @@ async def test_invalid_result_is_remembered_across_workers_before_daily_reservat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("leading_text", ["", "Расписание клуба"])
+async def test_empty_media_or_repeated_album_captions_leave_room_for_later_posts(leading_text):
+    import json
+
+    calls = []
+
+    async def judge(_, payload):
+        examples = json.loads(payload)["telegram_community"]["example_messages"]
+        calls.append(examples)
+        if "Обучение геодезистов" in examples:
+            return AudienceFitJudgment(verdict="DIRECT", confidence=0.98, rationale="Общая тема",
+                                       evidence=["Обучение геодезистов"])
+        return AudienceFitJudgment(verdict="INSUFFICIENT", confidence=0.3, rationale="Мало данных",
+                                   evidence=[])
+
+    model = TelegramAudienceSemanticFit(MemoryRuntimeStateStore(), enabled=True, judge=judge)
+    posts = [
+        {"message_id": 4, "text": leading_text, "media_present": True},
+        {"message_id": 3, "text": leading_text, "media_present": True},
+        {"message_id": 2, "text": "Встреча в пятницу"},
+        {"message_id": 1, "text": "Регистрация на встречу"},
+    ]
+    metadata = {**_metadata(), "recent_context": posts}
+    args = dict(product=_product(), icp=_icp(), handle="eventclub", title="Клуб", metadata=metadata)
+    assert (await model.evaluate(**args))["verdict"] == "INSUFFICIENT"
+    assert calls == [[leading_text, "Встреча в пятницу"] if leading_text
+                     else ["Встреча в пятницу", "Регистрация на встречу"]]
+    posts[0]["message_id"] += 1
+    assert (await model.evaluate(**args))["status"] == "CACHED"
+    posts[2]["text"] = "Обучение геодезистов"
+    assert (await model.evaluate(**args))["direct_fit"] is True
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
 async def test_transport_failure_retries_after_backoff_and_does_not_spend_while_waiting():
     import httpx
     from openai import APIConnectionError

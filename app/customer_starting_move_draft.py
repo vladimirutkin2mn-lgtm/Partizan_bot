@@ -16,11 +16,12 @@ from app.customer_channel_schemas import (
     CustomerStartingMoveDraftView,
     CustomerStartingMoveView,
 )
-from app.customer_starting_move import customer_starting_move_service
+from app.customer_starting_move import CustomerStartingMoveService, customer_starting_move_service
 from app.database_advisory_lock import postgres_session_advisory_lock
 from app.llm import LLMMessage, LLMProvider, get_llm_provider
 from app.openai_usage import openai_usage_context, workspace_llm_cost_context
 from app.product_intake import product_intake_service
+from app.product_revisions import assert_source_current, product_revision, starting_move_result_current
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import ProductProfileView
 
@@ -100,10 +101,12 @@ class CustomerStartingMoveDraftService:
         composer: CustomerStartingMoveDraftComposer | None = None,
     ) -> None:
         self._store = store or get_runtime_store()
+        self._moves = (CustomerStartingMoveService(store) if store is not None else
+                       customer_starting_move_service)
         self._composer = composer or CustomerStartingMoveDraftComposer(get_llm_provider())
 
     def view(self, project: dict) -> CustomerStartingMoveDraftView | None:
-        move = customer_starting_move_service.view(project)
+        move = self._moves.view(project)
         if move is None or move.state != "READY":
             return None
         source_url = self._source_url(move)
@@ -115,10 +118,12 @@ class CustomerStartingMoveDraftService:
         key = self._draft_key(project, move)
         payload = self._store.get(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, key)
         if payload is None:
-            # Until drafts were scoped to their source, there was one row per channel.
-            payload = self._store.get(
-                CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, f"{project['id']}:{move.platform.value}",
-            )
+            # Two earlier key formats existed, both without a recorded revision.
+            payload = self._store.get(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, self._source_key(project, move))
+            if payload is None:
+                payload = self._store.get(
+                    CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, f"{project['id']}:{move.platform.value}",
+                )
         if not isinstance(payload, dict):
             return None
         try:
@@ -130,12 +135,13 @@ class CustomerStartingMoveDraftService:
             or draft.platform != move.platform
             or str(draft.source_url) != source_url
             or draft.source_title != move.title
+            or not starting_move_result_current(self._store, project, draft.product_revision_id)
         ):
             return None
-        return draft
+        return draft.model_copy(update={"product_revision_id": move.product_revision_id})
 
     async def prepare(self, project: dict) -> CustomerStartingMoveDraftView:
-        move = customer_starting_move_service.view(project)
+        move = self._moves.view(project)
         if move is None:
             raise ValueError("Choose a starting channel before preparing a test draft.")
         if move.state != "READY":
@@ -185,6 +191,10 @@ class CustomerStartingMoveDraftService:
                 "Review the product understanding before preparing a test draft."
             ) from exc
 
+        self._moves._require_current_scope(project, move.product_revision_id)
+        if (move.product_revision_id is not None
+                and assert_source_current(self._store, product) != move.product_revision_id):
+            raise ValueError("The product changed. Open the current starting move again.")
         target = SelectedActionTarget(
             url=source_url,
             context_text=self._context(move),
@@ -192,9 +202,11 @@ class CustomerStartingMoveDraftService:
         )
         with workspace_llm_cost_context(project["id"], product_id):
             content = await self._composer.compose(product=product, move=move, target=target)
+        self._moves._require_current_scope(project, move.product_revision_id)
         now = datetime.now(UTC)
         draft = CustomerStartingMoveDraftView(
             project_id=UUID(str(project["id"])),
+            product_revision_id=move.product_revision_id,
             platform=move.platform,
             channel_label=move.channel_label,
             review_status="DRAFT",
@@ -227,7 +239,7 @@ class CustomerStartingMoveDraftService:
         project: dict,
         payload: CustomerStartingMoveDraftEditRequest,
     ) -> CustomerStartingMoveDraftView:
-        move, draft = self._reviewable(project)
+        move, draft = self._reviewable(project, payload.product_revision_id)
         title = payload.title.strip() if payload.title is not None else None
         content_text = payload.content_text.strip()
         if len(content_text) < 10:
@@ -242,18 +254,19 @@ class CustomerStartingMoveDraftService:
         self._update(project, move, draft, updated)
         return updated
 
-    def accept(self, project: dict) -> CustomerStartingMoveDraftView:
-        return self._decide(project, "ACCEPTED")
+    def accept(self, project: dict, revision: str | None = None) -> CustomerStartingMoveDraftView:
+        return self._decide(project, "ACCEPTED", revision)
 
-    def reject(self, project: dict) -> CustomerStartingMoveDraftView:
-        return self._decide(project, "REJECTED")
+    def reject(self, project: dict, revision: str | None = None) -> CustomerStartingMoveDraftView:
+        return self._decide(project, "REJECTED", revision)
 
     def _decide(
         self,
         project: dict,
         status: CustomerStartingMoveDraftReviewStatus,
+        revision: str | None,
     ) -> CustomerStartingMoveDraftView:
-        move, draft = self._reviewable(project)
+        move, draft = self._reviewable(project, revision)
         requirement = (
             "Accepted for the customer's next setup step only. Nothing has been approved for "
             "publishing, account access or acquisition spend."
@@ -274,11 +287,14 @@ class CustomerStartingMoveDraftService:
     def _reviewable(
         self,
         project: dict,
+        revision: str | None,
     ) -> tuple[CustomerStartingMoveView, CustomerStartingMoveDraftView]:
-        move = customer_starting_move_service.view(project)
+        move = self._moves.view(project)
         if move is None or move.state != "READY":
             raise ValueError("A research-backed starting move is required before draft review.")
-        draft = self.view(project)
+        if not starting_move_result_current(self._store, project, revision):
+            raise ValueError("The product changed. Open the current review draft again.")
+        draft = self._saved(project, move, self._source_url(move))
         if draft is None:
             raise ValueError("Prepare a review draft before reviewing it.")
         if draft.review_status != "DRAFT":
@@ -286,13 +302,25 @@ class CustomerStartingMoveDraftService:
         return move, draft
 
     def _update(self, project, move, previous, updated) -> None:
+        saved_project = self._moves._require_current_scope(project, move.product_revision_id)
         key = self._draft_key(project, move)
         before = previous.model_dump(mode="json")
         after = updated.model_dump(mode="json")
         if self._store.get(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, key) is None:
             # Migrate a legacy draft with the exact current text and review status.
             self._store.put_if_absent(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, key, before)
-        if not self._store.compare_and_swap(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, key, before, after):
+        changes = [(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, key, before, after)]
+        if saved_project is not None:
+            changes.append((
+                "customer_acquisition_projects", str(project["id"]), saved_project, saved_project,
+            ))
+        product_id = str(project.get("product_id"))
+        intake = self._store.get("product_intake", product_id)
+        if intake is not None:
+            if product_revision(intake["product"]) != move.product_revision_id:
+                raise ValueError("The product changed. Open the current review draft again.")
+            changes.append(("product_intake", product_id, intake, intake))
+        if not self._store.replace_snapshots(changes):
             raise ValueError("This review draft changed. Open it again before editing or deciding.")
 
     def reset(self) -> None:
@@ -329,12 +357,16 @@ class CustomerStartingMoveDraftService:
         )
 
     @staticmethod
-    def _draft_key(project: dict, move: CustomerStartingMoveView) -> str:
+    def _source_key(project: dict, move: CustomerStartingMoveView) -> str:
         source = (
             f"{project.get('product_id')}|{CustomerStartingMoveDraftService._source_url(move)}|{move.title}"
         )
         digest = hashlib.sha256(source.encode()).hexdigest()
         return f"{project['id']}:{move.platform.value}:{digest}"
+
+    @classmethod
+    def _draft_key(cls, project: dict, move: CustomerStartingMoveView) -> str:
+        return f"{cls._source_key(project, move)}:{move.product_revision_id or 'unversioned'}"
 
 
 customer_starting_move_draft_service = CustomerStartingMoveDraftService()

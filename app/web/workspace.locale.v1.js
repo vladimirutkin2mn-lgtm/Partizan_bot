@@ -1305,6 +1305,12 @@
   "The launch limit cannot cover the media cap and management fee": "Остатка лимита запуска недостаточно для оплаты рекламного бюджета и комиссии за управление.",
   "The launch limit changed. Refresh and review the current amount.": "Лимит уже изменился. Загрузите текущие настройки и проверьте сумму.",
   "The launch limit must cover all recorded spending and reservations.": "Лимит должен покрывать уже учтённые расходы и зарезервированные средства.",
+  "The prepared action changed. Open the current draft before confirming.": "Подготовленное действие изменилось. Откройте актуальный черновик перед подтверждением.",
+  "The product changed. Open the current draft before requesting preparation.": "Описание продукта изменилось. Проверьте актуальный черновик перед запросом подготовки.",
+  "The product changed. Open the current review draft again.": "Описание продукта изменилось. Откройте актуальный черновик.",
+  "The product changed. Open the current starting move again.": "Описание продукта изменилось. Откройте актуальный первый шаг.",
+  "The product changed. Review its current draft and request preparation again.": "Описание продукта изменилось. Проверьте актуальный черновик и снова запросите подготовку.",
+  "The product changed. Review the current draft before requesting preparation.": "Описание продукта изменилось. Проверьте актуальный черновик перед запросом подготовки.",
   "The proposed paid action exceeds the remaining launch limit including fees.": "Стоимость предложенного действия с комиссией превышает остаток лимита запуска.",
   "This is a Search/SEO research cluster, not a connected advertising or publishing integration.": "Направление для исследования поискового спроса и SEO. Подключение рекламы или публикаций для него пока не настроено.",
   "This paid move and its fee exceed the remaining launch limit": "Стоимость этого действия с комиссией превышает остаток лимита запуска.",
@@ -1466,8 +1472,10 @@
   function paintText(node) {
     const parent = node.parentElement;
     if (!parent || parent.matches('textarea') || parent.closest(skip)) return;
-    if (!texts.has(node) && !shellText.has(node) && !parent.matches(uiSlot)) return;
     const source = sourceText(node);
+    const reviewMessage = Object.hasOwn(serviceMessages, source)
+      && parent.matches('.activation-action-primary .note, #execution-confirm-note, #execution-request-note');
+    if (!reviewMessage && !texts.has(node) && !shellText.has(node) && !parent.matches(uiSlot)) return;
     let rendered = source;
     if (language === 'ru') {
       if (parent.hasAttribute('data-service-copy')) {

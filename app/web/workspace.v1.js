@@ -582,8 +582,8 @@
     }
     $('balance-available').textContent = amount(balance.available_usd);
     $('balance-available').title = balance.reserved_usd > 0
-      ? financeText(`${amount(balance.reserved_usd)} reserved for prepared campaigns, including the fee`,
-        `Зарезервировано на подготовленные кампании с учётом комиссии: ${amount(balance.reserved_usd)}`) : '';
+      ? financeText(`${amount(balance.reserved_usd)} reserved for pending expenses and fees`,
+        `${amount(balance.reserved_usd)} в резерве на предстоящие расходы и комиссии`) : '';
     $('balance-capacity').textContent = amount(balance.remaining_acquisition_capacity_usd);
     $('balance-used').textContent = amount(balance.used_usd);
     const settlementPending = balance.funded_usd > 0 && balance.settlement_ready === false;
@@ -646,7 +646,8 @@
     const balanceBenefitText = balanceBenefit ? balanceBenefit.querySelector('span') : null;
     if (balanceBenefitText) {
       balanceBenefitText.textContent = balance.reserved_usd > 0
-        ? `${money(balance.reserved_usd)} reserved for prepared campaigns`
+        ? financeText(`${money(balance.reserved_usd)} reserved for pending expenses and fees`,
+          `${money(balance.reserved_usd)} в резерве на предстоящие расходы и комиссии`)
         : funded
         ? 'Available for recommended paid tests'
         : 'Fund a recommended paid test when needed';

@@ -15,7 +15,7 @@ def test_execution_request_is_created_only_by_explicit_customer_click() -> None:
     assert "execution-request-submit" in JS
     assert "$('execution-request-submit')?.addEventListener('click', async () =>" in JS
     assert "/starting-move/execution-request" in JS
-    assert "{ method: 'POST', body: JSON.stringify({ confirm_request: true }) }" in JS
+    assert "expected_product_revision_id: draft.product_revision_id" in JS
     assert "confirm_request: true" in JS
 
 
@@ -32,6 +32,7 @@ def test_prepared_action_requires_a_second_exact_customer_confirmation() -> None
     assert "execution-confirm-submit" in JS
     assert "/starting-move/execution-request/confirmation" in JS
     assert "confirm_publish: true" in JS
+    assert "expected_request_id: preparedAction.request_id" in JS
     assert "creative_asset_id: preparedAction.creative_asset_id || null" in JS
     assert JS.count("method: 'POST'") == 2
 

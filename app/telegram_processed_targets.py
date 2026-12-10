@@ -36,21 +36,32 @@ def _target_history(store: RuntimeStateStore, product_id: UUID, identity_id):
             handled = status in _HANDLED or owner_skipped
         else:
             continue
-        yield telegram_target_key(action_type, action["target_url"]), action_id, handled
+        yield str(actor), telegram_target_key(action_type, action["target_url"]), action_id, handled
 
 
 def processed_telegram_target_keys(
     store: RuntimeStateStore, product_id: UUID, *, identity_id=_ALL_IDENTITIES,
 ) -> set[tuple[str, str]]:
     """Pending group drafts reserve a chat. A resolved group message only consumes that action."""
-    return {key for key, _, handled in _target_history(store, product_id, identity_id) if handled}
+    return {key for _, key, _, handled in _target_history(store, product_id, identity_id) if handled}
+
+
+def processed_telegram_targets_by_identity(
+    store: RuntimeStateStore, product_id: UUID,
+) -> dict[str, set[tuple[str, str]]]:
+    """Index one product's handled targets once for an entire autonomous portfolio."""
+    by_identity: dict[str, set[tuple[str, str]]] = {}
+    for actor, key, _, handled in _target_history(store, product_id, _ALL_IDENTITIES):
+        if handled:
+            by_identity.setdefault(actor, set()).add(key)
+    return by_identity
 
 
 def telegram_draft_id(store: RuntimeStateStore, product_id: UUID, identity_id, action_type, url) -> UUID:
     """Concurrent workers with the same target history must contend on the same INSERT."""
     target = telegram_target_key(action_type, url)
     previous = []
-    for key, action_id, handled in _target_history(store, product_id, identity_id):
+    for _, key, action_id, handled in _target_history(store, product_id, identity_id):
         if key == target:
             if handled:
                 raise ValueError("This Telegram target has already been prepared or handled")

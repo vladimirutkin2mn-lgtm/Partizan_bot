@@ -17,6 +17,8 @@ from app.models import ProductProfileStatus
 from app.product_intake import PRODUCT_INTAKE_NAMESPACE, product_intake_service
 from app.product_revisions import (
     REVISION_NAMESPACE,
+    carry_forward_product_change,
+    cleared_research_preview,
     invalidate_project_results,
     product_revision,
     record_revision,
@@ -420,6 +422,7 @@ class ProductRescanService:
             new_row.update({"questions": [], "answers": [], "answered_fields": []})
         new_row["brief"] = description
         new_row["product"] = profile.model_dump(mode="json")
+        carry_forward_product_change(old_row, new_row)
         history_key = f"{project_id}:{scan_id}"
         history = {
             "project_id": str(project_id), "product_id": str(product_id),
@@ -458,6 +461,9 @@ class ProductRescanService:
             "product_revision_id": profile.revision_id,
         })
         if changed_facts:
+            if old_product is not None:
+                updated_project["preview"] = cleared_research_preview(project.get("preview"))
+                updated_project["research_requires_refresh"] = True
             updated_project.update({
                 "voice_refresh_status": "REVIEW_REQUIRED", "research_state": "NOT_STARTED",
             })

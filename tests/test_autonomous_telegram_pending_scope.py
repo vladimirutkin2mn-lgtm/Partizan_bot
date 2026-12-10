@@ -57,7 +57,7 @@ def play(product_id, opportunity_id=None, *, platform="TELEGRAM", action="COMMEN
     )
 
 
-def seed_plan(store, candidate, *, status="DRAFT"):
+def seed_plan(store, candidate, *, status="DRAFT", target_url="https://t.me/synthetic/123"):
     action_id, experiment_id = uuid4(), uuid4()
     action = DistributionActionView(
         id=action_id,
@@ -74,7 +74,8 @@ def seed_plan(store, candidate, *, status="DRAFT"):
         }[status],
         automation_level=AutomationLevel.ASSISTED,
         attribution_level=AttributionLevel.ACTION,
-        target_url="https://t.me/synthetic/123",
+        distribution_identity_id=candidate.selected_identity_id,
+        target_url=target_url,
         content_text="Saved human preview text",
         operational_metadata={"operator_confirmation_required": True, "customer_exact_content_locked": True},
     )
@@ -139,13 +140,19 @@ def env(monkeypatch):
     )
     manager = manager_module.InMemoryDistributionGrowthManagerService(store)
     monkeypatch.setattr(manager, "_learning_adjustment", lambda *a: (0, "No historical learning"))
-    monkeypatch.setattr(manager, "_research_signals", lambda *a: {})
+    opportunities = {}
+    monkeypatch.setattr(
+        manager_module.audience_intelligence_service, "find_opportunity", opportunities.__getitem__,
+    )
     monkeypatch.setattr(growth, "distribution_growth_manager_service", manager)
     prepared = []
 
     class Drafting:
         async def auto_prepare(self, *, product, play):
             prepared.append(play.id)
+            opportunity = opportunities.get(play.opportunity_id)
+            if opportunity:
+                return seed_plan(store, play, target_url=opportunity.metadata["action_target_url"])
             return seed_plan(store, play)
 
     class Mandates:
@@ -184,6 +191,7 @@ def env(monkeypatch):
         manager=manager,
         service=service,
         prepared=prepared,
+        opportunities=opportunities,
         mandates=mandates,
     )
 
@@ -290,6 +298,68 @@ def test_exclusions_precede_portfolio_limit_and_old_drafts_do_not_starve_free_ca
         excluded_telegram_opportunity_ids=env.service._pending_opportunity_ids(env.product_id),
     ).items
     assert [item.play.id for item in items] == [free.id]
+
+
+@pytest.mark.asyncio
+async def test_two_sweeps_reach_thirteenth_post_and_reserve_it_across_rediscovery(env):
+    identity = uuid4()
+    account = {"selected_identity_id": identity}
+    old = [play(env.product_id, priority=98).model_copy(update=account) for _ in range(12)]
+    fresh = play(env.product_id, priority=5).model_copy(update=account)
+    env.plays[:] = old + [fresh]
+    for msg_id, candidate in enumerate(env.plays, start=1):
+        target_url = f"https://t.me/channel{msg_id:02}/70"
+        env.opportunities[candidate.opportunity_id] = SimpleNamespace(
+            url=f"https://t.me/channel{msg_id:02}", metadata={
+                "native_research_status": "VERIFIED", "action_target_specific": True,
+                "action_target_url": target_url, "action_target_mode": "CHANNEL_COMMENT",
+                "recent_context": [{"url": target_url, "message_id": 70, "text": "Product question"}],
+            },
+        )
+        # Finished plays belong to the previous discovery generation. On the 13th
+        # post a different publishing account already commented.
+        prior = play(env.product_id).model_copy(update={
+            "selected_identity_id": identity if candidate != fresh else uuid4(),
+        })
+        seed_plan(env.store, prior, status="FINISHED", target_url=f"https://telegram.me/Channel{msg_id:02}/70")
+    # This account already commented on a different post in the same channel.
+    seed_plan(env.store, fresh, status="FINISHED", target_url="https://t.me/channel13/69")
+
+    preview = env.manager.portfolio(env.product_id, max_items=12)
+    assert {item.play.id for item in preview.items} == {item.id for item in old}
+    first = await env.service.run_once(product_id=env.product_id)
+    assert first.waiting_approval_count == 1
+    assert env.prepared == [fresh.id]
+
+    regenerated = play(env.product_id, priority=5).model_copy(update=account)
+    env.plays[-1] = regenerated
+    env.opportunities[regenerated.opportunity_id] = env.opportunities[fresh.opportunity_id]
+    second = await env.service.run_once(product_id=env.product_id)
+    assert second.decisions[0].outcome == growth.AutonomousGrowthOutcome.SKIPPED
+    assert env.prepared == [fresh.id]
+
+
+def test_standalone_portfolio_only_reserves_the_same_accounts_unresolved_group_message(env):
+    identity = uuid4()
+    env.plays.clear()
+    for group, status, actor in (
+        ("pending_group", "APPROVED", identity),
+        ("finished_group", "FINISHED", identity),
+        ("other_account_group", "APPROVED", uuid4()),
+    ):
+        candidate = play(env.product_id, action="STANDALONE_POST").model_copy(
+            update={"selected_identity_id": identity},
+        )
+        env.plays.append(candidate)
+        env.opportunities[candidate.opportunity_id] = SimpleNamespace(
+            metadata={"action_target_url": f"https://t.me/{group}"},
+        )
+        prior = play(env.product_id, action="STANDALONE_POST").model_copy(
+            update={"selected_identity_id": actor},
+        )
+        seed_plan(env.store, prior, status=status, target_url=f"https://telegram.me/{group.upper()}")
+    items = env.manager.portfolio(env.product_id, exclude_processed_telegram_targets=True).items
+    assert {item.play.id for item in items} == {env.plays[1].id, env.plays[2].id}
 
 
 def test_foreign_product_pending_experiments_do_not_reserve_our_opportunity(env):

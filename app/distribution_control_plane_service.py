@@ -8,6 +8,7 @@ from app.distribution_control_plane_schemas import (
     CommunityPolicyUpsertRequest,
     DistributionIdentityCreateRequest,
 )
+from app.distribution_policy import current_telegram_slot
 from app.distribution_schemas import (
     CampaignSlotView,
     CommunityPolicyView,
@@ -325,14 +326,18 @@ class InMemoryDistributionControlPlaneService:
         product_id: UUID,
     ) -> CampaignSlotView:
         self._hydrate_slots()
-        for slot in self._slots.values():
-            if (
-                slot.distribution_identity_id == identity_id
-                and slot.product_id == product_id
-                and slot.status == CampaignSlotStatus.ACTIVE
-            ):
-                return slot
-        raise KeyError((identity_id, product_id))
+        active = [
+            slot for slot in self._slots.values()
+            if slot.distribution_identity_id == identity_id
+            and slot.product_id == product_id
+            and slot.status == CampaignSlotStatus.ACTIVE
+        ]
+        if not active:
+            raise KeyError((identity_id, product_id))
+        # Provisioning needs the assigned slot even outside its window. When
+        # snapshots contain several assignments, choose the usable Telegram slot.
+        now = datetime.now(UTC)
+        return next((slot for slot in active if current_telegram_slot(slot, product_id, now)), active[0])
 
     def _get_slot(self, slot_id: UUID) -> CampaignSlotView:
         cached = self._slots.get(slot_id)

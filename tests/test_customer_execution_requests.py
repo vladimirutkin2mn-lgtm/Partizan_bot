@@ -102,3 +102,33 @@ def test_view_only_returns_request_for_current_accepted_draft() -> None:
 
     assert service.view(project=_project(), draft=_draft()).id == request.id
     assert service.view(project=_project(), draft=_draft("DRAFT")) is None
+
+
+def test_product_change_retires_old_handoff_even_when_new_draft_has_identical_text():
+    from app.product_revisions import invalidate_project_results, product_revision
+
+    store = MemoryRuntimeStateStore()
+    service = CustomerExecutionRequestService(store)
+    project = _project()
+    old = {"id": str(PRODUCT_ID), "name": "Bookkeeping", "status": "CONFIRMED"}
+    new = {**old, "name": "Greenhouse planning"}
+    for row in (old, new):
+        row["revision_id"] = product_revision(row)
+    store.put("product_intake", str(PRODUCT_ID), {"product": old})
+    store.put("customer_acquisition_projects", str(PROJECT_ID), project)
+    accepted = _draft().model_copy(update={"product_revision_id": old["revision_id"]})
+    first = service.request(project=project, draft=accepted, setup=_setup())
+
+    store.put("product_intake", str(PRODUCT_ID), {"product": new})
+    invalidate_project_results(store, PRODUCT_ID, old, new)
+    current = store.get("customer_acquisition_projects", str(PROJECT_ID))
+    assert service.view(project=current, draft=accepted) is None
+    with pytest.raises(ValueError, match="product changed"):
+        service.get_request(first.id)
+    with pytest.raises(ValueError, match="product changed"):
+        service.request(project=current, draft=accepted, setup=_setup())
+    reviewed_again = accepted.model_copy(update={"product_revision_id": new["revision_id"]})
+    assert service.view(project=current, draft=reviewed_again) is None
+    second = service.request(project=current, draft=reviewed_again, setup=_setup())
+    assert second.id != first.id
+    assert {row.id for row in service.list_requests()} == {first.id, second.id}
