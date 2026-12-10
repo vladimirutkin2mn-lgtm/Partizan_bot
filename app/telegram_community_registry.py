@@ -8,7 +8,12 @@ from urllib.parse import urlsplit
 
 from app.product_revisions import require_current_result
 from app.runtime_store import RuntimeStateStore, get_runtime_store
-from app.telegram_audience_decisions import audience_revision, normalized_decision
+from app.telegram_audience_decisions import (
+    audience_revision,
+    audience_scope,
+    incomplete_semantic_coverage,
+    normalized_decision,
+)
 
 TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE = "telegram_community_registry"
 TELEGRAM_COMMUNITY_ALIAS_NAMESPACE = "telegram_community_registry_alias"
@@ -122,9 +127,19 @@ class TelegramCommunityRegistry:
         fit = fit if isinstance(fit, dict) else {}
         decision = normalized_decision(fit, metadata)
         scope = fit.get("audience_revision_id")
-        if scope is not None and scope != audience_revision(self._store, row.get("product_id")):
-            decision = "UNKNOWN"
-            metadata["community_fit_reason"] = "AUDIENCE_REVISION_CHANGED"
+        semantic = metadata.get("semantic_audience_fit") or {}
+        semantic_rejection = (
+            decision == "REJECTED" and fit.get("reason") in {"SEMANTIC_UNRELATED", "SEMANTIC_ADJACENT"}
+            and semantic.get("prompt_version") == "audience-interest-v3"
+        )
+        if scope is not None or semantic_rejection:
+            current_scope, segment_count = audience_scope(self._store, row.get("product_id"))
+            if scope is not None and scope != current_scope:
+                decision = "UNKNOWN"
+                metadata["community_fit_reason"] = "AUDIENCE_REVISION_CHANGED"
+            elif semantic_rejection and incomplete_semantic_coverage(semantic, segment_count):
+                decision = "UNKNOWN"
+                metadata["community_fit_reason"] = "INCOMPLETE_AUDIENCE_COVERAGE"
         metadata["audience_decision"] = decision
         metadata["registry_confirmed"] = decision == "CONFIRMED"
         metadata["community_fit_pass"] = decision == "CONFIRMED"

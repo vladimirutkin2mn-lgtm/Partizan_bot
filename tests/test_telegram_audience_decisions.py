@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -10,8 +11,13 @@ import pytest
 from app.community_first_telegram_adapter import CommunityFirstTelegramDiscoveryAdapter
 from app.product_revisions import product_revision
 from app.runtime_store import MemoryRuntimeStateStore
-from app.telegram_audience_decisions import audience_revision
-from app.telegram_audience_semantic_fit import AudienceFitJudgment, TelegramAudienceSemanticFit
+from app.telegram_audience_decisions import audience_revision, audience_summary
+from app.telegram_audience_semantic_fit import (
+    AUDIENCE_FIT_CACHE_NAMESPACE,
+    MAX_INPUT_CHARS,
+    AudienceFitJudgment,
+    TelegramAudienceSemanticFit,
+)
 from app.telegram_community_registry import TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, TelegramCommunityRegistry
 from app.telegram_research import (
     SurfaceAvailability,
@@ -337,6 +343,129 @@ async def test_all_twelve_audience_segments_are_present_in_single_judgment():
     await instance.refresh_registered(product, icps)
     assert len(calls) == 1
     assert all(f"Audience segment {i}" in calls[0] for i in range(12))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [13, 20, 30])
+async def test_wide_audience_keeps_every_segment_and_native_evidence_in_one_request(count):
+    store, product, _ = setup()
+    product.description = "Описание продукта " * 40
+    product.problem_or_desire = "Задача покупателей " * 20
+    product.known_audience = ["Основная аудитория " * 10] * 3
+    icps = [
+        SimpleNamespace(
+            title=f"Руководители образовательных программ для взрослых, профиль S{i:02}",
+            description="Подбирают программы повышения квалификации и преподавателей.",
+        )
+        for i in range(count)
+    ]
+    calls = []
+
+    async def judge(_, prompt):
+        calls.append(prompt)
+        facts = json.loads(prompt)
+        segments = facts["ideal_audience"]["segments"]
+        assert len(segments) == count
+        assert all(f"S{i:02}" in segment for i, segment in enumerate(segments))
+        assert len(facts["telegram_community"]["example_messages"]) == 2
+        assert "геодезисты" in facts["telegram_community"]["example_messages"][0]
+        assert len(prompt) <= MAX_INPUT_CHARS
+        return AudienceFitJudgment(verdict="DIRECT", confidence=0.99, rationale="Общая тема",
+                                   evidence=["геодезисты"])
+
+    model = TelegramAudienceSemanticFit(store, enabled=True, judge=judge)
+    metadata = {
+        "native_research_status": "VERIFIED", "about": 'Программа "Геология" ' * 60,
+        "recent_context": [{"text": "Образовательная встреча " * 50 + "геодезисты"},
+                           {"text": "Геодезическая практика " * 50}],
+    }
+    args = dict(product=product, icp=audience_summary(icps), title="Семинары геологов " * 15,
+                handle="geoseminars", metadata=metadata)
+    result = await model.evaluate(**args)
+    assert result["direct_fit"] and result["audience_segments_evaluated"] == count
+    assert (await model.evaluate(**args))["status"] == "CACHED"
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("new_verdict", ["DIRECT", "UNRELATED"])
+async def test_legacy_rejection_without_full_segment_coverage_is_reassessed_once(monkeypatch, new_verdict):
+    store, product, _ = setup()
+    icps = [SimpleNamespace(title=f"Segment {i}", pain="Community") for i in range(12)]
+    icps.append(SimpleNamespace(title="Blockchain recruiters", pain="Web3 hiring"))
+    store.put("icp_generation", str(product.id), {"icps": [vars(i) for i in icps]})
+    seed(store, product)
+    instance, native, calls = adapter(store)
+
+    def legacy_summary(rows):
+        summary = audience_summary(rows)
+        summary.audience_profiles = summary.legacy_audience_profiles
+        return summary
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr("app.community_first_telegram_adapter.audience_summary", legacy_summary)
+        await instance.refresh_registered(product, icps)
+    registry = TelegramCommunityRegistry(store)
+    row = registry.list_for_product(product.id)[0]
+    assert row["audience_fit"]["status"] == "REJECTED"
+    row["metadata"]["semantic_audience_fit"].pop("audience_segments_evaluated")
+    store.put(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, row["id"], row)
+    key = f"{product.id}:testcommunity"
+    cached = store.get(AUDIENCE_FIT_CACHE_NAMESPACE, key)
+    cached.pop("audience_segments_evaluated")
+    store.put(AUDIENCE_FIT_CACHE_NAMESPACE, key, cached)
+
+    async def judge(_, prompt):
+        calls.append(prompt)
+        assert "Blockchain recruiters" in json.loads(prompt)["ideal_audience"]["segments"][-1]
+        return AudienceFitJudgment(verdict=new_verdict, confidence=0.99, rationale="Reviewed full audience",
+                                   evidence=["Web3 hiring"])
+
+    instance._semantic_fit.judge = judge
+    assert registry.hydrate_metadata(row)["audience_decision"] == "UNKNOWN"
+    await instance.refresh_registered(product, icps)
+    await instance.refresh_registered(product, icps)
+    final = registry.hydrate_metadata(registry.list_for_product(product.id)[0])
+    assert final["audience_decision"] == ("CONFIRMED" if new_verdict == "DIRECT" else "REJECTED")
+    assert final["semantic_audience_fit"]["audience_segments_evaluated"] == 13
+    assert len(calls) == 2
+    assert native.calls.count(("context", ("testcommunity",))) == 2
+
+
+@pytest.mark.asyncio
+async def test_wide_audience_preserves_manual_rejection_and_confirmation():
+    store, product, _ = setup()
+    icps = [SimpleNamespace(title=f"Segment {i}", pain="Community") for i in range(15)]
+    store.put("icp_generation", str(product.id), {"icps": [vars(i) for i in icps]})
+    seed(store, product, handle="rejectedpeer", decision="REJECTED", reason="USER_REJECTED")
+    seed(store, product, handle="matchedpeer", decision="CONFIRMED", reason="SEMANTIC_DIRECT_FIT")
+    instance, native, calls = adapter(store)
+    await instance.refresh_registered(product, icps)
+    assert calls == []
+    assert native.calls == [("latest", ("matchedpeer",))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("count", "verdict"), [(20, "DIRECT"), (12, "UNRELATED")])
+async def test_old_sufficient_terminal_cache_without_registry_is_reused(count, verdict):
+    store, product, _ = setup()
+    rows = [SimpleNamespace(title=f"Segment {i}", pain="Community") for i in range(count)]
+    summary = audience_summary(rows)
+    old_icp = SimpleNamespace(
+        title=summary.title, pain=summary.pain, audience_revision_id=summary.audience_revision_id,
+        audience_profiles=summary.legacy_audience_profiles,
+    )
+    instance, _, calls = adapter(store, verdict)
+    model = instance._semantic_fit
+    args = dict(product=product, title="Community", handle="testcommunity",
+                metadata={"native_research_status": "VERIFIED", "about": "Web3 hiring"})
+    assert (await model.evaluate(icp=old_icp, **args))["status"] == "EVALUATED"
+    key = f"{product.id}:testcommunity"
+    cached = store.get(AUDIENCE_FIT_CACHE_NAMESPACE, key)
+    cached.pop("audience_segments_evaluated")
+    store.put(AUDIENCE_FIT_CACHE_NAMESPACE, key, cached)
+    assert (await model.evaluate(icp=summary, cache_only=True, **args))["status"] == "CACHED"
+    assert len(calls) == 1
 
 
 @pytest.mark.asyncio

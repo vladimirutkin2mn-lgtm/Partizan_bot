@@ -918,6 +918,8 @@ class DistributionActionDraftingService:
         if check_automatic_cadence and play.platform == DistributionPlatform.TELEGRAM:
             self._check_automatic_telegram_cadence(product.id, play, opportunity)
         await self._publisher_access.require_target(product.id, play, opportunity, project_id=project_id)
+        if play.platform == DistributionPlatform.TELEGRAM:
+            distribution_execution_service.require_active_slot(product.id, play)
         return await self._compose_single(product, play, opportunity, project_id, voice_version_id)
 
     def _check_automatic_telegram_cadence(
@@ -1099,6 +1101,8 @@ class DistributionActionDraftingService:
             raise ValueError("Only READY DistributionPlay objects can be auto-prepared")
         opportunity = audience_intelligence_service.find_opportunity(play.opportunity_id)
         await self._publisher_access.require_target(product.id, play, opportunity, project_id=project_id)
+        if play.platform == DistributionPlatform.TELEGRAM:
+            distribution_execution_service.require_active_slot(product.id, play)
         target = self._selector.select(play, opportunity)
         self._require_unprocessed_telegram_target(product, play, target)
         policy = self._applied_policy(play, opportunity)

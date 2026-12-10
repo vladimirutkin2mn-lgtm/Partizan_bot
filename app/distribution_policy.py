@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from app.distribution_schemas import (
@@ -16,9 +17,20 @@ from app.distribution_types import (
     OpportunityKind,
     is_valid_action_type,
 )
-from app.reddit_research import policy_freshness_reason
+from app.reddit_research import ensure_utc, policy_freshness_reason, utc_now
 
 DISTRIBUTION_IDENTITY_REQUIRED = "A Partizan Distribution Identity is required"
+TELEGRAM_SLOT_REQUIRED = "Activate a CampaignSlot for this product and Telegram Distribution Identity"
+
+
+def current_telegram_slot(slot: CampaignSlotView, product_id: UUID, now: datetime) -> bool:
+    return (
+        slot.product_id == product_id
+        and slot.platform == DistributionPlatform.TELEGRAM
+        and slot.status == CampaignSlotStatus.ACTIVE
+        and (slot.starts_at is None or ensure_utc(slot.starts_at) <= now)
+        and (slot.ends_at is None or now < ensure_utc(slot.ends_at))
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +155,7 @@ class IdentitySelection:
     identity: DistributionIdentityView
     score: float
     reasons: tuple[str, ...]
+    has_current_telegram_slot: bool
 
 
 class DistributionIdentitySelector:
@@ -158,6 +171,13 @@ class DistributionIdentitySelector:
     ) -> IdentitySelection | None:
         campaign_slots = campaign_slots or []
         selections: list[IdentitySelection] = []
+        slotted_telegram_identities = set()
+        if opportunity.platform == DistributionPlatform.TELEGRAM:
+            now = utc_now()
+            slotted_telegram_identities = {
+                slot.distribution_identity_id for slot in campaign_slots
+                if current_telegram_slot(slot, product_id, now)
+            }
 
         for identity in identities:
             eligibility_reasons = self._eligibility_reasons(
@@ -180,12 +200,18 @@ class DistributionIdentitySelector:
                     identity=identity,
                     score=score,
                     reasons=tuple(reasons),
+                    has_current_telegram_slot=identity.id in slotted_telegram_identities,
                 )
             )
 
         if not selections:
             return None
-        return max(selections, key=lambda selection: (selection.score, str(selection.identity.id)))
+        return max(
+            selections,
+            key=lambda selection: (
+                selection.has_current_telegram_slot, selection.score, str(selection.identity.id),
+            ),
+        )
 
     def _eligibility_reasons(
         self,

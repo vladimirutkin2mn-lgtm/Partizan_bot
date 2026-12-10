@@ -13,6 +13,7 @@ from app.action_drafting import (
     SelectedActionTarget,
 )
 from app.config import get_settings
+from app.distribution_control_plane_service import InMemoryDistributionControlPlaneService
 from app.distribution_play_schemas import DistributionPlayStatus
 from app.distribution_types import DistributionActionType, DistributionPlatform
 from app.publication_ratings import RatingInput, publication_rating
@@ -78,6 +79,17 @@ async def test_next_telegram_preparation_uses_owner_feedback_in_user_context_onl
     play.status = DistributionPlayStatus.READY
     play.opportunity_id = uuid4()
     play.community_policy_required = False
+    play.identity_required = True
+    slot_id = str(uuid4())
+    store.put("campaign_slot", slot_id, {
+        "id": slot_id, "product_id": str(product_id),
+        "distribution_identity_id": str(play.selected_identity_id),
+        "platform": "TELEGRAM", "status": "ACTIVE",
+    })
+    monkeypatch.setattr(
+        "app.distribution_execution_service.distribution_control_plane_service",
+        InMemoryDistributionControlPlaneService(store),
+    )
     monkeypatch.setattr(
         "app.action_drafting.audience_intelligence_service.find_opportunity", lambda _: opportunity
     )

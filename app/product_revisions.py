@@ -3,7 +3,9 @@
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cached_property
 
 from app.runtime_store import RuntimeStateStore
 
@@ -88,6 +90,72 @@ def require_current_result(store: RuntimeStateStore, product_id, revision: str |
         raise KeyError("PRODUCT_DEPENDENCY_STALE")
 
 
+def carry_forward_product_change(previous: dict | None, updated: dict) -> None:
+    if previous is None:
+        return
+    old_product = previous["product"]
+    changed = (old_product.get("status") == "CONFIRMED"
+               and product_revision(old_product) != product_revision(updated["product"]))
+    if changed or previous.get("starting_move_legacy_invalidated"):
+        updated["starting_move_legacy_invalidated"] = True
+
+
+@dataclass(frozen=True)
+class StartingMoveRevision:
+    revision_id: str | None
+    legacy_possible: bool
+    product_id: str | None
+    store: RuntimeStateStore
+
+    @cached_property
+    def legacy_current(self) -> bool:
+        if not self.legacy_possible or self.product_id is None:
+            return self.legacy_possible
+        # Older deployments wrote immutable revision history before this marker existed.
+        # Only untagged results need this lookup, once per starting-move read.
+        revisions = self.store.list_namespace(REVISION_NAMESPACE, match={"product_id": self.product_id})
+        if any(row.get("revision_id") != self.revision_id for row in revisions):
+            return False
+        # A first reviewed rescan could have adopted a pre-ledger product.
+        rescans = self.store.list_namespace(
+            "customer_product_revision_history", match={"product_id": self.product_id},
+        )
+        return not any(
+            row.get("old_product") and product_revision(row["old_product"]) != self.revision_id
+            for row in rescans
+        )
+
+    def matches(self, revision: str | None) -> bool:
+        return self.legacy_current if revision is None else self.revision_id == revision
+
+
+def starting_move_scope(store: RuntimeStateStore, project: dict) -> StartingMoveRevision:
+    product_id = project.get("product_id")
+    intake = store.get("product_intake", str(product_id)) if product_id else None
+    current = product_revision(intake["product"]) if intake else project.get("product_revision_id")
+    legacy_current = (
+        not (intake or {}).get("starting_move_legacy_invalidated")
+        and not project.get("research_requires_refresh")
+        and project.get("product_revision_id") in (None, current)
+    )
+    return StartingMoveRevision(current, legacy_current, str(product_id) if product_id else None, store)
+
+
+def starting_move_product_revision(store: RuntimeStateStore, project: dict) -> str | None:
+    return starting_move_scope(store, project).revision_id
+
+
+def starting_move_result_current(store: RuntimeStateStore, project: dict, revision: str | None) -> bool:
+    return starting_move_scope(store, project).matches(revision)
+
+
+def cleared_research_preview(preview: dict | None) -> dict:
+    return {
+        **(preview or {}), "free_research_status": "NOT_RUN", "free_research_message": "",
+        "free_opportunity": None, "directions": [],
+    }
+
+
 def invalidate_project_results(store: RuntimeStateStore, product_id, old: dict | None, new: dict) -> None:
     if old is None or product_revision(old) == product_revision(new):
         return
@@ -103,9 +171,7 @@ def invalidate_project_results(store: RuntimeStateStore, product_id, old: dict |
         }
         updated.pop("research", None)
         updated.pop("research_product_revision_id", None)
-        preview = dict(updated.get("preview") or {})
-        preview.update({"free_research_status": "NOT_RUN", "free_opportunity": None, "directions": []})
-        updated["preview"] = preview
+        updated["preview"] = cleared_research_preview(updated.get("preview"))
         if updated.get("status") == "RESEARCH_READY":
             updated["status"] = "UNLOCKED" if updated.get("launch_unlocked") else "PREVIEW"
         # Never overwrite an unrelated concurrent channel/budget edit. Readers

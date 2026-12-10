@@ -49,6 +49,7 @@ class CustomerChannelSelectionRequest(BaseModel):
 
 
 class CustomerStartingMoveView(BaseModel):
+    product_revision_id: str | None = None
     platform: DistributionPlatform
     channel_label: str
     state: Literal["READY", "NEEDS_RESEARCH"]
@@ -67,12 +68,17 @@ class CustomerStartingMoveView(BaseModel):
     provenance: list[CustomerResearchEvidenceView] = Field(default_factory=list)
 
 
-class CustomerStartingMoveDraftEditRequest(BaseModel):
+class CustomerStartingMoveDraftReviewRequest(BaseModel):
+    product_revision_id: str | None = None
+
+
+class CustomerStartingMoveDraftEditRequest(CustomerStartingMoveDraftReviewRequest):
     title: str | None = Field(default=None, max_length=300)
     content_text: str = Field(min_length=10, max_length=12000)
 
 
 class CustomerStartingMoveDraftView(BaseModel):
+    product_revision_id: str | None = None
     project_id: UUID
     platform: DistributionPlatform
     channel_label: str

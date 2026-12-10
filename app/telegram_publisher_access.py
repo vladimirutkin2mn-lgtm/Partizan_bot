@@ -47,11 +47,12 @@ class TelegramPublisherAccessGate:
             and self.restrictions.get(selected, str(row.get("community_handle") or "")) is not None
         }
 
-    async def target(self, product_id, target_url, mode):
+    async def target(self, product_id, target_url, mode, *, require_latest=False):
         selected = self.project_id(product_id)
         if selected is None:
             return None
-        return await self._service().check_target(selected, target_url, mode)
+        options = {"require_latest": True} if require_latest else {}
+        return await self._service().check_target(selected, target_url, mode, **options)
 
     def _service(self):
         if self.preflight is None:
@@ -93,6 +94,10 @@ class TelegramPublisherAccessGate:
                 f"{access.reason or 'review access before drafting'}"
             )
         access = await self._service().check_target(selected, target, mode, require_latest=True)
+        expected_link = metadata.get("linked_discussion_id")
+        if (mode == "CHANNEL_COMMENT" and expected_link and access.status == "READY"
+                and access.linked_chat_id != expected_link):
+            raise ValueError("Telegram publisher access changed linked discussion")
         if access.status != "READY":
             raise ValueError(
                 f"Telegram publisher access {access.status}: "

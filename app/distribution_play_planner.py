@@ -7,6 +7,7 @@ from app.distribution_play_schemas import (
     DistributionTacticClass,
 )
 from app.distribution_policy import (
+    TELEGRAM_SLOT_REQUIRED,
     DistributionExecutionPolicy,
     DistributionIdentitySelector,
 )
@@ -379,6 +380,12 @@ class DistributionPlayPlanner:
                 ]
             )
         )
+        if (
+            opportunity.platform == DistributionPlatform.TELEGRAM
+            and selection is not None
+            and not selection.has_current_telegram_slot
+        ):
+            blockers.append(TELEGRAM_SLOT_REQUIRED)
         status = (
             DistributionPlayStatus.READY if not blockers else DistributionPlayStatus.BLOCKED
         )

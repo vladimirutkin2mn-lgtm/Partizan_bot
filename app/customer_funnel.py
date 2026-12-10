@@ -31,7 +31,12 @@ from app.icp_service import icp_service
 from app.models import ProductProfileStatus
 from app.product_agent import GAP_RULES
 from app.product_intake import product_intake_service
-from app.product_revisions import assert_source_current, require_current_result
+from app.product_revisions import (
+    assert_source_current,
+    cleared_research_preview,
+    require_current_result,
+    starting_move_result_current,
+)
 from app.product_source import (
     ProductSourceContext,
     ProductSourceType,
@@ -286,6 +291,11 @@ class CustomerFunnelService:
             budget=float(payload.budget_usd),
         )
         product = intake.product
+        # Confirmation can itself invalidate old project research.
+        baseline = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
+        if not baseline or baseline.get("deleted_at") or baseline.get("product_id") != str(product_id):
+            raise ValueError("PROJECT_CHANGED_DURING_RESEARCH")
+        project = dict(baseline)
         try:
             icp_result = icp_service.get(product_id)
         except KeyError:
@@ -294,6 +304,7 @@ class CustomerFunnelService:
             product,
             icp_result,
         )
+        revision = assert_source_current(self._store, product)
         direction_payload = CustomerPreviewRequest(
             brief=product.description[:6000],
             product_link=project.get("product_link"),
@@ -322,6 +333,7 @@ class CustomerFunnelService:
             "channel_count": len(directions),
             "fastest_signal": directions[0].name,
             "directions": [item.model_dump(mode="json") for item in directions],
+            "research_product_revision_id": revision,
             "free_research_status": research_status,
             "free_research_message": research_message,
             "free_opportunity": (
@@ -348,7 +360,7 @@ class CustomerFunnelService:
                 project["voice_initial_error_code"] = str(exc)[:100]
         elif settings.voice_initial_reservation_enabled:
             project["voice_initial_status"] = "PRODUCT_UNDERSTANDING_INSUFFICIENT"
-        self._persist(project)
+        self._persist_preview_research(baseline, project)
         return CustomerPreviewConfirmationResponse(
             project_id=project_id,
             product_id=product_id,
@@ -444,12 +456,17 @@ class CustomerFunnelService:
             preview["understanding"] = self._understanding(product).model_dump(mode="json")
             project["preview"] = preview
             self._persist(project)
+        baseline = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
+        if not baseline or baseline.get("deleted_at") or baseline.get("product_id") != str(product_id):
+            raise ValueError("PROJECT_CHANGED_DURING_RESEARCH")
+        project = dict(baseline)
+        assert_source_current(self._store, product)
         try:
             icp_result = icp_service.get(product_id)
         except KeyError:
             icp_result = await icp_service.generate(product)
 
-        preview = project.get("preview") or {}
+        preview = dict(project.get("preview") or {})
         understanding = CustomerProductUnderstandingView.model_validate(
             preview.get("understanding") or self._understanding(product).model_dump(mode="json")
         )
@@ -470,7 +487,9 @@ class CustomerFunnelService:
             )
 
         existing = preview.get("free_opportunity")
-        if isinstance(existing, dict):
+        if isinstance(existing, dict) and starting_move_result_current(
+            self._store, project, preview.get("research_product_revision_id"),
+        ):
             free_opportunity = CustomerFreeOpportunityView.model_validate(existing)
             research_status = "FOUND"
             research_message = "Partizan already found a concrete public-web opportunity with evidence."
@@ -479,6 +498,7 @@ class CustomerFunnelService:
                 product,
                 icp_result,
             )
+            preview["research_product_revision_id"] = assert_source_current(self._store, product)
             preview["free_research_status"] = research_status
             preview["free_research_message"] = research_message
             preview["free_opportunity"] = (
@@ -487,7 +507,7 @@ class CustomerFunnelService:
                 else None
             )
             project["preview"] = preview
-            self._persist(project)
+            self._persist_preview_research(baseline, project)
 
         settings = get_settings()
         return CustomerPreviewConfirmationResponse(
@@ -947,7 +967,17 @@ class CustomerFunnelService:
             except KeyError:
                 project = {**project, "research_state": "NOT_STARTED", "research_requires_refresh": True}
                 project.pop("research", None)
+        preview = (project or {}).get("preview") or {}
+        if preview.get("free_opportunity") and not starting_move_result_current(
+            self._store, project, preview.get("research_product_revision_id"),
+        ):
+            project = {**project, "preview": cleared_research_preview(preview)}
         return project
+
+    def _persist_preview_research(self, baseline: dict, project: dict) -> None:
+        project["updated_at"] = datetime.now(UTC).isoformat()
+        if not self._store.compare_and_swap(CUSTOMER_PROJECT_NAMESPACE, project["id"], baseline, project):
+            raise ValueError("PROJECT_CHANGED_DURING_RESEARCH")
 
     def _persist(self, project: dict) -> None:
         project["updated_at"] = datetime.now(UTC).isoformat()

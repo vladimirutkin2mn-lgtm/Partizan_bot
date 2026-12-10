@@ -1,4 +1,6 @@
-from uuid import uuid4
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 from app.distribution_control_plane_service import (
     CAMPAIGN_SLOT_NAMESPACE,
@@ -62,6 +64,30 @@ def test_control_plane_hydrates_identity_and_active_slot() -> None:
     recreated = InMemoryDistributionControlPlaneService(store)
     assert recreated.list_identities()[0].id == identity_id
     assert recreated.find_active_slot(identity_id, product_id).id == slot_id
+
+
+def test_current_telegram_slot_survives_earlier_out_of_window_active_snapshots(monkeypatch):
+    store = MemoryRuntimeStateStore()
+    product_id, identity_id = uuid4(), uuid4()
+    now = datetime.now(UTC)
+    usable_id = UUID(int=3)
+    for slot_id, window in (
+        (UUID(int=1), {"ends_at": (now - timedelta(days=1)).isoformat()}),
+        (UUID(int=2), {"starts_at": (now + timedelta(days=1)).isoformat()}),
+        (usable_id, {}),
+    ):
+        store.put(CAMPAIGN_SLOT_NAMESPACE, str(slot_id), {
+            "id": str(slot_id), "product_id": str(product_id), "distribution_identity_id": str(identity_id),
+            "platform": "TELEGRAM", "status": "ACTIVE", **window,
+        })
+
+    control_plane = InMemoryDistributionControlPlaneService(store)
+    assert control_plane.find_active_slot(identity_id, product_id).id == usable_id
+    monkeypatch.setattr(
+        "app.distribution_execution_service.distribution_control_plane_service", control_plane,
+    )
+    play = SimpleNamespace(identity_required=True, selected_identity_id=identity_id, platform="TELEGRAM")
+    assert InMemoryDistributionExecutionService(store).require_active_slot(product_id, play).id == usable_id
 
 
 def test_execution_plan_hydrates_from_store() -> None:

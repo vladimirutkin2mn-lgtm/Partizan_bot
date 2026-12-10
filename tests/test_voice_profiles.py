@@ -326,6 +326,9 @@ async def test_real_auto_prepare_routes_selected_voice_to_internal_action_proven
         "app.action_drafting.audience_intelligence_service.find_opportunity",
         lambda *args: opportunity,
     )
+    monkeypatch.setattr(
+        "app.action_drafting.distribution_execution_service.require_active_slot", lambda *_: None,
+    )
     captured = {}
 
     def capture_prepare(product, play, request, **kwargs):
@@ -596,6 +599,9 @@ async def test_v17_review_and_real_preparation_share_exact_request_and_cached_dr
     monkeypatch.setattr(
         "app.action_drafting.audience_intelligence_service.find_opportunity",
         lambda *args: opportunity,
+    )
+    monkeypatch.setattr(
+        "app.action_drafting.distribution_execution_service.require_active_slot", lambda *_: None,
     )
     prepared = []
     def capture_prepare(product, play, request, **kwargs):

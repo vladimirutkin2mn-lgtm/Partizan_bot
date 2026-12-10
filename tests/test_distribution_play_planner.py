@@ -1,11 +1,13 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
+from app.autonomous_opportunity_refresh import AutonomousOpportunityRefreshService
 from app.distribution_play_planner import DistributionPlayPlanner
 from app.distribution_play_schemas import DistributionPlayStatus
 from app.distribution_schemas import (
     AudienceDistributionMapView,
+    CampaignSlotView,
     CommunityPolicyView,
     DistributionIdentityView,
     DistributionOpportunityView,
@@ -16,6 +18,7 @@ from app.distribution_types import (
     DistributionPlatform,
     OpportunityKind,
 )
+from app.runtime_store import MemoryRuntimeStateStore
 
 
 def _product():
@@ -307,6 +310,8 @@ def test_telegram_comment_requires_verified_native_comment_target() -> None:
                 "native_research_status": "VERIFIED",
                 "action_target_specific": True,
                 "action_target_url": "https://t.me/example_channel/42",
+                "action_target_mode": "CHANNEL_COMMENT",
+                "audience_decision": "CONFIRMED",
                 "surface_capabilities": {
                     "comment": "AVAILABLE",
                     "reply": "UNKNOWN",
@@ -317,17 +322,40 @@ def test_telegram_comment_requires_verified_native_comment_target() -> None:
         }
     )
     ready_map = blocked_map.model_copy(update={"opportunities": [verified]})
-    ready = next(
-        play
-        for play in DistributionPlayPlanner().plan(
-            product=product,
-            distribution_map=ready_map,
-            identities=[identity],
-        )
-        if play.tactic_id == "telegram_channel_comment"
+    slot = CampaignSlotView(
+        id=uuid4(), product_id=product.id, distribution_identity_id=identity.id,
+        platform="TELEGRAM", status="ACTIVE",
     )
+    preferred = _client_owned_telegram_identity("Verified Telegram channel")
+    identities = [preferred, identity]
+    service = AutonomousOpportunityRefreshService(store=MemoryRuntimeStateStore())
+    mandate = SimpleNamespace(allowed_actions=[DistributionActionType.COMMENT])
+    preflight = SimpleNamespace(current={
+        "CHANNEL_COMMENT|https://t.me/example_channel/42": SimpleNamespace(status="READY"),
+    })
+
+    def plan(slots):
+        inputs = {"identities": identities, "campaign_slots": slots}
+        plays = DistributionPlayPlanner().plan(product=product, distribution_map=ready_map, **inputs)
+        comment = next(play for play in plays if play.tactic_id == "telegram_channel_comment")
+        return comment, service._draftable_count(product, mandate, ready_map, preflight, inputs)
+
+    now = datetime.now(UTC)
+    for slots in (
+        [], [slot.model_copy(update={"product_id": uuid4()})],
+        [slot.model_copy(update={"status": "PLANNED"})],
+        [slot.model_copy(update={"starts_at": now + timedelta(hours=1)})],
+        [slot.model_copy(update={"ends_at": now - timedelta(hours=1)})],
+    ):
+        comment, count = plan(slots)
+        assert comment.status == DistributionPlayStatus.BLOCKED
+        assert any("CampaignSlot" in reason for reason in comment.blockers)
+        assert count == 0
+
+    ready, count = plan([slot])
     assert ready.status == DistributionPlayStatus.READY
     assert ready.selected_identity_id == identity.id
+    assert count == 1
 
 
 def test_telegram_standalone_post_requires_verified_publisher_permission() -> None:

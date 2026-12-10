@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
+from app.telegram_public_post_links import canonical_public_post
 from app.telegram_research import (
     SurfaceAvailability,
     TelegramCommunitySnapshot,
@@ -56,6 +57,26 @@ class TelegramParticipationTarget:
                 )
             ),
         }
+
+
+def latest_linked_comment_target(metadata: dict, handle: str) -> str | None:
+    """Recover the latest native post for read-only checks when write capability is masked."""
+    linked = metadata.get("linked_discussion_id")
+    if (
+        metadata.get("surface_kind") != TelegramSurfaceKind.CHANNEL.value
+        or metadata.get("native_research_status") != "VERIFIED"
+        or type(linked) is not int or linked <= 0 or linked == metadata.get("telegram_entity_id")
+    ):
+        return None
+    messages = [
+        item for item in metadata.get("recent_context") or []
+        if isinstance(item, dict) and type(item.get("message_id")) is int
+    ]
+    latest = max(messages, key=lambda item: item["message_id"], default=None)
+    if not latest:
+        return None
+    url = canonical_public_post(latest.get("url"))
+    return url if url == f"https://t.me/{handle}/{latest['message_id']}" else None
 
 
 def select_telegram_participation_target(

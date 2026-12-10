@@ -49,7 +49,7 @@ from app.telegram_opportunity_preflight import (
     TelegramOpportunityPreflightService,
     telegram_opportunity_preflight_service,
 )
-from app.telegram_participation_target import TelegramParticipationMode
+from app.telegram_participation_target import TelegramParticipationMode, latest_linked_comment_target
 from app.telegram_processed_targets import processed_telegram_target_keys, telegram_target_key
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 
@@ -214,10 +214,12 @@ class AutonomousOpportunityRefreshService:
                     and product_id is None
                     and project_id is not None
                     and candidate.autonomous_prepare
-                    and DistributionActionType.STANDALONE_POST in candidate.allowed_actions
+                    and {DistributionActionType.STANDALONE_POST, DistributionActionType.COMMENT}.intersection(
+                        candidate.allowed_actions
+                    )
                 ):
-                    membership = await self._prepare_saved_groups_for_review(
-                        project_id, candidate.product_id,
+                    membership = await self._prepare_saved_memberships_for_review(
+                        project_id, candidate.product_id, candidate.allowed_actions,
                     )
                 with scheduled_workspace_llm_cost_context(self._store, product.id):
                     distribution = await self._audience_service.discover(product, icps)
@@ -406,8 +408,8 @@ class AutonomousOpportunityRefreshService:
             results.append(record)
         return results
 
-    async def _prepare_saved_groups_for_review(
-        self, project_id: UUID, product_id: UUID,
+    async def _prepare_saved_memberships_for_review(
+        self, project_id: UUID, product_id: UUID, allowed_actions,
     ) -> dict[str, int] | None:
         project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
         authorization = self._store.get(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id)) or {}
@@ -428,7 +430,10 @@ class AutonomousOpportunityRefreshService:
         counts = {"attempted": 0, "joined_and_ready": 0, "already_ready": 0, "blocked": 0}
         seen = set()
         for row in registry.list_for_product(product_id):
-            if row.get("kind") != OpportunityKind.GROUP.value:
+            channel = row.get("kind") == OpportunityKind.CHANNEL.value
+            action = DistributionActionType.COMMENT if channel else DistributionActionType.STANDALONE_POST
+            if (row.get("kind") not in {OpportunityKind.CHANNEL.value, OpportunityKind.GROUP.value}
+                    or action not in allowed_actions):
                 continue
             metadata = registry.hydrate_metadata(row)
             if (
@@ -443,13 +448,21 @@ class AutonomousOpportunityRefreshService:
             access = restrictions.latest_access(project_id, handle) or {}
             if access.get("status") != "JOIN_REQUIRED" or restrictions.get(project_id, handle):
                 continue
+            if channel:
+                url = latest_linked_comment_target(metadata, handle)
+                if not url:
+                    continue
             seen.add(handle)
 
             # Recovery owns fresh account, entity, rule and permission checks,
             # plus the durable attempt claim. No action has been approved here.
             counts["attempted"] += 1
             try:
-                result = await self._telegram_membership.prepare_group_for_review(
+                prepare = (
+                    self._telegram_membership.prepare_discussion_for_review if channel
+                    else self._telegram_membership.prepare_group_for_review
+                )
+                result = await prepare(
                     project_id=project_id, product_id=product_id, target_url=url,
                 )
             except TelegramAutonomousJoinBlocked:
@@ -460,7 +473,7 @@ class AutonomousOpportunityRefreshService:
                 elif result == "READY":
                     counts["already_ready"] += 1
                 else:
-                    raise RuntimeError("Unexpected Telegram group membership result")
+                    raise RuntimeError("Unexpected Telegram membership result")
         return counts if counts["attempted"] else None
 
     def _adaptive_discovery_hints(

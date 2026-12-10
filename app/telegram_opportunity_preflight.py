@@ -246,7 +246,8 @@ class TelegramOpportunityPreflightService:
                     reason="TARGET_NO_LONGER_LATEST" if require_latest else "TARGET_NOT_FOUND",
                     action_target_mode=mode,
                 )
-            if getattr(message, "replies", None) is None:
+            replies = getattr(message, "replies", None)
+            if replies is None or getattr(replies, "comments", None) is False:
                 return TelegramOpportunityPreflightResult(
                     status="NO_DISCUSSION",
                     handle=target.handle,
@@ -256,6 +257,12 @@ class TelegramOpportunityPreflightService:
                 )
 
             access = await self._access_checker(client, entity)
+            linked = getattr(access, "linked_chat_id", None)
+            if linked and getattr(replies, "channel_id", None) not in {None, linked}:
+                return TelegramOpportunityPreflightResult(
+                    status="NO_DISCUSSION", handle=target.handle, post_id=target.post_id,
+                    reason="TARGET_DISCUSSION_CHANGED", action_target_mode=mode,
+                )
             return TelegramOpportunityPreflightResult(
                 status=str(getattr(access, "status", "PRECHECK_FAILED")),
                 handle=target.handle,
