@@ -159,6 +159,7 @@ class ManagedAssignmentView(BaseModel):
     profile_strategy_key: str | None = None
     message_strategy: str | None = None
     experiment_arm: str | None = None
+    requires_zero_cost: bool = False
     status: ManagedAssignmentStatus
     cost: ManagedCostBreakdown = Field(default_factory=ManagedCostBreakdown)
     action_id: UUID | None = None

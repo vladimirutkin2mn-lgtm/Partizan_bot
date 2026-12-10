@@ -4,6 +4,7 @@
   <meta name="color-scheme" content="light">
   <title>Partizan Workspace</title>
   <script src="/workspace/assets/workspace.locale.v1.js" defer></script>
+  <script src="/workspace/assets/workspace.spending-limit.v4.js" defer></script>
   <meta name="description" content="Your Partizan customer acquisition workspace: performance, channels, activity and controls.">
   <link rel="stylesheet" href="/workspace/assets/workspace.v1.css">
   <style>
@@ -315,7 +316,7 @@
             <form id="guardrail-form" class="guardrail-form">
               <div><label for="max-cac" data-i18n="Целевая стоимость привлечения клиента, USD">Target cost per acquired customer, USD</label><div class="money-field"><span>$</span><input id="max-cac" type="number" min="0.01" max="100000" step="0.01" required="" aria-describedby="paid-target-help"></div>
                 <small id="paid-target-help" data-i18n="Partizan использует эту сумму для оценки тестов. Фактическая стоимость клиента может отличаться.">Partizan uses this target to evaluate tests. The actual cost per customer can vary.</small></div>
-              <label class="check-row"><input id="spend-confirm" type="checkbox" required=""><span data-i18n="Разрешаю оплачивать подходящие рекламные тесты с баланса этого проекта, включая будущие пополнения.">I authorize eligible paid tests to use this project's balance, including future deposits.</span></label>
+              <label class="check-row"><input id="spend-confirm" type="checkbox" required=""><span data-i18n="Разрешаю оплачивать подходящие рекламные тесты с баланса проекта, включая будущие пополнения, в пределах установленного лимита запуска.">I authorize eligible paid tests to use this project's balance, including future deposits, subject to any launch spending limit.</span></label>
               <button class="button button-secondary" type="submit" data-i18n="Подтвердить разрешение">Confirm permission</button>
             </form>
           </article>

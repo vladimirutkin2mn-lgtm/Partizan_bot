@@ -790,9 +790,25 @@ with sync_playwright() as p:
     # Reloading the same workspace in the background must not dismantle Results,
     # hide the LLM entry, or briefly claim a failed read.
     chart.wait_for()
-    # Let the narrow-to-wide breakpoint settle before measuring background refresh.
-    mobile.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    # Mobile viewport changes and focus scrolling may still be settling when the
+    # period select returns. Bring the plot into view before measuring refresh.
+    chart.scroll_into_view_if_needed()
+    chart.evaluate("""async el => {
+        await document.fonts.ready;
+        let last = null, stable = 0;
+        for (let frame = 0; frame < 60 && stable < 4; frame++) {
+            await new Promise(resolve => requestAnimationFrame(resolve));
+            const position = el.getBoundingClientRect().top;
+            stable = position === last ? stable + 1 : 0;
+            last = position;
+        }
+    }""")
     chart_top = chart.bounding_box()["y"]
+
+    def assert_chart_position():
+        assert chart.is_visible()
+        top = chart.bounding_box()["y"]
+        assert abs(top - chart_top) <= 0.5, (chart_top, top, mobile.evaluate("scrollY"))
     result_total = mobile.locator("#results-chart-total")
     total_text = result_total.inner_text()
     llm_entry = mobile.locator("[data-task-llm]")
@@ -804,7 +820,7 @@ with sync_playwright() as p:
         mobile.evaluate("""window.dispatchEvent(new CustomEvent('partizan:community-action-updated',
           {detail:{projectId:'project-1'}}))""")
     mobile.wait_for_function("document.getElementById('workspace').dataset.channelsBootPending === 'true'")
-    assert chart.is_visible() and chart.bounding_box()["y"] == chart_top
+    assert_chart_position()
     assert result_total.inner_text() == total_text
     assert not mobile.locator("#results-chart-empty").is_visible()
     assert not mobile.locator("#results-refresh-status").is_visible()
@@ -813,7 +829,7 @@ with sync_playwright() as p:
     assert refreshing_workspace
     refreshing_workspace.pop().fulfill(json=data)
     mobile.wait_for_function("!document.getElementById('workspace').dataset.channelsBootPending")
-    assert chart.is_visible() and chart.bounding_box()["y"] == chart_top
+    assert_chart_position()
     assert result_total.inner_text() == total_text
 
     nav.locator('[data-tab="overview"]').click()

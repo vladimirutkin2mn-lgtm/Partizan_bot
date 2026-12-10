@@ -52,3 +52,8 @@
   .first-launch-jump { display: block; margin-top: 12px; }
   .first-launch-setup { scroll-margin-block: 1.5rem 5rem; }
 }
+.first-launch-budget { margin: 14px 0; padding-block: 4px 12px; border-block: 1px solid var(--task-border); }
+.first-launch-budget dl { display: flex; flex-wrap: wrap; gap: 7px 22px; }
+.first-launch-return { margin: 0 0 12px; }
+.first-launch-return[hidden] { display: none; }
+.first-launch-plan { margin-top: 12px; }

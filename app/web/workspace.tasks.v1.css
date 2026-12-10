@@ -281,3 +281,13 @@
   }
   .workspace-task-layout #workspace-outcome-hero[data-metric-kind]:not([data-metric-kind="WORK"]) .growth-summary > div:first-child > strong { font-size: 21px; }
 }
+
+#workspace-spending-limit { width: min(540px, calc(100% - 24px)); }
+#workspace-spending-limit fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+#workspace-spending-limit .launch-limit-amount { display: grid; gap: 7px; color: #284033; font-weight: 600; }
+#workspace-spending-limit .launch-limit-amount input { box-sizing: border-box; width: 100%; min-width: 0; padding: 10px 12px; border: 1px solid #aebfb2; border-radius: 7px; font: inherit; }
+#workspace-spending-limit .launch-limit-consent { display: flex; gap: 10px; align-items: flex-start; line-height: 1.5; }
+#workspace-spending-limit .launch-limit-consent input { flex: 0 0 auto; margin: 5px 0 0; }
+#workspace-spending-limit .launch-limit-error:not(:empty) { color: #864328; }
+#workspace-spending-limit button:disabled { opacity: .6; }
+.launch-limit-wallet { padding-block: 0 15px; border-bottom: 1px solid #d6dfd5; }

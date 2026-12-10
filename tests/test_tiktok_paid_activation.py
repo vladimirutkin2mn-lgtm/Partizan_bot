@@ -152,6 +152,54 @@ def _service(fake: FakeTikTokStatusClient) -> TikTokPaidActivationService:
     )
 
 
+def test_customer_launch_limit_blocks_unreserved_tiktok_delivery_and_detects_legacy_activation():
+    from uuid import uuid4
+
+    from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
+    from app.growth_balance import GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE
+    from app.launch_limit_delivery import legacy_paid_delivery, validate_existing_provider_commitments
+
+    product_id, action_id, budget = _setup()
+    store = get_runtime_store()
+    project_id = uuid4()
+    store.put(
+        CUSTOMER_PROJECT_NAMESPACE, str(project_id), {"id": str(project_id), "product_id": str(product_id)}
+    )
+    fake = FakeTikTokStatusClient()
+    service = _service(fake)
+    auth = service.authorize(
+        action_id, TikTokPaidActivationAuthorizationRequest(approved_budget_cap=budget, confirm_spend=True)
+    )
+    request = TikTokPaidActivationRequest(authorization_id=auth.id)
+    try:
+        # A disabled draft and an unused approval incur no cost. A live provider call can race the opt-in.
+        validate_existing_provider_commitments(store, project_id)
+        with legacy_paid_delivery(store, product_id, action_id), pytest.raises(ValueError, match="Reconcile"):
+            validate_existing_provider_commitments(store, project_id)
+        store.put(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(project_id), {"limit_cents": 1000})
+        with pytest.raises(ValueError, match="launch limit"):
+            service.activate(action_id, request)
+        assert not fake.calls and service.get_authorization(auth.id).attempted_at is None
+        store.delete(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(project_id))
+        delivered = service.activate(action_id, request)
+        with pytest.raises(ValueError, match="Reconcile"):
+            validate_existing_provider_commitments(store, project_id)
+        store.put("tiktok_paid_control_snapshot", str(action_id), {
+            "product_id": str(product_id), "campaign_id": "cmp_1", "operation_status": "DISABLE",
+            "pause_state": "CONFIRMED", "sync_state": "SYNCED", "synced_at": datetime.now(UTC).isoformat(),
+            "provider_spend": 0.0, "synced_spend": 0.0,
+        })
+        # A pause can still be resumed until the paid experiment is explicitly finished.
+        with pytest.raises(ValueError, match="Reconcile"):
+            validate_existing_provider_commitments(store, project_id)
+        exp = delivered.plan.experiment.model_dump(mode="json")
+        store.put("distribution_experiment", str(exp["id"]), {**exp, "status": "FINISHED"})
+        validate_existing_provider_commitments(store, project_id)
+    finally:
+        store.delete(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
+        store.delete(GROWTH_BALANCE_LAUNCH_LIMIT_NAMESPACE, str(project_id))
+
+
 def test_tiktok_activation_requires_exact_explicit_budget_confirmation() -> None:
     _, action_id, budget = _setup()
     service = _service(FakeTikTokStatusClient())

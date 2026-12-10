@@ -2,6 +2,7 @@
   'use strict';
   const key = 'partizan-workspace-ui-language';
   const ru = {
+  "Paid actions are paused while provider charges are being reconciled.": "Платные действия приостановлены на время сверки с площадкой.",
   "(optional)": "(необязательно)",
   "(partial)": "(неполные данные)",
   "+ New project": "+ Новый проект",
@@ -163,7 +164,7 @@
   "Check the values and try again.": "Проверьте введённые данные и попробуйте ещё раз.",
   "Checked": "Проверено",
   "Checking Meta…": "Проверяем Meta…",
-  "Checking exact test budget…": "Проверяем точный бюджет теста…",
+  "Checking exact test budget…": "Проверяем бюджет теста…",
   "Checking measured evidence.": "Проверяем результаты измерений.",
   "Checking progress": "Проверяем ход работы",
   "Checking recent decisions.": "Загружаем последние решения.",
@@ -261,6 +262,7 @@
   "Could not load saved voice": "Не удалось загрузить сохранённый стиль общения",
   "Could not load the ad preview.": "Не удалось загрузить предпросмотр объявления.",
   "Could not load the publication rating. Try again.": "Не удалось загрузить оценку публикации. Попробуйте ещё раз.",
+  "Could not prepare the exact paid-test funding amount.": "Не удалось рассчитать недостающую сумму для платного теста.",
   "Could not publish · check activity": "Опубликовать не удалось · подробнее в истории действий",
   "Covered": "Уже проверено",
   "Create event key": "Создать ключ для событий",
@@ -363,6 +365,7 @@
   "Full market research is optional": "Полное исследование рынка — по желанию",
   "Fund a recommended paid test when needed": "При необходимости пополните баланс для рекомендованного теста",
   "Funded": "Пополнено",
+  "Funding covered · approval separate": "Средств достаточно · требуется согласование",
   "Funding is not the next step unless this specific move needs paid budget.": "Пополните баланс, если выбранный шаг требует расходов.",
   "GA4 event name": "Название события GA4",
   "GA4 property ID": "ID ресурса GA4",
@@ -497,6 +500,7 @@
   "More": "Ещё",
   "More budget and payment controls": "Дополнительные настройки бюджета и оплаты",
   "More like this": "Продолжать в том же духе",
+  "Move not ready": "Действие ещё не готово",
   "Need it addresses": "Какую потребность закрывает",
   "Need to join group": "Нужно вступить в группу",
   "Needs attention": "Требует внимания",
@@ -651,6 +655,7 @@
   "Open settings": "Открыть настройки",
   "Open test in Telegram": "Открыть тест в Telegram",
   "Open tests →": "Открыть тесты →",
+  "Open this move →": "Открыть предложенное действие →",
   "Open ↗": "Открыть ↗",
   "Opening a draft never publishes it.": "Черновики можно открывать для просмотра.",
   "Opening secure checkout…": "Открываем страницу оплаты…",
@@ -682,12 +687,14 @@
   "Partizan checked Meta again. Setup still needs one more step.": "Проверка Meta завершена. Остался ещё один шаг настройки.",
   "Partizan could not complete the Meta authorization flow.": "Partizan не смог завершить авторизацию Meta.",
   "Partizan could not load this project. Try again in a moment.": "Не удалось загрузить проект. Попробуйте чуть позже.",
+  "Partizan could not refresh the ranked next action. The research view remains available and no acquisition funding was requested.": "Не удалось обновить рекомендацию. Исследование доступно, пополнение пока не требуется.",
   "Partizan has mapped customer segments and broader acquisition opportunities. Research-only findings stay visible independently; execution still requires permission.": "Партизан выделил группы потенциальных клиентов и нашёл способы их привлечь. Все находки сохранены. Для запуска продвижения требуется разрешение.",
   "Partizan home": "Главная Partizan",
   "Partizan is getting ready.": "Partizan готовится к работе.",
   "Partizan is mapping your market.": "Partizan изучает ваш рынок.",
   "Partizan is mapping your market…": "Партизан изучает ваш рынок…",
   "Partizan is paused": "Partizan на паузе",
+  "Partizan is still finding the next actionable move.": "Partizan продолжает поиск следующего действия.",
   "Partizan is still looking for a concrete opportunity": "Партизан продолжает искать подходящую площадку",
   "Partizan is working on getting you customers.": "Partizan работает над привлечением клиентов.",
   "Partizan keeps improving how it gets you customers.": "Партизан проверяет, какие способы привлечения клиентов работают лучше.",
@@ -701,6 +708,7 @@
   "Partizan needs one useful answer before it can finish the market research.": "Чтобы завершить исследование рынка, Партизану нужен ваш ответ.",
   "Partizan operating costs": "Расходы Partizan на работу сервиса",
   "Partizan paused.": "Работа Partizan приостановлена.",
+  "Partizan picked the next useful move.": "Partizan выбрал следующий шаг.",
   "Partizan prepares the details. Correct anything it misunderstood.": "Partizan заполнил карточку. Исправьте то, что он понял неверно.",
   "Partizan project": "Проект Partizan",
   "Partizan proposes one new test at a time when the rules and evidence allow it.": "Партизан предлагает по одному тесту, когда данных достаточно и выполнены условия запуска.",
@@ -821,6 +829,7 @@
   "Recent decisions": "Последние решения",
   "Recent tests": "Последние тесты",
   "Recently saved": "Недавно сохранено",
+  "Recommended first move": "Предлагаемый первый шаг",
   "Reconciled period costs divided by the selected recorded event count, only with matching measurement and spending coverage.": "Сверенные расходы за период делятся на число событий выбранного типа. Расчёт доступен при совпадении охвата измерений и расходов.",
   "Reconnect Meta": "Подключить Meta заново",
   "Reconnect Meta →": "Подключить Meta заново →",
@@ -862,6 +871,7 @@
   "Research can stay on without account access. For execution, choose manual, your connected account, or Partizan Managed only when the backend says that mode is available.": "Поиск возможностей работает без доступа к аккаунту. Для публикации выберите доступный режим: самостоятельно, через свой аккаунт или через Partizan.",
   "Research communities are temporarily unavailable.": "Сообщества для исследования временно недоступны.",
   "Research evidence": "Основания для теста",
+  "Research evidence stays separate from execution. Partizan will not ask for acquisition money until a current ranked action is ready.": "Пока идёт исследование. Partizan предложит пополнение, когда найдёт конкретное действие для запуска.",
   "Research finding only. This is not a connected channel and Partizan cannot execute it automatically.": "Находка сохранена для исследования. Канал не подключён, автоматические действия недоступны.",
   "Research only": "Только поиск",
   "Research remains available. You perform the external action yourself; Partizan does not publish from an account in this mode.": "Partizan ищет возможности, а вы публикуете самостоятельно.",
@@ -894,6 +904,7 @@
   "Review comment": "Проверить комментарий",
   "Review draft": "Посмотреть черновик",
   "Review exact action": "Посмотреть действие",
+  "Review exact funding need →": "Проверить сумму пополнения →",
   "Review first draft": "Проверить первый черновик",
   "Review message": "Проверить сообщение",
   "Review needed · previous voice saved": "Нужна проверка · предыдущий стиль сохранён",
@@ -1033,6 +1044,7 @@
   "Suggested Page details": "Что указать на странице",
   "Suggested wording": "Предлагаемая формулировка",
   "Target country": "Страна показа",
+  "Target not ready": "Площадка ещё не готова",
   "Target not recorded": "Место публикации не указано",
   "Targets checked": "Проверено площадок",
   "Task": "Задача",
@@ -1075,6 +1087,7 @@
   "The connected account’s writing access is checked before analysis and drafting.": "Перед анализом и подготовкой черновика Партизан проверяет право подключённого аккаунта писать в сообщество.",
   "The connection could not be updated. Please try again.": "Не удалось обновить подключение. Попробуйте ещё раз.",
   "The current Review queue could not be read.": "Не удалось загрузить очередь согласования.",
+  "The current ranked move no longer needs paid funding. Refreshing the recommendation without charging anything.": "Для текущего действия пополнение больше не требуется. Обновляем рекомендацию. Деньги не списаны.",
   "The draft changed. Reload it before sending feedback.": "Черновик изменился. Обновите его перед отправкой отзыва.",
   "The key could not be shown. Refresh the status before trying again.": "Не удалось показать ключ. Обновите статус и попробуйте ещё раз.",
   "The last search could not finish. Another attempt is scheduled; no action is needed from you.": "Последний поиск не завершился. Следующая попытка уже запланирована. Вашего участия не требуется.",
@@ -1087,6 +1100,7 @@
   "The page is unavailable. Your saved details remain available.": "Страница недоступна. Сохранённые сведения можно просмотреть.",
   "The planned start or completion has not been confirmed. A new start time is not available yet.": "Нет подтверждения, что поиск начался или завершился по плану. Новое время начала пока неизвестно.",
   "The provider authorization URL could not be verified.": "Не удалось проверить ссылку для авторизации в сервисе аналитики.",
+  "The recommended manual move no longer has a concrete target.": "Площадка для предложенного ручного действия больше не доступна.",
   "The request timed out. Refresh the connection status to check the result.": "Истекло время ожидания. Обновите статус подключения, чтобы узнать результат.",
   "The same Growth Balance totals used in Results spending history. Publication fees do not include shared research or provider costs.": "Итоги соответствуют истории расходов в разделе «Результаты». Общие затраты на исследование и расходы площадок учитываются отдельно.",
   "The save could not be confirmed. Try again or load the latest rating.": "Не удалось подтвердить сохранение. Попробуйте ещё раз или загрузите актуальную оценку.",
@@ -1108,6 +1122,7 @@
   "This publication is no longer available to this account.": "Эта публикация больше недоступна с вашего аккаунта.",
   "This publication is not in the retained results for this period. Open Activity for the saved action history.": "Этой публикации нет среди сохранённых результатов за период. История действий доступна в разделе «Активность».",
   "This publication or its rating changed. Load the latest version to continue.": "Публикация или её оценка изменилась. Загрузите актуальную версию, чтобы продолжить.",
+  "This recommendation comes from the current ranked acquisition portfolio. It does not grant publishing or spend permission.": "Partizan выбрал это действие из текущих вариантов продвижения. Разрешения на публикации и расходы выдаются отдельно.",
   "This report includes campaign traffic tagged for this project. Place a tagged link in each channel.": "В отчёт попадает трафик по размеченным ссылкам этого проекта. Используйте отдельную размеченную ссылку для каждого канала.",
   "This saved action belongs to a previous plan. Its text is available for review; prepare a new message for the current opportunity before sending.": "Это действие относится к предыдущему плану. Сохранённый текст можно посмотреть. Чтобы воспользоваться текущей возможностью, подготовьте новое сообщение.",
   "This saved check confirms neither a draft nor permission to send.": "Проверка подтверждает только права аккаунта. Подготовка черновика и разрешение на отправку учитываются отдельно.",
@@ -1155,6 +1170,7 @@
   "Waiting for the first signal": "Пока нет первых результатов",
   "Waiting for the first test or live event": "Ожидаем тестовое или реальное событие",
   "Waiting for the first test or live event.": "Ожидаем первое тестовое или реальное событие.",
+  "Watch:": "Сигнал для проверки:",
   "Ways to use it": "Сценарии использования",
   "Ways to use it (one per line)": "Сценарии использования (по одному на строку)",
   "Website": "Сайт",
@@ -1242,6 +1258,65 @@
   "← All channels": "← Все каналы",
   "← Back": "← Назад"
 };
+  // Only service-owned messages are translated as data; keep unrecognized text verbatim.
+  const serviceMessages = {
+  "A concrete evidence-backed acquisition target.": "Конкретная площадка для продвижения, подтверждённая источниками.",
+  "A paid delivery check is in progress. Retry after reconciliation.": "Идёт проверка платного размещения. Повторите попытку после сверки.",
+  "A reply, editorial interest, qualified referral visits or signups.": "Ответ, интерес редакции, переходы целевой аудитории или регистрации.",
+  "A reply, request for details, referral opportunity or qualified introduction.": "Ответ, запрос подробностей, возможность получить рекомендацию или знакомство с подходящим контактом.",
+  "A reply, request for more information, qualified referral visits or signups.": "Ответ, запрос дополнительной информации, переходы целевой аудитории или регистрации.",
+  "Confirm the total spending limit for this project.": "Подтвердите общий лимит расходов проекта.",
+  "Current wallet balance is required for a capped funding quote": "Для расчёта пополнения в пределах лимита нужен актуальный баланс проекта.",
+  "Existing acquisition capacity covers this test. Paid execution still requires a separate approval; this recommendation does not start spend.": "Доступных средств достаточно для этого теста. Для платного запуска потребуется отдельное согласование.",
+  "Finish free research before Partizan recommends an acquisition action.": "Завершите бесплатное исследование, чтобы Partizan мог предложить действие для привлечения клиентов.",
+  "Finish research before funding a paid move": "Завершите исследование перед пополнением для платного действия.",
+  "Growth Balance does not have enough available funds within the launch limit": "Свободных средств в пределах лимита запуска недостаточно.",
+  "Growth Balance or launch limit cannot cover the execution fee": "Свободного баланса или остатка лимита запуска недостаточно для оплаты комиссии за действие.",
+  "Listing acceptance, qualified referral visits, signups or product inquiries.": "Принятие заявки, переходы целевой аудитории из каталога, регистрации или вопросы о продукте.",
+  "Listing or review-site placement requires the site's own submission/account process or a manual handoff.": "Для размещения в каталоге или на сайте отзывов нужно пройти процедуру подачи заявки, войти в аккаунт или передать заявку вручную.",
+  "No ranked action is executable or concrete enough yet. Keep free research going; Partizan will not ask for acquisition funding until a current action is ready.": "Пока нет подходящего действия для запуска. Бесплатный поиск продолжается. Partizan предложит пополнение, когда появится конкретный шаг.",
+  "No recommended paid play is ready": "Пока нет рекомендованного платного действия, готового к запуску.",
+  "Open the researched target and review the move manually. This recommendation does not authorize Partizan to publish, reply, comment, or send anything.": "Откройте найденную площадку и проверьте предложенное действие. Перед отправкой сообщения, ответа или комментария требуется отдельное разрешение.",
+  "Paid funding proposal product no longer matches this project": "Предложение пополнения относится к другому продукту.",
+  "Paid move exceeds the customer's remaining test budget": "Стоимость платного действия превышает остаток бюджета на тесты.",
+  "Partizan may prepare outreach or a pitch; publication access and editorial approval are not implied.": "Partizan может подготовить обращение или предложение для редакции. Для публикации нужны доступ и согласование редакции.",
+  "Partizan may prepare outreach, but contact access, review and recipient consent/response are still required.": "Partizan может подготовить обращение. Для дальнейших шагов нужны доступ к контакту, проверка обращения, согласие или ответ получателя.",
+  "Partnership or affiliate execution requires contact, commercial agreement and partner approval.": "Для партнёрского размещения нужны контакт, согласование коммерческих условий и одобрение партнёра.",
+  "Prepare a concise editorial or podcast pitch using the public contact path. Sending still requires the normal outreach review and permissions.": "Подготовьте короткое предложение для редакции или подкаста. Перед отправкой проверьте текст и разрешения на обращение.",
+  "Prepare a partnership hypothesis and a short outreach note for the public business contact. No commercial commitment is implied.": "Сформулируйте идею партнёрства и короткое предложение для делового контакта. Коммерческие условия можно обсудить позднее.",
+  "Prepare a short creator outreach brief and contact the creator only through their public business channel.": "Подготовьте краткое предложение для автора и свяжитесь с ним через указанный им контакт для сотрудничества.",
+  "Project limits are unavailable for an existing Issuing rail": "Для проекта с действующей выпущенной платёжной картой лимит запуска пока недоступен.",
+  "Project limits are unavailable for projects with legacy Issuing commitments": "Для проекта с обязательствами по ранее выпущенным платёжным картам лимит запуска пока недоступен.",
+  "Projects with a launch limit require a campaign-level spending cap": "Для проекта с лимитом запуска нужен отдельный лимит расходов рекламной кампании.",
+  "Recommended paid proposal not found": "Предложение платного действия не найдено.",
+  "Reconcile historical provider spending before changing the launch limit.": "Перед изменением лимита нужно сверить прежние расходы у поставщика с учётом проекта.",
+  "Reconcile the existing Issuing commitments before setting a project limit": "Перед установкой лимита нужно сверить обязательства по ранее выпущенным платёжным картам.",
+  "Reconcile the existing Issuing rail before setting a project limit": "Перед установкой лимита нужно сверить расчёты по ранее выпущенной платёжной карте.",
+  "Reconcile the existing paid campaign before setting a project launch limit.": "Перед установкой лимита запуска нужно сверить расчёты по действующей платной кампании.",
+  "Release or settle the open managed placement before setting a launch limit.": "Для установки лимита запуска нужно отменить резерв или завершить расчёты по текущему размещению.",
+  "Relevant replies, tracked visits, signups or direct product questions.": "Ответы по теме, переходы по ссылке, регистрации или вопросы о продукте.",
+  "Research only. No channel execution or acquisition spend is authorized.": "Разрешено только исследование. Для действий в каналах и расходов на продвижение требуется отдельное разрешение.",
+  "Review and fund only the exact shortfall shown here. Funding does not start spend; paid execution still requires a separate approval.": "Проверьте недостающую сумму перед пополнением. Для запуска платного действия потребуется отдельное согласование.",
+  "Review the community rules, then join one relevant current discussion with a useful, non-promotional contribution. Add a tracked link only when appropriate.": "Изучите правила сообщества и выберите актуальное обсуждение, где вы можете помочь участникам. Добавьте ссылку с отслеживанием, если она уместна.",
+  "Review the listing requirements and prepare a concise submission. Do not pay a listing fee unless the directory quotes one and you approve it.": "Изучите требования каталога и подготовьте короткую заявку. Платное размещение требует цены от каталога и вашего согласия.",
+  "Search impressions, qualified organic visits, signups or direct product questions.": "Показы в поиске, органические переходы целевой аудитории, регистрации или вопросы о продукте.",
+  "Stripe Growth Balance checkout is unavailable": "Сейчас не удаётся открыть оплату через Stripe.",
+  "The current recommended action does not require paid funding": "Для текущего действия пополнение не нужно.",
+  "The launch limit cannot cover the media cap and management fee": "Остатка лимита запуска недостаточно для оплаты рекламного бюджета и комиссии за управление.",
+  "The launch limit changed. Refresh and review the current amount.": "Лимит уже изменился. Загрузите текущие настройки и проверьте сумму.",
+  "The launch limit must cover all recorded spending and reservations.": "Лимит должен покрывать уже учтённые расходы и зарезервированные средства.",
+  "The proposed paid action exceeds the remaining launch limit including fees.": "Стоимость предложенного действия с комиссией превышает остаток лимита запуска.",
+  "This is a Search/SEO research cluster, not a connected advertising or publishing integration.": "Направление для исследования поискового спроса и SEO. Подключение рекламы или публикаций для него пока не настроено.",
+  "This paid move and its fee exceed the remaining launch limit": "Стоимость этого действия с комиссией превышает остаток лимита запуска.",
+  "This paid proposal is stale because the recommended play or budget changed; review the current recommendation before funding": "Рекомендация или её бюджет изменились. Проверьте новое предложение перед пополнением.",
+  "This provider cannot guarantee the project's launch limit before paid delivery.": "Этот поставщик не может гарантировать соблюдение лимита запуска до платного размещения.",
+  "This public community is research evidence only until a permissioned Partizan execution path exists for it.": "Открытое сообщество служит источником для исследования. Для действий в нём Partizan нужен разрешённый способ публикации.",
+  "Turn this evidence into one narrow search/content test brief before spending anything on paid search.": "Сформулируйте одну гипотезу для проверки в поиске или с помощью контента до запуска платной поисковой рекламы.",
+  "confirm_autonomous_spend=true is required": "Подтвердите разрешение на расходы для автоматических рекламных тестов."
+};
+  function serviceText(value) {
+    return typeof value === 'string' && Object.hasOwn(serviceMessages, value) ? serviceMessages[value] : value;
+  }
   let language = 'en';
   let translated = false;
   try { if (localStorage.getItem(key) === 'ru') language = 'ru'; } catch { /* Session-only preference. */ }
@@ -1252,7 +1327,7 @@
   // Static shell nodes are trusted at boot. Only known UI slots accept dynamic copy;
   // API-provided evidence, project names, receipts and draft bodies stay in their source language.
   const uiSlot = [
-    '[data-i18n]', 'button:not([data-v3-publication]):not([data-results-day])',
+    '[data-i18n]', '[data-service-copy]', '#activation-channel-title', '#notice', 'button:not([data-v3-publication]):not([data-results-day])',
     '.ws-tabs .task-nav-label', '.task-nav-label', '.ws-tabs [data-tab]',
     'label', 'legend','th','dt','summary:not(.ws-project)',
     'select:is(#results-period, #growth-period-select, #rc-provider, #rc-type, #workspace-history-status, #workspace-history-platform) option', '.workspace-global-pause > span',
@@ -1304,7 +1379,21 @@
 
   // The captures below are quantities, system dates, labels and account identifiers.
   // Keep the account identifier exactly as supplied in the send confirmation.
+  const quotedDollars = new Intl.NumberFormat('ru-RU', {style:'currency', currency:'USD', maximumFractionDigits:2});
+  const localAmount = en => quotedDollars.format(Number(en.replace(/[$,]/g, '')));
   const formats = [
+    [/^Do this next · (.+)$/, platform => 'Следующий шаг · ' + platform],
+    [/^Add only (\$[\d,.]+) →$/, amount => 'Пополнить на ' + localAmount(amount) + ' →'],
+    [/^Acquisition cash required to start: (\$[\d,.]+)\. (.+)$/, (amount, detail) =>
+      `Для начала потребуется: ${localAmount(amount)}. ${serviceText(detail)}`],
+    [/^Bounded test cap (\$[\d,.]+)\. (\$[\d,.]+) of acquisition capacity is already available; (\$[\d,.]+) is the current exact shortfall\. (.+)$/,
+      (cap, available, missing, detail) =>
+        `Бюджет теста ограничен суммой ${localAmount(cap)}. Доступно ${localAmount(available)}, для пополнения потребуется ${localAmount(missing)}. ${serviceText(detail)}`],
+    [/^Concrete (.+?) paid test: cap (\$[\d,.]+)\. (\$[\d,.]+) of acquisition capacity is already available; only (\$[\d,.]+) needs to be added\. Funding does not start spend and execution still requires separate approval\.$/,
+      (platform, cap, available, missing) =>
+        `Платный тест в ${platform}: бюджет до ${localAmount(cap)}. Доступно ${localAmount(available)}, пополнить нужно на ${localAmount(missing)}. Для запуска теста потребуется отдельное согласование.`],
+    [/^Your current acquisition budget already covers this (.+?) test \(cap (\$[\d,.]+)\)\. No additional top-up is required\. Paid execution still requires separate approval\.$/,
+      (platform, cap) => `Средств для теста в ${platform} с бюджетом до ${localAmount(cap)} достаточно. Для запуска потребуется отдельное согласование.`],
     [/^Last completed search · (.+) MSK · (.+)$/, (date, summary) =>
       `Последний завершённый поиск · ${localizedDate(date)} МСК · ${lookup(summary)}`],
     [/^(\d+) targets? checked, (\d+) with write access$/, (checked, ready) =>
@@ -1328,6 +1417,7 @@
   ];
 
   function translateLabel(source) {
+    if (Object.hasOwn(serviceMessages, source)) return serviceText(source);
     if (Object.hasOwn(ru, source)) return ru[source];
     const ending = source.match(/^(.+?)(\s+[↗→↓›]|[….:])$/u);
     if (ending && Object.hasOwn(ru, ending[1])) return ru[ending[1]] + ending[2];
@@ -1368,6 +1458,7 @@
 
   window.PartizanLocale = {
     t: (en, localized) => language === 'ru' ? localized : en,
+    copy: source => language === 'ru' ? serviceText(source) : source,
     get language() { return language; },
     originalText,
   };
@@ -1379,7 +1470,9 @@
     const source = sourceText(node);
     let rendered = source;
     if (language === 'ru') {
-      if (parent.hasAttribute('data-i18n') && parent.childNodes.length === 1) {
+      if (parent.hasAttribute('data-service-copy')) {
+        rendered = serviceText(source);
+      } else if (parent.hasAttribute('data-i18n') && parent.childNodes.length === 1) {
         rendered = parent.dataset.i18n;
       } else if (parent.matches('.task-nav-label') && source === 'Manage') {
         rendered = 'Управление';

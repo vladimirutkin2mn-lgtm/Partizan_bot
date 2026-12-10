@@ -1016,6 +1016,9 @@
         projectId, connectionStatus: account?.status || null,
         username: account?.username || '', displayName: account?.display_name || '',
         automationStatus: telegramAutomation?.status || null,
+        reviewPolicy: telegramAutomation?.review_policy || null,
+        groupJoins: telegramAutomation?.allow_community_joins,
+        dailyLimit: telegramAutomation?.max_publishes_per_day,
         accountUnavailable: connectionReadErrors.has('TELEGRAM'), automationUnavailable: automationReadFailed,
       };
       window.dispatchEvent(new CustomEvent('partizan:channel-launch-state', {detail:channelLaunchSnapshot}));
@@ -1077,7 +1080,7 @@
     document.scrollingElement?.scrollTo({ top: 0, left: 0, behavior: 'instant' });
   };
 
-  const focusChannel = async (platform) => {
+  const focusChannel = async (platform, openPermissions = false) => {
     if (telegramModeSaving) return;
     const projectId = currentProjectId();
     const tab = document.querySelector('[data-tab-panel="channels"]');
@@ -1091,8 +1094,11 @@
     if (platform === 'TELEGRAM') scrollToChannelStart();
     await refresh();
     if (platform === 'TELEGRAM' && projectId === currentProjectId()
-        && !tab.classList.contains('hidden') && focusedPlatform === platform)
-      $('channel-manage-title')?.focus({ preventScroll: true });
+        && !tab.classList.contains('hidden') && focusedPlatform === platform) {
+      const limits = openPermissions && tableBody.querySelector('.channel-manage-limits');
+      if (limits) { limits.open = true; limits.querySelector('summary')?.focus(); }
+      else $('channel-manage-title')?.focus({ preventScroll: true });
+    }
   };
 
   window.addEventListener('partizan:manage-channel', event => {
@@ -1102,7 +1108,7 @@
       if (details) details.open = true;
       focusChannel('INSTAGRAM');
     } else if (platform === 'TELEGRAM') {
-      focusChannel('TELEGRAM');
+      focusChannel('TELEGRAM', event.detail?.focus === 'permissions');
     }
   });
 

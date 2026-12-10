@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
@@ -7,6 +8,7 @@ from uuid import uuid4
 import pytest
 
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
+from app.customer_performance import CustomerPerformanceService
 from app.growth_balance import (
     GROWTH_BALANCE_RAIL_NAMESPACE,
     GROWTH_BALANCE_TOPUP_NAMESPACE,
@@ -175,6 +177,138 @@ def test_unallocated_bank_cost_blocks_account_without_charging_customer(wallet):
     assert account["unallocated_bank_cents"] == 100
     assert account["requires_reconciliation"] is True
     assert wallet.balance.summary(wallet.project, 20).used_usd == 22
+
+
+def test_launch_limit_is_cumulative_across_deposits_charges_and_campaigns(wallet, monkeypatch):
+    # The historical debit predates direct Meta billing. The first direct
+    # reservation and balance reads without caller analytics must retain it.
+    wallet.store.put("distribution_experiment_spend", "old-debit", {
+        "experiment_id": str(wallet.experiment), "amount": 5, "category": "DISTRIBUTION_SPEND",
+        "evidence_kind": "OBSERVED", "properties": {},
+    })
+    monkeypatch.setattr("app.distribution_analytics_service.distribution_analytics_service.product_analytics",
+                        lambda _: SimpleNamespace(total_costs=SimpleNamespace(distribution_spend=5)))
+    limit = Decimal("16.60")
+    setter = wallet.balance.set_launch_limit
+    initial = setter(wallet.project, limit_usd=limit, previous_limit_usd=None)
+    assert (initial.used_usd, initial.launch_limit_remaining_usd, initial.spendable_usd) == (5.5, 11.1, 11.1)
+    args = dict(charge_key="send", amount_usd=0.1, category="TELEGRAM_EXECUTION_FEE", acquisition_spend_usd=0)
+    wallet.balance.reserve_service_charge(wallet.project, **args)
+    reserve(wallet, 10)
+    held = wallet.balance.summary(wallet.project, 0)
+    assert (held.used_usd, held.reserved_usd, held.launch_limit_remaining_usd) == (5.5, 11.1, 0)
+    assert held.available_usd == 93.4
+    with pytest.raises(ValueError, match="must cover"):
+        setter(wallet.project, limit_usd=Decimal("16.59"), previous_limit_usd=limit)
+    wallet.store.put(GROWTH_BALANCE_TOPUP_NAMESPACE, "next", {
+        "project_id": str(wallet.project), "amount_cents": 1000, "state": "PAID",
+    })
+    assert wallet.balance.summary(wallet.project, 0).available_usd == 103.4
+    assert wallet.balance.summary(wallet.project, 0).spendable_usd == 0
+    with pytest.raises(ValueError, match="launch limit"):
+        reserve(wallet, 0.01)
+    assert wallet.balance.record_service_charge(wallet.project, **args)
+    assert not wallet.balance.record_service_charge(wallet.project, **args)
+    settled = wallet.balance.summary(wallet.project, 0)
+    assert (settled.used_usd, settled.reserved_usd, settled.launch_limit_remaining_usd) == (5.6, 11, 0)
+    updated = setter(wallet.project, limit_usd=Decimal(20), previous_limit_usd=limit)
+    assert updated.spendable_usd == 3.4
+    assert setter(wallet.project, limit_usd=Decimal(20), previous_limit_usd=limit) == updated
+    with pytest.raises(ValueError, match="changed"):
+        setter(wallet.project, limit_usd=Decimal(21), previous_limit_usd=limit)
+
+
+def test_unreserved_external_adjustment_cannot_raise_a_capped_project_debit(wallet):
+    wallet.balance.set_launch_limit(wallet.project, limit_usd=Decimal("10"), previous_limit_usd=None)
+    wallet.store.put("distribution_experiment_spend", "late-provider-cost", {
+        "experiment_id": str(wallet.experiment), "amount": 20, "properties": {},
+    })
+    state = wallet.balance.summary(wallet.project, 20)
+    assert state.used_usd == state.spendable_usd == 0
+    assert state.provider_excess_usd == 20
+    assert state.launch_limit_remaining_usd == 10 and state.launch_limit_reconciliation_required
+    with pytest.raises(ValueError, match="reconciliation"):
+        reserve(wallet, 0.01)
+
+
+def test_launch_limit_serializes_competing_fee_and_campaign_reservations(wallet):
+    wallet.balance.set_launch_limit(wallet.project, limit_usd=Decimal("11.00"), previous_limit_usd=None)
+    def attempt(service):
+        try:
+            if service:
+                wallet.balance.reserve_service_charge(
+                    wallet.project, charge_key="fee", amount_usd=0.01,
+                    category="TELEGRAM_EXECUTION_FEE", acquisition_spend_usd=0,
+                )
+            else:
+                reserve(wallet, 10)
+        except ValueError:
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert sum(executor.map(attempt, (True, False))) == 1
+    state = wallet.balance.summary(wallet.project, 0)
+    assert state.reserved_usd in (0.01, 11.0)
+    assert state.used_usd == 0
+
+
+def test_capped_project_never_bills_another_campaign_for_provider_overrun(wallet):
+    wallet.balance.set_launch_limit(wallet.project, limit_usd=Decimal("100"), previous_limit_usd=None)
+    action = staged(wallet, amount=20)
+    other = staged(wallet, amount=20, campaign="cmp-2")
+    row = observe(wallet, action, 30)
+    assert row["spent_cents"] == 3000
+    assert row["customer_spent_cents"] == 2000
+    assert row["issue"] == "MEDIA_CAP_EXCEEDED"
+    wallet_view = wallet.balance.summary(wallet.project, 30)
+    assert (wallet_view.acquisition_spend_usd, wallet_view.management_fee_usd) == (20, 2)
+    assert (wallet_view.used_usd, wallet_view.reserved_usd) == (22, 22)
+    assert wallet_view.launch_limit_remaining_usd == 56
+    assert wallet_view.provider_excess_usd == 10
+    assert wallet_view.launch_limit_reconciliation_required and wallet_view.spendable_usd == 0
+    assert wallet.budgets.get(other)["spent_cents"] == 0
+    treasury = wallet.budgets.treasury_view("123")
+    assert treasury["committed_cents"] == 5000 and treasury["requires_reconciliation"]
+    projection, = wallet.store.list_namespace("distribution_experiment_spend")
+    assert projection["amount"] == 20
+    assert projection["properties"]["provider_spend_cents"] == 3000
+    performance = CustomerPerformanceService(wallet.store).for_project(
+        wallet.project, wallet.product, asdict(wallet_view)
+    )
+    assert performance.all_time_spent_usd == 22
+    assert not performance.spending_history_reconciled
+    assert all(p.spend_state == "UNAVAILABLE" and p.spent_usd is None for p in performance.periods.values())
+    with pytest.raises(ValueError, match="reconciliation"):
+        reserve(wallet, 0.01)
+    with pytest.raises(ValueError, match="launch limit"):
+        wallet.balance.reserve_service_charge(wallet.project, charge_key="next", amount_usd=0.01,
+                                              category="TELEGRAM_EXECUTION_FEE", acquisition_spend_usd=0)
+
+
+def test_late_provider_report_cannot_reopen_a_released_customer_reservation(wallet):
+    wallet.balance.set_launch_limit(wallet.project, limit_usd=Decimal("25"), previous_limit_usd=None)
+    action = staged(wallet, amount=10)
+    observe(wallet, action, 4)
+    wallet.clock[0] += timedelta(hours=49)
+    observe(wallet, action, 4)
+    wallet.budgets.reconcile_final(action, evidence_ref="final evidence", expected_spend_usd=4)
+    assert wallet.balance.summary(wallet.project, 4).reserved_usd == 0
+    row = observe(wallet, action, 9)
+    assert row["issue"] == "SPEND_AFTER_RECONCILIATION"
+    assert (row["spent_cents"], row["customer_spent_cents"]) == (900, 400)
+    view = wallet.balance.summary(wallet.project, 9)
+    assert (view.used_usd, view.reserved_usd, view.provider_excess_usd) == (4.4, 0, 5)
+    assert view.launch_limit_reconciliation_required and view.spendable_usd == 0
+    assert wallet.budgets.treasury_view("123")["committed_cents"] == 900
+
+
+def test_launch_limit_rejects_non_replayable_historical_spending(wallet, monkeypatch):
+    monkeypatch.setattr("app.distribution_analytics_service.distribution_analytics_service.product_analytics",
+                        lambda _: SimpleNamespace(total_costs=SimpleNamespace(distribution_spend=50)))
+    with pytest.raises(ValueError, match="historical provider spending"):
+        wallet.balance.set_launch_limit(wallet.project, limit_usd=Decimal(80), previous_limit_usd=None)
+    assert wallet.balance.summary(wallet.project, 50).launch_limit_usd is None
 
 
 def test_shared_wallet_serializes_parallel_reservations(wallet):

@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
@@ -229,6 +230,14 @@ class CustomerClarificationAnswerRequest(BaseModel):
     answer: str = Field(min_length=1, max_length=2000)
 
 
+class CustomerLaunchLimitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    limit_usd: Decimal = Field(ge=Decimal("0.01"), le=100_000, decimal_places=2)
+    previous_limit_usd: Decimal | None = Field(ge=Decimal("0.01"), le=100_000, decimal_places=2)
+    confirm_limit: bool = Field(strict=True)
+
+
 class CustomerGrowthBalanceTopUpRequest(BaseModel):
     amount_usd: float = Field(ge=1, le=100_000)
 
@@ -311,6 +320,11 @@ class CustomerGrowthBalanceView(BaseModel):
     used_usd: float = Field(ge=0)
     available_usd: float = Field(ge=0)
     reserved_usd: float = Field(default=0, ge=0)
+    launch_limit_usd: float | None = Field(default=None, ge=0)
+    launch_limit_remaining_usd: float | None = Field(default=None, ge=0)
+    spendable_usd: float = Field(default=0, ge=0)
+    provider_excess_usd: float = Field(default=0, ge=0)
+    launch_limit_reconciliation_required: bool = False
     acquisition_capacity_usd: float = Field(ge=0)
     remaining_acquisition_capacity_usd: float = Field(ge=0)
     settlement_ready: bool

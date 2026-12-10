@@ -122,6 +122,14 @@
       ? t(`Management fee · ${b.management_fee_pct}% of advertising spend`, `Комиссия за управление · ${b.management_fee_pct}% расходов на рекламу`)
       : t('Management fee', 'Комиссия за управление');
     const records = (performance?.spending_records || []).map(r => `<div class="v3-transaction"><div><strong>${esc(t(r.description, receiptLabels.get(r.description) ?? r.description))}</strong><small>${esc(date(r.occurred_at))}${r.platform?' · '+esc(name(r.platform)):''}</small></div><span>${r.kind === 'TOPUP'?'+':'−'}${esc(money(r.amount_usd))}</span></div>`).join('');
+    const supportsLimit = Object.hasOwn(b, 'launch_limit_usd')
+      && (b.launch_limit_usd === null || Number.isFinite(b.launch_limit_usd));
+    const limit = supportsLimit ? `<section class="launch-limit-wallet"><h3>${t('Spending limit for this launch', 'Лимит расходов на запуск')}</h3>
+      <dl class="v3-facts">${definition(t('Current limit','Текущий лимит'), b.launch_limit_usd === null ? t('Not set','Не установлен') : money(b.launch_limit_usd))}
+      ${Number.isFinite(b.launch_limit_remaining_usd) ? definition(t('Remaining under the limit','Остаток лимита'), money(b.launch_limit_remaining_usd)) : ''}
+      ${Number.isFinite(b.spendable_usd) ? definition(t('Available to spend now','Можно потратить сейчас'), money(b.spendable_usd)) : ''}</dl>
+      ${b.launch_limit_reconciliation_required ? `<p role="status">${t('Paid actions are paused while provider charges are being reconciled.', 'Платные действия приостановлены на время сверки с площадкой.')} ${b.provider_excess_usd > 0 ? esc(t(`The provider reported ${money(b.provider_excess_usd)} above the authorized amount. This amount is excluded from your spend.`, `Площадка указала на ${money(b.provider_excess_usd)} больше согласованной суммы. Превышение исключено из ваших расходов.`)) : ''}</p>` : ''}
+      <button type="button" class="text-button" data-v3-edit-limit>${b.launch_limit_usd === null ? t('Set limit','Установить лимит') : t('Change limit','Изменить лимит')}</button></section>` : '';
     show(t('Growth balance', 'Баланс проекта'), `<div class="v3-metrics">
       ${metric(t('Available', 'Доступно'),money(b.available_usd))}
       ${metric(t('Reserved · not spent', 'В резерве'),money(b.reserved_usd))}
@@ -130,6 +138,7 @@
         ? esc(t(`${money(b.funded_usd)} added = ${money(b.used_usd)} spent + ${money(b.reserved_usd)} reserved + ${money(b.available_usd)} available.`,
           `Внесено ${money(b.funded_usd)} = потрачено ${money(b.used_usd)} + в резерве ${money(b.reserved_usd)} + доступно ${money(b.available_usd)}.`))
         : `${t('Total deposits', 'Всего внесено')} · ${esc(money(b.funded_usd))}. ${t('The balance breakdown could not be reconciled.', 'Сверить итоговый баланс с расходами и резервом не удалось.')}`}</p>
+      ${limit}
       <h3>${t('Paid-test permission', 'Разрешение на рекламные тесты')}</h3>
       <dl>${definition(t('Status', 'Статус'), $('paid-permission-state').textContent)}${target}</dl>
       <p>${esc($('funding-scope').textContent)}</p>
@@ -151,6 +160,15 @@
   window.addEventListener('partizan:languagechange', () => {
     if (dialog.open && dialog.querySelector('[data-v3-permission]')) balance();
   });
+
+  const updateLimit = event => {
+    const data = current();
+    if (event.detail?.projectId !== project() || !data?.autopilot) return;
+    data.autopilot.growth_balance = event.detail.balance;
+    if (dialog.open && dialog.querySelector('[data-v3-permission]')) balance();
+  };
+  window.addEventListener('partizan:spending-limit-saved', updateLimit);
+  window.addEventListener('partizan:spending-limit-read', updateLimit);
 
   const profile = async () => {
     const requested=project();if(!current())return;
@@ -704,6 +722,9 @@
     if(el.matches('[data-v3-tests]')){navigate('strategy',{view:'tests'});setHash('strategy/tests');return;}
     if(el.matches('[data-v3-publication]')){setHash('publication/'+el.dataset.v3Publication);publication(el.dataset.v3Publication);return;}
     if(el.matches('[data-v3-channel]')){setHash('channel/'+el.dataset.v3Channel);channel(el.dataset.v3Channel);return;}
+    if(el.matches('[data-v3-edit-limit]')) {
+      window.dispatchEvent(new CustomEvent('partizan:open-spending-limit', {detail:{projectId:project()}})); return;
+    }
     if(el.matches('[data-v3-balance],#growth-balance-details')){event.preventDefault();setHash('balance');balance();return;}
     if(el.matches('[data-v3-profile]')){if(location.hash.startsWith('#/profile?'))profile();else setHash('profile');return;}
     if(el.matches('[data-v3-measurement]')){setHash('measurement');measurement();return;}

@@ -59,6 +59,7 @@
 
   const showNotice = (message, error = false) => {
     const node = $('notice');
+    node.toggleAttribute('data-service-copy', error);
     node.textContent = message;
     node.classList.toggle('error', error);
     node.classList.remove('hidden');
@@ -568,6 +569,17 @@
     const currency = new Intl.NumberFormat(document.documentElement.lang === 'ru' ? 'ru-RU' : 'en-US',
       {style:'currency', currency:'USD', maximumFractionDigits:6});
     const amount = value => Number.isFinite(value) ? currency.format(value) : '—';
+    const cap = balance.launch_limit_usd;
+    if (Number.isFinite(cap)) {
+      $('funding-scope').textContent += ' ' + financeText(
+        `Adding funds keeps the launch spending limit at ${amount(cap)}.`,
+        `При пополнении лимит расходов на запуск останется равным ${amount(cap)}.`);
+    }
+    const confirmation = $('spend-confirm');
+    if (confirmation.dataset.cap !== String(cap ?? '')) {
+      confirmation.checked = false;
+      confirmation.dataset.cap = String(cap ?? '');
+    }
     $('balance-available').textContent = amount(balance.available_usd);
     $('balance-available').title = balance.reserved_usd > 0
       ? financeText(`${amount(balance.reserved_usd)} reserved for prepared campaigns, including the fee`,
@@ -592,6 +604,14 @@
   window.addEventListener('partizan:languagechange', () => {
     if (workspace) renderFinanceSettings(workspace);
   });
+
+  const acceptBudget = event => {
+    if (projectId !== event.detail?.projectId || workspace?.project?.project_id !== projectId || !event.detail.balance) return;
+    workspace.autopilot.growth_balance = event.detail.balance;
+    renderFinanceSettings(workspace);
+  };
+  window.addEventListener('partizan:spending-limit-saved', acceptBudget);
+  window.addEventListener('partizan:spending-limit-read', acceptBudget);
 
   const renderWorkspace = (data) => {
     workspace = data;

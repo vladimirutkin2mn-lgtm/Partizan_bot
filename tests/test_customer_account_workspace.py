@@ -53,6 +53,34 @@ def _register(client: TestClient, *, email: str = "founder@example.com"):
     return preview, response
 
 
+def test_confirmed_launch_limit_has_its_own_authenticated_project_scope() -> None:
+    client = TestClient(app)
+    preview, _ = _register(client)
+    path = f"/customer/workspace/{preview.project_id}"
+    target = {"limit_usd": "15.25", "previous_limit_usd": None, "confirm_limit": True}
+    assert TestClient(app).put(f"{path}/spending-limit", json=target).status_code == 401
+    other = TestClient(app)
+    _register(other, email="other@example.test")
+    assert other.put(f"{path}/spending-limit", json=target).status_code == 403
+    assert client.put(f"{path}/spending-limit", json={**target, "confirm_limit": False}).status_code == 409
+    for invalid in ("0", "14.001", "100000.01"):
+        assert client.put(f"{path}/spending-limit", json={**target, "limit_usd": invalid}).status_code == 422
+    before = client.get(path).json()
+    assert before["autopilot"]["growth_balance"]["launch_limit_usd"] is None
+    response = client.put(f"{path}/spending-limit", json=target)
+    assert response.status_code == 200
+    updated = response.json()
+    assert updated["launch_limit_usd"] == updated["launch_limit_remaining_usd"] == 15.25
+    assert updated["spendable_usd"] == updated["available_usd"] == updated["funded_usd"] == 0
+    saved = client.get(path).json()
+    assert saved["autopilot"]["growth_balance"] == updated
+    assert saved["autonomous_spend_confirmed"] is False
+    assert saved["target_max_cac"] is None
+    assert saved["autopilot"]["autopilot_status"] == before["autopilot"]["autopilot_status"]
+    stale = client.put(f"{path}/spending-limit", json={**target, "limit_usd": 20})
+    assert stale.status_code == 409
+
+
 def test_workspace_paid_permission_round_trip_leaves_balance_unchanged() -> None:
     client = TestClient(app)
     preview, registration = _register(client)

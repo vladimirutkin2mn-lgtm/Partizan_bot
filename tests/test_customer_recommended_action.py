@@ -1,6 +1,8 @@
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
+
 from app.customer_recommended_action import (
     CustomerRecommendedActionService,
     CustomerRecommendedActionState,
@@ -19,6 +21,7 @@ from app.distribution_types import (
     DistributionPlatform,
     OpportunityKind,
 )
+from app.growth_balance_jit_funding import GrowthBalanceJitFundingService
 
 
 class _Funnel:
@@ -150,7 +153,8 @@ def _service(product_id, items, opportunities, channels, funding=None):
     )
 
 
-def test_skips_paid_play_when_settlement_channel_is_not_execution_ready() -> None:
+@pytest.mark.parametrize("blocked_by_limit", [False, True])
+def test_skips_paid_play_blocked_by_settlement_or_owner_limit(blocked_by_limit, monkeypatch) -> None:
     product_id = uuid4()
     paid_opportunity = _opportunity(
         product_id,
@@ -179,10 +183,16 @@ def test_skips_paid_play_when_settlement_channel_is_not_execution_ready() -> Non
             SimpleNamespace(
                 platform=DistributionPlatform.INSTAGRAM,
                 mode="RESEARCH_ONLY",
-                execution_ready=False,
+                execution_ready=blocked_by_limit,
             )
         ],
+        funding=GrowthBalanceJitFundingService(),
     )
+    if blocked_by_limit:
+        balance = _Balance().summary(None, 0)
+        balance.launch_limit_remaining_usd = 0
+        balance.available_usd = 100
+        monkeypatch.setattr(_Balance, "summary", lambda *_args: balance)
 
     resolution = service.resolve(uuid4(), "customer-token")
 

@@ -2452,6 +2452,11 @@ test('workspace language switch preserves authored data, updates new controls, a
   assert.equal(picker.value, 'en');
   await switchTo('ru');
   assert.equal(d.documentElement.lang, 'ru');
+  const changedLimit = 'The launch limit changed. Refresh and review the current amount.';
+  assert.equal(w.PartizanLocale.copy(changedLimit), 'Лимит уже изменился. Загрузите текущие настройки и проверьте сумму.');
+  assert.equal(w.PartizanLocale.copy('The proposed paid action exceeds the remaining launch limit including fees.'),
+    'Стоимость предложенного действия с комиссией превышает остаток лимита запуска.');
+  assert.equal(w.PartizanLocale.copy('Overview'), 'Overview', 'a supplied title stays in the source language');
   assert.equal(picker.getAttribute('aria-label'), 'Язык интерфейса');
   assert.equal(w.localStorage.getItem('partizan-workspace-ui-language'), 'ru');
   const overview = d.querySelector('.ws-nav [data-tab="overview"]');
@@ -2474,4 +2479,81 @@ test('workspace language switch preserves authored data, updates new controls, a
   assert.equal(draft.value, 'My unsaved edit');
   assert.equal(picker.getAttribute('aria-label'), 'Interface language');
   assert.deepEqual(ui.errors, []);
+});
+
+test('wallet spending limit previews a separate ceiling and changes only after the server confirms the exact amount', async t => {
+  const data = acquisitionFixture();
+  const b = data.autopilot.growth_balance;
+  Object.assign(b, {launch_limit_usd:null, launch_limit_remaining_usd:null, spendable_usd:61.6});
+  let release;
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:data, respond:call => {
+    if (call.url.endsWith('/spending-limit')) return new Promise(resolve => {
+      release = () => resolve({...b, launch_limit_usd:50.25, launch_limit_remaining_usd:11.85, spendable_usd:11.85});
+    });
+  }}); t.after(ui.close);
+  ui.d.getElementById('workspace-balance-entry').click(); await flush();
+  const wallet = ui.d.getElementById('workspace-evidence-dialog');
+  assert.match(wallet.querySelector('.launch-limit-wallet').textContent,/Not set/);
+  wallet.querySelector('[data-v3-edit-limit]').click();
+  const editor = ui.d.getElementById('workspace-spending-limit');
+  const submitLimit = () => editor.querySelector('form').dispatchEvent(new ui.w.Event('submit',{bubbles:true,cancelable:true}));
+  editor.querySelector('[name=amount]').value='38.39'; submitLimit();
+  assert.match(editor.querySelector('[role=status]').textContent,/38.40/);
+  editor.querySelector('[name=amount]').value='50,25'; submitLimit();
+  assert.equal(editor.querySelector('[type=submit]').disabled,true);
+  submitLimit(); assert.deepEqual(mutations(ui),[]);
+  editor.querySelector('[name=confirm]').click();
+  submitLimit(); submitLimit();
+  await flush(); assert.equal(mutations(ui).length,1);
+  assert.match(wallet.querySelector('.launch-limit-wallet').textContent,/Not set/);
+  assert.deepEqual(mutations(ui)[0].body,{limit_usd:50.25,previous_limit_usd:null,confirm_limit:true});
+  release(); await flush();
+  assert.match(editor.textContent,/Spending limit saved/);
+  assert.match(wallet.querySelector('.launch-limit-wallet').textContent,/\$50\.25/);
+  assert.match(wallet.querySelector('.launch-limit-wallet').textContent,/\$11\.85/);
+  assert.match(wallet.querySelector('.v3-metrics').textContent,/\$61\.60/);
+  assert.match(ui.d.getElementById('funding-scope').textContent, /Adding funds keeps the launch spending limit at \$50\.25/);
+  assert.match(ui.d.getElementById('spend-confirm').parentElement.textContent, /subject to any launch spending limit/);
+  assert.equal(mutations(ui).length,1); assert.deepEqual(ui.errors,[]);
+});
+
+test('a concurrent limit change must be reread and explicitly confirmed against the new previous amount', async t => {
+  const data=acquisitionFixture();
+  Object.assign(data.autopilot.growth_balance,{launch_limit_usd:50,launch_limit_remaining_usd:11.6,spendable_usd:11.6});
+  const failures={};
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:data,fail:failures,respond:call=>{
+    if(call.url.endsWith('/spending-limit'))return {...data.autopilot.growth_balance,launch_limit_usd:65,launch_limit_remaining_usd:26.6,spendable_usd:26.6};
+  }});t.after(ui.close);
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:open-spending-limit',{detail:{projectId:'project-1'}}));
+  const editor=ui.d.getElementById('workspace-spending-limit');
+  const submitLimit=()=>editor.querySelector('form').dispatchEvent(new ui.w.Event('submit',{bubbles:true,cancelable:true}));
+  const lang=ui.d.getElementById('partizan-ui-language');
+  lang.value='ru';lang.dispatchEvent(new ui.w.Event('change',{bubbles:true}));
+  assert.match(editor.textContent,/Лимит расходов на запуск/);
+  editor.querySelector('[name=amount]').value='65';submitLimit();
+  const path='/customer/workspace/project-1/spending-limit';
+  failures[path]=409;editor.querySelector('[name=confirm]').click();submitLimit();await flush();
+  assert.equal(editor.querySelector('[type=submit]'),null);
+  assert.equal(mutations(ui)[0].body.previous_limit_usd,50);
+  data.autopilot.growth_balance.launch_limit_usd=60;delete failures[path];
+  editor.querySelector('[data-limit-reload]').click();await flush();
+  assert.equal(editor.querySelector('[name=amount]').value,'65');
+  submitLimit();assert.equal(editor.querySelector('[name=confirm]').checked,false);
+  editor.querySelector('[name=confirm]').click();submitLimit();await flush();
+  assert.match(editor.textContent,/Лимит расходов сохранён/);
+  assert.deepEqual(mutations(ui).map(c=>c.body.previous_limit_usd),[50,60]);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('budget settings keep the launch limit accessible when the results view is unavailable', async t => {
+  const b={...balance,reserved_usd:0,launch_limit_usd:70,launch_limit_remaining_usd:23.8,spendable_usd:23.8};
+  const data={...fixture,autopilot:{...fixture.autopilot,growth_balance:b}};
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:data});t.after(ui.close);
+  const controls=ui.d.querySelector('.balance-card .launch-limit-wallet');
+  assert.equal(controls.hidden,false);assert.match(controls.textContent,/\$23\.80/);
+  controls.querySelector('button').click();
+  const editor=ui.d.getElementById('workspace-spending-limit');
+  assert.equal(editor.open,true);assert.equal(editor.querySelector('[name=amount]').value,'70');
+  editor.querySelector('[data-limit-close]').click();
+  assert.equal(editor.open,false);assert.deepEqual(mutations(ui),[]);
 });

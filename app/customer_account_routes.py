@@ -49,6 +49,8 @@ from app.customer_schemas import (
     CustomerFreeOpportunityView,
     CustomerGrowthBalanceTopUpRequest,
     CustomerGrowthBalanceVerifyRequest,
+    CustomerGrowthBalanceView,
+    CustomerLaunchLimitRequest,
     CustomerMetaConnectionRequest,
     CustomerMetaConnectResponse,
     CustomerMetaOptionsView,
@@ -295,6 +297,24 @@ def get_workspace_llm_costs(
         raise HTTPException(status_code=404, detail="LLM costs are not available for this workspace")
     response.headers["Cache-Control"] = "private, no-store"
     return workspace_llm_costs(project_id)
+
+
+@router.put("/customer/workspace/{project_id}/spending-limit", response_model=CustomerGrowthBalanceView)
+def set_workspace_launch_limit(
+    project_id: UUID,
+    payload: CustomerLaunchLimitRequest,
+    session_token: Annotated[str | None, Depends(_session_cookie)] = None,
+) -> CustomerGrowthBalanceView:
+    _project_access(session_token, project_id)
+    if not payload.confirm_limit:
+        raise HTTPException(status_code=409, detail="Confirm the total spending limit for this project.")
+    try:
+        updated = growth_balance_service.set_launch_limit(
+            project_id, limit_usd=payload.limit_usd, previous_limit_usd=payload.previous_limit_usd
+        )
+        return CustomerGrowthBalanceView.model_validate(updated, from_attributes=True)
+    except (CustomerProjectNotFoundError, CustomerProjectAccessError, ValueError, RuntimeError) as exc:
+        raise _account_error(exc) from exc
 
 
 @router.put(

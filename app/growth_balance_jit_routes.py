@@ -111,6 +111,11 @@ def _balance_plan(
         acquisition_spend_usd=float(balance.acquisition_spend_usd),
         remaining_acquisition_capacity_usd=float(balance.remaining_acquisition_capacity_usd),
         management_fee_pct=int(balance.management_fee_pct),
+        launch_limit_remaining_usd=getattr(balance, "launch_limit_remaining_usd", None),
+        available_usd=getattr(balance, "available_usd", None),
+        launch_limit_reconciliation_required=getattr(
+            balance, "launch_limit_reconciliation_required", False
+        ),
     )
 
 

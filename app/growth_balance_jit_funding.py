@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 
 _CENT = Decimal("0.01")
+
+
+class LaunchFundingBlocked(ValueError):
+    """A deposit cannot authorize this paid move under current project controls."""
 
 
 @dataclass(frozen=True)
@@ -30,6 +34,9 @@ class GrowthBalanceJitFundingService:
         acquisition_spend_usd: float,
         remaining_acquisition_capacity_usd: float,
         management_fee_pct: int,
+        launch_limit_remaining_usd: float | None = None,
+        available_usd: float | None = None,
+        launch_limit_reconciliation_required: bool = False,
     ) -> NextMoveFundingPlan:
         required_cents = self._usd_to_cents(
             required_acquisition_usd,
@@ -63,6 +70,18 @@ class GrowthBalanceJitFundingService:
             management_fee_pct,
         )
         topup_cents = max(required_funded_cents - funded_cents, 0)
+        if launch_limit_reconciliation_required:
+            raise LaunchFundingBlocked("Paid actions are paused while provider charges are being reconciled.")
+        if launch_limit_remaining_usd is not None:
+            gross_cents = required_cents + self._fee_cents(required_cents, management_fee_pct)
+            if Decimal(gross_cents) > Decimal(str(launch_limit_remaining_usd)) * 100:
+                raise LaunchFundingBlocked("This paid move and its fee exceed the remaining launch limit")
+            if available_usd is None:
+                raise ValueError("Current wallet balance is required for a capped funding quote")
+            # The wallet can contain sub-cent service charges. Round the deposit up only
+            # after subtracting free funds, which already exclude outstanding reservations.
+            shortfall = Decimal(gross_cents) - Decimal(str(available_usd)) * 100
+            topup_cents = max(int(shortfall.to_integral_value(rounding=ROUND_CEILING)), 0)
 
         return NextMoveFundingPlan(
             required_acquisition_usd=self._cents_to_usd(required_cents),

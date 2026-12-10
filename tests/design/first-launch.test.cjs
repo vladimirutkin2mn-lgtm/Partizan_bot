@@ -129,3 +129,30 @@ test('unconfirmed and revised products keep old research out of the launch recom
   assert.match(panel.textContent, /Update the research/);
   assert.doesNotMatch(panel.textContent, /Community evidence/);
 });
+
+test('the launch summary shows scoped saved limits, opens their editor and hands permission confirmation to the channel', t => {
+  const {w, panel, load, emptyHistory, emit} = workspace(t);
+  const data = fresh();
+  data.channels[0].publisher_mode = 'CLIENT_OWNED';
+  data.preview_opportunity = opportunity;
+  emptyHistory(); load(data);
+  assert.equal(panel.querySelector('[data-launch-action="limit"]'), null);
+  data.autopilot.growth_balance.launch_limit_usd = null;
+  load(data);
+  emit('channel-launch-state', {projectId:'one', connectionStatus:'ACTIVE', username:'real_sender',
+    automationStatus:'DISABLED', reviewPolicy:'REQUIRE_APPROVAL', dailyLimit:2, groupJoins:false});
+  assert.match(panel.textContent, /Sender@real_sender/);
+  assert.match(panel.textContent, /Review each message before posting/);
+  assert.match(panel.textContent, /Posting limit per 24 hours2/);
+  let editor, channel;
+  w.addEventListener('partizan:open-spending-limit', event => {editor = event.detail.projectId;});
+  w.addEventListener('partizan:manage-channel', event => {channel = event.detail;});
+  panel.querySelector('[data-launch-action="limit"]').click();
+  assert.equal(editor, 'one');
+  emit('spending-limit-saved', {projectId:'other', balance:{launch_limit_usd:700}});
+  assert.doesNotMatch(panel.textContent, /700/);
+  emit('spending-limit-saved', {projectId:'one', balance:{launch_limit_usd:18.75}});
+  assert.match(panel.textContent, /\$18\.75/);
+  panel.querySelector('[data-launch-action="telegram"]').click();
+  assert.equal(channel.platform, 'TELEGRAM'); assert.equal(channel.focus, 'permissions');
+});
