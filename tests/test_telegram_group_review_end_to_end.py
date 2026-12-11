@@ -265,6 +265,22 @@ def test_comment_only_account_gets_one_group_draft_in_real_review_queue(monkeypa
         assert draft["review_only"] is True
         assert draft["review_publish_allowed"] is False
         assert draft["review_publish_blocker"]
+        assert draft["review_blocker_code"] == "WAITING_FOR_GROUP_ACCESS"
+        assert draft["review_destination_title"] == group.title
+        assert draft["review_sender_label"] == "@fixture_publisher"
+        assert draft["review_access_checked_at"]
+
+        connection_key = str(project_id)
+        sender = store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, connection_key)
+        store.put(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, connection_key, {
+            **sender, "telegram_user_id": ACCOUNT_ID + 1, "username": "different_account",
+        })
+        [changed] = [row for row in client.get(queue_url).json() if row["review_queue_eligible"]]
+        assert changed["review_blocker_code"] == "TELEGRAM_ACCOUNT_CHANGED"
+        assert changed["review_sender_label"] is None
+        assert changed["review_access_checked_at"] is None
+        assert changed["review_publish_allowed"] is False
+        store.put(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, connection_key, sender)
 
         publish_url = f"/customer/workspace/{project_id}/telegram/actions/{prepared.action.id}/publish"
         response = client.post(publish_url, json={

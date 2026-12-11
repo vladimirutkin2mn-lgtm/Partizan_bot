@@ -86,14 +86,15 @@
             <button id="pause-button" class="button button-secondary hidden ws-run-state" type="button">Pause Partizan</button>
             <button id="resume-button" class="button button-primary hidden ws-run-state" type="button">Resume Partizan</button>
           </div>
-        </section><nav id="design-results-nav" class="design-results-nav hidden" aria-label="Results sections"><button type="button" data-design-result="performance">Performance</button><button type="button" data-design-result="progress">Activity</button><button type="button" data-design-result="research">Research</button><button type="button" data-design-result="tests">Tests</button><button type="button" data-design-result="history">History</button></nav>
+        </section><nav id="design-results-nav" class="design-results-nav hidden" aria-label="Results sections"><button type="button" data-design-result="performance">Performance</button><button type="button" data-design-result="progress" data-i18n="Поиск">Search</button><button type="button" data-design-result="research">Research</button><button type="button" data-design-result="tests">Tests</button><button type="button" data-design-result="history" data-i18n="История публикаций">Publication history</button></nav>
 
 
       <section class="tab-panel" data-tab-panel="overview">
         <div class="growth-dashboard" id="growth-dashboard">
+          <section id="workspace-owner-action" class="task-next workspace-owner-action" aria-labelledby="workspace-owner-action-title" hidden><div><strong id="workspace-owner-action-title"></strong><small id="workspace-owner-action-copy"></small></div><button id="workspace-owner-action-open" class="button button-primary" type="button"></button></section>
           <section id="workspace-outcome-hero" aria-labelledby="workspace-outcome-heading">
             <div class="workspace-outcome-head">
-              <div><h2 id="workspace-outcome-heading">Performance</h2><span id="growth-period-label">All-time results · Recorded payments</span></div>
+              <div><h2 id="workspace-outcome-heading" tabindex="-1" aria-describedby="growth-period-label">Performance</h2><span id="growth-period-label">All-time results · Recorded payments</span></div>
               <label id="growth-period-control" hidden><span class="sr-only" data-i18n="Период">Period</span><select id="growth-period-select" aria-label="Overview reporting period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></label>
             </div>
           <div class="ws-summary growth-summary" aria-label="Project results">
@@ -105,7 +106,7 @@
             <div id="workspace-outcome-receipt" hidden></div>
           </section>
           <div id="workspace-outcome-tracking" class="workspace-outcome-tracking" hidden><span></span><button type="button" class="ws-text-link" data-outcome-tracking data-i18n="Настроить отслеживание →">Tracking setup →</button></div>
-          <section id="workspace-next-review" class="task-next" aria-label="Needs your review" hidden><div><span>Needs your review</span><strong id="workspace-next-review-title"></strong><small id="workspace-next-review-context"></small></div><button id="workspace-next-review-open" class="button button-primary" type="button">Review draft</button></section>
+          <section id="workspace-next-review" class="task-next" aria-labelledby="workspace-next-review-label" hidden><div><span id="workspace-next-review-label">Needs your review</span><strong id="workspace-next-review-title"></strong><small id="workspace-next-review-context"></small></div><button id="workspace-next-review-open" class="button button-primary" type="button">Review draft</button></section>
           <div class="workspace-outcome-work">
           <section class="growth-run-state" aria-label="Partizan activity status"><span class="growth-status-dot" aria-hidden="true"></span><div><strong id="growth-run-title">Loading project status…</strong><p id="growth-run-copy">Your results remain available here.</p></div><div id="growth-run-controls"></div></section>
           <div class="growth-middle">
@@ -117,7 +118,7 @@
           <div class="task-heading task-channel-heading"><h2>Channels</h2><button class="ws-text-link" type="button" data-workspace-section="channels">Manage channels →</button></div><section id="growth-channels" class="growth-channels" aria-label="Channel activity"></section>
           <section class="growth-latest" aria-label="Recent activity"><div class="growth-section-head"><h2>Recent activity</h2><button type="button" class="ws-text-link" data-design-result="history">View activity →</button></div><div class="ws-recent"><span class="ws-recent-check" aria-hidden="true">✓</span><div><strong id="design-recent-title">No confirmed publications yet</strong><p id="design-recent-copy">Published messages will appear in Activity.</p></div></div><details id="growth-publication-details"><summary>Publication details</summary><div id="growth-publication-list"></div></details></section>
         </div>
-        <details id="home-review-tools" class="home-review-tools"><summary>Review &amp; setup</summary>
+        <details id="home-review-tools" class="home-review-tools"><summary data-i18n="Проверка и настройка">Review &amp; setup</summary>
 <section class="ws-next"><div class="ws-next-label"><span class="rd-mark" aria-hidden="true">p</span><span id="design-next-label">Your next move</span></div><h2 id="design-next-title">Finding your next move.</h2><p id="design-next-copy">Your latest research and progress will appear here.</p><div class="ws-next-bottom"><button id="design-review" class="rd-btn" type="button">Review next move →</button><button type="button" class="ws-text-link" data-design-result="research">View research</button></div></section>
         </details>
 
@@ -209,11 +210,26 @@
         <section id="workspace-review-queue" data-design-group="review" aria-label="Drafts waiting for review"><p role="status">Reading drafts…</p></section>
         <section id="results-performance" data-design-group="performance" aria-label="Acquisition performance">
           <details id="results-connection" class="rc-card">
-            <summary><span><strong>Connect results</strong><small id="rc-summary">See what people do after they follow a campaign link.</small></span></summary>
+            <summary><span><strong>Connect results</strong><small id="rc-summary">See what people do after they follow a campaign link.</small><small id="rc-summary-warning" data-i18n-ignore hidden></small></span></summary>
             <div class="rc-body">
               <p id="rc-notice" role="status" aria-live="polite"></p>
               <button type="button" class="text-button" id="rc-retry" hidden>Retry connection</button>
               <button type="button" class="text-button" id="rc-project" data-workspace-section="project" hidden>Open product brief</button>
+              <section id="rc-scope" aria-labelledby="rc-scope-title" hidden>
+                <h3 id="rc-scope-title" data-i18n="Продвижение и измерение">Promotion and measurement</h3>
+                <dl>
+                  <div><dt data-i18n="Ссылка на продукт">Product link</dt><dd id="rc-product-link" data-i18n-ignore></dd></div>
+                  <div id="rc-meta-draft" hidden><dt data-i18n="Куда ведёт черновик Meta">Meta draft destination</dt><dd id="rc-meta-link" data-i18n-ignore></dd></div>
+                  <div><dt data-i18n="Сохранённая цель">Saved goal</dt><dd id="rc-saved-goal" data-i18n-ignore></dd></div>
+                </dl>
+                <div id="rc-status"></div>
+                <p id="rc-mismatch" data-i18n-ignore hidden></p>
+                <div class="rc-actions">
+                  <button type="button" class="text-button" id="rc-review-goal" data-i18n="Проверить цель измерения" hidden>Review measurement goal</button>
+                  <button type="button" class="text-button" data-workspace-section="project" data-i18n="Открыть карточку продукта">Open product brief</button>
+                  <button type="button" class="text-button" id="rc-open-meta" data-i18n-ignore hidden>Open Meta draft</button>
+                </div>
+              </section>
               <form id="rc-form" hidden>
                 <div class="rc-fields">
                   <label>Product destination<select id="rc-asset" required><option value="" disabled>Choose destination</option><option value="website">Website</option><option value="bot">Telegram bot</option><option value="group">Telegram group</option><option value="channel">Telegram channel</option></select></label>
@@ -236,7 +252,7 @@
                   </div>
                 </details>
                 <div id="rc-bot-test" hidden><p>After your bot’s event handler is ready, open this link and press Start. Complete your selected action, then refresh the status here.</p><a id="rc-test-link" class="ws-text-link" target="_blank" rel="noopener noreferrer">Open test in Telegram</a></div>
-                <div class="rc-actions"><button type="button" class="text-button" id="rc-check">Refresh connection status</button><span id="rc-status"></span></div>
+                <div class="rc-actions"><button type="button" class="text-button" id="rc-check">Refresh connection status</button></div>
               </div>
             </div>
           </details>
@@ -350,6 +366,13 @@
     </header>
     <p role="status" aria-live="polite"></p>
     <button type="button" class="text-button" data-preview-retry hidden>Reload preview</button>
+    <dl class="meta-preview-info" data-preview-info hidden>
+      <div><dt data-i18n="Состояние">Status</dt><dd data-i18n="Черновик">Draft</dd></div>
+      <div><dt data-i18n="Размещения">Placements</dt><dd data-preview-detail="placement" data-i18n-ignore></dd></div>
+      <div><dt data-i18n="Версия">Version</dt><dd data-preview-detail="version" data-i18n-ignore></dd></div>
+    </dl>
+    <p class="meta-preview-note" data-preview-note data-i18n="Так выглядит сохранённый креатив. Отображение в Meta зависит от выбранного размещения." hidden>Saved creative. The layout in Meta depends on the selected placement.</p>
+    <button class="text-button" type="button" data-preview-placements data-i18n="Открыть настройки Meta" hidden>Open Meta settings</button>
     <article hidden>
       <p data-preview-field="text"></p>
       <img alt="Ad creative">
@@ -360,6 +383,7 @@
     </article>
     <details hidden>
       <summary>Give feedback</summary>
+      <p class="meta-preview-note" data-i18n="Отзыв сохраняется к этой версии. Текст и изображение в черновике остаются прежними.">Your note is saved with this version of the draft. The creative stays as shown.</p>
       <form>
         <label>What would you change?<textarea name="feedback" rows="3" maxlength="2000" required></textarea></label>
         <button type="submit" class="button button-secondary" disabled>Save feedback</button>

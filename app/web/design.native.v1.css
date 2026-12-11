@@ -631,6 +631,12 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 .v3-record strong{font-size:12px;font-weight:500}.v3-record span{font-size:11px;color:var(--muted)}
 .workspace-evidence-dialog{width:min(860px,calc(100% - 32px));max-height:calc(100dvh - 40px);padding:28px;border:1px solid var(--line);border-radius:10px;background:var(--surface,#fff);color:var(--text);overflow:auto;overflow-wrap:anywhere;box-shadow:0 18px 80px #0002;font:14px/1.6 Arial,sans-serif}
 .workspace-evidence-dialog::backdrop{background:#122b2066}
+#workspace-status-confirmation{width:min(460px,calc(100% - 24px))}
+#workspace-status-confirmation h2{margin:0 0 12px;font-size:23px}
+#workspace-status-confirmation p{line-height:1.55}
+#workspace-status-confirmation [role="alert"]{margin-top:12px;color:#8f2f24;overflow-wrap:anywhere}
+#workspace-status-confirmation .v3-actions{justify-content:flex-end;margin-top:24px}
+
 .workspace-evidence-dialog>header{display:flex;justify-content:space-between;gap:20px;align-items:start;margin-bottom:20px}
 .workspace-evidence-dialog>header h2{font-size:25px;font-weight:500;margin:0;letter-spacing:-.5px}
 .workspace-evidence-dialog>header button{padding:0 5px;font-size:25px;background:transparent;border:0;color:var(--muted);cursor:pointer}
@@ -721,6 +727,12 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 
 #meta-ad-preview { width:min(460px,calc(100% - 24px)); }
 #meta-ad-preview [role="status"]:empty { display:none; }
+#meta-ad-preview [hidden] { display:none !important; }
+#meta-ad-preview .meta-preview-info { display:flex; flex-wrap:wrap; gap:8px 18px; margin:0 0 8px; }
+#meta-ad-preview .meta-preview-info dt { color:var(--rd-muted); font-size:.8rem; }
+#meta-ad-preview .meta-preview-info dd { margin:0; font-size:.9rem; font-weight:600; }
+#meta-ad-preview .meta-preview-note { margin:0 0 8px; color:var(--rd-muted); font-size:.85rem; }
+#meta-ad-preview [data-preview-placements] { display:block; margin-bottom:10px; }
 #meta-ad-preview article { overflow:hidden; border:1px solid var(--rd-line); border-radius:12px; }
 #meta-ad-preview article p { margin:0; padding:12px 14px; white-space:pre-wrap; overflow-wrap:anywhere; }
 #meta-ad-preview article img { display:block; width:100%; max-height:48svh; object-fit:contain; background:#f5f6f4; }

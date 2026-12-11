@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_service
 from app.customer_schemas import CustomerPreviewRequest
 from app.main import app
+from app.meta_campaign_delivery import meta_ad_destination_summary
 from app.runtime_store import get_runtime_store
 
 
@@ -65,6 +66,8 @@ def test_owner_enables_preview_without_a_provider_and_reviews_exact_version(monk
 
     preview = client.get(path).json()
     assert preview["destination_url"] == "https://t.me/example_product_bot"
+    assert preview["destination_summary"] == {"kind": "bot", "address": "t.me/example_product_bot"}
+    assert preview["placement"] == "BOTH"
     assert preview["feedback"] is None
     assert client.post(path).json() == preview
     image = client.get(preview["image_url"])
@@ -132,3 +135,54 @@ def test_owner_can_prepare_meta_ad_from_a_legacy_campaign_brief(keep_founder_des
     assert preview["primary_text"] == expected_description
     assert preview["destination_url"] == "https://t.me/my_presence_bot"
     assert store.get("product_intake", product_id) == {"product": product}
+
+
+def test_results_reports_the_current_draft_without_private_invites():
+    client, project_id = _owner()
+    store = get_runtime_store()
+    project = store.get(CUSTOMER_PROJECT_NAMESPACE, project_id)
+    private_link = "https://t.me/+private-test-invite"
+    store.put(CUSTOMER_PROJECT_NAMESPACE, project_id, dict(project, reference_url=private_link))
+    root = f"/customer/workspace/{project_id}"
+    results = root + "/results-connection"
+    preview_path = root + "/meta/ad-preview"
+
+    assert client.put(results, json={"asset_type": "website", "event_type": "SIGNUP"}).status_code == 200
+    preview = client.post(preview_path)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["destination_url"] == private_link
+    assert preview.json()["placement"] is None
+    masked = {"kind": "invite", "address": None}
+    assert preview.json()["destination_summary"] == masked
+
+    status = client.get(results)
+    assert status.status_code == 200, status.text
+    assert status.json()["product_destination"] == status.json()["meta_draft_destination"] == masked
+    assert status.json()["asset_type"] == "website"
+    assert private_link not in status.text
+    assert TestClient(app).get(results).status_code == 401
+
+    bot_url = "https://t.me/ExampleProductBot"
+    changed = client.put(results, json={
+        "asset_type": "bot", "event_type": "BOT_START", "bot_url": bot_url,
+    })
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["meta_draft_destination"] is None
+    assert changed.json()["meta_draft_requires_review"] is True
+    assert changed.json()["product_destination"] == masked
+    assert client.get(preview_path).json() is None
+    assert client.post(preview_path).status_code == 200
+    assert client.get(results).json()["meta_draft_destination"] == {
+        "kind": "bot", "address": "t.me/exampleproductbot",
+    }
+    version = client.get(preview_path).json()["version"]
+    namespace = f"meta_ad_preview:{project_id}"
+    row = store.get(namespace, version)
+    store.put(namespace, version, dict(row, destination_url="https://[broken"))
+    assert client.get(preview_path).json() is None
+    assert client.get(results).json()["meta_draft_destination"] is None
+
+
+@pytest.mark.parametrize("destination", ["", "ftp://example.org", "https://[broken", "https://a:b@example.net"])
+def test_invalid_meta_destination_is_unknown(destination):
+    assert meta_ad_destination_summary(destination) is None

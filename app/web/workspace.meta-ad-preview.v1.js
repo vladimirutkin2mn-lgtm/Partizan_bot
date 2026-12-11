@@ -2,6 +2,12 @@
   const dialog = document.getElementById('meta-ad-preview');
   if (!dialog) return;
   const card = dialog.querySelector('article');
+  const info = dialog.querySelector('[data-preview-info]');
+  const placementControl = dialog.querySelector('[data-preview-placements]');
+  const previewNote = dialog.querySelector('[data-preview-note]');
+  const tr = (en, ru) => window.PartizanLocale?.t(en, ru) ?? en;
+  const placements = {FACEBOOK:'Facebook', INSTAGRAM:'Instagram', BOTH:'Facebook + Instagram'};
+
   const status = dialog.querySelector('[role="status"]');
   const retry = dialog.querySelector('[data-preview-retry]');
   const notes = dialog.querySelector('details');
@@ -13,7 +19,8 @@
   let current = null;
 
   function clear() {
-    card.hidden = notes.hidden = retry.hidden = true;
+    card.hidden = notes.hidden = retry.hidden = info.hidden = previewNote.hidden = placementControl.hidden = true;
+    for (const node of info.querySelectorAll('[data-preview-detail]')) node.textContent = '';
     notes.open = false;
     card.querySelector('img').removeAttribute('src');
     card.querySelector('a').removeAttribute('href');
@@ -55,8 +62,21 @@
     return url.href;
   }
 
+  function renderInfo(record) {
+    const placement = placements[record.placement];
+    info.querySelector('[data-preview-detail="placement"]').textContent = placement
+      || tr('Not selected', 'Не выбраны');
+    info.querySelector('[data-preview-detail="version"]').textContent = record.version.slice(0, 8);
+    info.hidden = previewNote.hidden = false;
+    placementControl.hidden = Boolean(placement);
+    card.querySelector('[data-preview-field="destination"]').textContent = record.destination?.kind === 'invite'
+      ? tr('Telegram invite link', 'Приглашение в Telegram')
+      : record.destination?.address || record.destinationHost;
+  }
+
   function render(record, result) {
-    if (!result || result.project_id !== record.project || !result.version || !result.headline
+    if (!result || result.project_id !== record.project || typeof result.version !== 'string' || !result.version
+        || !result.headline
         || !result.primary_text || result.cta_type !== 'LEARN_MORE') throw new Error('Incomplete ad');
     const destination = webUrl(result.destination_url);
     const image = webUrl(result.image_url, location.origin);
@@ -64,7 +84,10 @@
     record.feedback = result.feedback || '';
     card.querySelector('[data-preview-field="text"]').textContent = result.primary_text;
     card.querySelector('[data-preview-field="headline"]').textContent = result.headline;
-    card.querySelector('[data-preview-field="destination"]').textContent = result.destination_url;
+    record.placement = result.placement;
+    record.destination = result.destination_summary;
+    record.destinationHost = new URL(destination).hostname;
+    renderInfo(record);
     card.querySelector('img').src = image;
     card.querySelector('a').href = destination;
     card.hidden = notes.hidden = false;
@@ -90,7 +113,11 @@
       }
       if (!active(record)) return;
       if (!result) {
-        status.textContent = 'Turn on Meta in Channels to prepare an ad.';
+        status.textContent = record.canPrepare
+          ? 'Turn on Meta in Channels to prepare an ad.'
+          : tr('This saved draft is no longer available. Open Meta settings to review the current draft.',
+               'Этот черновик больше недоступен. Откройте настройки Meta, чтобы проверить актуальный черновик.');
+        placementControl.hidden = record.canPrepare;
         return;
       }
       render(record, result);
@@ -110,6 +137,14 @@
     load(current);
   });
   retry.addEventListener('click', () => { if (current) load(current); });
+  placementControl.addEventListener('click', () => {
+    close();
+    window.dispatchEvent(new CustomEvent('partizan:manage-channel', {detail:{platform:'INSTAGRAM', focus:'placements'}}));
+  });
+  window.addEventListener('partizan:languagechange', () => {
+    if (current?.version && active(current) && !info.hidden) renderInfo(current);
+  });
+
   note.addEventListener('input', () => {
     save.disabled = !note.value.trim() || note.value.trim() === current?.feedback;
   });

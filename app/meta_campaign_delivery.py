@@ -1,3 +1,4 @@
+import re
 from enum import StrEnum
 from typing import Literal
 from urllib.parse import urlsplit
@@ -33,6 +34,34 @@ class MetaCampaignDelivery(BaseModel):
     objective: Literal["OUTCOME_TRAFFIC"] = META_CAMPAIGN_OBJECTIVE
     optimization_goal: Literal["LINK_CLICKS"] = META_AD_SET_OPTIMIZATION
     measurement_event: Literal["SIGNUP", "BOT_START"] = META_MEASUREMENT_EVENT
+
+
+class MetaAdDestinationSummary(BaseModel):
+    kind: Literal["website", "bot", "telegram", "invite"]
+    address: str | None = None
+
+
+def meta_ad_destination_summary(destination_url: str) -> MetaAdDestinationSummary | None:
+    """Describe the saved destination without exposing invite tokens or URL parameters."""
+    try:
+        parts = urlsplit(destination_url)
+        host = parts.hostname
+        if not host or parts.scheme not in {"http", "https"} or parts.username or parts.password:
+            return None
+    except ValueError:
+        return None
+    if host not in {"t.me", "www.t.me", "telegram.me", "www.telegram.me"}:
+        return MetaAdDestinationSummary(kind="website", address=host)
+    if parts.path.lower().startswith(("/+", "/joinchat/")):
+        return MetaAdDestinationSummary(kind="invite")
+    try:
+        username = telegram_tracking_bot_username(parts._replace(query="", fragment="").geturl())
+    except ValueError:
+        match = re.fullmatch(r"/([A-Za-z][A-Za-z0-9_]{3,31})/?", parts.path)
+        return MetaAdDestinationSummary(
+            kind="telegram", address=f"t.me/{match[1]}" if match else "t.me"
+        )
+    return MetaAdDestinationSummary(kind="bot", address=f"t.me/{username}")
 
 
 def read_meta_placement(project: dict) -> MetaPlacement | None:

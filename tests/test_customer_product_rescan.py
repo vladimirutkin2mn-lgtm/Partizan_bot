@@ -308,3 +308,23 @@ def test_starting_move_and_approval_follow_reviewed_product_rescans(monkeypatch)
     assert stale.status_code == 409, stale.text
     assert client.get(draft_url).json() is None
     assert store.list_namespace(CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE, match=draft_scope) == before_drafts
+
+
+def test_product_evidence_flags_a_pending_clarification_only_for_its_current_baseline():
+    client = account_client()
+    project_id = new_project(client)
+    url = f"/customer/account/projects/{project_id}/product"
+    draft_response = client.post(url + "/rescan")
+    assert draft_response.status_code == 200
+    draft = draft_response.json()
+    evidence = client.get(url).json()
+    assert evidence["pending"]["scan_id"] == draft["scan_id"]
+    assert evidence["pending_review_current"] is True
+    store = get_runtime_store()
+    project = store.get(CUSTOMER_PROJECT_NAMESPACE, project_id)
+    store.put(
+        CUSTOMER_PROJECT_NAMESPACE, project_id, {**project, "brief": "A different saved product brief."},
+    )
+    stale = client.get(url).json()
+    assert stale["pending"]["scan_id"] == draft["scan_id"]
+    assert stale["pending_review_current"] is False

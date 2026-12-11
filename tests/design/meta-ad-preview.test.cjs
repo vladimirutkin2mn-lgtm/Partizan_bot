@@ -96,3 +96,26 @@ test('Meta preview rejects unsafe destinations, ignores late project reads and r
   assert.equal(ui.dialog.open, false);
   assert.equal(ui.dialog.querySelector('article').hidden, true);
 });
+
+
+test('Meta draft discloses missing placements and saves feedback to the displayed version', async t => {
+  const ui = setup(t, () => ({
+    ...draft, destination_url:'https://t.me/+private-test-invite',
+    destination_summary:{kind:'invite', address:null}, placement:null,
+  }));
+  const requests = [];
+  ui.w.addEventListener('partizan:manage-channel', event => requests.push(event.detail.platform));
+  ui.trigger.dataset.metaAdPreview = 'view';
+  ui.trigger.click(); await settle();
+  const info = ui.dialog.querySelector('[data-preview-info]');
+  assert.match(info.textContent, /Draft/);
+  assert.match(info.textContent, /Not selected/);
+  assert.equal(info.querySelector('[data-preview-detail=version]').textContent, draft.version);
+  assert.match(ui.dialog.querySelector('details').textContent, /saved with this version/);
+  assert.match(ui.dialog.querySelector('[data-preview-field=destination]').textContent, /Telegram invite link/);
+  assert.doesNotMatch(ui.dialog.textContent, /private-test-invite/);
+  ui.dialog.querySelector('[data-preview-placements]').click();
+  assert.equal(ui.dialog.open, false);
+  assert.deepEqual(requests, ['INSTAGRAM']);
+  assert.deepEqual(ui.calls, [{url:base, method:'GET', body:undefined}]);
+});

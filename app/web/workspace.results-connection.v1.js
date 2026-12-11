@@ -10,6 +10,13 @@
     channel: {JOIN: 'Channel subscription'},
   };
   const assets = {website: 'Website', bot: 'Telegram bot', group: 'Telegram group', channel: 'Telegram channel'};
+  const assetTranslations = {website:'Сайт', bot:'Telegram-бот', group:'Группа Telegram', channel:'Канал Telegram'};
+  const goalTranslations = {
+    SIGNUP:'Регистрация', ACTIVATED:'Первая активация', PAID:'Оплата',
+    BOT_START:'Запуск бота', JOIN:'Вступление',
+  };
+  const tr = (en, ru) => window.PartizanLocale?.t(en, ru) ?? en;
+
   const getProject = () => $('project-switcher')?.value || new URLSearchParams(location.search).get('project');
   const workspace = $('workspace'), root = $('results-performance'), activity = root.closest('[data-tab-panel]');
   const visible = () => !workspace.classList.contains('hidden') && !activity.classList.contains('hidden') && !root.hasAttribute('data-design-hidden');
@@ -18,7 +25,7 @@
   const date = value => {
     const timestamp = new Date(value);
     return value && Number.isFinite(timestamp.getTime())
-      ? timestamp.toLocaleString('en-GB', {dateStyle:'medium', timeStyle:'short', timeZone:'UTC'}) + ' UTC' : '';
+      ? timestamp.toLocaleString(tr('en-GB', 'ru-RU'), {dateStyle:'medium', timeStyle:'short', timeZone:'UTC'}) + ' UTC' : '';
   };
   const projectUrl = project => project?.product_link || project?.reference_url || project?.website_url || '';
   function defaultAsset(project) {
@@ -33,6 +40,118 @@
   }
 
   let project = null, saved = null, loading = false, epoch = 0, connectorVersion = 0, attempted = false;
+
+  function describeDestination(value) {
+    try {
+      const url = new URL(value);
+      if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return null;
+      if (!['t.me', 'www.t.me', 'telegram.me', 'www.telegram.me'].includes(url.hostname)) {
+        return {kind:'website', address:url.hostname};
+      }
+      if (/^\/(?:\+|joinchat\/)/i.test(url.pathname)) return {kind:'invite'};
+      const handle = url.pathname.match(/^\/([A-Za-z][A-Za-z0-9_]{3,31})\/?$/);
+      return handle
+        ? {kind:/bot$/i.test(handle[1]) ? 'bot' : 'telegram', address:'t.me/' + handle[1]}
+        : {kind:'telegram', address:'t.me'};
+    } catch { return null; }
+  }
+
+  function destinationLabel(destination) {
+    if (destination?.kind === 'invite') return tr('Telegram invite link', 'Приглашение в Telegram');
+    return destination?.address || tr('Link unavailable', 'Ссылка недоступна');
+  }
+
+  function goalMismatch(product, draft, connection) {
+    if (!connection.asset_type) return '';
+    const target = draft || product;
+    if (!target) return '';
+    if (connection.asset_type === 'website' && target.kind !== 'website') {
+      return draft ? tr(
+        'The Meta draft leads to Telegram. Review whether website tracking is the intended goal for this placement.',
+        'Черновик Meta ведёт в Telegram. Проверьте, подходит ли текущая цель на сайте для этого размещения.',
+      ) : tr(
+        'The product link leads to Telegram. Review the website goal and the product link before measuring results.',
+        'Ссылка на продукт ведёт в Telegram. Проверьте цель на сайте и ссылку на продукт перед измерением результатов.',
+      );
+    }
+    const selectedBot = describeDestination(connection.bot_url);
+    if (connection.asset_type === 'bot' && target.kind === 'bot' && selectedBot?.kind === 'bot'
+        && selectedBot.address.toLowerCase() !== target.address?.toLowerCase()) {
+      return draft ? tr(
+        'The Meta draft opens a different bot from the saved measurement goal. Review both links before using the draft.',
+        'Черновик Meta открывает другого бота. Сверьте его ссылку с сохранённой целью перед использованием объявления.',
+      ) : tr(
+        'The product link opens a different bot from the saved measurement goal. Review both links.',
+        'Ссылка на продукт открывает другого бота. Сверьте её с сохранённой целью.',
+      );
+    }
+    if (draft && (connection.asset_type === 'bot' && draft.kind !== 'bot'
+        || ['channel', 'group'].includes(connection.asset_type) && ['bot', 'website'].includes(draft.kind))) {
+      return tr(
+        'Check the destination of the Meta draft against the saved Telegram goal before using the draft.',
+        'Перед использованием черновика Meta сверьте его назначение с сохранённой целью Telegram.',
+      );
+    }
+    return '';
+  }
+
+  function presentScope() {
+    const scope = $('rc-scope');
+    scope.hidden = !saved?.product_id;
+    const warning = $('rc-summary-warning');
+    warning.hidden = true;
+    warning.textContent = '';
+    const openMeta = $('rc-open-meta');
+    const metaDraft = saved?.meta_draft_destination;
+    const staleDraft = saved?.meta_draft_requires_review;
+    openMeta.hidden = scope.hidden || (!metaDraft && !staleDraft);
+    if (!scope.hidden && metaDraft) {
+      openMeta.dataset.metaAdPreview = 'view';
+      openMeta.dataset.previewProject = project.project_id;
+    } else {
+      delete openMeta.dataset.metaAdPreview;
+      delete openMeta.dataset.previewProject;
+    }
+    openMeta.textContent = staleDraft ? tr('Open Meta settings', 'Открыть настройки Meta')
+      : tr('Open Meta draft', 'Открыть черновик Meta');
+    if (scope.hidden) return;
+    const product = saved.product_destination || describeDestination(projectUrl(project));
+    $('rc-product-link').textContent = destinationLabel(product);
+    $('rc-meta-draft').hidden = !metaDraft && !staleDraft;
+    $('rc-meta-link').textContent = staleDraft
+      ? tr('Current draft needs an update', 'Нужно обновить черновик')
+      : metaDraft ? destinationLabel(metaDraft) : '';
+    const bot = saved.asset_type === 'bot' ? describeDestination(saved.bot_url) : null;
+    $('rc-saved-goal').textContent = saved.asset_type
+      ? [tr(assets[saved.asset_type], assetTranslations[saved.asset_type]),
+         tr(goals[saved.asset_type][saved.event_type], goalTranslations[saved.event_type]),
+         bot?.kind === 'bot' ? destinationLabel(bot) : null].filter(Boolean).join(' · ')
+      : tr('Goal not selected', 'Цель не выбрана');
+    const proof = $('rc-status');
+    proof.replaceChildren();
+    if (saved.asset_type) {
+      const test = saved.verified_at
+        ? tr('Last test ' + date(saved.verified_at), 'Последний тест ' + date(saved.verified_at))
+        : tr('No test received for the current connection.', 'Тест по текущему подключению не получен.');
+      const live = saved.last_live_at
+        ? tr('Last live event ' + date(saved.last_live_at), 'Последнее рабочее событие ' + date(saved.last_live_at))
+        : tr('No live server event received for the current connection.', 'По текущему подключению рабочих событий с сервера ещё нет.');
+      for (const value of [test, live]) {
+        const node = document.createElement('span');
+        node.setAttribute('data-i18n-ignore', '');
+        node.textContent = value;
+        proof.append(node);
+      }
+    }
+    const mismatch = goalMismatch(product, metaDraft, saved);
+    const notice = $('rc-mismatch');
+    notice.hidden = !mismatch;
+    notice.textContent = mismatch;
+    $('rc-review-goal').hidden = !mismatch;
+    warning.hidden = !mismatch;
+    if (mismatch) warning.textContent = tr('Review destination and measurement goal', 'Сверьте назначение и цель измерения');
+  }
+
   const current = revision => project?.project_id === getProject() && epoch === revision;
   const base = () => '/customer/workspace/' + encodeURIComponent(project.project_id) + '/results-connection';
   function clearKey() {
@@ -45,6 +164,7 @@
     card.open = false;
     card.setAttribute('aria-busy', 'false');
     $('rc-project').hidden = $('rc-form').hidden = $('rc-setup').hidden = $('rc-retry').hidden = true;
+    presentScope();
     $('rc-form').reset();
     $('rc-server').open = $('rc-examples').open = false;
     $('rc-guide').textContent = '';
@@ -87,15 +207,12 @@
     const status = saved.asset_type && saved.asset_type !== 'bot'
       ? optionalSourceStates[saved.status] || states[saved.status] : states[saved.status];
     summary(prefix ? prefix + ' · ' + status : status);
-    const proof = [];
-    if (saved.verified_at) proof.push('Last test ' + date(saved.verified_at));
-    if (saved.last_live_at) proof.push('Last live event ' + date(saved.last_live_at));
     const count = $('rc-count'), liveCount = saved.live_count;
     count.hidden = !Number.isInteger(liveCount) || !['verified','receiving'].includes(saved.status) && !liveCount;
     const sourceNames = {TELEGRAM:'Telegram', INSTAGRAM:'Meta', REDDIT:'Reddit', TIKTOK:'TikTok'};
     const breakdown = Object.entries(saved.counts_by_source || {}).map(([source, n]) => (sourceNames[source] || source) + ' ' + n);
     count.textContent = count.hidden ? '' : 'Live server events since goal selection: ' + liveCount + (breakdown.length ? ' · ' + breakdown.join(', ') : '');
-    $('rc-status').textContent = proof.join(' · ') || (saved.asset_type ? 'No confirmed server events yet.' : '');
+    presentScope();
   }
 
   function developerGuide(connection) {
@@ -160,10 +277,12 @@
     $('rc-retry').hidden = true;
     if (!connection.product_id) {
       $('rc-setup').hidden = true;
+      presentScope();
       summary('Complete your product brief to connect results.');
       return;
     }
-    const asset = connection.asset_type || defaultAsset(project);
+    const productBot = connection.product_destination?.kind === 'bot' ? connection.product_destination : null;
+    const asset = connection.asset_type || (productBot ? 'bot' : defaultAsset(project));
     $('rc-asset').value = asset;
     setGoals(asset, connection.event_type);
     const url = projectUrl(project);
@@ -172,7 +291,7 @@
       const address = new URL(url);
       if (['t.me','telegram.me'].includes(address.hostname) && /^\/[\w]+bot\/?$/i.test(address.pathname)) botDefault = 'https://t.me' + address.pathname;
     } catch { /* Blank or non-URL product brief. */ }
-    $('rc-bot-url').value = connection.bot_url || botDefault;
+    $('rc-bot-url').value = connection.bot_url || (productBot ? 'https://' + productBot.address : botDefault);
     $('rc-key').textContent = connection.key_configured ? 'Replace event key' : 'Create event key';
     $('rc-setup').hidden = !connection.asset_type;
     $('rc-test-link').removeAttribute('href');
@@ -250,6 +369,7 @@
     const changed = project?.project_id !== projectId || project?.product_id !== data.project.product_id;
     if (changed) reset();
     project = data.project;
+    presentScope();
     if (changed && location.hash.split('?')[0] === '#/results/connect') {
       window.dispatchEvent(new CustomEvent('partizan:workspace-navigate', {detail:{section:'results'}}));
       card.open = true;
@@ -335,6 +455,14 @@
       notice('Instructions selected. Copy them to share with your developer.');
     }
   });
+  $('rc-review-goal').addEventListener('click', () => $('rc-asset').focus());
+  $('rc-open-meta').addEventListener('click', () => {
+    if (saved?.meta_draft_requires_review && project?.project_id === getProject()) {
+      window.dispatchEvent(new CustomEvent('partizan:manage-channel', {detail:{platform:'INSTAGRAM'}}));
+    }
+  });
+
+  window.addEventListener('partizan:languagechange', presentScope);
   $('rc-check').addEventListener('click', load);
   $('rc-retry').addEventListener('click', load);
   $('project-switcher')?.addEventListener('change', reset, true);

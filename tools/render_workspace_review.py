@@ -195,6 +195,20 @@ with sync_playwright() as p:
     page.locator('.ws-nav [data-tab="overview"]').click()
     page.locator("#growth-run-title").filter(has_text="Partizan is paused").wait_for()
     page.screenshot(path=str(OUT / "05-home-published.png"), full_page=True)
+    page.set_viewport_size({"width": 390, "height": 844})
+    resume = page.locator("#resume-button")
+    resume.click()
+    status_confirmation = page.get_by_role("dialog", name="Resume this project?")
+    status_confirmation.wait_for()
+    assert status_confirmation.get_by_role("button", name="Cancel").evaluate(
+        "button => document.activeElement === button"
+    )
+    page.screenshot(path=str(OUT / "70-telegram-resume-confirmation-mobile.png"))
+    page.keyboard.press("Escape")
+    assert not status_confirmation.is_visible()
+    assert resume.evaluate("button => document.activeElement === button")
+    assert all(not path.endswith("/autopilot/status") for path in requests)
+    page.set_viewport_size({"width": 1365, "height": 950})
     # History uses several distinct saved actions, including legacy missing dates.
     action["execution_at"] = "2026-11-26T18:40:00Z"
     history_actions.extend([
@@ -221,6 +235,7 @@ with sync_playwright() as p:
     page.reload()
     page.locator('.ws-nav [data-tab="activity"]').click()
     page.locator('.ws-nav [data-workspace-section="activity"]').click()
+    page.locator('#design-results-nav [data-design-result="history"]').click()
     page.locator(".community-action-card").nth(3).wait_for()
     assert page.locator(".community-action-card").count() == 4
     page.screenshot(path=str(OUT / "06-history-desktop.png"), full_page=True)
@@ -866,6 +881,26 @@ with sync_playwright() as p:
     mobile.reload()
     mobile.wait_for_function("document.documentElement.lang === 'ru'")
     assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    # The overview of an established project can have a quiet week and a non-empty month.
+    week = data["performance"]["periods"]["7"]
+    week.update(publications=[], publication_count=0, spent_usd=0, publication_customers=0)
+    week["acquisition"].update(count=0, publication_count=0, community_count=0, channel_counts={})
+    for daily in week["daily"]:
+        daily.update(confirmed_publications=0, spent_usd=0)
+    for daily in week["acquisition"]["daily"]:
+        daily["count"] = 0
+    mobile.goto("https://partizan.test/workspace?project=project-1#/overview?period=7")
+    mobile.reload()
+    month_shortcut = mobile.locator("[data-overview-month]")
+    month_shortcut.wait_for()
+    mobile.set_viewport_size({"width": 320, "height": 740})
+    assert not mobile.locator("[data-v3-publications-trend]").is_visible()
+    assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Empty week overflows"
+    mobile.screenshot(path=str(OUT / "71-overview-quiet-week-ru-320.png"))
+    month_shortcut.tap()
+    assert mobile.locator("#growth-period-select").input_value() == "30"
+    assert mobile.locator("[data-v3-publications-trend]").is_visible()
     mobile.close()
 
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests

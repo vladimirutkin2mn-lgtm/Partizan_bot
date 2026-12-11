@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
@@ -29,11 +29,18 @@ from app.customer_funnel import (
     CustomerProjectNotFoundError,
     customer_funnel_service,
 )
+from app.customer_telegram_communities import telegram_handle, timestamp
 from app.distribution_analytics_service import distribution_analytics_service
 from app.distribution_execution_service import distribution_execution_service
 from app.distribution_reporting import confirmed_publication_at
 from app.meta_ad_feedback import MetaAdFeedback, get_meta_ad_feedback, save_meta_ad_feedback
 from app.meta_ad_preview import MetaAdPreview, current_meta_ad_preview, ensure_meta_ad_preview
+from app.meta_campaign_delivery import (
+    MetaAdDestinationSummary,
+    MetaPlacement,
+    meta_ad_destination_summary,
+    read_meta_placement,
+)
 from app.runtime_store import get_runtime_store
 from app.telegram_client_governance import (
     TelegramAutomationAuthorizationRequest,
@@ -42,6 +49,7 @@ from app.telegram_client_governance import (
     customer_telegram_governance_service,
 )
 from app.telegram_client_publishing import (
+    CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE,
     CustomerTelegramClientPublishError,
     TelegramClientPublishReceipt,
     TelegramConnectionView,
@@ -51,6 +59,8 @@ from app.telegram_client_publishing import (
     TelegramPublishRequest,
     customer_telegram_client_publish_service,
 )
+from app.telegram_community_registry import TelegramCommunityRegistry
+from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
 from app.telegram_group_draft_scope import publishable_group_review
 from app.telegram_native_attribution import (
     TelegramNativeAttributionError,
@@ -137,6 +147,12 @@ class CustomerCommunityActionView(BaseModel):
     review_edit_allowed: bool = False
     review_publish_allowed: bool = False
     review_publish_blocker: str | None = None
+    review_blocker_code: Literal[
+        "WAITING_FOR_GROUP_ACCESS", "TELEGRAM_ACCOUNT_CHANGED", "TELEGRAM_ACCOUNT_REQUIRED"
+    ] | None = None
+    review_destination_title: str | None = None
+    review_sender_label: str | None = None
+    review_access_checked_at: datetime | None = None
     publication_rating_available: bool = False
 
 
@@ -205,6 +221,62 @@ def _project_token(session_token: str | None, project_id: UUID) -> str:
         raise HTTPException(status_code=403, detail="This project does not belong to this account") from exc
 
 
+def _saved_group_title(action, metadata, rows, store, play_title: str | None) -> str | None:
+    handle = telegram_handle(action.target_url)
+    if not handle:
+        return None
+    # Preserve the draft's original title if a Telegram username changes owners.
+    entity_id = metadata.get("telegram_draft_entity_id")
+    opportunity_id = getattr(action, "opportunity_id", None)
+    saved = (
+        (store.get("audience_distribution_opportunity", str(opportunity_id)) or {}) if opportunity_id else {}
+    )
+    saved_entity = (saved.get("metadata") or {}).get("telegram_entity_id")
+    if telegram_handle(saved.get("url")) != handle or (
+        entity_id is not None and str(saved_entity) != str(entity_id)
+    ):
+        saved = {}
+    if entity_id is None:
+        entity_id = (saved.get("metadata") or {}).get("telegram_entity_id")
+    matches = [
+        row for row in rows
+        if telegram_handle(row.get("url")) == handle
+        and (entity_id is None or str(
+            (row.get("native_snapshot") or row.get("metadata") or {}).get("telegram_entity_id")
+        ) == str(entity_id))
+    ]
+    for candidate in (matches[0].get("title") if len(matches) == 1 else None, saved.get("title"), play_title):
+        title = str(candidate or "").strip()
+        if title and not telegram_handle(title):
+            return title[:300]
+    return f"@{handle}"
+
+
+def _group_review_access(store, project_id, action, metadata, connection, waiting, now):
+    pinned_account = metadata.get("telegram_draft_account_id")
+    account_id = connection.get("telegram_user_id")
+    blocker = "WAITING_FOR_GROUP_ACCESS" if waiting else None
+    if connection.get("status") != "ACTIVE" or account_id is None:
+        return ("TELEGRAM_ACCOUNT_REQUIRED" if waiting else None), None, None
+    if pinned_account is not None and str(pinned_account) != str(account_id):
+        return ("TELEGRAM_ACCOUNT_CHANGED" if waiting else None), None, None
+    username = str(connection.get("username") or "").strip().lstrip("@")
+    sender = f"@{username}" if username else str(connection.get("display_name") or "").strip() or None
+    handle = telegram_handle(action.target_url)
+    if not handle:
+        return blocker, sender, None
+    access = TelegramCommunityRestrictionMemory(store).latest_access(project_id, handle) or {}
+    checked_at = timestamp(access.get("checked_at"))
+    connected_at = timestamp(connection.get("connected_at"))
+    if not (
+        access.get("project_id") == str(project_id)
+        and access.get("community_handle") == handle
+        and checked_at and connected_at and connected_at <= checked_at <= now
+    ):
+        checked_at = None
+    return blocker, sender, checked_at
+
+
 def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCommunityActionView]:
     try:
         project = customer_funnel_service.get_project_payload(project_id, customer_token)
@@ -237,7 +309,20 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
             continue
         entries.append((action, experiment, None))
 
-    fees = settled_telegram_fees(get_runtime_store(), project_id, datetime.now(UTC))
+    store = get_runtime_store()
+    now = datetime.now(UTC)
+    fees = settled_telegram_fees(store, project_id, now)
+    has_group_action = any(
+        action.platform.value == "TELEGRAM" and action.action_type.value == "STANDALONE_POST"
+        for action, _, _ in entries
+    )
+    saved_groups = [
+        row for row in TelegramCommunityRegistry(store).list_for_product(product_id)
+        if row.get("kind") == "GROUP"
+    ] if has_group_action else []
+    connection = {}
+    if has_group_action:
+        connection = store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(project_id)) or {}
     result: list[CustomerCommunityActionView] = []
     for action, experiment, item in entries:
         platform = action.platform.value
@@ -302,6 +387,16 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
             and not metadata.get("customer_execution_request_id")
             and not metadata.get("customer_publish_confirmation_required")
         )
+        destination_title = blocker_code = sender = checked_at = None
+        if platform == "TELEGRAM" and action.action_type.value == "STANDALONE_POST":
+            destination_title = _saved_group_title(
+                action, metadata, saved_groups, store, item.play.opportunity_title if item else None,
+            )
+            if eligible:
+                blocker_code, sender, checked_at = _group_review_access(
+                    store, project_id, action, metadata, connection,
+                    review_blocker == TELEGRAM_GROUP_REVIEW_NOTICE, now,
+                )
         result.append(
             CustomerCommunityActionView(
                 action_id=action.id,
@@ -348,6 +443,10 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 ),
                 review_publish_allowed=platform == "TELEGRAM" and review_blocker is None,
                 review_publish_blocker=review_blocker,
+                review_blocker_code=blocker_code,
+                review_destination_title=destination_title,
+                review_sender_label=sender,
+                review_access_checked_at=checked_at,
                 publication_rating_available=bool(
                     published and published <= datetime.now(UTC) and (action.content_text or "").strip()
                 ),
@@ -376,6 +475,8 @@ _META_AD_PREVIEW = "/customer/workspace/{project_id}/meta/ad-preview"
 
 class CustomerMetaAdPreview(MetaAdPreview):
     feedback: str | None = None
+    placement: MetaPlacement | None = None
+    destination_summary: MetaAdDestinationSummary | None = None
 
 
 def _preview_project(
@@ -388,10 +489,12 @@ def _preview_project(
     return project
 
 
-def _with_ad_feedback(preview: MetaAdPreview) -> CustomerMetaAdPreview:
+def _with_ad_feedback(preview: MetaAdPreview, project: dict) -> CustomerMetaAdPreview:
     return CustomerMetaAdPreview(
         **preview.model_dump(),
         feedback=get_meta_ad_feedback(preview.project_id, preview.product_id, preview.version),
+        placement=read_meta_placement(project),
+        destination_summary=meta_ad_destination_summary(preview.destination_url),
     )
 
 
@@ -400,7 +503,7 @@ def get_customer_meta_ad_preview(
     project: Annotated[dict, Depends(_preview_project)],
 ) -> CustomerMetaAdPreview | None:
     preview = current_meta_ad_preview(project)
-    return _with_ad_feedback(preview) if preview else None
+    return _with_ad_feedback(preview, project) if preview else None
 
 
 @router.post(_META_AD_PREVIEW)
@@ -408,7 +511,7 @@ def prepare_customer_meta_ad_preview(
     project: Annotated[dict, Depends(_preview_project)],
 ) -> CustomerMetaAdPreview:
     try:
-        return _with_ad_feedback(ensure_meta_ad_preview(project))
+        return _with_ad_feedback(ensure_meta_ad_preview(project), project)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 

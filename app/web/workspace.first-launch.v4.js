@@ -8,7 +8,7 @@
   panel.setAttribute('aria-labelledby', 'first-launch-title');
   dashboard.before(panel);
   const nativeAction = document.getElementById('activation-primary');
-  let projectId, data, channelInfo, productCard, historyEmpty, searchHistoryEmpty, lastHtml, returnProject;
+  let projectId, data, channelInfo, productCard, historyEmpty, searchHistoryEmpty, lastHtml, returnTarget, setupStep;
   const currentId = () => new URLSearchParams(location.search).get('project');
   const t = (en, ru) => document.documentElement.lang === 'ru' ? ru : en;
   const esc = text => String(text ?? '').replace(/[&<>"']/g, char => ({
@@ -25,6 +25,26 @@
   const button = (action, label, primary = false, disabled = false) =>
     `<button type="button" class="${primary ? 'button button-primary' : 'ws-text-link'}" data-launch-action="${action}"${disabled ? ' disabled' : ''}>${label}</button>`;
   const sourceLink = (url, label) => `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${label} ↗</a>`;
+  const setupSteps = ['account', 'funding', 'terms'];
+  const storageKey = id => 'partizan-first-launch-step:' + id;
+  function savedStep(id) {
+    try {
+      const value = sessionStorage.getItem(storageKey(id));
+      return setupSteps.includes(value) ? value : null;
+    } catch { return null; }
+  }
+  function setStep(value) {
+    setupStep = value;
+    try {
+      if (value) sessionStorage.setItem(storageKey(projectId), value);
+      else sessionStorage.removeItem(storageKey(projectId));
+    } catch {}
+  }
+  function telegramChannel() {
+    const row = data?.channels?.find(c => c.platform === 'TELEGRAM');
+    if (!row || channelInfo?.projectId !== projectId || !channelInfo.channel) return row;
+    return channelInfo.channel;
+  }
   function beforeLaunch() {
     if (!data || projectId !== currentId() || historyEmpty !== true || searchHistoryEmpty !== true || data.channels_state !== 'READY') return false;
     const plan = data.autopilot, period = data.performance?.periods?.['30'];
@@ -34,71 +54,162 @@
     return plan.paid_customers === 0 && plan.growth_balance?.used_usd === 0
       && plan.growth_balance.reserved_usd === 0 && plan.running_experiments?.length === 0
       && plan.waiting_experiments?.length === 0 && period.publication_count === 0
-      && !(period.acquisition?.count > 0) && !['PAUSED','REVOKED','ENABLED'].includes(channelInfo?.automationStatus)
-      && data.channels.every(c => c.experiment_count === 0 && c.mode !== 'AUTO');
+      && !(period.acquisition?.count > 0) && !['PAUSED','REVOKED'].includes(channelInfo?.automationStatus)
+      && data.channels.every(c => {
+        const channel = c.platform === 'TELEGRAM' ? telegramChannel() : c;
+        return channel.experiment_count === 0 && channel.mode !== 'AUTO';
+      });
   }
   function estimate(value) {
     return new Intl.NumberFormat(t('en-US','ru-RU'), {style:'currency', currency:'USD', maximumFractionDigits:2,
       minimumFractionDigits:0}).format(value);
   }
-  function telegramSettings(channel) {
+  const walletAmount = value => Number.isFinite(value)
+    ? new Intl.NumberFormat(t('en-US', 'ru-RU'), {
+      style:'currency', currency:'USD', maximumFractionDigits:6,
+    }).format(value)
+    : t('Unavailable', 'Неизвестно');
+  const availableForNewActions = balance => Number.isFinite(balance.spendable_usd)
+    ? balance.spendable_usd : balance.launch_limit_usd == null ? balance.available_usd : null;
+  const balanceFacts = balance => [
+    [t('Available balance', 'Доступно на балансе'), walletAmount(balance.available_usd)],
+    [t('Spending limit for this launch', 'Лимит расходов на запуск'),
+      balance.launch_limit_usd === null ? t('Not set', 'Не установлен') : walletAmount(balance.launch_limit_usd)],
+    [t('Available for new actions', 'Доступно для новых действий'), walletAmount(availableForNewActions(balance))],
+  ];
+  const facts = rows => `<dl class="first-launch-facts">${rows.map(([label, value]) =>
+    `<div><dt>${label}</dt><dd>${value}</dd></div>`).join('')}</dl>`;
+  const limitEditor = limit => limit === null || Number.isFinite(limit)
+    ? button('limit', limit === null ? t('Set a spending limit', 'Установить лимит запуска') :
+      t('Edit spending limit', 'Изменить лимит запуска')) : '';
+  function editBudget(balance) {
+    return `<div class="first-launch-buttons">
+      ${limitEditor(balance.launch_limit_usd)}
+      ${document.getElementById('overview-fund-button') ?
+        button('deposit', t('Add funds', 'Пополнить баланс')) : button('budget', t('Open budget settings', 'Открыть настройки бюджета'))}
+    </div>`;
+  }
+  function telegramTerms(channel) {
     const info = channelInfo;
-    const row = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
-    let account = t('Open Telegram settings to check the connection.', 'Проверьте подключение в настройках Telegram.');
-    if (info?.connectionStatus === 'ACTIVE' && !info.accountUnavailable) {
+    const connected = info?.connectionStatus === 'ACTIVE' && !info.accountUnavailable;
+    let account = t('Connection needs checking', 'Нужно проверить подключение');
+    if (connected) {
       account = info.username ? authored('@' + info.username.replace(/^@/, '')) :
-        info.displayName ? authored(info.displayName) : t('Connected account','Аккаунт подключён');
+        info.displayName ? authored(info.displayName) : t('Account connected', 'Аккаунт подключён');
     } else if (!info?.accountUnavailable && (channel.connected === false || info?.connectionStatus === 'DISCONNECTED')) {
       account = t('No account connected', 'Аккаунт не подключён');
     }
     const policy = info?.automationUnavailable ? null : info?.reviewPolicy;
-    const review = policy === 'AUTOMATIC' ? t('Automatic posting', 'Автоматическая отправка') :
+    const knownPolicy = ['REQUIRE_APPROVAL', 'AUTOMATIC'].includes(policy);
+    const ownAccount = channel.publisher_mode === 'CLIENT_OWNED';
+    const review = channel.publisher_mode === 'MANUAL' ? t('You publish manually', 'Вы публикуете вручную') :
+      !ownAccount ? t('Mode not verified', 'Режим не проверен') :
+      policy === 'AUTOMATIC' ? t('Automatic posting', 'Автоматическая отправка') :
       policy === 'REQUIRE_APPROVAL' ? t('Review each message before posting', 'Согласовывать каждое сообщение') :
-      t('Check the mode in Telegram settings.', 'Проверьте режим в настройках Telegram.');
-    const sender = channel.publisher_mode === 'CLIENT_OWNED' ? account :
-      channel.publisher_mode === 'PARTIZAN_MANAGED' ? t('Managed account', 'Аккаунт Partizan') :
-      t('You publish manually', 'Вы публикуете вручную');
-    const status = info && !info.automationUnavailable && info.automationStatus === 'DISABLED' ?
-      row(t('Account permission','Разрешение аккаунта'), t('Posting permission has not been granted.', 'Разрешение на отправку ещё не выдано.')) : '';
-    const joins = typeof info?.groupJoins === 'boolean' && !info.automationUnavailable ?
-      row(t('Joining groups','Вступление в группы'), info.groupJoins && info.automationStatus === 'ENABLED' ?
-        t('Allowed by the account permission','Разрешено аккаунтом') : t('Off','Выключено')) : '';
-    const daily = Number.isInteger(info?.dailyLimit) && info.dailyLimit > 0 && !info.automationUnavailable ?
-      row(t('Posting limit per 24 hours','Лимит отправок за 24 часа'), String(info.dailyLimit)) : '';
-    return `<dl>${row(t('Sender','Отправитель'), sender)}
-      ${channel.publisher_mode !== 'CLIENT_OWNED' ? row(t('Connected account','Подключённый аккаунт'), account) : ''}
-      ${row(t('Review policy','Согласование'), review)}${status}${daily}${joins}</dl>
-      <p>${t('Telegram settings let you choose the sender, set a posting limit and decide whether the account may join groups.',
-        'В Telegram можно выбрать отправителя, задать лимит отправок и решить, разрешать ли аккаунту вступать в группы.')}</p>`;
+      t('Mode not verified', 'Режим не проверен');
+    const grantStatus = info?.automationUnavailable ? null : info?.automationStatus;
+    const granted = grantStatus === 'ENABLED';
+    const grant = granted ? t('Granted', 'Выдано') : grantStatus ?
+      t('Not granted', 'Не выдано') : t('Unavailable', 'Неизвестно');
+    const accountReady = Boolean(ownAccount && connected && granted && knownPolicy);
+    const rows = [
+      [ownAccount ? t('Sender', 'Отправитель') : t('Connected account', 'Подключённый аккаунт'), account],
+      [t('Review policy', 'Согласование'), review],
+      [t('Account permission', 'Разрешение аккаунта'), grant],
+      [t('Joining groups', 'Вступление в группы'), granted && typeof info.groupJoins === 'boolean' ?
+        (info.groupJoins ? t('Allowed by the account permission', 'Разрешено аккаунтом') : t('Off', 'Выключено')) :
+        t('Not confirmed', 'Не подтверждено')],
+      [t('Posting limit per 24 hours', 'Лимит отправок за 24 часа'), granted && Number.isInteger(info.dailyLimit) && info.dailyLimit > 0 ?
+        String(info.dailyLimit) : t('Not confirmed', 'Не подтверждено')],
+    ];
+    return {accountReady, connected, ownAccount, rows, policy};
   }
-  function launchBudget() {
+  function launchProgress() {
+    const names = [t('Account and mode', 'Аккаунт и режим'), t('Budget', 'Бюджет'), t('Review terms', 'Проверка условий')];
+    return `<ol class="first-launch-steps" aria-label="${t('Launch steps', 'Этапы запуска')}">${setupSteps.map((step, index) =>
+      `<li>${step === setupStep ? `<span aria-current="step">${names[index]}</span>` : button('step-' + step, names[index])}</li>`).join('')}</ol>`;
+  }
+  function telegramSetup(channel, requirement) {
+    const account = telegramTerms(channel);
+    const accountAction = button('telegram', account.connected
+      ? account.ownAccount ? t('Review Telegram permissions', 'Проверить разрешения Telegram')
+        : t('Choose Telegram sender', 'Выбрать отправителя в Telegram')
+      : t('Set up Telegram', 'Настроить Telegram'));
     const balance = data.autopilot.growth_balance;
-    if (!Object.hasOwn(balance, 'launch_limit_usd')) return '';
-    const limit = balance.launch_limit_usd;
-    if (limit !== null && (!Number.isFinite(limit) || limit < 0)) return '';
-    return `<div class="first-launch-budget"><dl><div><dt>${t('Spending limit for this launch','Лимит расходов на запуск')}</dt>
-      <dd>${limit === null ? t('Not set','Не установлен') : estimate(limit)}</dd></div>
-      ${Number.isFinite(balance.available_usd) ? `<div><dt>${t('Available balance','Доступно на балансе')}</dt><dd>${estimate(balance.available_usd)}</dd></div>` : ''}</dl>
-      ${button('limit', limit === null ? t('Set a spending limit','Установить лимит запуска') : t('Edit spending limit','Изменить лимит запуска'))}</div>`;
+    const spendable = availableForNewActions(balance);
+    const funded = Number.isFinite(spendable) && spendable > 0;
+    const ready = account.accountReady && funded && channel.execution_ready === true && !channelInfo?.channelUnavailable;
+    if (!setupStep) {
+      return `<h3>${t('Prepare the first action', 'Подготовить первый шаг')}</h3>
+        <p>${t('Check the sender and posting mode, then review what the project can spend before turning on Telegram.',
+          'Проверьте отправителя и режим работы, затем посмотрите доступную сумму перед включением Telegram.')}</p>
+        ${requirement ? `<p>${guidance(requirement)}</p>` : ''}
+        <ul class="first-launch-checklist"><li>${t('Account and mode', 'Аккаунт и режим')} <strong>${account.accountReady ?
+          t('Permission granted', 'Разрешение выдано') : t('Needs review', 'Требует проверки')}</strong></li>
+        <li>${t('Available for new actions', 'Доступно для новых действий')} <strong>${walletAmount(spendable)}</strong></li></ul>
+        ${button('step-account', t('Set up launch', 'Подготовить запуск'), true)}`;
+    }
+    const progress = launchProgress();
+    if (setupStep === 'account') {
+      return `${progress}<h3>${t('Account and mode', 'Аккаунт и режим')}</h3>
+        ${facts(account.rows)}
+        <div class="first-launch-buttons">${accountAction}
+        ${button('step-funding', t('Continue to budget', 'К бюджету'), true)}</div>`;
+    }
+    if (setupStep === 'funding') {
+      return `${progress}<h3>${t('Launch budget', 'Бюджет запуска')}</h3>
+        ${facts(balanceFacts(balance))}
+        <p>${t('Deposits add funds. The spending limit caps new commitments, including fees. You can set it before turning on Telegram.',
+          'Пополнение добавляет средства. Лимит ограничивает новые расходы с комиссиями. Его можно задать до включения Telegram.')}</p>
+        ${editBudget(balance)}
+        <div class="first-launch-buttons first-launch-next">${button('step-terms', t('Review terms', 'Проверить условия'), true)}</div>`;
+    }
+    const researchPending = data.project.research_state !== 'READY';
+    const reviewNote = account.policy === 'AUTOMATIC' ?
+      t('Under the saved permission, eligible messages can be sent automatically in the selected mode.',
+        'В выбранном режиме подходящие сообщения могут отправляться автоматически по сохранённому разрешению.') :
+      t('Partizan can search and prepare drafts. You confirm each message before it is sent.',
+        'Partizan сможет искать площадки и готовить черновики. Вы подтверждаете каждое сообщение до отправки.');
+    const blocker = !account.accountReady
+      ? t('Check the sender, posting mode and Telegram permission before turning on the channel.',
+        'Проверьте отправителя, режим отправки и разрешение Telegram перед включением канала.')
+      : !funded ? t('Check the wallet and the remaining room under the launch limit.',
+        'Проверьте баланс и остаток лимита расходов.')
+      : channel.execution_blocker && !channelInfo?.channelUnavailable ? guidance(channel.execution_blocker)
+      : t('Reopen Telegram settings to check whether the channel can be turned on.',
+        'Откройте настройки Telegram, чтобы проверить готовность канала к включению.');
+    return `${progress}<h3>${t('Review launch terms', 'Проверьте условия запуска')}</h3>
+      ${facts([[t('Channel', 'Канал'), 'Telegram'], ...account.rows, ...balanceFacts(balance)])}
+      <p>${ready ? reviewNote : blocker}</p>
+      ${ready && researchPending ? `<p>${t('Research is still in progress. Turning on Telegram saves your selection for when it is ready.',
+        'Исследование ещё идёт. Включение Telegram сохраняет выбор канала до его завершения.')}</p>` : ''}
+      <div class="first-launch-buttons">${ready ? button('promotion', t('Continue to Telegram switch', 'Перейти к включению Telegram'), true) :
+        !account.accountReady || funded ? accountAction : button('step-funding', t('Review budget', 'Проверить бюджет'), true)}
+        </div>`;
   }
-  const channelsPage = document.querySelector('[data-tab-panel="channels"]');
-  const returnButton = document.createElement('button');
-  returnButton.type = 'button'; returnButton.className = 'ws-text-link first-launch-return'; returnButton.hidden = true;
-  channelsPage?.prepend(returnButton);
-  returnButton.addEventListener('click', () => {
-    if (returnProject !== currentId()) return;
-    returnProject = null;
-    window.dispatchEvent(new CustomEvent('partizan:workspace-navigate', {detail:{section:'overview'}}));
-    render();
-    if (!panel.hidden) panel.querySelector('.first-launch-setup')?.focus();
+  const returnButtons = ['channels', 'settings'].map(section => {
+    const container = document.querySelector(`[data-tab-panel="${section}"]`);
+    const control = document.createElement('button');
+    control.type = 'button'; control.className = 'ws-text-link first-launch-return'; control.hidden = true;
+    container?.prepend(control);
+    control.addEventListener('click', () => {
+      if (returnTarget?.projectId !== currentId() || returnTarget.section !== section) return;
+      returnTarget = null;
+      window.dispatchEvent(new CustomEvent('partizan:workspace-navigate', {detail:{section:'overview'}}));
+      render();
+      if (!panel.hidden) panel.querySelector('.first-launch-setup')?.focus();
+    });
+    return {section, control};
   });
 
   function render() {
     const visible = beforeLaunch();
     overview.classList.toggle('workspace-before-launch', visible);
     panel.hidden = !visible;
-    returnButton.hidden = !returnProject || returnProject !== currentId();
-    returnButton.textContent = visible ? t('← Back to launch setup','← К настройке запуска') : t('← Back to overview','← К обзору');
+    for (const {section, control} of returnButtons) {
+      control.hidden = returnTarget?.projectId !== currentId() || returnTarget.section !== section;
+      control.textContent = visible ? t('← Back to launch setup','← К настройке запуска') : t('← Back to overview','← К обзору');
+    }
     if (!visible) { panel.replaceChildren(); lastHtml = null; return; }
     const project = data.project;
     const needsProductReview = project.understanding_confirmed === false;
@@ -108,7 +219,7 @@
     const target = webUrl(opportunity?.url), confirmed = Boolean(opportunity && evidence.length);
     const destination = target || (confirmed ? webUrl(evidence[0].url) : null);
     const telegram = confirmed && ['t.me','telegram.me','www.t.me','www.telegram.me'].includes(destination?.hostname);
-    const channel = telegram ? data.channels.find(c => c.platform === 'TELEGRAM') : null;
+    const channel = telegram ? telegramChannel() : null;
     const website = webUrl(project.product_link) || webUrl(project.website_url);
     const direction = needsProductReview || previousStrategy ? null : data.preview_directions?.[0];
     const reviewed = productCard?.product?.status === 'CONFIRMED' && !/^Promoted asset:/i.test(productCard.product.description || '');
@@ -146,6 +257,8 @@
           'Уточните описание продукта, чтобы Partizan мог искать подходящую аудиторию.') :
           t('The saved product details have changed since the last research.', 'После последнего исследования описание продукта изменилось.')}</p>
         ${button('product', t('Review product details','Посмотреть данные о продукте'), true)}`;
+    } else if (confirmed && channel) {
+      steps = telegramSetup(channel, opportunity.execution_requirement);
     } else if (confirmed) {
       const low = opportunity.estimated_cost_min_usd, high = opportunity.estimated_cost_max_usd;
       const price = Number.isFinite(low) && Number.isFinite(high) && low >= 0 && high >= low ?
@@ -158,13 +271,11 @@
       steps = `${executionModes[opportunity.execution_status] ? `<span class="first-launch-kicker">${executionModes[opportunity.execution_status]}</span>` : ''}
         <h3>${t('Prepare the first action','Подготовить первый шаг')}</h3>
         ${opportunity.execution_requirement ? `<p>${guidance(opportunity.execution_requirement)}</p>` : ''}
-        ${channel ? telegramSettings(channel) : ''}
         ${price ? `<dl>${price}</dl>` : ''}
-        ${channel || high > 0 ? launchBudget() : ''}
-        <div class="first-launch-buttons">${channel ? button('telegram', channel.publisher_mode === 'CLIENT_OWNED' && channelInfo?.connectionStatus === 'ACTIVE' ?
-          t('Review Telegram permissions','Проверить разрешения Telegram') : t('Set up Telegram','Настроить Telegram'), true) :
-          sourceLink(target || webUrl(evidence[0].url), t('Open opportunity','Открыть площадку'))}
-        ${Number.isFinite(high) && high > 0 ? button('budget', t('View budget settings','Посмотреть настройки бюджета')) : ''}
+        ${high > 0 ? facts(balanceFacts(data.autopilot.growth_balance)) : ''}
+        <div class="first-launch-buttons">${sourceLink(destination, t('Open opportunity','Открыть площадку'))}
+        ${Number.isFinite(high) && high > 0 ? limitEditor(data.autopilot.growth_balance.launch_limit_usd) +
+          button('budget', t('View budget settings','Посмотреть настройки бюджета')) : ''}
         ${button('strategy', t('View strategy','Посмотреть стратегию'))}</div>`;
     } else {
       const needsInput = project.research_state === 'NEEDS_INPUT', ready = project.research_state === 'READY';
@@ -201,13 +312,16 @@
     }
   }
   function reset() {
-    projectId = null; returnProject = null; data = null; channelInfo = null; productCard = null; historyEmpty = null; searchHistoryEmpty = null; render();
+    projectId = null; returnTarget = null; setupStep = null;
+    data = null; channelInfo = null; productCard = null; historyEmpty = null; searchHistoryEmpty = null;
+    render();
   }
   for (const name of ['partizan:workspace-ready','partizan:workspace-snapshot']) {
     window.addEventListener(name, event => {
       const detail = event.detail;
       if (!detail?.projectId || detail.projectId !== currentId() || detail.data?.project?.project_id !== detail.projectId) return;
       if (projectId && projectId !== detail.projectId) reset();
+      if (projectId !== detail.projectId) setupStep = savedStep(detail.projectId);
       projectId = detail.projectId; data = detail.data;
       const card = document.getElementById('project-details-card');
       if (card?.dataset.projectId === projectId && card.dataset.rescanLoadedFor === projectId) productCard = card.savedProductEvidence;
@@ -230,7 +344,9 @@
   }).observe(workspace, {attributes:true, attributeFilter:['class']});
   window.addEventListener('partizan:channel-launch-state', event => {
     if (event.detail?.projectId !== currentId()) return;
-    channelInfo = event.detail; render();
+    channelInfo = event.detail;
+    if (setupStep && projectId === channelInfo.projectId && channelInfo.channel?.mode === 'AUTO') setStep(null);
+    render();
   });
   window.addEventListener('partizan:discovery-launch-state', event => {
     if (event.detail?.projectId !== currentId()) return;
@@ -255,19 +371,29 @@
     const action = event.target.closest('[data-launch-action]')?.dataset.launchAction;
     if (!action || !beforeLaunch()) return;
     if (action === 'next') { panel.querySelector('.first-launch-setup').focus(); return; }
+    const nextStep = action.startsWith('step-') ? action.slice(5) : null;
+    if (setupSteps.includes(nextStep)) {
+      setStep(nextStep); render(); panel.querySelector('.first-launch-setup').focus(); return;
+    }
     if (action === 'handoff') { document.getElementById('design-review')?.click(); return; }
     if (action === 'research') { if (nativeAction && !nativeAction.disabled) nativeAction.click(); return; }
     if (action === 'limit') {
       window.dispatchEvent(new CustomEvent('partizan:open-spending-limit', {detail:{projectId}})); return;
     }
-    if (action === 'telegram') {
-      returnProject = projectId; render();
-      const channel = data.channels.find(row => row.platform === 'TELEGRAM');
-      const focus = channel?.publisher_mode === 'CLIENT_OWNED' && channelInfo?.connectionStatus === 'ACTIVE' ? 'permissions' : 'account';
+    if (action === 'telegram' || action === 'promotion') {
+      returnTarget = {projectId, section:'channels'}; render();
+      const focus = action === 'promotion' ? 'promotion'
+        : channelInfo?.connectionStatus === 'ACTIVE' && !channelInfo.accountUnavailable ? 'permissions' : 'account';
       window.dispatchEvent(new CustomEvent('partizan:manage-channel', {detail:{platform:'TELEGRAM',focus}})); return;
     }
-    const section = ({product:'project', strategy:'strategy', budget:'settings'})[action];
-    if (section) window.dispatchEvent(new CustomEvent('partizan:workspace-navigate', {detail:{section}}));
+    const section = ({product:'project', strategy:'strategy', budget:'settings', deposit:'settings'})[action];
+    if (section) {
+      if (['settings','project'].includes(section)) {
+        returnTarget = {projectId, section:'settings'}; render();
+      }
+      window.dispatchEvent(new CustomEvent('partizan:workspace-navigate', {detail:{section}}));
+    }
+    if (action === 'deposit') document.getElementById('overview-fund-button')?.click();
     if (action === 'budget') {
       const control = document.getElementById('design-budget');
       if (control) { control.open = true; control.querySelector('summary')?.focus(); }

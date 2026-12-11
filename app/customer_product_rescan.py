@@ -155,6 +155,13 @@ class ProductRescanService:
         project = self._project(project_id, account_id)
         row, product = self._source_product(project)
         existing = self.store.get(PROPOSAL_NAMESPACE, str(project_id))
+        pending = existing if existing and existing.get("status") == "PENDING" else None
+        pending_review_current = bool(
+            pending
+            and pending.get("account_id") == str(account_id)
+            and pending.get("project_baseline_hash") == _digest(project)
+            and pending.get("product_baseline_hash") == _digest(row)
+        )
         history = sorted(
             (item for item in self.store.list_namespace(HISTORY_NAMESPACE)
              if str(item.get("project_id")) == str(project_id)),
@@ -178,7 +185,8 @@ class ProductRescanService:
             "project_id": str(project_id),
             "product": product,
             "product_revision_id": (product or {}).get("revision_id"),
-            "pending": existing if existing and existing.get("status") == "PENDING" else None,
+            "pending": pending,
+            "pending_review_current": pending_review_current,
             "voice": self._generated_voice(project_id, project, product),
             "dependent_research_status": "REFRESH_REQUIRED"
             if project.get("research_requires_refresh") and not (

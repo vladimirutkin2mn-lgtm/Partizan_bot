@@ -226,6 +226,21 @@
   order: 3; padding-left: clamp(12px, 2.5vw, 32px); margin-left: clamp(12px, 2.5vw, 32px);
   border-left: 1px solid var(--hero-divider);
 }
+.workspace-task-layout #workspace-outcome-hero[data-empty-publications] { padding-block: 14px; }
+.workspace-task-layout #workspace-outcome-hero[data-empty-publications] .growth-summary { margin: 11px 0; }
+.workspace-task-layout #workspace-outcome-hero[data-empty-publications] .growth-summary > div > strong {
+  font-size: clamp(29px, 3.1vw, 42px);
+}
+#workspace-outcome-hero[data-empty-publications] #workspace-outcome-receipt strong { font-size: 13px; }
+@media (max-width: 375px) {
+  #workspace-outcome-hero[data-metric-kind] .workspace-outcome-head {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px 8px;
+  }
+  #workspace-outcome-hero[data-metric-kind] .workspace-outcome-head > div { display: contents; }
+  #workspace-outcome-hero[data-metric-kind] .workspace-outcome-head h2::before { display: none; }
+  #workspace-outcome-hero[data-metric-kind] #growth-period-select { max-width: 152px; }
+  #workspace-outcome-hero[data-metric-kind] #growth-period-label { grid-area: 2 / 1 / 3 / -1; }
+}
 #workspace-outcome-receipt:not([hidden]) {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding-top: 13px; border-top: 1px solid var(--hero-divider);
