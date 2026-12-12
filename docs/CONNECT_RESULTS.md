@@ -13,6 +13,15 @@ The owner sees the event key only when creating or replacing it. The customer sh
 
 For the FemDom pilot, use the existing Telegram profile route. Choose **Telegram bot → Bot start**, integrate the bot's existing handler, open the test link from Results, press Start, and refresh the status. The first genuine launch from a tagged placement should appear separately under Telegram. A shared profile link identifies that profile's route. Individual comments that point readers to the same profile share that source.
 
+
+The connection panel shows the saved product link, the current Meta draft destination
+when present, and the saved measurement goal. Telegram invites appear by type
+without their private token. A mismatch prompts the owner to check the destination
+and goal. Changes require the existing goal form. When the destination changes,
+a previous Meta draft can require preparation again from channel settings. Test verification and live
+server deliveries are displayed separately from provider reports.
+
+
 ## Deployment and acceptance
 
 The API and workspace serve the customer connection and server-to-server events. Website OAuth needs HTTPS, the provider’s client credentials and a stable provider-secret encryption key. Register each provider’s exact callback URL from the [environment example](../.env.example). Telegram membership requires the dedicated bot, its username and webhook secret. Entering these values in a local test fixture does not establish a production connection.

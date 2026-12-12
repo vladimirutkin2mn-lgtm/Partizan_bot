@@ -17,6 +17,7 @@ from app.distribution_event_ingestion import (
     distribution_event_key_service,
 )
 from app.distribution_execution_service import distribution_execution_service
+from app.meta_campaign_delivery import MetaAdDestinationSummary
 from app.runtime_store import get_runtime_store
 
 _CONFIG = "customer_results_connection"
@@ -47,6 +48,9 @@ class ResultsSelection(BaseModel):
 
 class ResultsConnectionView(BaseModel):
     product_id: UUID | None
+    product_destination: MetaAdDestinationSummary | None = None
+    meta_draft_destination: MetaAdDestinationSummary | None = None
+    meta_draft_requires_review: bool = False
     asset_type: AssetType | None = None
     event_type: DistributionEventType | None = None
     bot_url: str | None = None

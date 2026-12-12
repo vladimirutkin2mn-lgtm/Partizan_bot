@@ -31,3 +31,24 @@
   #results-connection .rc-fields { display: grid; grid-template-columns: minmax(0,1fr); align-items: stretch; }
   #results-connection .rc-body, #results-connection > summary { padding: 12px; }
 }
+
+#rc-scope {
+  margin-bottom: 16px;
+  padding: 14px;
+  border: 1px solid #dfe8df;
+  border-radius: 12px;
+  background: #f7faf6;
+}
+#rc-scope h3 { margin: 0 0 10px; font-size: 1rem; }
+#rc-scope dl, #rc-status {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 8px 14px;
+  margin: 0;
+}
+#rc-scope dt { color: #53665b; font-size: .82rem; }
+#rc-scope dd { margin: 2px 0 0; font-weight: 500; overflow-wrap: anywhere; }
+#rc-status:not(:empty), #rc-scope .rc-actions { margin-top: 10px; }
+#rc-summary-warning, #rc-scope #rc-mismatch { color: #754d16; font-size: .85rem; }
+#rc-summary-warning { display: block; margin-top: 4px; }
+#rc-scope #rc-mismatch { margin-bottom: 6px; }

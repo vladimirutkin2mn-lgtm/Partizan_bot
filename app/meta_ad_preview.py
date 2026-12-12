@@ -274,9 +274,10 @@ def current_meta_ad_preview(project: dict) -> MetaAdPreview | None:
     """A read-only lookup. Edited product facts must never resolve to old creative."""
     try:
         inputs, version, _ = _inputs(project)
+        preview = get_meta_ad_preview(UUID(inputs["project_id"]), version)
     except ValueError:
         return None
-    return get_meta_ad_preview(UUID(inputs["project_id"]), version)
+    return preview if preview and preview.destination_url == inputs["destination_url"] else None
 
 
 def ensure_meta_ad_preview(project: dict) -> MetaAdPreview:

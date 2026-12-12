@@ -26,6 +26,8 @@ from app.distribution_event_ingestion import (
     distribution_event_key_service,
 )
 from app.distribution_event_routes import _require_event_key
+from app.meta_ad_preview import current_meta_ad_preview, has_meta_ad_preview
+from app.meta_campaign_delivery import meta_ad_destination_summary
 
 router = APIRouter(tags=["customer-results"])
 _CONNECT = "/customer/workspace/{project_id}/results-connection"
@@ -50,13 +52,28 @@ def _product_id(project: dict) -> UUID:
     return UUID(str(project["product_id"]))
 
 
+def _connection_with_destinations(
+    project: dict, product_id: UUID | None, settings: Settings,
+) -> ResultsConnectionView:
+    view = results_connection(product_id, settings.partizan_public_base_url)
+    link = project.get("reference_url") or project.get("product_link") or project.get("website_url")
+    if link:
+        view.product_destination = meta_ad_destination_summary(str(link))
+    if product_id is not None and has_meta_ad_preview(UUID(str(project["id"]))):
+        preview = current_meta_ad_preview(project)
+        if preview is not None:
+            view.meta_draft_destination = meta_ad_destination_summary(preview.destination_url)
+        view.meta_draft_requires_review = view.meta_draft_destination is None
+    return view
+
+
 @router.get(_CONNECT)
 def get_results_connection(
     project: Annotated[dict, Depends(_owned_project)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> ResultsConnectionView:
     product_id = _product_id(project) if project.get("product_id") else None
-    return results_connection(product_id, settings.partizan_public_base_url)
+    return _connection_with_destinations(project, product_id, settings)
 
 
 @router.put(_CONNECT)
@@ -75,7 +92,7 @@ def put_results_connection(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return results_connection(product_id, settings.partizan_public_base_url)
+    return _connection_with_destinations(project, product_id, settings)
 
 
 @router.post(_CONNECT + "/key")

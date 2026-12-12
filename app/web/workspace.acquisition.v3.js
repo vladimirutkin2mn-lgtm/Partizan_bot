@@ -29,7 +29,8 @@
   const url = value => { try {const u = new URL(value); return ['http:','https:'].includes(u.protocol) ? u.href : '';} catch (_) {return '';} };
   const project = () => $('project-switcher')?.value || new URLSearchParams(location.search).get('project');
   let latest = null, lastProject = null, period = '7', applyingRoute = false;
-  let activePublication = null, savedFocus = null, internalNavigation = false, viewGeneration = 0;
+  let activePublication = null, savedFocus = null, viewGeneration = 0;
+  const nestedDetails = new Set();
   let detailOrigin = '#/overview', evidence = null, undatedExpanded = false;
   const current = () => latest?.projectId === project() ? latest.data : null;
   const selected = () => current()?.performance?.periods?.[period];
@@ -51,9 +52,14 @@
     if (!enabled() || applyingRoute) return;
     const next = `#/${path}?period=${period}`;
     if (location.hash !== next) {
-      if (isDetailRoute(path) && !dialog.open)
-        detailOrigin = isDetailRoute(location.hash) ? '#/overview' : location.hash || '#/overview';
-      internalNavigation = true; location.hash = next;
+      if (isDetailRoute(path)) {
+        if (dialog.open && isDetailRoute(location.hash)) nestedDetails.add(next);
+        else {
+          nestedDetails.delete(next);
+          detailOrigin = isDetailRoute(location.hash) ? '#/overview' : location.hash || '#/overview';
+        }
+      }
+      location.hash = next;
     }
   };
 
@@ -68,7 +74,7 @@
   const show = (title, body) => {
     viewGeneration++;
     if (!dialog.open) savedFocus = document.activeElement;
-    dialog.innerHTML = `<header><div>${dialog.open && internalNavigation ? '<button class="text-button" data-v3-back type="button">← Back</button>' : ''}<h2 id="workspace-evidence-title">${esc(title)}</h2></div><button type="button" data-v3-close aria-label="Close details">×</button></header><div class="workspace-evidence-body">${body}</div>`;
+    dialog.innerHTML = `<header><div>${nestedDetails.has(location.hash) ? '<button class="text-button" data-v3-back type="button">← Back</button>' : ''}<h2 id="workspace-evidence-title">${esc(title)}</h2></div><button type="button" data-v3-close aria-label="Close details">×</button></header><div class="workspace-evidence-body">${body}</div>`;
     if (!dialog.open) dialog.showModal();
   };
   const definition = (label, value) => `<div><dt>${esc(label)}</dt><dd>${esc(value || 'Not recorded')}</dd></div>`;
@@ -165,6 +171,8 @@
     const data = current();
     if (event.detail?.projectId !== project() || !data?.autopilot) return;
     data.autopilot.growth_balance = event.detail.balance;
+    renderOverviewBudget(event.detail.balance);
+    renderOwnerAction();
     if (dialog.open && dialog.querySelector('[data-v3-permission]')) balance();
   };
   window.addEventListener('partizan:spending-limit-saved', updateLimit);
@@ -252,7 +260,7 @@
   }
   window.addEventListener('partizan:product-evidence-ready',event=>{
     if(event.detail?.projectId !== project())return;
-    evidence=event.detail;renderStrategy();
+    evidence=event.detail;renderStrategy();renderOwnerAction();
   });
   window.addEventListener('partizan:communities-rendered',renderStrategy);
   function outcomeMoney(value) {
@@ -262,11 +270,108 @@
       style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 6
     }).format(value);
   }
+  function renderOverviewBudget(balance) {
+    const limited = Number.isFinite(balance.launch_limit_usd);
+    const available = outcomeMoney(balance.available_usd);
+    text('growth-budget-value', limited ? outcomeMoney(balance.spendable_usd) : available);
+    text('growth-budget-title', limited
+      ? localized('Available to use now', 'Можно использовать сейчас')
+      : localized('Available balance', 'Доступный баланс'));
+    const remaining = outcomeMoney(balance.launch_limit_remaining_usd);
+    text('growth-balance-note', limited
+      ? localized(`${available} in the wallet · ${remaining} left under the limit`, `${available} в кошельке · ${remaining} осталось по лимиту`)
+      : balance.reserved_usd > 0
+        ? localized(`${outcomeMoney(balance.reserved_usd)} reserved for pending work.`, `В резерве на начатые работы: ${outcomeMoney(balance.reserved_usd)}.`)
+        : localized('Available in your project balance.', 'Доступно на балансе проекта.'));
+    text('growth-balance-details', localized('Balance and transactions →', 'Баланс и операции →'));
+  }
+  function currentClarification() {
+    const card = $('project-details-card');
+    const saved = evidence?.projectId === project() ? evidence.data
+      : card?.dataset.projectId === project() ? card.savedProductEvidence : null;
+    return saved?.pending_review_current === true && saved.pending?.status === 'PENDING'
+      ? saved.pending : null;
+  }
+  function renderOwnerAction() {
+    const notice = $('workspace-owner-action'), review = $('workspace-next-review');
+    const hero = $('workspace-outcome-hero'), tracking = $('workspace-outcome-tracking');
+    const readyDraft = !review.hidden && review.dataset.reviewReady === 'true';
+    if (readyDraft && review.nextElementSibling !== hero) hero.before(review);
+    if (!readyDraft && tracking.nextElementSibling !== review) tracking.after(review);
+    const data = current();
+    const active = data?.autopilot?.autopilot_status === 'ACTIVE';
+    if (readyDraft || !active) { notice.hidden = true; return; }
+    const card = $('growth-run-title')?.closest('.telegram-activity-card');
+    const balance = data.autopilot.growth_balance || {};
+    let action;
+    if (card?.dataset.projectId === project() && card?.dataset.activityState === 'ACTION_REQUIRED') {
+      action = {
+        id: 'telegram', title: localized('Reconnect Telegram', 'Переподключите Telegram'),
+        copy: localized('Telegram needs a connected account for account-based activity.', 'Для действий от имени аккаунта нужно подключение к Telegram.'),
+        button: localized('Open Telegram settings', 'Открыть настройки Telegram'),
+      };
+    } else if (balance.launch_limit_reconciliation_required) {
+      action = {
+        id: 'balance', title: localized('Paid actions are waiting for reconciliation', 'Платные действия ждут сверки'),
+        copy: localized('Check the reported charges before making more funds available.', 'Посмотрите сведения о расходах перед пополнением.'),
+        button: localized('Review wallet', 'Открыть кошелёк'),
+      };
+    } else if (Number.isFinite(balance.launch_limit_usd) && balance.launch_limit_remaining_usd === 0 && balance.available_usd > 0) {
+      action = {
+        id: 'limit', title: localized('Launch spending limit reached', 'Лимит расходов на запуск достигнут'),
+        copy: localized('Funds remain in the wallet. The launch limit prevents new spending.', 'В кошельке есть средства. Лимит запуска ограничивает новые расходы.'),
+        button: localized('Review spending limit', 'Посмотреть лимит'),
+      };
+    }
+    if (!action && currentClarification()) {
+      action = {
+        id: 'product', title: localized('Product clarification ready for review', 'Уточнение продукта готово к проверке'),
+        copy: localized('Review the prepared details to guide future search and writing.', 'Проверьте подготовленное описание для будущего поиска и публикаций.'),
+        button: localized('Review clarification', 'Проверить уточнение'),
+      };
+    }
+    notice.hidden = !action;
+    if (!action) return;
+    $('workspace-owner-action-open').dataset.ownerAction = action.id;
+    text('workspace-owner-action-title', action.title);
+    text('workspace-owner-action-copy', action.copy);
+    text('workspace-owner-action-open', action.button);
+  }
+  function renderOverviewChannels(data) {
+    const projected = window.PartizanChannels?.overview(data.project.project_id);
+    const rows = projected ?? (data.overview_channels ?? data.channels ?? []).map(channel => ({
+      platform: channel.platform, title: channel.label || name(channel.platform),
+      status: channel.mode === 'OFF' ? localized('Off', 'Выключено') : localized('Checking status…', 'Проверяем статус…'),
+    }));
+    const markers = {TELEGRAM:'↗', INSTAGRAM:'∞', REDDIT:'r', TIKTOK:'♪'};
+    const cards = rows.map(({platform, title, status}) => {
+      const label = localized(`Manage ${title}`, `Настроить ${title}`);
+      return `<button class="growth-channel task-channel" type="button" aria-label="${esc(label)}" data-v3-manage="${esc(platform)}"><span class="task-channel-icon" aria-hidden="true">${esc(markers[platform] || '•')}</span><span><strong>${esc(title)}</strong><small>${esc(status)}</small></span><i aria-hidden="true">›</i></button>`;
+    }).join('');
+    const channelHtml = data.channels_state === 'UNAVAILABLE'
+      ? '<p role="alert">Channel controls are unavailable. Your results remain available. <button class="text-button" data-retry-channel-controls>Retry channel controls</button></p>'
+      : cards || (!projected && data.channels_state === 'LOADING'
+        ? '<p role="status">Reading channel controls…</p>' : '<p>No channel controls are available.</p>');
+    const grid = $('growth-channels');
+    if (grid.dataset.channelCards !== channelHtml) {
+      grid.innerHTML = channelHtml;
+      grid.dataset.channelCards = channelHtml;
+    }
+  }
+  new MutationObserver(renderOwnerAction).observe($('workspace-next-review'), {
+    attributes: true, attributeFilter: ['hidden', 'data-review-ready'],
+  });
+  window.addEventListener('partizan:telegram-search-rendered', renderOwnerAction);
+  window.addEventListener('partizan:channel-overview-rendered', event => {
+    const data = current();
+    if (data && event.detail?.projectId === data.project.project_id) renderOverviewChannels(data);
+  });
   function renderOutcome(p) {
     const hero = $('workspace-outcome-hero'), tracking = $('workspace-outcome-tracking');
     const a = p.acquisition;
     hero.dataset.metricKind = a.kind;
-    text('workspace-outcome-heading', localized(`Summary for the last ${period} days`, `Итоги за последние ${period} дней`));
+    hero.toggleAttribute('data-empty-publications', p.publication_count === 0);
+    text('workspace-outcome-heading', localized('Period summary', 'Итоги периода'));
     const format = new Intl.DateTimeFormat(document.documentElement.lang === 'ru' ? 'ru-RU' : 'en-GB', {
       day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'
     });
@@ -286,9 +391,11 @@
       ? `<div><span>${esc(latestLabel)} · ${esc(name(row.platform))} · ${esc(when)}</span><strong data-i18n-ignore>${esc(row.title)}</strong></div>` +
         (output ? `<a href="${esc(output)}" rel="noopener noreferrer" target="_blank">${esc(linkLabel)}</a>`
           : `<button type="button" data-v3-publication="${esc(row.action_id)}">${esc(recordLabel)}</button>`)
-      : `<div><strong>${esc(p.publication_count > 0
+      : `<div><strong>${esc(p.publication_count !== 0
         ? localized('Publication details unavailable', 'Подробности публикаций недоступны')
-        : localized('No confirmed publications in this period', 'За этот период подтверждённых публикаций нет'))}</strong></div>`;
+        : localized('No confirmed publications in this period', 'За этот период подтверждённых публикаций нет'))}</strong></div>` +
+        (p.publication_count === 0 && period === '7'
+          ? `<button type="button" data-overview-month>${localized('View last 30 days →', 'Показать последние 30 дней →')}</button>` : '');
     if (receipt.dataset.rendered !== receiptHtml) {
       receipt.innerHTML = receiptHtml;
       receipt.dataset.rendered = receiptHtml;
@@ -304,6 +411,8 @@
     const hero = $('workspace-outcome-hero');
     if (!hero.hasAttribute('data-metric-kind')) return;
     delete hero.dataset.metricKind;
+    hero.removeAttribute('data-empty-publications');
+    $('workspace-owner-action').hidden = true;
     for (const [field, label] of [['growth-customers','Paying customers'],['growth-spend','Total spent'],['growth-cac','Cost per customer']]) {
       $(field).previousElementSibling.textContent = label;
       text(field, '—');
@@ -344,12 +453,8 @@
     text('growth-cac',a.kind === 'WORK' ? a.community_count ?? '—' : money(a.cost_per_result_usd));
     text('growth-cac-note',a.kind === 'WORK' ? 'Only identifiable community destinations' : 'Period spend ÷ recorded results');
     text('growth-tracking-note',measurementText(a));
-    text('growth-budget-value',outcomeMoney(b.available_usd));
-    text('growth-balance-note', b.reserved_usd > 0
-      ? localized(`${outcomeMoney(b.reserved_usd)} reserved for pending work.`, `В резерве на начатые работы: ${outcomeMoney(b.reserved_usd)}.`)
-      : localized('Available in your project balance.', 'Доступно на балансе проекта.'));
-    text('growth-budget-title', localized('Available balance', 'Доступный баланс'));
-    text('growth-balance-details', localized('Balance and transactions →', 'Баланс и операции →'));
+    renderOverviewBudget(b);
+    renderOwnerAction();
     text('growth-trend-title',a.label);
     let measured = $('growth-measurement-summary');
     if (!measured) {
@@ -372,21 +477,7 @@
     text('design-recent-copy',published[0] ? date(published[0].published_at) : 'A draft or queued task is not a completed publication.');
     $('growth-publication-details').hidden = !published.length;
     $('growth-publication-list').innerHTML = published.slice(0,3).map(row=>`<button class="v3-record" data-v3-publication="${esc(row.action_id)}"><strong>${esc(row.title)}</strong><span>${esc(date(row.published_at))} →</span></button>`).join('');
-    const markers = {TELEGRAM:'↗', INSTAGRAM:'∞', REDDIT:'r', TIKTOK:'♪'};
-    const channelCards = (data.overview_channels ?? data.channels ?? []).map(c => {
-      const mode = c.mode === 'OFF' ? 'Off' : data.autopilot?.autopilot_status === 'PAUSED' ? 'Project paused'
-        : c.mode === 'RESEARCH_ONLY' ? 'Research only' : c.platform === 'TELEGRAM' && data.project?.telegram_review_policy === 'REQUIRE_APPROVAL'
-          ? 'Manual approval' : 'Enabled';
-      return `<button class="growth-channel task-channel" type="button" aria-label="Manage ${esc(name(c.platform))}" data-v3-manage="${esc(c.platform)}"><span class="task-channel-icon" aria-hidden="true">${esc(markers[c.platform] || '•')}</span><span><strong>${esc(name(c.platform))}</strong><small>${mode}</small></span><i aria-hidden="true">›</i></button>`;
-    }).join('');
-    const channelHtml = data.channels_state === 'UNAVAILABLE'
-      ? '<p role="alert">Channel controls are unavailable. Your results remain available. <button class="text-button" data-retry-channel-controls>Retry channel controls</button></p>'
-      : channelCards || (data.channels_state === 'LOADING'
-        ? '<p role="status">Reading channel controls…</p>' : '<p>No channel controls are available.</p>');
-    const channelGrid = $('growth-channels');
-    if (channelGrid.dataset.channelCards !== channelHtml) {
-      channelGrid.innerHTML = channelHtml; channelGrid.dataset.channelCards = channelHtml;
-    }
+    renderOverviewChannels(data);
     $('workspace-balance-entry').hidden=false; text('workspace-balance-entry',`${money(b.available_usd)} available ↗`);
     document.body.classList.add('workspace-v3');
     compactStatus();
@@ -417,9 +508,9 @@
     const slot = $('workspace-overview-chart-slot');
     if (!slot) return;
     const rows = publicationSeries(p).filter(row => Number.isInteger(row.count) && row.count >= 0 && parseChartDay(row.day));
-    slot.hidden = rows.length === 0;
-    if (!rows.length) { slot.replaceChildren(); slot.trendMarkup = ''; return; }
-    const peak = Math.max(1, ...rows.map(row => row.count));
+    const peak = Math.max(0, ...rows.map(row => row.count));
+    slot.hidden = peak === 0;
+    if (slot.hidden) { slot.replaceChildren(); slot.trendMarkup = ''; return; }
     const dates = chartDateFormat();
     const title = localized('Daily publications', 'Публикации по дням');
     const label = localized(`Open the ${period}-day publications chart`, `Открыть график публикаций за ${period} дней`);
@@ -675,7 +766,7 @@
   entry.addEventListener('click', () => {
     if (!enabled()) $('growth-balance-details').click();
   });
-  function clear(){clearOutcome();latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();delete $('growth-channels').dataset.channelCards;historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('growth-period-control').hidden=true;text('growth-period-label','All-time results · Recorded payments');$('results-acquisition-summary')?.remove();clearResultsPlot();}
+  function clear(){clearOutcome();nestedDetails.clear();latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();delete $('growth-channels').dataset.channelCards;historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('growth-period-control').hidden=true;text('growth-period-label','All-time results · Recorded payments');$('results-acquisition-summary')?.remove();clearResultsPlot();}
   window.PartizanWorkspaceV3={renderHome,renderResults,clear,compactStatus};
   function applyRoute(){
     if(!enabled())return;
@@ -699,6 +790,35 @@
   }
   document.addEventListener('click',event=>{
     const el=event.target.closest('button');if(!el||!enabled())return;
+    if (el.matches('[data-overview-month]')) {
+      const filter = $('growth-period-select');
+      filter.value = '30';
+      filter.dispatchEvent(new Event('change', {bubbles: true}));
+      // The short-period action is replaced once the selected period changes.
+      $('workspace-outcome-heading').focus({preventScroll:true});
+      return;
+    }
+    if (el.dataset.ownerAction === 'telegram') {
+      navigate('channels');
+      window.dispatchEvent(new CustomEvent('partizan:manage-channel', {detail:{platform:'TELEGRAM'}}));
+      setHash('channels');
+      return;
+    }
+    if (el.dataset.ownerAction === 'limit') {
+      window.dispatchEvent(new CustomEvent('partizan:open-spending-limit', {detail:{projectId:project()}}));
+      return;
+    }
+    if (el.dataset.ownerAction === 'balance') { setHash('balance'); balance(); return; }
+    if (el.dataset.ownerAction === 'product') {
+      const draft = currentClarification();
+      if (!draft) return;
+      navigate('project');
+      setHash('project/product');
+      document.querySelector('.project-evidence-nav [data-project-view="product"]')?.click();
+      $('project-details-card')?.showProductRescan?.(draft);
+      $('product-rescan-name')?.focus();
+      return;
+    }
     if(el.matches('[data-v3-publications-trend]')){
       navigate('results');setHash('results');
       selectedResultsDay=null;

@@ -5,7 +5,7 @@ const path = require('node:path');
 const {JSDOM} = require('jsdom');
 
 function workspace(t) {
-  const dom = new JSDOM('<html lang="en"><section data-tab-panel="overview"><div id="growth-dashboard"></div></section><button id="activation-primary">Search</button></html>', {
+  const dom = new JSDOM('<html lang="en"><section data-tab-panel="overview"><div id="growth-dashboard"></div></section><section data-tab-panel="channels"></section><section data-tab-panel="settings"></section><button id="overview-fund-button">Fund</button><button id="activation-primary">Search</button></html>', {
     url: 'https://partizan.test/workspace?project=one', runScripts:'outside-only',
   });
   t.after(() => dom.window.close());
@@ -13,11 +13,13 @@ function workspace(t) {
   w.eval(fs.readFileSync(path.resolve(__dirname, '../../app/web/workspace.first-launch.v4.js'), 'utf8'));
   const emit = (name, detail) => w.dispatchEvent(new w.CustomEvent('partizan:' + name, {detail}));
   const load = (data, id = 'one') => emit('workspace-ready', {projectId:id, data});
+  const panel = d.getElementById('workspace-first-launch');
+  const control = action => panel.querySelector(`[data-launch-action="${action}"]`);
   const emptyHistory = (id = 'one') => {
     emit('community-actions-rendered', {projectId:id, state:'ready', actions:[]});
     emit('discovery-launch-state', {projectId:id, hasNoSearchHistory:true});
   };
-  return {w, d, emit, load, emptyHistory, panel:d.getElementById('workspace-first-launch')};
+  return {w, d, emit, load, emptyHistory, panel, control};
 }
 
 function fresh() {
@@ -58,7 +60,7 @@ test('a new workspace waits for authoritative history and offers the native rese
 });
 
 test('scoped evidence, account and translated controls lead to real channel settings without posting', t => {
-  const {d, w, panel, load, emptyHistory, emit} = workspace(t);
+  const {d, w, panel, load, emptyHistory, emit, control} = workspace(t);
   const data = fresh();
   data.preview_opportunity = opportunity;
   emptyHistory();
@@ -66,6 +68,7 @@ test('scoped evidence, account and translated controls lead to real channel sett
   emit('channel-launch-state', {projectId:'other', connectionStatus:'ACTIVE', username:'wrong'});
   assert.doesNotMatch(panel.textContent, /@wrong/);
   emit('channel-launch-state', {projectId:'one', connectionStatus:'ACTIVE', username:'reader', automationStatus:'DISABLED'});
+  control('step-account').click();
   assert.equal(panel.querySelector('blockquote').textContent, opportunity.provenance[0].snippet);
   assert.equal(panel.querySelector('.first-launch-sources a').href, 'https://t.me/reader/3');
   assert.match(panel.textContent, /@reader/);
@@ -130,29 +133,74 @@ test('unconfirmed and revised products keep old research out of the launch recom
   assert.doesNotMatch(panel.textContent, /Community evidence/);
 });
 
-test('the launch summary shows scoped saved limits, opens their editor and hands permission confirmation to the channel', t => {
-  const {w, panel, load, emptyHistory, emit} = workspace(t);
+test('launch setup keeps Telegram permission, funding and channel activation in their own controls', t => {
+  const {w, d, panel, load, emptyHistory, emit, control} = workspace(t);
   const data = fresh();
-  data.channels[0].publisher_mode = 'CLIENT_OWNED';
+  const telegram = data.channels[0];
+  Object.assign(telegram, {publisher_mode:'CLIENT_OWNED', connected:true, execution_ready:true});
   data.preview_opportunity = opportunity;
+  Object.assign(data.autopilot.growth_balance, {
+    launch_limit_usd:null, available_usd:22, spendable_usd:22,
+  });
+  const granted = {projectId:'one', connectionStatus:'ACTIVE', username:'real_sender',
+    automationStatus:'ENABLED', reviewPolicy:'REQUIRE_APPROVAL', dailyLimit:2, groupJoins:false};
+  const calls = [];
+  w.fetch = (...args) => { calls.push(args); throw Error('Reviewing launch setup must not call the network'); };
   emptyHistory(); load(data);
-  assert.equal(panel.querySelector('[data-launch-action="limit"]'), null);
-  data.autopilot.growth_balance.launch_limit_usd = null;
-  load(data);
-  emit('channel-launch-state', {projectId:'one', connectionStatus:'ACTIVE', username:'real_sender',
-    automationStatus:'DISABLED', reviewPolicy:'REQUIRE_APPROVAL', dailyLimit:2, groupJoins:false});
+  emit('channel-launch-state', {...granted, automationStatus:'DISABLED'});
+
+  control('step-account').click();
   assert.match(panel.textContent, /Sender@real_sender/);
   assert.match(panel.textContent, /Review each message before posting/);
-  assert.match(panel.textContent, /Posting limit per 24 hours2/);
-  let editor, channel;
-  w.addEventListener('partizan:open-spending-limit', event => {editor = event.detail.projectId;});
+  assert.match(panel.textContent, /Posting limit per 24 hoursNot confirmed/);
+  assert.equal(d.activeElement, panel.querySelector('.first-launch-setup'));
+  let channel;
   w.addEventListener('partizan:manage-channel', event => {channel = event.detail;});
-  panel.querySelector('[data-launch-action="limit"]').click();
+  control('telegram').click();
+  assert.equal(channel.platform, 'TELEGRAM'); assert.equal(channel.focus, 'permissions');
+  const returnFromChannels = d.querySelector('[data-tab-panel="channels"] .first-launch-return');
+  assert.equal(returnFromChannels.hidden, false);
+  emit('channel-launch-state', {...granted, channel:telegram});
+  assert.equal(panel.hidden, false, 'Saving a grant does not end setup before promotion is enabled');
+  let section;
+  w.addEventListener('partizan:workspace-navigate', event => {section = event.detail.section;});
+  returnFromChannels.click();
+  assert.equal(section, 'overview');
+  assert.match(panel.textContent, /Posting limit per 24 hours2/);
+  assert.match(panel.textContent, /Joining groupsOff/);
+  assert.equal(d.activeElement, panel.querySelector('.first-launch-setup'));
+
+  control('step-funding').click();
+  let editor;
+  w.addEventListener('partizan:open-spending-limit', event => {editor = event.detail.projectId;});
+  control('limit').click();
   assert.equal(editor, 'one');
+  let deposits = 0;
+  d.getElementById('overview-fund-button').addEventListener('click', () => { deposits++; });
+  control('deposit').click();
+  assert.equal(section, 'settings');
+  assert.equal(deposits, 1);
+  const returnFromBudget = d.querySelector('[data-tab-panel="settings"] .first-launch-return');
+  assert.equal(returnFromBudget.hidden, false);
+  returnFromBudget.click();
+  assert.equal(section, 'overview');
   emit('spending-limit-saved', {projectId:'other', balance:{launch_limit_usd:700}});
   assert.doesNotMatch(panel.textContent, /700/);
-  emit('spending-limit-saved', {projectId:'one', balance:{launch_limit_usd:18.75}});
+  emit('spending-limit-saved', {projectId:'one', balance:{launch_limit_usd:18.75, spendable_usd:18.75}});
   assert.match(panel.textContent, /\$18\.75/);
-  panel.querySelector('[data-launch-action="telegram"]').click();
-  assert.equal(channel.platform, 'TELEGRAM'); assert.equal(channel.focus, 'permissions');
+  control('step-terms').click();
+  assert.match(panel.textContent, /Review launch terms/);
+  assert.match(panel.textContent, /@real_sender/);
+  assert.match(panel.textContent, /You confirm each message before it is sent/);
+  assert.match(panel.textContent, /Available for new actions\$18\.75/);
+  assert.match(panel.textContent, /Research is still in progress/);
+  control('promotion').click();
+  assert.equal(channel.focus, 'promotion');
+  assert.deepEqual(calls, []);
+
+  emit('spending-limit-read', {projectId:'one', balance:{spendable_usd:0}});
+  assert.equal(control('promotion'), null);
+  assert.match(panel.textContent, /remaining room under the launch limit/);
+  emit('channel-launch-state', {...granted, channel:{...telegram, mode:'AUTO'}});
+  assert.equal(panel.hidden, true, 'Setup ends when the server reports Telegram promotion enabled');
 });

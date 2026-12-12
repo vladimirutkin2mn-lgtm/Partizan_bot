@@ -116,8 +116,12 @@
 
   const statusTime = (value) => {
     const date = new Date(value);
-    return value && !Number.isNaN(date.getTime())
-      ? date.toLocaleTimeString('en-GB', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
+    if (!value || Number.isNaN(date.getTime())) return '';
+    const isRussian = document.documentElement.lang === 'ru';
+    const stamp = date.toLocaleString(isRussian ? 'ru-RU' : 'en-GB', {
+      timeZone: 'Europe/Moscow', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
+    });
+    return `${stamp} ${isRussian ? 'МСК' : 'MSK'}`;
   };
 
   const ensureStatusCard = (root, prefix) => {
@@ -147,7 +151,7 @@
           <div><dt>Targets checked</dt><dd data-access-count="checked"></dd></div>
           <div><dt>Write access confirmed</dt><dd data-access-count="ready"></dd></div>
           <div><dt>Join needed</dt><dd data-access-count="join_required"></dd></div>
-          <div><dt>Excluded at access check</dt><dd data-access-count="excluded"></dd></div>
+          <div><dt data-i18n="Нет подтверждения доступа">Not ready after access check</dt><dd data-access-count="excluded"></dd></div>
         </dl>
         <p data-latest-search-access-note hidden></p><p data-latest-search-drafts hidden></p>
         <p data-additional-community-search hidden></p>
@@ -168,12 +172,17 @@
         || access.blocked + access.check_failed + access.other !== access.excluded) {
       return 'The saved record does not say why these targets were excluded.';
     }
-    const reasons = [
+    const ru = document.documentElement.lang === 'ru';
+    const reasons = ru ? [
+      access.blocked ? `нет права отправки или обсуждения — ${access.blocked}` : '',
+      access.check_failed ? `проверку не удалось завершить — ${access.check_failed}` : '',
+      access.other ? `другие причины — ${access.other}` : '',
+    ] : [
       access.blocked ? `${access.blocked} without write access or an available discussion` : '',
       access.check_failed ? `${countText(access.check_failed, 'check')} could not finish` : '',
       access.other ? `${access.other} other ${access.other === 1 ? 'exclusion' : 'exclusions'}` : '',
-    ].filter(Boolean);
-    return `Excluded: ${reasons.join(' · ')}.`;
+    ];
+    return `${ru ? 'Проверка доступа' : 'Access check'}: ${reasons.filter(Boolean).join(' · ')}.`;
   };
 
   const setText = (node, text) => { if ((window.PartizanLocale?.originalText(node) ?? node.textContent) !== text) node.textContent = text; };
@@ -247,13 +256,17 @@
     if (known?.autopilot?.autopilot_status === 'PAUSED') value = { ...(value || {}), state: 'PAUSED', next_at: null };
     else if (channel?.mode === 'OFF') value = { ...(value || {}), state: 'OFF', channel_mode: 'OFF', next_at: null };
     const state = value?.state || (readState === 'LOADING' ? 'LOADING' : 'UNAVAILABLE');
+    const upcoming = statusTime(value?.next_at);
+    const ru = document.documentElement.lang === 'ru';
+    const scheduledTitle = upcoming ? (ru ? `Следующий поиск · ${upcoming}` : `Next search at ${upcoming}`) : 'Next search is scheduled';
+    const retryTitle = upcoming ? (ru ? `Повтор поиска · ${upcoming}` : `Search will retry at ${upcoming}`) : 'Search will retry';
     const states = {
-      SCHEDULED: ['Scheduled', `Next search${statusTime(value?.next_at) ? ` at ${statusTime(value.next_at)}` : ' is scheduled'}`, 'Telegram is enabled. Partizan will check for new opportunities automatically.'],
+      SCHEDULED: ['Scheduled', scheduledTitle, 'Telegram is enabled. Partizan will check for new opportunities automatically.'],
       SEARCHING: ['In progress', 'Searching for new opportunities', 'A recent search has started. Partizan is checking the available research sources.'],
       PAUSED: ['Paused', 'Partizan is paused', 'New automatic acquisition is paused. A search already in progress may still finish. Your results are saved.'],
       ACTION_REQUIRED: ['Action needed', 'Reconnect Telegram to continue', 'Reconnect your account for account-based Telegram activity. Public-source research may still continue.'],
       DELAYED: ['Delayed', 'The scheduled search is delayed', 'The planned start or completion has not been confirmed. A new start time is not available yet.'],
-      RETRY_SCHEDULED: ['Retry scheduled', `Search will retry${statusTime(value?.next_at) ? ` at ${statusTime(value.next_at)}` : ''}`, 'The last search could not finish. Another attempt is scheduled; no action is needed from you.'],
+      RETRY_SCHEDULED: ['Retry scheduled', retryTitle, 'The last search could not finish. Another attempt is scheduled; no action is needed from you.'],
       OFF: ['Off', 'Telegram is off', 'Saved results and publication history remain available.'],
       RESEARCH_ONLY: ['Research only', 'Telegram is in research-only mode', 'Automatic acquisition through this channel is not enabled.'],
       NOT_SCHEDULED: ['Not scheduled', 'Next search time is not available', 'No future automatic search is confirmed. You can check the channel setup in Channels.'],
@@ -742,6 +755,7 @@
     loadDiscovery(projectId).catch(() => {});
   });
 
+  window.addEventListener('partizan:languagechange', renderActivityStatus);
   window.addEventListener('partizan:launch-state-request', event => {
     const id = event.detail?.projectId;
     if (id && id === currentProjectId() && discoveryReadState?.projectId === id) {

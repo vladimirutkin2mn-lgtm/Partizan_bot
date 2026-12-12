@@ -1083,20 +1083,124 @@
     }
   });
 
-  const setStatus = async (status) => {
-    try {
-      await api(`/customer/workspace/${projectId}/autopilot/status`, {
-        method: 'POST',
-        body: JSON.stringify({ status }),
-      });
-      showNotice(status === 'PAUSED' ? 'Partizan paused.' : 'Partizan resumed.');
-      await loadWorkspace();
-    } catch (error) {
-      showNotice(error.message, true);
+  const statusDialog = document.createElement('dialog');
+  statusDialog.id = 'workspace-status-confirmation';
+  statusDialog.className = 'workspace-evidence-dialog';
+  statusDialog.setAttribute('aria-labelledby', 'workspace-status-confirmation-title');
+  statusDialog.setAttribute('aria-describedby', 'workspace-status-confirmation-copy');
+  statusDialog.innerHTML = `<form>
+    <h2 id="workspace-status-confirmation-title"></h2>
+    <p id="workspace-status-confirmation-copy"></p>
+    <p role="alert" hidden></p>
+    <div class="v3-actions">
+      <button type="button" class="button button-secondary" data-status-cancel></button>
+      <button type="submit" class="button button-primary"></button>
+    </div>
+  </form>`;
+  document.body.append(statusDialog);
+
+  const statusError = statusDialog.querySelector('[role="alert"]');
+  const statusCancel = statusDialog.querySelector('[data-status-cancel]');
+  const statusConfirm = statusDialog.querySelector('[type="submit"]');
+  let statusChange = null;
+
+  function renderStatusConfirmation() {
+    if (!statusChange) return;
+    const { status, pending, error } = statusChange;
+    const pause = status === 'PAUSED';
+    $('workspace-status-confirmation-title').textContent = pause
+      ? financeText('Pause this project?', 'Приостановить проект?')
+      : financeText('Resume this project?', 'Возобновить работу проекта?');
+    $('workspace-status-confirmation-copy').textContent = pause
+      ? financeText('Partizan will stop automatic work and request a pause for active ads. You can still review drafts and see past results.',
+        'Partizan остановит автоматическую работу и запросит приостановку активной рекламы. Черновики можно проверять вручную, а прошлые результаты доступны в кабинете.')
+      : financeText('Automatic work can resume under your current channel permissions, balance and spending limits.',
+        'Автоматическая работа возобновится с учётом разрешений каналов, баланса и лимитов расходов.');
+    statusCancel.textContent = financeText('Cancel', 'Отмена');
+    statusCancel.disabled = pending;
+    statusConfirm.disabled = pending;
+    statusConfirm.textContent = pending ? financeText('Updating…', 'Обновляем…') : pause
+      ? financeText('Pause project', 'Приостановить проект')
+      : financeText('Resume project', 'Возобновить проект');
+    statusError.hidden = !error;
+    statusError.textContent = error ? error() : '';
+  }
+
+  function closeStatusConfirmation() {
+    const opener = statusChange?.opener;
+    statusChange = null;
+    statusDialog.close();
+    if (opener?.isConnected && !opener.closest('.hidden, [hidden]')) opener.focus({preventScroll: true});
+  }
+
+  function requestStatusChange(status, event) {
+    if (!account || !projectId || statusChange || event.currentTarget.classList.contains('hidden')) return;
+    statusChange = {
+      projectId,
+      status,
+      previousStatus: workspace?.autopilot?.autopilot_status,
+      opener: document.activeElement?.closest('[data-activity-action]') || event.currentTarget,
+      pending: false,
+      error: null,
+    };
+    renderStatusConfirmation();
+    statusDialog.showModal();
+    statusCancel.focus();
+  }
+
+  statusCancel.addEventListener('click', closeStatusConfirmation);
+  statusDialog.addEventListener('cancel', (event) => {
+    event.preventDefault();
+    if (!statusChange?.pending) closeStatusConfirmation();
+  });
+  window.addEventListener('partizan:languagechange', renderStatusConfirmation);
+  statusDialog.querySelector('form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const change = statusChange;
+    if (!change || change.pending) return;
+    if (!account || workspace?.project?.project_id !== change.projectId
+        || workspace?.autopilot?.autopilot_status !== change.previousStatus) {
+      change.error = () => financeText('The project status changed. Close this window and review its current status.',
+        'Статус проекта изменился. Закройте окно и проверьте текущее состояние.');
+      renderStatusConfirmation();
+      return;
     }
-  };
-  $('pause-button').addEventListener('click', () => setStatus('PAUSED'));
-  $('resume-button').addEventListener('click', () => setStatus('ACTIVE'));
+    change.pending = true;
+    change.error = null;
+    renderStatusConfirmation();
+    try {
+      await api(`/customer/workspace/${encodeURIComponent(change.projectId)}/autopilot/status`, {
+        method: 'POST',
+        body: JSON.stringify({ status: change.status }),
+      });
+    } catch (error) {
+      change.pending = false;
+      change.error = () => window.PartizanLocale?.copy(error.message) || error.message;
+      renderStatusConfirmation();
+      statusConfirm.focus();
+      return;
+    }
+    let refreshed = true;
+    try {
+      await loadWorkspace();
+    } catch (_) {
+      refreshed = false;
+    }
+    closeStatusConfirmation();
+    if (refreshed) {
+      showNotice(change.status === 'PAUSED'
+        ? financeText('Partizan paused.', 'Partizan на паузе.')
+        : financeText('Partizan resumed.', 'Работа Partizan возобновлена.'));
+    } else {
+      showNotice(financeText('The change was saved. Refresh the page to see the latest status.',
+        'Изменение сохранено. Обновите страницу, чтобы увидеть актуальный статус.'), true);
+    }
+  });
+  for (const [id, status] of [['pause-button', 'PAUSED'], ['resume-button', 'ACTIVE']]) {
+    const trigger = $(id);
+    trigger.setAttribute('aria-haspopup', 'dialog');
+    trigger.addEventListener('click', (event) => requestStatusChange(status, event));
+  }
   const retryPreviewResearch = async () => {
     const button = $('research-button');
     const activationButton = $('activation-primary');
