@@ -28,6 +28,8 @@
 <link rel="stylesheet" href="/workspace/assets/design.v1.css"><link rel="stylesheet" href="/workspace/assets/design.native.v1.css"><link rel="stylesheet" href="/workspace/assets/workspace.tasks.v1.css"><link rel="stylesheet" href="/workspace/assets/workspace.results-connection.v1.css">
 <link rel="stylesheet" href="/workspace/assets/workspace.first-launch.v4.css">
 <link rel="stylesheet" href="/workspace/assets/workspace.locale.v1.css">
+
+  <link rel="stylesheet" href="/workspace/assets/customer.v5.css">
 </head>
 <body class="rd-surface ws-simple workspace-task-layout">
 
@@ -93,6 +95,7 @@
         <div class="growth-dashboard" id="growth-dashboard">
           <section id="workspace-owner-action" class="task-next workspace-owner-action" aria-labelledby="workspace-owner-action-title" hidden><div><strong id="workspace-owner-action-title"></strong><small id="workspace-owner-action-copy"></small></div><button id="workspace-owner-action-open" class="button button-primary" type="button"></button></section>
           <section id="workspace-outcome-hero" aria-labelledby="workspace-outcome-heading">
+            <div class="v5-cover">
             <div class="workspace-outcome-head">
               <div><h2 id="workspace-outcome-heading" tabindex="-1" aria-describedby="growth-period-label">Performance</h2><span id="growth-period-label">All-time results · Recorded payments</span></div>
               <label id="growth-period-control" hidden><span class="sr-only" data-i18n="Период">Period</span><select id="growth-period-select" aria-label="Overview reporting period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></label>
@@ -102,6 +105,7 @@
             <div><span>Total spent</span><strong id="growth-spend">—</strong><small>Including Partizan fees</small></div>
             <div><span>Cost per customer</span><strong id="growth-cac">—</strong><small id="growth-cac-note">No data yet</small></div>
           </div>
+            </div>
             <div id="workspace-overview-chart-slot"></div>
             <div id="workspace-outcome-receipt" hidden></div>
           </section>

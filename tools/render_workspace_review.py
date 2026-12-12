@@ -1,5 +1,6 @@
 import base64
 import json
+import mimetypes
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -99,10 +100,11 @@ with TestClient(app) as client:
 
 def route(req):
     path = req.request.url.split("partizan.test", 1)[-1].split("?")[0]
-    if path.startswith("/workspace/assets/") or path.startswith("/start/assets/"):
+    if path.startswith(("/workspace/assets/", "/start/assets/", "/site/assets/")):
         file = ROOT / "app/web" / path.rsplit("/", 1)[-1]
         req.fulfill(
-            body=file.read_bytes(), content_type="text/css" if file.suffix == ".css" else "text/javascript"
+            body=file.read_bytes(),
+            content_type=mimetypes.guess_type(file.name)[0] or "application/octet-stream",
         )
         return
     if path == "/workspace":
@@ -173,6 +175,8 @@ with sync_playwright() as p:
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto("http://partizan.test/workspace?project=project-1")
     page.locator("#growth-customers").wait_for()
+    page.evaluate("document.fonts.ready")
+    assert page.evaluate("document.fonts.check('700 24px Manrope') && document.fonts.check('14px Inter')")
     page.wait_for_function("document.getElementById('design-review').textContent.includes('Review comment')")
     page.screenshot(path=str(OUT / "01-home-ready.png"), full_page=True)
     page.locator('[data-workspace-section="review"]').click()

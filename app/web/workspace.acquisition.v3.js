@@ -427,6 +427,8 @@
     receipt.replaceChildren();
     delete receipt.dataset.rendered;
     $('workspace-outcome-tracking').hidden = true;
+    $('growth-daily').replaceChildren();
+    delete $('growth-daily').dataset.overviewKey;
     $('workspace-overview-chart-slot').replaceChildren();
     text('workspace-outcome-heading', localized('Performance', 'Показатели'));
     $('growth-measurement-summary')?.remove();
@@ -447,15 +449,17 @@
       SIGNUP:'Первые регистрации с атрибуцией', BOT_START:'Первые запуски бота с атрибуцией'};
     primary.previousElementSibling.textContent = localized(a.label, labels[a.kind] || a.label);
     text('growth-customers', a.count); text('growth-customers-note', a.kind === 'WORK' ? 'Confirmed work, not acquired customers' : 'Recorded attributed events');
-    $('growth-spend').previousElementSibling.textContent = localized('Spent in this period', 'Расходы за период');
+    $('growth-spend').previousElementSibling.textContent = localized('Spent in this period', 'Потрачено');
     text('growth-spend',outcomeMoney(p.spent_usd));
-    secondary.previousElementSibling.textContent = a.kind === 'WORK' ? 'Communities with publications' : costLabel(a);
+    secondary.previousElementSibling.textContent = a.kind === 'WORK'
+      ? localized('Communities with publications', 'Сообщества')
+      : localized(costLabel(a), a.kind === 'VISIT' ? 'За переход' : 'За результат');
     text('growth-cac',a.kind === 'WORK' ? a.community_count ?? '—' : money(a.cost_per_result_usd));
     text('growth-cac-note',a.kind === 'WORK' ? 'Only identifiable community destinations' : 'Period spend ÷ recorded results');
     text('growth-tracking-note',measurementText(a));
     renderOverviewBudget(b);
     renderOwnerAction();
-    text('growth-trend-title',a.label);
+    text('growth-trend-title', localized('Trend', 'Динамика'));
     let measured = $('growth-measurement-summary');
     if (!measured) {
       measured = document.createElement('div'); measured.id = 'growth-measurement-summary';
@@ -463,15 +467,14 @@
       document.querySelector('.growth-summary').append(measured);
     }
     const lacksCustomerResults = a.kind === 'WORK';
-    measured.querySelector('span').textContent = lacksCustomerResults ? localized('Customers acquired', 'Привлечённые клиенты') : localized('Confirmed publications', 'Подтверждённые публикации');
+    measured.querySelector('span').textContent = lacksCustomerResults ? localized('Customers acquired', 'Привлечённые клиенты') : localized('Confirmed publications', 'Публикации');
     measured.querySelector('strong').textContent = lacksCustomerResults ? '—' : String(p.publication_count ?? '—');
     measured.querySelector('small').textContent = lacksCustomerResults ? 'Customers and CAC not measured' : 'Delivered';
     renderPublicationsTrend(p);
-    const bars = a.daily || [], peak=Math.max(1,...bars.map(x=>x.count));
-    $('growth-daily').dataset.days=String(bars.length);
-    const trendPeriod=document.querySelector('.growth-trend .growth-section-head > span');if(trendPeriod)trendPeriod.textContent=`Last ${period} days · UTC`;
-    const pauseCopy=document.querySelector('.workspace-global-pause > span');if(pauseCopy)pauseCopy.textContent='New automatic work is paused. Check Activity for any unfinished external work.';
-    $('growth-daily').innerHTML = `<div class="growth-bars" role="img" aria-label="${esc(a.label+' by day, UTC. '+bars.map(x=>x.day+': '+x.count).join('; '))}">${bars.map((x,i)=>`<div class="growth-bar-column"><div class="growth-bar-space"><span>${x.count}</span><div class="growth-bar" style="height:${90*x.count/peak}px"></div></div><small>${bars.length<=7||[0,10,20,bars.length-1].includes(i)?esc(day(x.day).slice(5)):''}</small></div>`).join('')}</div><button class="text-button" data-v3-measurement>What is measured →</button>`;
+    const trendPeriod = document.querySelector('.growth-trend .growth-section-head > span');
+    trendPeriod.textContent = localized('Last ' + period + ' days · UTC', period + ' дней · UTC');
+    renderOverviewTrend(p);
+    const pauseCopy=document.querySelector('.workspace-global-pause > span');if(pauseCopy)pauseCopy.textContent=localized('New automatic work is paused. Check Activity for any unfinished external work.', 'Новые автоматические действия приостановлены. Проверьте незавершённые действия в разделе «Активность».');
     const published = p.publications || [];
     text('design-recent-title',published[0]?.title || 'No confirmed publications in this period');
     text('design-recent-copy',published[0] ? date(published[0].published_at) : 'A draft or queued task is not a completed publication.');
@@ -535,6 +538,74 @@
     const ru = measure.forms[form === 'one' ? 0 : form === 'few' ? 1 : 2];
     return count + ' ' + localized(measure.unit + (count === 1 ? '' : 's'), ru);
   };
+  // The range is local to this graph. Reading a day never changes the report period.
+  function renderOverviewTrend(report) {
+    const {acquisition} = report;
+    const plot = $('growth-daily');
+    const measure = resultsMeasures[acquisition.kind];
+    const rows = acquisition.daily || [];
+    const key = JSON.stringify([project(), period, chartLocale(), acquisition.kind, rows]);
+    if (plot.dataset.overviewKey === key && plot.querySelector('.v5-plot')) return;
+    plot.dataset.overviewKey = key;
+    delete plot.dataset.signature;
+    if (!measure || !rows.length || !rows.every(r => parseChartDay(r.day) && Number.isFinite(r.count))) {
+      plot.textContent = localized('Daily data unavailable.', 'Нет разбивки по дням.');
+      return;
+    }
+    const last = rows.length - 1;
+    const max = Math.max(1, ...rows.map(r => r.count));
+    const x = i => last ? i * 500 / last : 250;
+    const y = i => 140 - 132 * rows[i].count / max;
+    let path = 'M' + x(0) + ' ' + y(0);
+    for (let i = 1; i <= last; i++) {
+      const mid = (x(i - 1) + x(i)) / 2;
+      path += ' C' + mid + ' ' + y(i - 1) + ' ' + mid + ' ' + y(i) + ' ' + x(i) + ' ' + y(i);
+    }
+    const dates = chartDateFormat();
+    const ticks = rows.map((r, i) => {
+      if (last > 6 && i !== last && (i % 7 || i > last - 4)) return '';
+      return `<span style="left:${x(i)/5}%">${parseChartDay(r.day).getUTCDate()}</span>`;
+    }).join('');
+    plot.innerHTML = `
+      <div class="v5-readout"><strong></strong><span></span></div>
+      <div class="v5-plot">
+        <svg aria-hidden="true" viewBox="0 0 500 144" preserveAspectRatio="none">
+          <defs><linearGradient id="daily-tint" x2="0" y2="1">
+            <stop stop-color="#36bb81" stop-opacity=".28"/><stop offset="1" stop-color="#36bb81" stop-opacity=".02"/>
+          </linearGradient></defs>
+          <path d="M0 8H500 M0 41H500 M0 74H500 M0 107H500 M0 140H500" stroke="#d8e6df" stroke-dasharray="3 4"/>
+          <path d="${path} L${x(last)} 140 H${x(0)}Z" fill="url(#daily-tint)"/>
+          <path d="${path}" stroke="#08775c" stroke-width="2.6" vector-effect="non-scaling-stroke" fill="none"/>
+        </svg>
+        <span class="v5-max">${max}</span><span class="v5-min">0</span>
+        <i aria-hidden="true"></i>
+        <input type="range" min="0" max="${last}" value="${last}" aria-label="${esc(localized('Inspect day, UTC','Выбрать день, UTC'))}">
+      </div>
+      <div class="v5-ticks" aria-hidden="true">${ticks}</div>
+      <button type="button" class="text-button" data-v3-measurement>${localized('What is measured →','Как считаем →')}</button>`;
+    const control = plot.querySelector('input');
+    const marker = plot.querySelector('i');
+    function inspect() {
+      const i = control.valueAsNumber;
+      const date = dates.format(parseChartDay(rows[i].day));
+      const count = measureCount(measure, rows[i].count);
+      plot.querySelector('strong').textContent = count;
+      plot.querySelector('.v5-readout span').textContent = date;
+      marker.style.left = x(i) / 5 + '%';
+      marker.style.top = y(i) / 1.44 + '%';
+      control.setAttribute('aria-valuetext', date + ' · ' + count);
+    }
+    control.addEventListener('input', inspect);
+    control.addEventListener('pointermove', event => {
+      if (event.pointerType !== 'mouse' || event.buttons) return;
+      const box = control.getBoundingClientRect();
+      if (!box.width) return;
+      control.value = String(Math.round((event.clientX - box.left) * last / box.width));
+      inspect();
+    });
+    inspect();
+  }
+
   let selectedResultsDay = null;
   const plotDays = () => [...resultsPlot.querySelectorAll('button[data-results-day]')];
   const revealPlotDay = button => {
