@@ -25,6 +25,7 @@ from app.telegram_community_registry import TELEGRAM_COMMUNITY_REGISTRY_NAMESPAC
 from app.telegram_research import (
     TelegramCommunitySnapshot,
     TelegramKnownCommunityInspection,
+    TelegramResearchConnector,
     TelegramSurfaceKind,
 )
 
@@ -143,6 +144,36 @@ class ForbiddenWeb:
     async def search(self, discovery_query, limit=5):
         self.calls += 1
         raise AssertionError("No paid web search may run for a saved Telegram registry")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [0, 1, 3])
+async def test_registered_rotation_tracks_peers_across_limits_and_new_alphabetical_entries(limit):
+    store, product, icp = MemoryRuntimeStateStore(), _product(), _icp()
+    initial = [f"middle{i}" for i in range(6)]
+    for i, handle in enumerate(initial):
+        _registered(store, product, handle, 100 + i)
+    observed = []
+
+    class Transport:
+        async def inspect_known(self, handles, *, recent_message_limit):
+            observed.extend(handles)
+            return [TelegramKnownCommunityInspection(handle, "NOT_FOUND") for handle in handles]
+
+    for step in range(6):
+        adapter = CommunityFirstTelegramDiscoveryAdapter(
+            research_connector=TelegramResearchConnector(Transport(), known_handle_limit=limit), store=store,
+        )
+        await adapter.refresh_registered(product, [icp])
+        for offset in range(3 if limit == 3 else 0):
+            addition = 3 * step + offset
+            _registered(store, product, f"early{addition:02}", 200 + addition)
+    if limit:
+        assert observed[:len(initial)] == initial
+        if limit == 3:
+            assert {"early00", "early01", "early02"} <= set(observed)
+    else:
+        assert observed == []
 
 
 @pytest.mark.asyncio
@@ -415,6 +446,61 @@ async def test_explicit_paid_fallback_claims_at_most_one_call_per_day(monkeypatc
     assert claims[0]["maximum_paid_queries"] == 1
     assert claims[0]["estimated_cost_reservation_usd"] == "0.25"
     assert claims[0]["actual_billed_cost_usd"] is None
+    assert len(native.search_queries) == 1
+
+
+@pytest.mark.asyncio
+async def test_paid_query_rotation_and_native_no_fit_are_scoped_to_current_audience(monkeypatch):
+    now = datetime(2026, 12, 10, 23, tzinfo=UTC)
+
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now.astimezone(tz) if tz else now.replace(tzinfo=None)
+
+    for module in (
+        "community_first_audience_engine",
+        "community_first_telegram_adapter",
+        "telegram_paid_discovery_budget",
+    ):
+        monkeypatch.setattr(f"app.{module}.datetime", FrozenDatetime)
+    monkeypatch.setattr(
+        "app.community_first_audience_engine.get_settings",
+        lambda: SimpleNamespace(
+            telegram_paid_discovery_enabled=True,
+            telegram_paid_discovery_monthly_budget_usd="3.00",
+            telegram_paid_discovery_query_reservation_usd="0.25",
+        ),
+    )
+    store, product = MemoryRuntimeStateStore(), _product()
+    native, web = EmptyNative(), PaidSearchSpy()
+    icps = [_icp() for _ in range(3)]
+    for i, icp in enumerate(icps):
+        icp.title = ["Ceramic artists", "Art wholesalers", "Painting teachers"][i]
+        icp.rank = i + 1
+
+    async def run(audience):
+        engine = _engine(store, product, native, web)
+        store.put("icp_generation", str(product.id), {"icps": [vars(item) for item in audience]})
+        await engine.discover(product, audience)
+        return engine
+
+    await run(icps)
+    await run(icps)
+    assert len(native.search_queries) == len(web.calls) == 1
+    for _ in range(2):
+        now += timedelta(days=1)
+        await run(icps)
+    assert len(native.search_queries) == len(set(web.calls)) == len(web.calls) == 3
+    for icp, query in zip(icps, web.calls, strict=True):
+        assert icp.title.casefold() in query.casefold()
+
+    now += timedelta(hours=2)  # Next UTC day, same native cooldown.
+    changed = _icp()
+    changed.title = "New audience"
+    engine = await run([changed])
+    assert engine.last_paid_fallback_gate == "NATIVE_SEARCH_NOT_COMPLETED"
+    assert len(native.search_queries) == len(web.calls) == 3
 
 
 @pytest.mark.asyncio
@@ -617,7 +703,7 @@ async def test_periodic_search_stages_unassessed_native_peers_without_rechecking
     assert staged["native_snapshot"]["native_research_status"] == "VERIFIED"
     assert staged["native_snapshot"]["actionability"] == "RESEARCH_ONLY"
     assert staged["native_snapshot"]["action_target_url"] is None
-    assert not engine._native_no_fit_confirmed(product.id)
+    assert not engine._native_no_fit_confirmed(product, [_icp()])
 
     await _engine(store, product, native, web).prospect_telegram(product, [icp])
 
@@ -711,7 +797,7 @@ async def test_partial_native_search_with_no_usable_returned_peer_never_qualifie
     await engine.discover(product, [_icp()])
     state = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
     assert state["last_status"] == "RETRYABLE_FAILED"
-    assert not engine._native_no_fit_confirmed(product.id)
+    assert not engine._native_no_fit_confirmed(product, [_icp()])
 
 
 @pytest.mark.asyncio
@@ -758,7 +844,7 @@ async def test_empty_periodic_search_never_qualifies_as_a_no_fit_for_paid_fallba
     assert state["last_status"] == "NO_NEW_COMMUNITIES"
     stage = next(r for r in engine.last_telegram_stage_queue["stages"] if r["stage"] == "native")
     assert (stage["status"], stage["candidate_count"]) == ("COMPLETED", 0)
-    assert not engine._native_no_fit_confirmed(product.id)
+    assert not engine._native_no_fit_confirmed(product, [_icp()])
     assert web.calls == []
 
 

@@ -12,6 +12,7 @@ from app.runtime_store import get_runtime_store
 from app.telegram_audience_semantic_fit import (
     AUDIENCE_FIT_CACHE_NAMESPACE,
     _fingerprint,
+    semantic_audience_cache_key,
 )
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_legacy_registry_bootstrap import _public_handle
@@ -27,7 +28,10 @@ for record in registry.list_for_product(PRODUCT):
     handle = _public_handle(meta.get("handle") or record.get("url"))
     if not handle:
         continue
-    entry = store.get(AUDIENCE_FIT_CACHE_NAMESPACE, f"{PRODUCT}:{handle}") or {}
+    key = semantic_audience_cache_key(PRODUCT, handle, meta.get("telegram_entity_id"))
+    entry = store.get(AUDIENCE_FIT_CACHE_NAMESPACE, key) or store.get(
+        AUDIENCE_FIT_CACHE_NAMESPACE, f"{PRODUCT}:{handle}",
+    ) or {}
     expected = _fingerprint(
         product, icp, title=str(record.get("title") or ""),
         about=str(meta.get("about") or ""),

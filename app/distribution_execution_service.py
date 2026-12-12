@@ -28,6 +28,7 @@ from app.distribution_schemas import DistributionActionView
 from app.distribution_types import (
     DistributionActionStatus,
     DistributionActionType,
+    DistributionIdentityStatus,
     DistributionPlatform,
 )
 from app.meta_preview_binding import MetaPreviewReference, preview_for_meta_action
@@ -40,7 +41,8 @@ from app.telegram_group_draft_scope import (
     find_group_draft_scope,
     publishable_group_review,
 )
-from app.telegram_processed_targets import telegram_draft_id
+from app.telegram_processed_targets import telegram_draft_id, telegram_target_peer
+from app.telegram_public_post_links import canonical_public_post
 from app.telegram_results_links import telegram_results_tracking_destination
 
 DISTRIBUTION_ACTION_NAMESPACE = "distribution_action"
@@ -193,6 +195,14 @@ class InMemoryDistributionExecutionService:
         else:
             destination_url = self._resolve_destination(product, payload)
         target_url = self._resolve_target(play, opportunity.url, payload.target_url)
+        telegram_post = play.platform == DistributionPlatform.TELEGRAM and play.action_type in {
+            DistributionActionType.COMMENT, DistributionActionType.REPLY,
+        }
+        telegram_peer = None
+        if telegram_post:
+            native_target = canonical_public_post(opportunity.metadata.get("action_target_url"))
+            if native_target and native_target == canonical_public_post(target_url):
+                telegram_peer = telegram_target_peer(opportunity.metadata)
 
         single_telegram_draft = (
             deduplicate_telegram_draft and telegram_group_review is None and target_url is not None
@@ -207,6 +217,7 @@ class InMemoryDistributionExecutionService:
         elif single_telegram_draft:
             action_id = telegram_draft_id(
                 self._store, product.id, play.selected_identity_id, play.action_type, target_url,
+                telegram_peer,
             )
         else:
             action_id = uuid4()
@@ -264,6 +275,8 @@ class InMemoryDistributionExecutionService:
             "referral_token": referral_token,
             "operator_confirmation_required": True,
         }
+        if telegram_post:
+            operational_metadata["telegram_target_entity_id"] = telegram_peer
         if meta_preview is not None:
             operational_metadata["meta_preview"] = MetaPreviewReference(
                 project_id=meta_preview.project_id, version=meta_preview.version,
@@ -840,6 +853,13 @@ class InMemoryDistributionExecutionService:
             return None
         if play.selected_identity_id is None:
             raise ValueError("Identity-backed play has no selected Distribution Identity")
+        if play.platform == DistributionPlatform.TELEGRAM:
+            try:
+                identity = distribution_control_plane_service.get_identity(play.selected_identity_id)
+            except KeyError as exc:
+                raise ValueError("Distribution Identity is no longer available") from exc
+            if identity.status != DistributionIdentityStatus.ACTIVE:
+                raise ValueError("Distribution Identity is not active")
         try:
             slot = distribution_control_plane_service.find_active_slot(
                 play.selected_identity_id,

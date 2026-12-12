@@ -80,6 +80,10 @@ async def test_next_telegram_preparation_uses_owner_feedback_in_user_context_onl
     play.opportunity_id = uuid4()
     play.community_policy_required = False
     play.identity_required = True
+    store.put("distribution_identity", str(play.selected_identity_id), {
+        "id": str(play.selected_identity_id), "platform": "TELEGRAM", "status": "ACTIVE",
+        "theme": "Community events", "language": "English", "public_positioning": "Community profile",
+    })
     slot_id = str(uuid4())
     store.put("campaign_slot", slot_id, {
         "id": slot_id, "product_id": str(product_id),

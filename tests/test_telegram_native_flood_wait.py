@@ -109,7 +109,7 @@ async def test_flood_wait_preserves_full_duration_and_pending_known_batch():
         "RETRYABLE_FAILED"
     }
     cursor = store.get("telegram_registered_native_refresh_cursor", str(product.id))
-    assert cursor["next_index"] == 0
+    assert cursor["rotation"] == cursor["last_batch"]
     assert cursor["last_batch_error_type"] == "TELEGRAM_FLOOD_WAIT"
 
     deferred = await adapter.refresh_registered(

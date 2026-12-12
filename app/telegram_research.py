@@ -147,6 +147,10 @@ class TelegramResearchConnector:
         self._query_length_limit = max(16, min(query_length_limit, 160))
         self._lock = asyncio.Lock()
 
+    @property
+    def known_handle_limit(self) -> int:
+        return self._known_handle_limit
+
     async def inspect_known(self, handles: list[str]) -> list[TelegramKnownCommunityInspection]:
         """Initial/unknown-audience research keeps its normal short sample."""
         return await self._inspect_known(handles, recent_message_limit=self._recent_message_limit)
@@ -158,6 +162,8 @@ class TelegramResearchConnector:
     async def _inspect_known(
         self, handles: list[str], *, recent_message_limit: int
     ) -> list[TelegramKnownCommunityInspection]:
+        if not self.known_handle_limit:
+            return []
         normalized: list[str] = []
         seen: set[str] = set()
         for raw in handles:
@@ -166,7 +172,7 @@ class TelegramResearchConnector:
                 continue
             seen.add(handle)
             normalized.append(handle)
-            if len(normalized) >= self._known_handle_limit:
+            if len(normalized) >= self.known_handle_limit:
                 break
         if not normalized:
             return []
@@ -197,13 +203,13 @@ class TelegramResearchConnector:
         normalized_handles: list[str] = []
         seen: set[str] = set()
         for raw in known_handles or []:
+            if len(normalized_handles) >= self.known_handle_limit:
+                break
             handle = raw.strip().lstrip("@").lower()
             if not handle or handle in seen or handle in excluded_handles:
                 continue
             seen.add(handle)
             normalized_handles.append(handle)
-            if len(normalized_handles) >= self._known_handle_limit:
-                break
         async with self._lock:
             exclusions = {}
             if getattr(self._transport, "supports_peer_exclusions", False):
@@ -265,7 +271,14 @@ class TelethonTelegramResearchTransport:
     ) -> list[TelegramCommunitySnapshot]:
         try:
             from telethon import TelegramClient
-            from telethon.errors import FloodWaitError
+            from telethon.errors import (
+                ChannelInvalidError,
+                ChannelPrivateError,
+                FloodWaitError,
+                PeerIdInvalidError,
+                UsernameInvalidError,
+                UsernameNotOccupiedError,
+            )
             from telethon.sessions import StringSession
             from telethon.tl.functions.channels import GetFullChannelRequest
             from telethon.tl.functions.contacts import SearchRequest
@@ -288,17 +301,21 @@ class TelethonTelegramResearchTransport:
 
             excluded_handles = excluded_handles or set()
             excluded_entity_ids = excluded_entity_ids or set()
-            entities: dict[int, object] = {}
+            peer_errors = (
+                ValueError, TypeError, ChannelInvalidError, ChannelPrivateError,
+                PeerIdInvalidError, UsernameInvalidError, UsernameNotOccupiedError,
+            )
+            entities: dict[int, tuple[object, str]] = {}
             inspection_failed = False
             # contacts.Search has no offset. Overfetch public identities in one
             # bounded request, without increasing the number of peer inspections.
             search_limit = min(100, result_limit + len(excluded_handles) + len(excluded_entity_ids))
             search_result = await client(SearchRequest(q=query, limit=search_limit))
             for entity in getattr(search_result, "chats", []) or []:
-                handle = self._public_username(entity) if isinstance(entity, Channel) else None
-                if not handle or handle.casefold() in excluded_handles or entity.id in excluded_entity_ids:
+                names = self._public_usernames(entity) if isinstance(entity, Channel) else ()
+                if not names or excluded_handles.intersection(names) or entity.id in excluded_entity_ids:
                     continue
-                entities[int(entity.id)] = entity
+                entities[int(entity.id)] = (entity, names[0])
                 if len(entities) == result_limit:
                     break
 
@@ -309,19 +326,20 @@ class TelethonTelegramResearchTransport:
                     continue
                 try:
                     entity = await client.get_entity(f"@{handle}")
-                except (ValueError, TypeError):
+                except peer_errors:
                     inspection_failed = True
                     continue
-                if isinstance(entity, Channel) and self._public_username(entity):
-                    entities[int(entity.id)] = entity
+                names = self._public_usernames(entity) if isinstance(entity, Channel) else ()
+                if (
+                    names
+                    and not excluded_handles.intersection(names)
+                    and entity.id not in excluded_entity_ids
+                ):
+                    public_name = handle.casefold() if handle.casefold() in names else names[0]
+                    entities[int(entity.id)] = (entity, public_name)
 
             snapshots: list[TelegramCommunitySnapshot] = []
-            for entity in list(entities.values())[: result_limit + len(known_handles)]:
-                if (
-                    int(entity.id) in excluded_entity_ids
-                    or str(self._public_username(entity) or "").casefold() in excluded_handles
-                ):
-                    continue
+            for entity, public_name in list(entities.values())[: result_limit + len(known_handles)]:
                 try:
                     input_entity = await client.get_input_entity(entity)
                     full = await client(GetFullChannelRequest(input_entity))
@@ -335,9 +353,10 @@ class TelethonTelegramResearchTransport:
                             full,
                             list(messages or []),
                             query=query,
+                            public_name=public_name,
                         )
                     )
-                except (ValueError, TypeError):
+                except peer_errors:
                     inspection_failed = True
                     continue
             if inspection_failed:
@@ -380,7 +399,8 @@ class TelethonTelegramResearchTransport:
             for handle in handles:
                 try:
                     entity = await client.get_entity(f"@{handle}")
-                    if not isinstance(entity, Channel) or not self._public_username(entity):
+                    names = self._public_usernames(entity) if isinstance(entity, Channel) else ()
+                    if not names:
                         inspections.append(TelegramKnownCommunityInspection(handle, "NOT_FOUND"))
                         continue
                     peer = await client.get_input_entity(entity)
@@ -404,6 +424,7 @@ class TelethonTelegramResearchTransport:
                                 list(messages or []),
                                 query="",
                                 album_companions=companions,
+                                public_name=handle.casefold() if handle.casefold() in names else names[0],
                             ),
                         )
                     )
@@ -468,8 +489,9 @@ class TelethonTelegramResearchTransport:
         *,
         query: str,
         album_companions: list[object] | None = None,
+        public_name: str | None = None,
     ) -> TelegramCommunitySnapshot:
-        username = self._public_username(entity)
+        username = public_name or next(iter(self._public_usernames(entity)), None)
         if not username:
             raise ValueError("Telegram community has no public username")
         is_group = bool(getattr(entity, "megagroup", False))
@@ -597,9 +619,15 @@ class TelethonTelegramResearchTransport:
             recent_context=tuple(recent),
         )
 
-    def _public_username(self, entity: object) -> str | None:
-        username = str(getattr(entity, "username", "") or "").strip().lstrip("@")
-        return username or None
+    @staticmethod
+    def _public_usernames(entity: object) -> tuple[str, ...]:
+        names = [getattr(entity, "username", None)]
+        names.extend(
+            item.username for item in getattr(entity, "usernames", None) or ()
+            if item.active and item.username
+        )
+        normalized = (str(name or "").strip().lstrip("@").casefold() for name in names)
+        return tuple(dict.fromkeys(name for name in normalized if name))
 
     def _aware(self, value: object) -> datetime | None:
         if not isinstance(value, datetime):

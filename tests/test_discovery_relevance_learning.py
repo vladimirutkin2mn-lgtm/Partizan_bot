@@ -240,11 +240,32 @@ def test_negative_theme_memory_removes_bad_adaptive_hints_before_search() -> Non
             "crypto founders looking for tools",
             "tax deadline accounting questions",
             "airdrop growth community",
+            "crypto airdrop growth community",
             "tax deadline accounting questions",
         ],
     )
 
-    assert filtered == ["tax deadline accounting questions"]
+    assert filtered == [
+        "crypto founders looking for tools", "tax deadline accounting questions", "airdrop growth community",
+    ]
+
+
+def test_one_repeated_peer_cannot_teach_a_negative_theme():
+    store = MemoryRuntimeStateStore()
+    service = DiscoveryRelevanceLearningService(store)
+    product = _product()
+    icp = _icp()
+    hint = "Москва бухгалтеры малого бизнеса"
+    old = _seed("telegram:100:community", "Москва Афиша скидок", _weak_signals())
+    for _ in range(2):
+        service.filter_and_learn(product=product, icps=[icp], opportunities=[old])
+    assert not service.snapshot(product.id)["negative_terms"]
+    assert service.filter_hints(product.id, [hint]) == [hint]
+
+    other = _seed("telegram:101:community", "Москва Афиша событий", _weak_signals())
+    service.filter_and_learn(product=product, icps=[icp], opportunities=[other])
+    assert {"москва", "афиша"} <= service.snapshot(product.id)["negative_terms"]
+    assert service.filter_hints(product.id, [hint, "Москва афиша концерты"]) == [hint]
 
 
 def test_confirmed_telegram_fit_supersedes_stale_memory_without_relearning_it():

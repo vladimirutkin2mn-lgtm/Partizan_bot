@@ -83,6 +83,9 @@ class OpenAIWebSearchProvider(SearchProvider):
         self._first_request_completed = False
         self._fatal_search_error: Exception | None = None
 
+    def request_options(self, *, task: str | None = None) -> dict:
+        return openai_task_options(self._model, task=task)
+
     async def search(self, discovery_query: DiscoveryQuery, limit: int = 5) -> list[SearchHit]:
         source_instruction = {
             SourceClass.COMMUNITY: (
@@ -144,7 +147,7 @@ class OpenAIWebSearchProvider(SearchProvider):
         return await self._request_response(prompt)
 
     async def _request_response(self, prompt: str) -> Any:
-        options = openai_task_options(self._model)
+        options = self.request_options()
         started = time.perf_counter()
         try:
             response = await asyncio.to_thread(

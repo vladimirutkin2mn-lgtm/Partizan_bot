@@ -165,7 +165,8 @@ def _allow_reddit_comments(opportunity_id: str) -> None:
     assert policy.status_code == 200
 
 
-async def test_retained_telegram_play_cannot_purchase_copy_after_slot_closes(monkeypatch):
+@pytest.mark.parametrize("blocked", ["slot", "account"])
+async def test_retained_telegram_play_cannot_purchase_copy_when_campaign_is_unavailable(monkeypatch, blocked):
     product_id = _product()
     identity = _identity("TELEGRAM", "CHANNEL", ["COMMENT"])
     slot = _slot(product_id, identity["id"])
@@ -173,15 +174,22 @@ async def test_retained_telegram_play_cannot_purchase_copy_after_slot_closes(mon
         play for play in _plays(product_id)
         if play["tactic_id"] == "telegram_channel_comment" and play["status"] == "READY"
     )
-    closed = client.patch(f"/v1/campaign-slots/{slot['id']}/status", json={"status": "COMPLETED"})
+    if blocked == "slot":
+        closed = client.patch(f"/v1/campaign-slots/{slot['id']}/status", json={"status": "COMPLETED"})
+        reason = "CampaignSlot"
+    else:
+        closed = client.patch(
+            f"/v1/distribution-identities/{identity['id']}/status", json={"status": "PAUSED"},
+        )
+        reason = "Distribution Identity is not active"
     assert closed.status_code == 200
     writer = AsyncMock(side_effect=AssertionError("Slot check should precede drafting"))
     monkeypatch.setattr(distribution_action_drafting_service._composer, "compose", writer)
     failed = _auto_prepare(product_id, row["id"])
-    assert failed.status_code == 409 and "CampaignSlot" in failed.json()["detail"]
+    assert failed.status_code == 409 and reason in failed.json()["detail"]
     product = product_intake_service.get_product(UUID(product_id))
     play = distribution_play_service.find(product.id, UUID(row["id"]))
-    with pytest.raises(ValueError, match="CampaignSlot"):
+    with pytest.raises(ValueError, match=reason):
         await distribution_action_drafting_service.auto_prepare_variants(product=product, play=play)
     writer.assert_not_awaited()
 
@@ -563,6 +571,31 @@ def test_customer_skip_consumes_only_this_post_for_this_identity(monkeypatch, ki
     DistributionActionDraftingService._require_unprocessed_telegram_target(
         product, play, SelectedActionTarget("https://t.me/community/148", "new", "native"),
     )
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_customer_skip_uses_telegram_peer_across_handle_changes(monkeypatch, legacy):
+    product, play, _ = _processed_telegram_target_fixture(
+        monkeypatch, status=DistributionActionStatus.SKIPPED, customer_skip=True,
+    )
+    store = distribution_execution_service._store
+    experiment = store.list_namespace("distribution_experiment")[0]
+    action_id = experiment["action_id"]
+    action = store.get("distribution_action", action_id)
+    if legacy:
+        action["opportunity_id"] = str(uuid4())
+        store.put("audience_distribution_opportunity", action["opportunity_id"], {
+            "metadata": {"native_research_status": "VERIFIED", "telegram_entity_id": 108},
+        })
+    else:
+        action["operational_metadata"]["telegram_target_entity_id"] = 108
+    store.put("distribution_action", action_id, action)
+    guard = DistributionActionDraftingService._require_unprocessed_telegram_target
+    opportunity = SimpleNamespace(metadata={"native_research_status": "VERIFIED", "telegram_entity_id": 108})
+    with pytest.raises(ValueError, match="already has a prepared"):
+        guard(product, play, SelectedActionTarget("https://t.me/renamed/147", "text", "native"), opportunity)
+    opportunity.metadata["telegram_entity_id"] = 909
+    guard(product, play, SelectedActionTarget("https://t.me/community/147", "text", "native"), opportunity)
 
 
 def test_telegram_latest_empty_post_does_not_trigger_generic_promotion() -> None:

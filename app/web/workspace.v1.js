@@ -856,6 +856,10 @@
         await refreshWorkspaceWithoutResearch();
       } catch (error) {
         showNotice(error.message, true);
+        if (error.status === 503) {
+          box.classList.add('hidden');
+          await refreshWorkspaceWithoutResearch().catch(() => {});
+        }
       } finally {
         button.disabled = false;
       }

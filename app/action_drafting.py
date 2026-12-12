@@ -58,7 +58,11 @@ from app.schemas import ProductProfileView
 from app.telegram_group_draft_history import TelegramGroupReviewChanged, pending_group_review_opportunities
 from app.telegram_group_draft_scope import TelegramGroupDraftScope, current_group_draft_opportunity
 from app.telegram_message_precheck import precheck_telegram_target
-from app.telegram_processed_targets import processed_telegram_target_keys, telegram_target_key
+from app.telegram_processed_targets import (
+    processed_telegram_target_keys,
+    telegram_target_keys,
+    telegram_target_peer,
+)
 from app.telegram_review_policy import telegram_review_policy
 from app.telegram_target_excerpt import compact_telegram_target
 from app.telegram_writer_examples import writer_examples
@@ -875,6 +879,7 @@ class DistributionActionDraftingService:
         product: ProductProfileView,
         play: DistributionPlayView,
         target: SelectedActionTarget,
+        opportunity: DistributionOpportunityView | None = None,
     ) -> None:
         """Block duplicate target drafts before any LLM or execution state mutation."""
         if (
@@ -888,10 +893,11 @@ class DistributionActionDraftingService:
         ):
             return
 
-        key = telegram_target_key(play.action_type, target.url)
-        if key in processed_telegram_target_keys(
+        peer = telegram_target_peer(opportunity.metadata) if opportunity is not None else None
+        keys = telegram_target_keys(play.action_type, target.url, peer)
+        if keys.intersection(processed_telegram_target_keys(
             distribution_execution_service._store, product.id, identity_id=play.selected_identity_id,
-        ):
+        )):
             raise ValueError(
                 "Telegram target already has a prepared, attempted, skipped or executed "
                 "action for this identity; reconcile it instead of drafting again"
@@ -956,7 +962,7 @@ class DistributionActionDraftingService:
         target = self._selector.select(play, opportunity)
         if review_target is not None and str(target.url or "").rstrip("/").casefold() != review_target:
             raise TelegramGroupReviewChanged("Telegram group draft target changed")
-        self._require_unprocessed_telegram_target(product, play, target)
+        self._require_unprocessed_telegram_target(product, play, target, opportunity)
         policy = self._applied_policy(play, opportunity)
         selected_project = self._voice_project_for_draft(
             product.id, play.platform, project_id=project_id
@@ -1104,7 +1110,7 @@ class DistributionActionDraftingService:
         if play.platform == DistributionPlatform.TELEGRAM:
             distribution_execution_service.require_active_slot(product.id, play)
         target = self._selector.select(play, opportunity)
-        self._require_unprocessed_telegram_target(product, play, target)
+        self._require_unprocessed_telegram_target(product, play, target, opportunity)
         policy = self._applied_policy(play, opportunity)
         template = next(item for item in TACTIC_CATALOG if item.tactic_id == play.tactic_id)
         briefs = conversion_scenario_planner.variants(

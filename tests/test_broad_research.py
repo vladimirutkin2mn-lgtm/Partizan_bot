@@ -6,10 +6,12 @@ import pytest
 
 from app.broad_research import (
     BroadResearchService,
+    BroadResearchUnavailableError,
     PreviewResearchUnavailableError,
     ResearchExecutionStatus,
     ResearchSurface,
 )
+from app.config import get_settings
 from app.distribution_types import DistributionPlatform
 from app.models import ProductProfileStatus
 from app.runtime_store import MemoryRuntimeStateStore
@@ -19,7 +21,14 @@ from app.schemas import (
     ICPView,
     ProductProfileView,
 )
-from app.search import DiscoveryQuery, MockSearchProvider, SearchHit, SearchProvider, SourceClass
+from app.search import (
+    DiscoveryQuery,
+    MockSearchProvider,
+    OpenAIWebSearchProvider,
+    SearchHit,
+    SearchProvider,
+    SourceClass,
+)
 
 PRODUCT_ID = UUID("11111111-1111-4111-8111-111111111111")
 
@@ -135,6 +144,85 @@ async def test_preview_research_distinguishes_weak_evidence_from_provider_outage
     assert await empty.discover_preview(_product(), _icp_result()) is None
     with pytest.raises(PreviewResearchUnavailableError, match="temporarily unavailable"):
         await failing.discover_preview(_product(), _icp_result())
+
+
+@pytest.mark.asyncio
+async def test_existing_web_queries_are_shared_by_preview_retry_and_full_research():
+    class Empty(EmptyProvider):
+        def __init__(self):
+            self.queries = []
+
+        async def search(self, discovery_query, limit=5):
+            self.queries.append(discovery_query)
+            return []
+
+    product, icps = _product(), _icp_result()
+    icps.icps[1].pain = "Different bookkeeping pain"
+    provider = Empty()
+    service = BroadResearchService(MemoryRuntimeStateStore(), provider)
+    assert await service.discover_preview(product, icps) is None
+    preview_queries = set(provider.queries)
+    assert len(preview_queries) == 6
+    report = await service.discover(product, icps)
+    assert report.opportunity_count == 0 and report.successful_query_count == 12
+    assert len(provider.queries) == len(set(provider.queries)) == 12
+    assert not preview_queries.intersection(provider.queries[6:])
+
+    provider.queries.clear()
+    service.reset()
+    assert await service.discover_preview(product, icps) is None
+    assert await service.discover_preview(product, icps) is None
+    assert len(provider.queries) == len(set(provider.queries)) == 12
+    assert "segment 2" in provider.queries[6].query
+
+
+@pytest.mark.asyncio
+async def test_failed_public_web_queries_can_recover_while_successful_empty_queries_are_reused():
+    class Intermittent(EmptyProvider):
+        def __init__(self):
+            self.fail = True
+            self.queries = []
+
+        async def search(self, discovery_query, limit=5):
+            self.queries.append(discovery_query)
+            if self.fail and discovery_query.source_class is SourceClass.COMMUNITY:
+                raise TimeoutError("public search timed out")
+            return []
+
+    product, icps = _product(), _icp_result()
+    provider = Intermittent()
+    service = BroadResearchService(MemoryRuntimeStateStore(), provider)
+    with pytest.raises(BroadResearchUnavailableError, match="temporarily unavailable"):
+        await service.discover(product, icps)
+    assert service.get(product.id) is None
+    missing = [query for query in provider.queries if query.source_class is SourceClass.COMMUNITY]
+    provider.fail = False
+    provider.queries.clear()
+    assert (await service.discover(product, icps)).opportunity_count == 0
+    assert provider.queries == missing and len(missing) == 2
+    assert service.get(product.id) is not None
+
+
+@pytest.mark.asyncio
+async def test_public_web_cache_distinguishes_different_effective_provider_options(monkeypatch):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "openai_task_models", "preview_scan=fast,broad_research=deep")
+    monkeypatch.setattr("openai.OpenAI", lambda **_: object())
+    provider = OpenAIWebSearchProvider(api_key="test-key", model="base")
+    calls = []
+
+    async def search(query, *, limit):
+        calls.append((provider.request_options()["model"], query))
+        return []
+
+    monkeypatch.setattr(provider, "search", search)
+    service = BroadResearchService(MemoryRuntimeStateStore(), provider)
+    product, icps = _product(), _icp_result()
+    await service.discover_preview(product, icps)
+    await service.discover(product, icps)
+    preview = {query for model, query in calls if model == "fast"}
+    full = {query for model, query in calls if model == "deep"}
+    assert len(preview) == 6 and preview <= full
 
 
 @pytest.mark.asyncio

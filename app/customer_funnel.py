@@ -7,7 +7,11 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from app.audience_intelligence_service import audience_intelligence_service
-from app.broad_research import BroadResearchService, PreviewResearchUnavailableError
+from app.broad_research import (
+    BroadResearchService,
+    BroadResearchUnavailableError,
+    PreviewResearchUnavailableError,
+)
 from app.config import get_settings
 from app.customer_schemas import (
     CustomerClarificationAnswerRequest,
@@ -296,14 +300,7 @@ class CustomerFunnelService:
         if not baseline or baseline.get("deleted_at") or baseline.get("product_id") != str(product_id):
             raise ValueError("PROJECT_CHANGED_DURING_RESEARCH")
         project = dict(baseline)
-        try:
-            icp_result = icp_service.get(product_id)
-        except KeyError:
-            icp_result = await icp_service.generate(product)
-        research_status, research_message, free_opportunity = await self._run_free_research(
-            product,
-            icp_result,
-        )
+        research_status, research_message, free_opportunity = await self._preview_search(project, product)
         revision = assert_source_current(self._store, product)
         direction_payload = CustomerPreviewRequest(
             brief=product.description[:6000],
@@ -461,11 +458,6 @@ class CustomerFunnelService:
             raise ValueError("PROJECT_CHANGED_DURING_RESEARCH")
         project = dict(baseline)
         assert_source_current(self._store, product)
-        try:
-            icp_result = icp_service.get(product_id)
-        except KeyError:
-            icp_result = await icp_service.generate(product)
-
         preview = dict(project.get("preview") or {})
         understanding = CustomerProductUnderstandingView.model_validate(
             preview.get("understanding") or self._understanding(product).model_dump(mode="json")
@@ -486,25 +478,12 @@ class CustomerFunnelService:
                 )
             )
 
-        existing = preview.get("free_opportunity")
-        if isinstance(existing, dict) and starting_move_result_current(
-            self._store, project, preview.get("research_product_revision_id"),
-        ):
-            free_opportunity = CustomerFreeOpportunityView.model_validate(existing)
-            research_status = "FOUND"
-            research_message = "Partizan already found a concrete public-web opportunity with evidence."
-        else:
-            research_status, research_message, free_opportunity = await self._run_free_research(
-                product,
-                icp_result,
-            )
-            preview["research_product_revision_id"] = assert_source_current(self._store, product)
-            preview["free_research_status"] = research_status
-            preview["free_research_message"] = research_message
-            preview["free_opportunity"] = (
-                free_opportunity.model_dump(mode="json")
-                if free_opportunity is not None
-                else None
+        research_status, research_message, free_opportunity = await self._preview_search(project, product)
+        if not self._saved_free_opportunity(project):
+            preview.update(
+                research_product_revision_id=assert_source_current(self._store, product),
+                free_research_status=research_status, free_research_message=research_message,
+                free_opportunity=free_opportunity.model_dump(mode="json") if free_opportunity else None,
             )
             project["preview"] = preview
             self._persist_preview_research(baseline, project)
@@ -760,6 +739,7 @@ class CustomerFunnelService:
             return self._needs_input(project, intake.product.id, intake.clarifications)
 
         product_intake_service.confirm(intake.product.id)
+        self._persist(project)
         return await self._finish_research(project, intake.product.id)
 
     async def answer_clarification(
@@ -809,7 +789,20 @@ class CustomerFunnelService:
 
         broad = self._broad_research.get(product_id)
         if broad is None:
-            broad = await self._broad_research.discover(product, icp_result)
+            try:
+                broad = await self._broad_research.discover(product, icp_result)
+            except BroadResearchUnavailableError:
+                if baseline and baseline.get("research_state") in {"NEEDS_INPUT", "READY"}:
+                    retry = {
+                        **baseline, "research_state": "NOT_STARTED",
+                        "updated_at": datetime.now(UTC).isoformat(),
+                    }
+                    if retry.get("status") == "RESEARCH_READY":
+                        retry["status"] = "UNLOCKED"
+                    retry.pop("research", None)
+                    retry.pop("research_product_revision_id", None)
+                    self._store.compare_and_swap(CUSTOMER_PROJECT_NAMESPACE, project["id"], baseline, retry)
+                raise
 
         icps = [
             CustomerICPView(
@@ -967,6 +960,12 @@ class CustomerFunnelService:
             except KeyError:
                 project = {**project, "research_state": "NOT_STARTED", "research_requires_refresh": True}
                 project.pop("research", None)
+            else:
+                research = project.get("research") or {}
+                if research.get("opportunities") == [] and self._broad_research.get(
+                    UUID(str(project["product_id"]))
+                ) is None:
+                    project = {**project, "research_state": "NOT_STARTED", "status": "UNLOCKED"}
         preview = (project or {}).get("preview") or {}
         if preview.get("free_opportunity") and not starting_move_result_current(
             self._store, project, preview.get("research_product_revision_id"),
@@ -1103,6 +1102,27 @@ class CustomerFunnelService:
             business_model=(str(product.business_model)[:160] if product.business_model else None),
             language=(str(product.language)[:80] if product.language else None),
         )
+
+    def _saved_free_opportunity(self, project: dict) -> CustomerFreeOpportunityView | None:
+        preview = project.get("preview") or {}
+        free = preview.get("free_opportunity")
+        if isinstance(free, dict) and starting_move_result_current(
+            self._store, project, preview.get("research_product_revision_id"),
+        ):
+            return CustomerFreeOpportunityView.model_validate(free)
+        return None
+
+    async def _preview_search(self, project, product) -> tuple[str, str, CustomerFreeOpportunityView | None]:
+        existing = self._saved_free_opportunity(project)
+        if existing is not None:
+            return (
+                "FOUND", "Partizan already found a concrete public-web opportunity with evidence.", existing,
+            )
+        try:
+            icp_result = icp_service.get(product.id)
+        except KeyError:
+            icp_result = await icp_service.generate(product)
+        return await self._run_free_research(product, icp_result)
 
     async def _run_free_research(
         self,

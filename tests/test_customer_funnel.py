@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.broad_research import (
+    BROAD_RESEARCH_NAMESPACE,
     BroadResearchEvidenceView,
     BroadResearchOpportunityView,
     BroadResearchService,
@@ -22,7 +23,7 @@ from app.models import ProductProfileStatus
 from app.product_intake import product_intake_service
 from app.product_source import ProductSourceContext, ProductSourceType
 from app.runtime_store import MemoryRuntimeStateStore
-from app.search import MockSearchProvider
+from app.search import MockSearchProvider, SearchHit
 from app.website_intake import WebsiteSnapshot
 
 client = TestClient(app)
@@ -482,18 +483,17 @@ def test_confirmed_preview_returns_one_real_opportunity_before_funding(monkeypat
         fake_preview_research,
     )
 
-    confirmed = client.post(
-        f"/v1/customer-projects/{preview['project_id']}/confirm-preview",
-        headers={"X-Partizan-Customer-Token": preview["customer_token"]},
-        json={
-            "product": "AI bookkeeping assistant",
-            "for_whom": "Automates bookkeeping and tax admin.",
-            "likely_customer": "Independent freelancers",
-            "market": "United States",
-            "goal": "Get first users",
-            "budget_usd": 10,
-        },
-    )
+    path = f"/v1/customer-projects/{preview['project_id']}/confirm-preview"
+    headers = {"X-Partizan-Customer-Token": preview["customer_token"]}
+    payload = {
+        "product": "AI bookkeeping assistant",
+        "for_whom": "Automates bookkeeping and tax admin.",
+        "likely_customer": "Independent freelancers",
+        "market": "United States",
+        "goal": "Get first users",
+        "budget_usd": 10,
+    }
+    confirmed = client.post(path, headers=headers, json=payload)
 
     assert confirmed.status_code == 200
     data = confirmed.json()
@@ -504,12 +504,72 @@ def test_confirmed_preview_returns_one_real_opportunity_before_funding(monkeypat
     assert data["free_opportunity"]["provenance"][0]["url"] == "https://www.reddit.com/r/freelance/"
     assert data["free_opportunity"]["recommended_action"]
     assert data["directions"]
+    async def must_not_search(*_):
+        pytest.fail("The same confirmed card already has an opportunity")
+
+    monkeypatch.setattr(customer_funnel_service._broad_research, "discover_preview", must_not_search)
+    repeated = client.post(path, headers=headers, json=payload)
+    assert repeated.json()["free_opportunity"] == data["free_opportunity"]
 
     full = client.post(
         f"/v1/customer-projects/{preview['project_id']}/deep-research",
         headers={"X-Partizan-Customer-Token": preview["customer_token"]},
     )
     assert full.status_code == 402
+
+
+@pytest.mark.parametrize("legacy_ready", [False, True])
+def test_full_research_retries_provider_failure_and_repairs_ambiguous_empty_report(monkeypatch, legacy_ready):
+    preview = client.post("/v1/customer-projects/preview", json=_preview_payload()).json()
+    headers = {"X-Partizan-Customer-Token": preview["customer_token"]}
+    path = f"/v1/customer-projects/{preview['project_id']}"
+    confirmed = client.post(f"{path}/confirm-preview", headers=headers, json={
+        "product": "AI bookkeeping assistant", "for_whom": "Automates bookkeeping and tax admin.",
+        "likely_customer": "Independent freelancers", "market": "United States",
+        "goal": "Get first users", "budget_usd": 10,
+    })
+    assert confirmed.status_code == 200
+    product_id = confirmed.json()["product_id"]
+    store = customer_funnel_service._store
+    project = store.get(CUSTOMER_PROJECT_NAMESPACE, preview["project_id"])
+    project["launch_unlocked"] = True
+    project["status"] = "UNLOCKED"
+    if legacy_ready:
+        revision = project["preview"]["research_product_revision_id"]
+        project.update(research_state="READY", status="RESEARCH_READY", research_product_revision_id=revision)
+        project["research"] = {"icps": [], "opportunities": []}
+        store.put(BROAD_RESEARCH_NAMESPACE, product_id, {
+            "product_id": product_id, "product_revision_id": revision, "icp_count": 2, "opportunity_count": 0,
+        })
+    store.put(CUSTOMER_PROJECT_NAMESPACE, preview["project_id"], project)
+    monkeypatch.setattr(
+        "app.customer_funnel.audience_intelligence_service.get", lambda _: SimpleNamespace(opportunities=[]),
+    )
+    calls = []
+    available = False
+
+    async def search(query, *, limit):
+        calls.append(query)
+        if not available:
+            raise TimeoutError("provider temporarily unavailable")
+        return [SearchHit("Freelancer bookkeeping", "https://t.me/freelancer_forum", "Group", query.query,
+                          query.source_class)]
+
+    monkeypatch.setattr(
+        customer_funnel_service._broad_research, "_search_provider", SimpleNamespace(search=search),
+    )
+    stalled = client.post(f"{path}/deep-research", headers=headers)
+    assert stalled.status_code == 503 and calls
+    assert client.get(path, headers=headers).json()["research_state"] == "NOT_STARTED"
+
+    available = True
+    repaired = client.post(f"{path}/deep-research", headers=headers)
+    assert repaired.status_code == 200, repaired.text
+    assert repaired.json()["state"] == "READY"
+    assert any("t.me/freelancer_forum" in str(row.get("url")) for row in repaired.json()["opportunities"])
+    completed = len(calls)
+    assert client.post(f"{path}/deep-research", headers=headers).json() == repaired.json()
+    assert len(calls) == completed
 
 
 def test_free_research_can_need_more_evidence_without_becoming_a_paywall(monkeypatch) -> None:

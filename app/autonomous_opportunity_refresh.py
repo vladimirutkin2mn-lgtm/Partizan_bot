@@ -50,7 +50,12 @@ from app.telegram_opportunity_preflight import (
     telegram_opportunity_preflight_service,
 )
 from app.telegram_participation_target import TelegramParticipationMode, latest_linked_comment_target
-from app.telegram_processed_targets import processed_telegram_target_keys, telegram_target_key
+from app.telegram_processed_targets import (
+    processed_telegram_target_keys,
+    telegram_target_key,
+    telegram_target_keys,
+    telegram_target_peer,
+)
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 
 AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE = "autonomous_opportunity_refresh"
@@ -645,7 +650,7 @@ class AutonomousOpportunityRefreshService:
             observed = preflight.current.get(self._preflight_key(url, mode))
             if observed is not None and observed.status == "READY":
                 qualified.append(opportunity)
-                targets[opportunity.id] = telegram_target_key(mode, url)
+                targets[opportunity.id] = (mode, url, telegram_target_peer(meta))
         if not qualified:
             return 0
         current = distribution.model_copy(update={"opportunities": qualified})
@@ -660,7 +665,8 @@ class AutonomousOpportunityRefreshService:
             identity = play.selected_identity_id
             if identity is None:
                 continue
-            target = targets[play.opportunity_id]
+            mode, url, peer = targets[play.opportunity_id]
+            target = telegram_target_key(mode, url, peer)
             if _LIVE_MODE_BY_KIND.get(play.action_type.value) != target[0]:
                 continue
             if target[0] == "STANDALONE_POST" and reserved_groups:
@@ -674,7 +680,7 @@ class AutonomousOpportunityRefreshService:
                 used_by_identity[identity] = processed_telegram_target_keys(
                     self._store, product.id, identity_id=identity,
                 )
-            if target not in used_by_identity[identity]:
+            if not used_by_identity[identity].intersection(telegram_target_keys(mode, url, peer)):
                 available.add(target)
         return len(available)
 

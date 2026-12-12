@@ -689,7 +689,15 @@
           renderResearch(next);
         } catch (error) {
           showNotice(error.message, true);
-          submit.disabled = false;
+          if (error.status === 503) {
+            box.classList.add('hidden');
+            $('research-button').classList.remove('hidden');
+            $('research-button').disabled = false;
+            $('payment-status').querySelector('strong').textContent = 'Research can be retried';
+            $('payment-status').querySelector('small').textContent = error.message;
+          } else {
+            submit.disabled = false;
+          }
         }
       });
       return;
