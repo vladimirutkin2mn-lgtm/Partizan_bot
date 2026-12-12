@@ -519,3 +519,14 @@ body.workspace-task-layout #design-budget #balance-available { font:700 35px/1.2
   .ws-simple:has(#login-gate:not(.hidden)) .ws-header-inner { padding:15px; gap:12px; }
   .ws-simple:has(#login-gate:not(.hidden)) .design-auth-nav { gap:12px; flex-wrap:wrap; }
 }
+
+/* The first finding is read on a light card, including the source and next step. */
+.design-start #free-opportunity :is(.opportunity-detail,.opportunity-evidence) {
+  border-top:var(--v5-card); margin-top:17px; padding-top:16px;
+}
+.design-start #free-opportunity .opportunity-detail p { color:var(--rd-ink); margin-top:5px; }
+.design-start #free-opportunity :is(.opportunity-detail,.opportunity-evidence) > span { color:var(--rd-muted); font-size:11px; }
+.design-start #free-opportunity .opportunity-evidence > a { background:#eff7f3; border:var(--v5-card); }
+.design-start #free-opportunity .opportunity-evidence strong { color:var(--rd-green); font-size:14px; }
+.design-start #free-opportunity .opportunity-evidence small,
+.design-start #free-opportunity .opportunity-boundary { color:var(--rd-muted); font-size:13px; overflow-wrap:anywhere; }
