@@ -206,3 +206,51 @@
     });
   });
 })();
+
+// Illustrative landing report. Independent of authentication and customer data.
+(() => {
+  const panel = document.querySelector('.sample-report');
+  if (!panel) return;
+  const counts = [1,4,3,5,3,2,6,3,4,8,5,3,7,3,5,6,4,6,3,8,7,5,6,3,6,4,8,7,9,11];
+  const control = panel.querySelector('input');
+  const buttons = panel.querySelectorAll('[data-sample-days]');
+  const part = id => panel.querySelector('#sample-' + id);
+  const x = i => 28 + i * 416 / control.max;
+  const y = count => 137 - 10 * count;
+  const date = i => {
+    const day = 12 - Number(control.max) + i;
+    return day > 0 ? 'Dec ' + day : 'Nov ' + (day + 30);
+  };
+  function readDay() {
+    const i = control.valueAsNumber;
+    const value = counts[29 - Number(control.max) + i];
+    const label = date(i) + ' · ' + value + (value === 1 ? ' start' : ' starts');
+    part('day').textContent = label;
+    part('point').setAttribute('cx', x(i));
+    part('point').setAttribute('cy', y(value));
+    control.setAttribute('aria-valuetext', label);
+  }
+  function showPeriod(days) {
+    const rows = counts.slice(-days);
+    const total = rows.reduce((a,b) => a+b, 0);
+    part('total').textContent = total;
+    part('sends').textContent = days === 7 ? 6 : 23;
+    part('cost').textContent = '$' + (total * .4).toFixed(2);
+    buttons.forEach(b => b.setAttribute('aria-pressed', Number(b.dataset.sampleDays) === days));
+    control.max = String(days - 1);
+    control.value = control.max;
+    let path = 'M28 ' + y(rows[0]);
+    for (let i = 1; i < days; i++) {
+      const mid = (x(i - 1) + x(i)) / 2;
+      path += ' C' + mid + ' ' + y(rows[i-1]) + ' ' + mid + ' ' + y(rows[i]) + ' ' + x(i) + ' ' + y(rows[i]);
+    }
+    part('line').setAttribute('d', path);
+    part('area').setAttribute('d', path + ' V137H28Z');
+    part('dates').innerHTML = (days === 7 ? [0,1,2,3,4,5,6] : [0,6,12,17,23,29])
+      .map(i => `<text x="${x(i)}" y="161">${date(i)}</text>`).join('');
+    readDay();
+  }
+  buttons.forEach(b => b.addEventListener('click', () => showPeriod(Number(b.dataset.sampleDays))));
+  control.addEventListener('input', readDay);
+  showPeriod(7);
+})();

@@ -2804,3 +2804,41 @@ test('overview opens only current project clarifications and reuses the saved fo
   assert.deepEqual(mutations(ui), []);
   assert.deepEqual(ui.errors, []);
 });
+
+test('V5 illustrative report changes period and day without contacting campaign APIs', async t => {
+  const ui = await open('/');
+  t.after(ui.close);
+  const {d, w} = ui;
+  const calls = ui.calls.length;
+  assert.equal(d.getElementById('sample-total').textContent, '48');
+  d.querySelector('[data-sample-days="30"]').click();
+  assert.equal(d.getElementById('sample-total').textContent, '155');
+  assert.equal(d.getElementById('sample-cost').textContent, '$62.00');
+  const range = d.querySelector('.sample-graph input');
+  range.value = '0';
+  range.dispatchEvent(new w.Event('input', {bubbles:true}));
+  assert.equal(range.getAttribute('aria-valuetext'), 'Nov 13 · 1 start');
+  assert.equal(ui.calls.length, calls);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('V5 overview trend follows the project measure and report period without writes', async t => {
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture('BOT_START')});
+  t.after(ui.close);
+  const {d, w} = ui;
+  const plot = d.getElementById('growth-daily');
+  const range = plot.querySelector('input');
+  assert.equal(range.max, '6');
+  assert.match(range.getAttribute('aria-valuetext'), /3 bot starts/);
+  range.value = '0';
+  range.dispatchEvent(new w.Event('input', {bubbles:true}));
+  assert.match(plot.querySelector('strong').textContent, /0 bot starts/);
+  const period = d.getElementById('growth-period-select');
+  period.value = '30';
+  period.dispatchEvent(new w.Event('change', {bubbles:true}));
+  await flush();
+  assert.equal(plot.querySelector('input').max, '29');
+  assert.equal(d.getElementById('growth-customers').textContent, '3');
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});

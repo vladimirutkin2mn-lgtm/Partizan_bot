@@ -40,6 +40,11 @@ _ASSETS = {
     "outreach-autosend.v1.js": "text/javascript; charset=utf-8",
 }
 _LANDING_ASSETS = {
+    "customer.v5.css": "text/css; charset=utf-8",
+    "inter-400.0819d0b7e9.woff": "font/woff",
+    "inter-700.5dc4d4f207.woff": "font/woff",
+    "manrope-700.7e9967c034.woff": "font/woff",
+    "summit.86cbf1fff8.svg": "image/svg+xml",
     "design.v1.css": "text/css; charset=utf-8",
     "design.native.v1.css": "text/css; charset=utf-8",
     "landing.v1.css": "text/css; charset=utf-8",
@@ -75,6 +80,7 @@ def _release_headers(settings: Settings, *, revision_name: str, revision: str) -
 
 
 _START_ASSETS = {
+    "customer.v5.css": "text/css; charset=utf-8",
     "design.v1.css": "text/css; charset=utf-8",
     "design.native.v1.css": "text/css; charset=utf-8",
     "start.design.v1.js": "text/javascript; charset=utf-8",
@@ -90,6 +96,7 @@ _START_ASSETS = {
 
 _START_ASSET_REVISION = _content_revision("start.v2.html", *_START_ASSETS)
 _CUSTOMER_WORKSPACE_ASSETS = {
+    "customer.v5.css": "text/css; charset=utf-8",
     "workspace.locale.v1.js": "text/javascript; charset=utf-8",
     "workspace.locale.v1.css": "text/css; charset=utf-8",
     "workspace.spending-limit.v4.js": "text/javascript; charset=utf-8",
@@ -162,6 +169,7 @@ _CUSTOMER_WORKSPACE_ASSET_REVISION = _content_revision(
     *_CUSTOMER_WORKSPACE_ASSETS,
 )
 _LANDING_ASSET_REVISION = _content_revision(
+    "customer.v5.css",
     "landing.v1.html",
     "landing.v1.css",
     "landing.account.v1.css",
@@ -214,6 +222,10 @@ async def marketing_site(
         1,
     )
     html = html.replace(_LANDING_SCRIPT_MARKER, landing_script, 1)
+    html = html.replace(
+        "/site/assets/customer.v5.css",
+        f"/site/assets/customer.v5.css?v={_LANDING_ASSET_REVISION}",
+    )
     html = html.replace(
         'href="/start"',
         f'href="/start?release={_START_ASSET_REVISION}"',
