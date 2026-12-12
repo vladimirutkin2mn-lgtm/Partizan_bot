@@ -132,6 +132,56 @@ def adapter(store, verdict="UNRELATED", *, failure=False):
 
 
 @pytest.mark.asyncio
+async def test_manual_rejection_wins_over_overlapping_native_handle_compaction(monkeypatch):
+    store, product, icps = setup()
+    before = seed(store, product, decision="CONFIRMED")
+    registry = TelegramCommunityRegistry(store)
+    instance, _, calls = adapter(store)
+    replace = store.replace_snapshots
+    reviewed = False
+
+    def save_with_concurrent_review(changes):
+        nonlocal reviewed
+        if not reviewed:
+            reviewed = True
+            registry.review(
+                product_id=product.id, canonical_key=before["canonical_key"], title=before["title"],
+                url=before["url"], kind=before["kind"], metadata=before["metadata"],
+                decision="REJECTED", reason="User reviewed the audience",
+            )
+        return replace(changes)
+
+    monkeypatch.setattr(store, "replace_snapshots", save_with_concurrent_review)
+    assert await instance.refresh_registered(product, icps) == []
+    rows = registry.list_for_product(product.id)
+    assert reviewed and calls == []
+    assert len(rows) == 1
+    assert rows[0]["id"].endswith(":entity:42")
+    assert registry.hydrate_metadata(rows[0])["audience_decision"] == "REJECTED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_unsure_fit_survives_handle_change_but_does_not_apply_to_a_different_peer(legacy):
+    store, product, icps = setup()
+    instance, _, calls = adapter(store, verdict="INSUFFICIENT")
+    fit = instance._semantic_fit
+    metadata = {"native_research_status": "VERIFIED", "telegram_entity_id": 42, "about": "Web3 hiring"}
+    args = dict(product=product, icp=audience_summary(icps), title="Community", metadata=metadata)
+    assert (await fit.evaluate(**args, handle="oldname"))["status"] == "EVALUATED"
+    if legacy:
+        key = f"{product.id}:entity:42"
+        row = store.get(AUDIENCE_FIT_CACHE_NAMESPACE, key)
+        store.put(AUDIENCE_FIT_CACHE_NAMESPACE, f"{product.id}:oldname", row)
+        store.delete(AUDIENCE_FIT_CACHE_NAMESPACE, key)
+    assert (await fit.evaluate(**args, handle="newname"))["status"] == "CACHED"
+    assert len(calls) == 1
+    metadata["telegram_entity_id"] = 43
+    assert (await fit.evaluate(**args, handle="oldname"))["status"] == "EVALUATED"
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("decision", ["CONFIRMED", "REJECTED"])
 async def test_settled_decision_survives_new_posts_and_old_cache_age(decision):
     store, product, icps = setup()
@@ -410,7 +460,7 @@ async def test_legacy_rejection_without_full_segment_coverage_is_reassessed_once
     assert row["audience_fit"]["status"] == "REJECTED"
     row["metadata"]["semantic_audience_fit"].pop("audience_segments_evaluated")
     store.put(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, row["id"], row)
-    key = f"{product.id}:testcommunity"
+    key = f"{product.id}:entity:42"
     cached = store.get(AUDIENCE_FIT_CACHE_NAMESPACE, key)
     cached.pop("audience_segments_evaluated")
     store.put(AUDIENCE_FIT_CACHE_NAMESPACE, key, cached)

@@ -21,7 +21,7 @@ from app.config import get_settings
 from app.openai_usage import capture_openai_usage_rows, log_openai_usage
 from app.product_revisions import product_revision
 from app.runtime_store import RuntimeStateStore, get_runtime_store
-from app.telegram_audience_decisions import _audience_fingerprint, incomplete_semantic_coverage
+from app.telegram_audience_decisions import audience_fingerprint, incomplete_semantic_coverage
 
 AUDIENCE_FIT_CACHE_NAMESPACE = "telegram_audience_semantic_fit_v1"
 AUDIENCE_FIT_BUDGET_NAMESPACE = "telegram_audience_semantic_budget_v1"
@@ -174,7 +174,7 @@ def _fingerprint(product, icp, *, title: str, about: str, version: str = PROMPT_
         "product_revision": product_revision(
             product.model_dump(mode="json") if hasattr(product, "model_dump") else vars(product)
         ),
-        "audience_revision": getattr(icp, "audience_revision_id", None) or _audience_fingerprint([icp]),
+        "audience_revision": getattr(icp, "audience_revision_id", None) or audience_fingerprint([icp]),
         # The audience revision above already covers every segment. Keep this
         # component stable so older DIRECT verdicts still hit the cache.
         "audience_profiles": getattr(
@@ -236,6 +236,12 @@ def _native_messages(metadata: dict) -> list[str]:
             if len(result) == 2:
                 break
     return result
+
+
+def semantic_audience_cache_key(product_id, handle, entity_id) -> str:
+    if entity_id is not None:
+        return f"{product_id}:entity:{entity_id}"
+    return f"{product_id}:{str(handle).lstrip('@').casefold()}"
 
 
 class TelegramAudienceSemanticFit:
@@ -305,7 +311,9 @@ class TelegramAudienceSemanticFit:
             about=str(metadata.get("about") or "").strip(),
             version=self.prompt_version,
         )
-        key = f"{product.id}:{str(handle).lstrip('@').casefold()}:{digest}"
+        entity_id = None if self.femdom_v2_calibration_once else metadata.get("telegram_entity_id")
+        scope = semantic_audience_cache_key(product.id, handle, entity_id)
+        key = f"{scope}:{digest}"
         claim = {"token": str(uuid4()), "expires_at": (clock + timedelta(minutes=2)).isoformat()}
         if not self.store.put_if_absent(AUDIENCE_FIT_INFLIGHT_NAMESPACE, key, claim):
             prior = self.store.get(AUDIENCE_FIT_INFLIGHT_NAMESPACE, key) or {}
@@ -358,17 +366,38 @@ class TelegramAudienceSemanticFit:
             return {"status": "UNVERIFIED_NATIVE"}
         about = str(metadata.get("about") or "").strip()
         title = title.strip()
-        key = f"{product_id}:{str(handle).lstrip('@').casefold()}"
+        entity_id = metadata.get("telegram_entity_id")
+        key = semantic_audience_cache_key(
+            product_id, handle, None if self.femdom_v2_calibration_once else entity_id,
+        )
+        handle_key = semantic_audience_cache_key(product_id, handle, None)
         digest = _fingerprint(product, icp, title=title, about=about, version=self.prompt_version)
-        old = self.store.get(AUDIENCE_FIT_CACHE_NAMESPACE, key)
-        previous = _cached(old, digest, now, self.prompt_version) if not force else None
+        previous = None
+        if not force:
+            old = self.store.get(AUDIENCE_FIT_CACHE_NAMESPACE, key)
+            if old is None and key != handle_key:
+                # Legacy rows used handles. Match the numeric peer before reusing a
+                # verdict when an address changed hands or the peer changed addresses.
+                old = self.store.get(AUDIENCE_FIT_CACHE_NAMESPACE, handle_key)
+                old_peer = (old or {}).get("telegram_entity_id") or metadata.get(
+                    "previous_telegram_entity_id",
+                )
+                if not _cached(old, digest, now, self.prompt_version) or (
+                    old_peer is not None and str(old_peer) != str(entity_id)
+                ):
+                    rows = self.store.list_namespace(
+                        AUDIENCE_FIT_CACHE_NAMESPACE,
+                        match={"product_id": str(product_id), "telegram_entity_id": entity_id},
+                    )
+                    compatible = [row for row in rows if _cached(row, digest, now, self.prompt_version)]
+                    old = max(compatible, key=lambda row: row["checked_at"], default=None)
+            previous = _cached(old, digest, now, self.prompt_version)
         profiles = getattr(icp, "audience_profiles", None)
         segment_count = len(profiles) if profiles else 1
         if previous and previous.get("rejected_fit") and incomplete_semantic_coverage(
             previous, segment_count
         ):
             previous = None
-        entity_id = metadata.get("telegram_entity_id")
         if previous and entity_id is not None:
             cached_entity = previous.get("telegram_entity_id") or metadata.get("previous_telegram_entity_id")
             if cached_entity is not None and str(cached_entity) != str(entity_id):
@@ -442,6 +471,9 @@ class TelegramAudienceSemanticFit:
                 return {"status": "EVIDENCE_RECHECK_DEFERRED"}
         failure_key = f"{key}:{request_digest}"
         previous_failure = self.store.get(AUDIENCE_FIT_FAILURE_NAMESPACE, failure_key) or {}
+        legacy_failure_key = f"{handle_key}:{request_digest}"
+        if not previous_failure and key != handle_key:
+            previous_failure = self.store.get(AUDIENCE_FIT_FAILURE_NAMESPACE, legacy_failure_key) or {}
         if previous_failure:
             retry_at = previous_failure.get("retry_at")
             if retry_at is None or now < datetime.fromisoformat(retry_at):
@@ -582,6 +614,8 @@ class TelegramAudienceSemanticFit:
         self.store.put(AUDIENCE_FIT_CACHE_NAMESPACE, key, row)
         if previous_failure:
             self.store.delete(AUDIENCE_FIT_FAILURE_NAMESPACE, failure_key)
+            if failure_key != legacy_failure_key:
+                self.store.delete(AUDIENCE_FIT_FAILURE_NAMESPACE, legacy_failure_key)
         self.store.put(
             AUDIENCE_FIT_DIAGNOSTIC_NAMESPACE,
             key,

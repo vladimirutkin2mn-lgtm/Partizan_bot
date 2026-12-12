@@ -134,6 +134,17 @@ class AudienceIntelligenceEngine:
     def last_attempts(self) -> list[PlatformDiscoveryAttempt]:
         return list(self._last_attempts)
 
+    def _plan_jobs(self, product, icps):
+        return [
+            (icp, adapter, request)
+            for icp in icps
+            for adapter in self._adapters
+            for request in adapter.build_requests(product, icp)
+        ]
+
+    async def _enrich_job(self, adapter, request, candidates):
+        return await adapter.enrich_candidates(request, candidates)
+
     async def discover(
         self,
         product: ProductProfileView,
@@ -141,13 +152,7 @@ class AudienceIntelligenceEngine:
         per_query_limit: int = 5,
         max_opportunities: int = 80,
     ) -> list[DistributionOpportunitySeed]:
-        jobs: list[tuple[ICPView, PlatformDiscoveryAdapter, PlatformDiscoveryRequest]] = []
-        for icp in icps:
-            for adapter in self._adapters:
-                jobs.extend(
-                    (icp, adapter, request)
-                    for request in adapter.build_requests(product, icp)
-                )
+        jobs = self._plan_jobs(product, icps)
 
         semaphore = asyncio.Semaphore(self._max_concurrency)
 
@@ -179,7 +184,7 @@ class AudienceIntelligenceEngine:
             normalized_candidate_count = len(candidates)
             enrichment_error: Exception | None = None
             try:
-                candidates = await adapter.enrich_candidates(request, candidates)
+                candidates = await self._enrich_job(adapter, request, candidates)
             except Exception as exc:
                 # Native/platform enrichment is additional evidence. Never fabricate it and
                 # never discard valid generic public evidence when the native provider fails.

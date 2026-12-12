@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -226,7 +225,7 @@ class DiscoveryRelevanceLearningService:
         negative_terms = self.snapshot(normalized_product_id)["negative_terms"]
         filtered: list[str] = []
         for hint in self._dedupe_hints(hints):
-            if self._tokens(hint) & negative_terms:
+            if len(self._tokens(hint) & negative_terms) >= 2:
                 continue
             filtered.append(hint)
         return filtered
@@ -246,8 +245,7 @@ class DiscoveryRelevanceLearningService:
         negative_terms = {
             str(term).casefold()
             for term, entry in (payload.get("negative_terms") or {}).items()
-            if self._entry_active(entry, now)
-            and int((entry or {}).get("count") or 0) >= MIN_NEGATIVE_THEME_OBSERVATIONS
+            if len(self._recent_theme_sources(entry, now)) >= MIN_NEGATIVE_THEME_OBSERVATIONS
         }
         return {
             "blocked_keys": blocked,
@@ -298,8 +296,8 @@ class DiscoveryRelevanceLearningService:
             blocked[memory_key] = current
 
         anchor_terms = self._anchor_terms(product, icps)
-        batch_term_counts: Counter[str] = Counter()
-        for row in unique_rejections.values():
+        sources_by_term: dict[str, set[str]] = {}
+        for memory_key, row in unique_rejections.items():
             if str(row.get("reason") or "") != "INSUFFICIENT_SEMANTIC_EVIDENCE":
                 continue
             title_terms = {
@@ -307,13 +305,21 @@ class DiscoveryRelevanceLearningService:
                 for term in self._tokens(str(row.get("title") or ""))
                 if term not in anchor_terms and term not in _GENERIC_TERMS
             }
-            batch_term_counts.update(title_terms)
+            for term in title_terms:
+                sources_by_term.setdefault(term, set()).add(memory_key)
 
-        for term, count in batch_term_counts.items():
-            current = dict(term_rows.get(term) or {})
-            current["count"] = int(current.get("count") or 0) + int(count)
-            current["last_seen_at"] = now.isoformat()
-            term_rows[term] = current
+        term_rows = {
+            term: entry for term, entry in term_rows.items() if self._recent_theme_sources(entry, now)
+        }
+        for term, sources in sources_by_term.items():
+            recent = self._recent_theme_sources(term_rows.get(term), now)
+            recent.update({key: now.isoformat() for key in sources})
+            selected = sorted(recent, key=lambda key: (recent[key], key), reverse=True)[:8]
+            term_rows[term] = {
+                "count": len(selected),
+                "last_seen_at": now.isoformat(),
+                "communities": {key: recent[key] for key in selected},
+            }
 
         blocked = self._trim_entries(blocked, MAX_BLOCKED_CANONICAL_KEYS)
         term_rows = self._trim_entries(term_rows, MAX_NEGATIVE_TERMS)
@@ -571,6 +577,16 @@ class DiscoveryRelevanceLearningService:
             return False
         last_seen = self._parse_datetime(entry.get("last_seen_at"))
         return last_seen is not None and last_seen >= now - NEGATIVE_LEARNING_TTL
+
+    def _recent_theme_sources(self, entry: Any, now: datetime) -> dict[str, str]:
+        # Old aggregate counts could represent the same community repeated.
+        sources = entry.get("communities") if isinstance(entry, dict) else None
+        if not isinstance(sources, dict):
+            return {}
+        return {
+            key: checked for key, checked in sources.items()
+            if self._entry_active({"last_seen_at": checked}, now)
+        }
 
     def _trim_entries(self, entries: dict[str, dict], limit: int) -> dict[str, dict]:
         ranked = sorted(

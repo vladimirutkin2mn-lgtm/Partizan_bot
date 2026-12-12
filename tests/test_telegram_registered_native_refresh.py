@@ -142,7 +142,7 @@ async def test_registry_rotates_seven_peers_without_research_search_calls():
     ]
     assert sorted(set(observed)) == [f"founders{i}" for i in range(7)]
     cursor = store.get("telegram_registered_native_refresh_cursor", str(product.id))
-    assert cursor["next_index"] == 0
+    assert cursor["rotation"] == []
     assert len(store.list_namespace(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE)) == 7
     # A failed direct lookup must not erase previously verified native state.
     failed = next(
@@ -383,7 +383,7 @@ async def test_inspector_wide_failure_does_not_starve_remaining_registry_handles
         assert states[f"founders{i}"]["registry_refresh_status"] == "DEFERRED"
 
     cursor = store.get("telegram_registered_native_refresh_cursor", str(product.id))
-    assert cursor["next_index"] == 3
+    assert cursor["rotation"] == ["founders3", "founders4", "founders5"]
     assert cursor["last_batch_error_type"] == "RuntimeError"
     assert set(cursor["last_batch_statuses"].values()) == {"RETRYABLE_FAILED"}
 
@@ -396,7 +396,7 @@ async def test_inspector_wide_failure_does_not_starve_remaining_registry_handles
     for i in range(3, 6):
         assert states[f"founders{i}"]["registry_refresh_status"] == "VERIFIED"
     cursor = store.get("telegram_registered_native_refresh_cursor", str(product.id))
-    assert cursor["next_index"] == 0
+    assert cursor["rotation"] == []
     assert cursor["last_batch_error_type"] is None
 
     # The failed first batch is retryable on the next rotation, not deleted.
@@ -563,7 +563,7 @@ async def test_second_inspection_floodwait_keeps_batch_pending():
         for c in results
     )
     cursor = store.get("telegram_registered_native_refresh_cursor", str(product.id))
-    assert cursor["next_index"] == 0
+    assert cursor["rotation"] == ["founders0", "founders1"]
     assert cursor["last_batch_error_type"] == "TELEGRAM_FLOOD_WAIT"
 
 

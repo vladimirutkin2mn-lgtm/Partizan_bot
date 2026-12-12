@@ -82,6 +82,10 @@ def test_current_telegram_slot_survives_earlier_out_of_window_active_snapshots(m
         })
 
     control_plane = InMemoryDistributionControlPlaneService(store)
+    store.put(DISTRIBUTION_IDENTITY_NAMESPACE, str(identity_id), {
+        "id": str(identity_id), "platform": "TELEGRAM", "theme": "Community",
+        "language": "English", "public_positioning": "Community profile", "status": "ACTIVE",
+    })
     assert control_plane.find_active_slot(identity_id, product_id).id == usable_id
     monkeypatch.setattr(
         "app.distribution_execution_service.distribution_control_plane_service", control_plane,

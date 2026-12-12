@@ -33,7 +33,7 @@ LEXICAL_REASONS = frozenset(
 )
 
 
-def _audience_fingerprint(profiles) -> str | None:
+def audience_fingerprint(profiles) -> str | None:
     if not profiles:
         return None
     # Regenerated UUIDs, ordering and scores are not changes to the audience.
@@ -51,7 +51,7 @@ def _audience_fingerprint(profiles) -> str | None:
 def audience_scope(store, product_id) -> tuple[str | None, int]:
     raw = store.get("icp_generation", str(product_id)) or {}
     profiles = raw.get("icps") or []
-    return _audience_fingerprint(profiles), len(profiles)
+    return audience_fingerprint(profiles), len(profiles)
 
 
 def audience_revision(store, product_id) -> str | None:
@@ -98,7 +98,7 @@ def audience_summary(icps):
     return SimpleNamespace(
         title=" | ".join(title[:per_title] for title in titles),
         pain=" | ".join(dict.fromkeys(value(row, "pain") for row in icps)),
-        audience_revision_id=_audience_fingerprint(icps),
+        audience_revision_id=audience_fingerprint(icps),
         audience_profiles=profiles,
         legacy_audience_profiles=legacy_profiles,
     )

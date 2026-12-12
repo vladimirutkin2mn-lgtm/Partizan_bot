@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from dataclasses import dataclass
+import json
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from urllib.parse import urlparse
@@ -10,6 +11,7 @@ from uuid import UUID, uuid5
 
 from pydantic import BaseModel, Field
 
+from app.database_advisory_lock import runtime_advisory_lock
 from app.distribution_types import DistributionPlatform
 from app.openai_usage import openai_usage_context
 from app.product_revisions import assert_source_current, require_current_result
@@ -18,6 +20,7 @@ from app.schemas import ICPGenerationResponse, ICPView, ProductProfileView
 from app.search import (
     DiscoveryQuery,
     MockSearchProvider,
+    OpenAIWebSearchProvider,
     SearchHit,
     SearchProvider,
     SourceClass,
@@ -25,8 +28,13 @@ from app.search import (
 )
 
 BROAD_RESEARCH_NAMESPACE = "broad_research_maps"
+BROAD_WEB_QUERY_NAMESPACE = "broad_web_query_results"
+_BROAD_WEB_RESEARCH_INFLIGHT = "broad_web_research_inflight"
 PLATFORM_PREVIEW_ATTEMPTS_NAMESPACE = "customer_starting_move_search_attempts"
 _PLATFORM_QUERY_COOLDOWN = timedelta(days=1)
+_WEB_RESULT_TTL = timedelta(days=1)
+_PREVIEW_QUERY_LIMIT = 6
+_BROAD_WEB_HIT_LIMIT = 2
 _BROAD_RESEARCH_UUID_NAMESPACE = UUID("5aa1e843-17ee-45b2-99bb-30e91d6efe28")
 
 
@@ -47,6 +55,10 @@ class ResearchExecutionStatus(StrEnum):
 
 class PreviewResearchUnavailableError(RuntimeError):
     """Raised when real public-web research cannot run at all."""
+
+
+class BroadResearchUnavailableError(RuntimeError):
+    """The search did not establish whether public evidence is available."""
 
 
 class PreviewSearchCooldown(Exception):
@@ -83,6 +95,7 @@ class BroadResearchMapView(BaseModel):
     icp_count: int = Field(ge=1)
     opportunity_count: int = Field(ge=0)
     opportunities: list[BroadResearchOpportunityView] = Field(default_factory=list)
+    successful_query_count: int | None = Field(default=None, ge=0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +197,9 @@ class BroadResearchService:
             require_current_result(self._store, product_id, result.product_revision_id)
         except KeyError:
             return None
+        if not result.opportunities and not result.successful_query_count:
+            # Older empty maps could have been written after all provider calls failed.
+            return None
         return result
 
     async def discover_preview(
@@ -204,6 +220,7 @@ class BroadResearchService:
         if isinstance(provider, MockSearchProvider):
             raise PreviewResearchUnavailableError("Public-web research is not configured.")
 
+        revision = assert_source_current(self._store, product)
         preferred = (
             ResearchSurface.COMMUNITY,
             ResearchSurface.DIRECTORY,
@@ -212,33 +229,77 @@ class BroadResearchService:
             ResearchSurface.PARTNERSHIP,
             ResearchSurface.SEARCH,
         )
-        queries = self._queries(product, icp_result.icps[0])
-        by_surface = {query.surface: query for query in queries}
-        attempted = False
-        successful_search = False
-        for surface in preferred:
-            query = by_surface[surface]
-            attempted = True
-            try:
-                with openai_usage_context("preview_scan", product.id):
-                    hits = await provider.search(query.discovery_query, limit=2)
-            except Exception:
-                continue
-            successful_search = True
-            if not hits:
-                continue
-            opportunity = (
-                self._search_cluster(product, query, list(hits))
-                if surface == ResearchSurface.SEARCH
-                else self._hit_opportunity(product, query, hits[0])
-            )
-            if opportunity.provenance:
-                return opportunity
-        if attempted and not successful_search:
+        queries = []
+        for icp in icp_result.icps:
+            by_surface = {query.surface: query for query in self._queries(product, icp)}
+            queries.extend(by_surface[surface] for surface in preferred)
+        requests = self._unique_web_queries(provider, queries, task="preview_scan")
+        attempted, failed = 0, 0
+        with runtime_advisory_lock(self._store, _BROAD_WEB_RESEARCH_INFLIGHT, str(product.id)) as acquired:
+            if not acquired:
+                raise RuntimeError("Public-web research is already running for this product.")
+            history = self._web_history(product.id, revision)
+            with openai_usage_context("preview_scan", product.id):
+                for key, query in requests.items():
+                    if key not in history:
+                        if attempted == _PREVIEW_QUERY_LIMIT:
+                            break
+                        attempted += 1
+                    try:
+                        hits = await self._public_web_search(
+                            provider, query, key, history, product.id, revision,
+                        )
+                    except Exception:
+                        failed += 1
+                        continue
+                    if hits:
+                        if query.surface == ResearchSurface.SEARCH:
+                            return self._search_cluster(product, query, hits)
+                        return self._hit_opportunity(product, query, hits[0])
+        if attempted and attempted == failed:
             raise PreviewResearchUnavailableError(
                 "Public-web research is temporarily unavailable."
             )
         return None
+
+    @staticmethod
+    def _unique_web_queries(
+        provider: SearchProvider, queries: list[_ResearchQuery], *, task: str,
+    ) -> dict[str, _ResearchQuery]:
+        unique = {}
+        options = provider.request_options(task=task) if isinstance(provider, OpenAIWebSearchProvider) else {}
+        for query in queries:
+            args = [
+                type(provider).__name__, options,
+                query.discovery_query.source_class.value, query.discovery_query.query, _BROAD_WEB_HIT_LIMIT,
+            ]
+            key = hashlib.sha256(json.dumps(args, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            unique.setdefault(key, query)
+        return unique
+
+    def _web_history(self, product_id: UUID, revision: str) -> dict:
+        saved = self._store.get(BROAD_WEB_QUERY_NAMESPACE, str(product_id)) or {}
+        if saved.get("product_revision_id") != revision:
+            return {}
+        cutoff = (datetime.now(UTC) - _WEB_RESULT_TTL).timestamp()
+        return {
+            key: row for key, row in (saved.get("queries") or {}).items() if row["checked_at"] > cutoff
+        }
+
+    async def _public_web_search(
+        self, provider, query, key, history, product_id, revision,
+    ) -> list[SearchHit]:
+        cached = history.get(key)
+        if cached is not None:
+            return [SearchHit(**hit) for hit in cached["hits"]]
+        hits = await provider.search(query.discovery_query, limit=_BROAD_WEB_HIT_LIMIT)
+        history[key] = {"checked_at": datetime.now(UTC).timestamp(), "hits": [asdict(hit) for hit in hits]}
+        # A partial scan can be interrupted. Each successful query is reusable
+        # by a retry or the other research entry point as soon as it returns.
+        self._store.put(BROAD_WEB_QUERY_NAMESPACE, str(product_id), {
+            "product_revision_id": revision, "queries": dict(history),
+        })
+        return hits
 
     async def discover_platform_preview(
         self,
@@ -309,21 +370,31 @@ class BroadResearchService:
         product: ProductProfileView,
         icp_result: ICPGenerationResponse,
     ) -> BroadResearchMapView:
-        assert_source_current(self._store, product)
+        revision = assert_source_current(self._store, product)
         require_current_result(self._store, product.id, getattr(icp_result, "product_revision_id", None))
         icps = list(icp_result.icps[:2])
         queries = [query for icp in icps for query in self._queries(product, icp)]
         provider = self._search_provider or get_search_provider()
-        with openai_usage_context("broad_research", product.id):
-            results = await asyncio.gather(
-                *(provider.search(item.discovery_query, limit=2) for item in queries),
-                return_exceptions=True,
-            )
+        requests = self._unique_web_queries(provider, queries, task="broad_research")
+        with runtime_advisory_lock(self._store, _BROAD_WEB_RESEARCH_INFLIGHT, str(product.id)) as acquired:
+            if not acquired:
+                raise RuntimeError("Public-web research is already running for this product.")
+            history = self._web_history(product.id, revision)
+            with openai_usage_context("broad_research", product.id):
+                results = await asyncio.gather(
+                    *(self._public_web_search(provider, query, key, history, product.id, revision)
+                      for key, query in requests.items()),
+                    return_exceptions=True,
+                )
 
         opportunities: list[BroadResearchOpportunityView] = []
         seen: set[tuple[ResearchSurface, str]] = set()
-        for query, result in zip(queries, results, strict=True):
-            if isinstance(result, BaseException) or not result:
+        completed_count = 0
+        for query, result in zip(requests.values(), results, strict=True):
+            if isinstance(result, BaseException):
+                continue
+            completed_count += 1
+            if not result:
                 continue
             hits = list(result)
             if query.surface == ResearchSurface.SEARCH:
@@ -341,6 +412,8 @@ class BroadResearchService:
                 seen.add(dedupe_key)
                 opportunities.append(self._hit_opportunity(product, query, hit))
 
+        if not opportunities and completed_count < len(requests):
+            raise BroadResearchUnavailableError("Public-web research is temporarily unavailable. Try again.")
         opportunities.sort(
             key=lambda item: (-item.relevance_score, item.surface.value, item.title.casefold())
         )
@@ -350,6 +423,7 @@ class BroadResearchService:
             icp_count=len(icps),
             opportunity_count=len(opportunities),
             opportunities=opportunities,
+            successful_query_count=completed_count,
         )
         self._store.put(
             BROAD_RESEARCH_NAMESPACE,
@@ -361,6 +435,7 @@ class BroadResearchService:
     def reset(self) -> None:
         if self._store.ephemeral:
             self._store.clear_namespace(BROAD_RESEARCH_NAMESPACE)
+            self._store.clear_namespace(BROAD_WEB_QUERY_NAMESPACE)
 
     def _queries(self, product: ProductProfileView, icp: ICPView) -> list[_ResearchQuery]:
         context = self._context(product, icp)

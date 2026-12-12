@@ -362,6 +362,31 @@ def test_standalone_portfolio_only_reserves_the_same_accounts_unresolved_group_m
     assert {item.play.id for item in items} == {env.plays[1].id, env.plays[2].id}
 
 
+@pytest.mark.asyncio
+async def test_worker_skips_renamed_post_but_can_draft_when_the_old_handle_belongs_to_a_new_peer(env):
+    identity = uuid4()
+    prior = env.old.model_copy(update={"selected_identity_id": identity})
+    record = seed_plan(env.store, prior, status="CANCELLED", target_url="https://t.me/oldchannel/321")
+    saved = record.action.model_dump(mode="json")
+    saved["operational_metadata"].update(customer_skipped_target=True, telegram_target_entity_id=54)
+    env.store.put("distribution_action", str(record.action.id), saved)
+
+    renamed, replacement = [
+        play(env.product_id).model_copy(update={"selected_identity_id": identity}) for _ in range(2)
+    ]
+    env.plays[:] = [renamed, replacement]
+    for candidate, alias, peer in [(renamed, "newchannel", 54), (replacement, "oldchannel", 855)]:
+        env.opportunities[candidate.opportunity_id] = SimpleNamespace(
+            url=f"https://t.me/{alias}", metadata={
+                "native_research_status": "VERIFIED", "telegram_entity_id": peer,
+                "action_target_url": f"https://t.me/{alias}/321", "action_target_specific": True,
+            },
+        )
+    results = await env.service.run_once(product_id=env.product_id)
+    assert results.waiting_approval_count == 1
+    assert env.prepared == [replacement.id]
+
+
 def test_foreign_product_pending_experiments_do_not_reserve_our_opportunity(env):
     foreign = play(uuid4(), env.fresh.opportunity_id)
     seed_plan(env.store, foreign)

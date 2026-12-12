@@ -11,11 +11,27 @@ _POST_MODES = {"COMMENT": "CHANNEL_COMMENT", "REPLY": "GROUP_REPLY"}
 _HANDLED = {"PREPARED", "APPROVED", "EXECUTED", "FAILED"}
 
 
-def telegram_target_key(mode: str, url: object) -> tuple[str, str]:
+def telegram_target_peer(metadata: dict) -> int | None:
+    if metadata.get("native_research_status") != "VERIFIED":
+        return None
+    try:
+        return int(str(metadata.get("telegram_entity_id"))) or None
+    except (ValueError, TypeError):
+        return None
+
+
+def telegram_target_key(mode: str, url: object, entity_id: int | None = None) -> tuple[str, str]:
     mode = _POST_MODES.get(mode, mode)
     canonical = public_telegram_url(url) if mode == "STANDALONE_POST" else canonical_public_post(url)
+    if entity_id is not None and canonical and mode in _POST_MODES.values():
+        return mode, f"entity:{entity_id}:message:{canonical.rsplit('/', 1)[-1]}"
     normalized = (canonical or str(url or "").strip().split("?", 1)[0].rstrip("/")).casefold()
     return mode, normalized
+
+
+def telegram_target_keys(mode: str, url: object, entity_id: int | None) -> set[tuple[str, str]]:
+    # For older actions with no verifiable original peer, preserve exact-URL history.
+    return {telegram_target_key(mode, url, entity_id), telegram_target_key(mode, url)}
 
 
 def _target_history(store: RuntimeStateStore, product_id: UUID, identity_id):
@@ -36,7 +52,14 @@ def _target_history(store: RuntimeStateStore, product_id: UUID, identity_id):
             handled = status in _HANDLED or owner_skipped
         else:
             continue
-        yield str(actor), telegram_target_key(action_type, action["target_url"]), action_id, handled
+        entity_id = metadata.get("telegram_target_entity_id")
+        if "telegram_target_entity_id" not in metadata and action_type in _POST_MODES:
+            original = store.get(
+                "audience_distribution_opportunity", str(action.get("opportunity_id")),
+            ) or {}
+            entity_id = telegram_target_peer(original.get("metadata") or {})
+        key = telegram_target_key(action_type, action["target_url"], entity_id)
+        yield str(actor), key, action_id, handled
 
 
 def processed_telegram_target_keys(
@@ -57,12 +80,15 @@ def processed_telegram_targets_by_identity(
     return by_identity
 
 
-def telegram_draft_id(store: RuntimeStateStore, product_id: UUID, identity_id, action_type, url) -> UUID:
+def telegram_draft_id(
+    store: RuntimeStateStore, product_id: UUID, identity_id, action_type, url, entity_id: int | None = None,
+) -> UUID:
     """Concurrent workers with the same target history must contend on the same INSERT."""
-    target = telegram_target_key(action_type, url)
+    target = telegram_target_key(action_type, url, entity_id)
+    matching = telegram_target_keys(action_type, url, entity_id)
     previous = []
     for _, key, action_id, handled in _target_history(store, product_id, identity_id):
-        if key == target:
+        if key in matching:
             if handled:
                 raise ValueError("This Telegram target has already been prepared or handled")
             previous.append(action_id)

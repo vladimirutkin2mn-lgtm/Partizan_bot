@@ -273,27 +273,31 @@ class TelegramCommunityRegistry:
             "kind": str(kind or ""),
             "metadata": dict(metadata or {}),
         }
-        matched = self._matching_rows(product_id, incoming)
-        merged = self._merge_rows(product_id, matched, incoming)
-        storage_key = str(merged["id"])
+        # A reviewed decision can land after the worker read an older fit.
+        # Re-read it on conflict, including when a handle row moves to a peer ID.
+        for _ in range(6):
+            matched = self._matching_rows(product_id, incoming)
+            merged = self._merge_rows(product_id, list(matched.values()), incoming)
+            storage_key = str(merged["id"])
+            changes = [
+                (TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, storage_key, matched.pop(storage_key, None), merged),
+                *((TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, key, row, None) for key, row in matched.items()),
+            ]
+            for alias in sorted(self._identity_aliases(self._aliases(merged))):
+                key = self._alias_index_key(product_id, alias)
+                prior = self._store.get(TELEGRAM_COMMUNITY_ALIAS_NAMESPACE, key)
+                index = {"product_id": str(product_id), "alias": alias, "registry_id": storage_key}
+                if prior != index:
+                    changes.append((TELEGRAM_COMMUNITY_ALIAS_NAMESPACE, key, prior, index))
+            if self._store.replace_snapshots(changes):
+                return merged
+        raise RuntimeError("Telegram community changed during update")
 
-        self._store.put(
-            TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE,
-            storage_key,
-            merged,
-        )
-        self._index_aliases(product_id, merged)
-        for row in matched:
-            old_key = str(row.get("id") or "")
-            if old_key and old_key != storage_key:
-                self._store.delete(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, old_key)
-        return merged
-
-    def _matching_rows(self, product_id: object, incoming: dict) -> list[dict]:
+    def _matching_rows(self, product_id: object, incoming: dict) -> dict[str, dict]:
         """Resolve rows through stable keys and reverse aliases without a namespace scan."""
         aliases = set(self._aliases(incoming))
         entity_id = self._row_metadata(incoming).get("telegram_entity_id")
-        matched_by_id: dict[str, dict] = {}
+        matched: dict[str, dict] = {}
         checked_storage_keys: set[str] = set()
         checked_aliases: set[str] = set()
 
@@ -327,29 +331,11 @@ class TelegramCommunityRegistry:
                     continue
                 if entity_id is None and saved_entity is not None:
                     entity_id = saved_entity
-                row_id = str(row.get("id") or storage_key)
-                if row_id in matched_by_id:
-                    continue
-                matched_by_id[row_id] = row
+                matched[storage_key] = row
                 aliases.update(self._aliases(row))
             if len(aliases) == before_alias_count:
                 break
-        return list(matched_by_id.values())
-
-    def _index_aliases(self, product_id: object, row: dict) -> None:
-        registry_id = str(row.get("id") or "")
-        if not registry_id:
-            return
-        for alias in sorted(self._identity_aliases(self._aliases(row))):
-            self._store.put(
-                TELEGRAM_COMMUNITY_ALIAS_NAMESPACE,
-                self._alias_index_key(product_id, alias),
-                {
-                    "product_id": str(product_id),
-                    "alias": alias,
-                    "registry_id": registry_id,
-                },
-            )
+        return matched
 
     @staticmethod
     def _alias_index_key(product_id: object, alias: str) -> str:

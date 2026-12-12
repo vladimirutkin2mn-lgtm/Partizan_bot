@@ -21,7 +21,11 @@ from app.distribution_types import DistributionActionType, DistributionPlatform
 from app.growth_planning import growth_planning_engine
 from app.product_intake import product_intake_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
-from app.telegram_processed_targets import processed_telegram_targets_by_identity, telegram_target_key
+from app.telegram_processed_targets import (
+    processed_telegram_targets_by_identity,
+    telegram_target_keys,
+    telegram_target_peer,
+)
 
 MIN_SCALE_PAID_USERS = 3
 DISTRIBUTION_DECISION_NAMESPACE = "distribution_growth_decision"
@@ -202,7 +206,9 @@ class InMemoryDistributionGrowthManagerService:
                 # Comments and replies use the native post. Standalone messages use the group URL.
                 target_url = metadata.get("action_target_url")
                 used = handled_targets.get(str(play.selected_identity_id))
-                if used and target_url and telegram_target_key(play.action_type, target_url) in used:
+                if used and target_url and used.intersection(
+                    telegram_target_keys(play.action_type, target_url, telegram_target_peer(metadata))
+                ):
                     continue
             signals = metadata.get("research_signals")
             learning_adjustment, learning_reason = self._learning_adjustment(

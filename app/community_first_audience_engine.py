@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from itertools import zip_longest
 
 from app.audience_intelligence import AudienceIntelligenceEngine
 from app.community_first_telegram_adapter import (
@@ -8,6 +9,7 @@ from app.community_first_telegram_adapter import (
     TELEGRAM_NATIVE_QUERY_CACHE_TTL,
     TELEGRAM_NATIVE_REPLENISH_NAMESPACE,
     CommunityFirstTelegramDiscoveryAdapter,
+    native_audience_scope,
 )
 from app.config import get_settings
 from app.discovery_intelligence import annotate_base_intelligence, propagate_surface_corroboration
@@ -82,6 +84,34 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             for adapter in self._adapters
         ]
         self._adapters = list(self._all_adapters)
+
+    def _plan_jobs(self, product, icps):
+        jobs = super()._plan_jobs(product, icps)
+        if not isinstance(self._provider, _PaidTelegramDiscoveryBudgetProvider):
+            return jobs
+        other_jobs = []
+        telegram_by_icp = {}
+        for job in jobs:
+            icp, _, request = job
+            if request.platform == DistributionPlatform.TELEGRAM:
+                telegram_by_icp.setdefault(icp.id, []).append(job)
+            else:
+                other_jobs.append(job)
+        query_jobs = {}
+        for across_icps in zip_longest(*telegram_by_icp.values()):
+            for job in across_icps:
+                if job is not None:
+                    query_jobs.setdefault(job[2].discovery_query.query, job)
+        query = self._provider.select_query(list(query_jobs))
+        return [query_jobs[query], *other_jobs] if query is not None else other_jobs
+
+    async def _enrich_job(self, adapter, request, candidates):
+        if (
+            isinstance(self._provider, _PaidTelegramDiscoveryBudgetProvider)
+            and isinstance(adapter, CommunityFirstTelegramDiscoveryAdapter)
+        ):
+            return await adapter.enrich_candidates(request, candidates, paid_web_results=True)
+        return await super()._enrich_job(adapter, request, candidates)
 
     async def discover(
         self,
@@ -166,7 +196,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 # Paid fallback is only a last resort for an actually completed
                 # recent native query that returned no qualifying communities.
                 native_completed_empty = self._native_no_fit_confirmed(
-                    getattr(product, "id", None)
+                    product, self.native_search_icps or icps,
                 )
                 settings = get_settings()
                 if not native_completed_empty:
@@ -437,11 +467,11 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             gate="OPERATOR_OPT_IN_AND_MONTHLY_ENVELOPE",
         )
 
-    def _native_no_fit_confirmed(self, product_id: object) -> bool:
-        if product_id is None:
-            return False
-        state = self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product_id)) or {}
+    def _native_no_fit_confirmed(self, product, icps) -> bool:
+        state = self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id)) or {}
         if state.get("last_status") != "NO_FIT_MATCH" or state.get("conclusive_no_fit") is not True:
+            return False
+        if state.get("audience_scope") != native_audience_scope(self._store, product, icps):
             return False
         try:
             completed = datetime.fromisoformat(str(state.get("last_attempt_at") or ""))

@@ -194,6 +194,7 @@ async def test_connector_deduplicates_entity_and_keeps_freshest_snapshot() -> No
 @pytest.mark.asyncio
 async def test_search_filters_known_public_entities_before_spending_the_peer_inspection_limit(monkeypatch):
     import telethon
+    from telethon.errors import ChannelPrivateError
     from telethon.tl.functions.contacts import SearchRequest
     from telethon.tl.types import Channel, ChatPhotoEmpty
 
@@ -218,7 +219,7 @@ async def test_search_filters_known_public_entities_before_spending_the_peer_ins
         async def get_input_entity(self, entity):
             inspected.append(entity.id)
             if entity.id in failed_ids:
-                raise ValueError("unavailable test peer")
+                raise ChannelPrivateError(request=None)
             return entity
 
         async def get_messages(self, entity, *, limit):
@@ -238,8 +239,58 @@ async def test_search_filters_known_public_entities_before_spending_the_peer_ins
     partial = await transport.discover_public("group", [], result_limit=3, recent_message_limit=1)
     assert isinstance(partial, PartialTelegramSnapshots)
     assert [row.id for row in partial] == [3]
+    failed_ids.clear()
+    failed_ids.add(2)
+    partial = await transport.discover_public("group", [], result_limit=3, recent_message_limit=1)
+    assert isinstance(partial, PartialTelegramSnapshots)
+    assert [row.id for row in partial] == [1, 3]
+    failed_ids.update({1, 2})
     with pytest.raises(TelegramResearchUnavailableError, match="could not be inspected"):
         await transport.discover_public("group", [], result_limit=2, recent_message_limit=1)
+
+
+@pytest.mark.asyncio
+async def test_active_additional_username_works_in_search_and_direct_inspection(monkeypatch):
+    import telethon
+    from telethon.tl.functions.contacts import SearchRequest
+    from telethon.tl.types import Channel, ChatPhotoEmpty, Username
+
+    entity = Channel(
+        id=72, title="Local history", date=datetime.now(UTC), photo=ChatPhotoEmpty(),
+        megagroup=True, usernames=[Username("closedname"), Username("historyclub", active=True)],
+    )
+
+    class Client:
+        async def connect(self): pass
+        async def disconnect(self): pass
+        async def is_user_authorized(self): return True
+
+        async def get_entity(self, handle):
+            assert handle == "@historyclub"
+            return entity
+
+        async def get_input_entity(self, peer):
+            return peer
+
+        async def get_messages(self, peer, *, limit):
+            return []
+
+        async def __call__(self, request):
+            if isinstance(request, SearchRequest):
+                return SimpleNamespace(chats=[entity])
+            return SimpleNamespace()
+
+    monkeypatch.setattr(telethon, "TelegramClient", lambda *args: Client())
+    monkeypatch.setattr(telethon.sessions, "StringSession", lambda value: None)
+    transport = TelethonTelegramResearchTransport(api_id=1, api_hash="test", session_string="test")
+    snapshots = await transport.discover_public("history", [], result_limit=5, recent_message_limit=1)
+    inspected = await transport.inspect_known(["historyclub"], recent_message_limit=1)
+    assert [(row.entity_id, row.username) for row in snapshots] == [(72, "historyclub")]
+    assert inspected[0].status == "VERIFIED"
+    assert inspected[0].snapshot.url == "https://t.me/historyclub"
+    assert await transport.discover_public(
+        "history", [], result_limit=5, recent_message_limit=1, excluded_handles={"historyclub"},
+    ) == []
 
 
 @pytest.mark.asyncio

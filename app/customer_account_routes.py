@@ -7,6 +7,7 @@ import stripe
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 
 from app.audience_intelligence_service import audience_intelligence_service
+from app.broad_research import BroadResearchUnavailableError
 from app.config import Settings, get_settings
 from app.customer_account import (
     CUSTOMER_ACCOUNT_SESSION_COOKIE,
@@ -88,6 +89,8 @@ def _set_session_cookie(response: Response, token: str, settings: Settings) -> N
 
 
 def _account_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, BroadResearchUnavailableError):
+        return HTTPException(status_code=503, detail=str(exc))
     if isinstance(exc, CustomerAccountAuthenticationError):
         return HTTPException(status_code=401, detail=str(exc))
     if isinstance(exc, CustomerAccountConflictError):

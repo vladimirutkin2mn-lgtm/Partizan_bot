@@ -10,7 +10,7 @@ from app.db import get_sync_session_factory
 from app.runtime_models import RuntimeSnapshot
 
 SnapshotRow = tuple[str, str, dict]
-SnapshotChange = tuple[str, str, dict, dict]
+SnapshotChange = tuple[str, str, dict | None, dict | None]
 
 class RuntimeStateStore(Protocol):
     ephemeral: bool
@@ -30,7 +30,7 @@ class RuntimeStateStore(Protocol):
     ) -> bool: ...
 
     def replace_snapshots(self, changes: list[SnapshotChange]) -> bool:
-        """Replace existing rows together only when every expected value still matches."""
+        """Apply changes together if expected values match. None denotes an absent row."""
         ...
 
     def delete(self, namespace: str, entity_key: str) -> None: ...
@@ -85,7 +85,10 @@ class MemoryRuntimeStateStore:
             if any(self._payloads.get((ns, key)) != old for ns, key, old, _ in changes):
                 return False
             for ns, key, _, new in changes:
-                self._payloads[(ns, key)] = dict(new)
+                if new is None:
+                    self._payloads.pop((ns, key), None)
+                else:
+                    self._payloads[(ns, key)] = dict(new)
             return True
 
     def delete(self, namespace: str, entity_key: str) -> None:
@@ -183,13 +186,23 @@ class DatabaseRuntimeStateStore:
     def replace_snapshots(self, changes: list[SnapshotChange]) -> bool:
         with get_sync_session_factory().begin() as session:
             for ns, key, old, new in sorted(changes, key=lambda row: row[:2]):
-                result = session.execute(
-                    update(RuntimeSnapshot).where(
+                if old is None:
+                    if new is None:
+                        raise ValueError("An insert requires a snapshot payload")
+                    stmt = (
+                        pg_insert(RuntimeSnapshot).values(namespace=ns, entity_key=key, payload=new)
+                        .on_conflict_do_nothing(index_elements=["namespace", "entity_key"])
+                        .returning(RuntimeSnapshot.entity_key)
+                    )
+                else:
+                    stmt = delete(RuntimeSnapshot) if new is None else update(RuntimeSnapshot)
+                    if new is not None:
+                        stmt = stmt.values(payload=new)
+                    stmt = stmt.where(
                         RuntimeSnapshot.namespace == ns, RuntimeSnapshot.entity_key == key,
                         RuntimeSnapshot.payload == old,
-                    ).values(payload=new)
-                )
-                if result.rowcount != 1:
+                    ).returning(RuntimeSnapshot.entity_key)
+                if session.execute(stmt).scalar_one_or_none() is None:
                     session.rollback()
                     return False
         return True

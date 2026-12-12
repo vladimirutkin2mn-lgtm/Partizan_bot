@@ -6,6 +6,7 @@ OpenAI usage may report internal web calls and tokens but no final billed USD.
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 from decimal import ROUND_FLOOR, Decimal, InvalidOperation
 
@@ -68,13 +69,42 @@ class _PaidTelegramDiscoveryBudgetProvider:
             },
         )
 
+    @staticmethod
+    def _query_key(query: str) -> str:
+        return hashlib.sha256(" ".join(query.casefold().split()).encode()).hexdigest()
+
+    def select_query(self, queries: list[str]) -> str | None:
+        """Prefer the least recently attempted query. The day claim still owns concurrency."""
+        if not queries:
+            return None
+        at = self._utc_now()
+        if self._store.get(TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE, self._day_key(at)):
+            self.last_paid_status = "DAILY_QUERY_LIMIT"
+            return None
+        attempted: dict[str, str] = {}
+        for claim in self._store.list_namespace(
+            TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE, match={"product_id": self._product_id},
+        ):
+            if claim.get("status") not in {"REQUEST_STARTED", "PROVIDER_FAILED_CHARGE_UNKNOWN",
+                                          "COMPLETED_BILLING_UNKNOWN"}:
+                continue
+            key = claim.get("query_key") or self._query_key(str(claim.get("query") or ""))
+            attempted[key] = max(attempted.get(key, ""), str(claim.get("claimed_at") or ""))
+        return min(queries, key=lambda query: attempted.get(self._query_key(query), ""))
+
+    def _day_key(self, at: datetime) -> str:
+        return f"{self._product_id}:{at.date().isoformat()}"
+
+    def _utc_now(self) -> datetime:
+        at = self._now()
+        return at.astimezone(UTC) if at.tzinfo else at.replace(tzinfo=UTC)
+
     async def search(self, discovery_query, limit: int = 5):
         query = str(getattr(discovery_query, "query", "") or "")
         if "site:t.me" not in query.casefold():
             return await self._delegate.search(discovery_query, limit=limit)
 
-        at = self._now()
-        at = at.astimezone(UTC) if at.tzinfo else at.replace(tzinfo=UTC)
+        at = self._utc_now()
         if self._monthly_budget is None or self._query_reservation is None:
             self._deny("COST_ENVELOPE_NOT_CONFIGURED", at=at)
             return []
@@ -84,11 +114,12 @@ class _PaidTelegramDiscoveryBudgetProvider:
 
         # At most one slot per UTC day and at most 31 per month. The legacy
         # per-day claim key stays stable across deployments and adaptive rounds.
-        day_key = f"{self._product_id}:{at.date().isoformat()}"
+        day_key = self._day_key(at)
         day_claim = {
             "product_id": self._product_id,
             "claimed_at": at.isoformat(),
             "query": query[:500],
+            "query_key": self._query_key(query),
             "maximum_paid_queries": 1,
             "estimated_cost_reservation_usd": str(self._query_reservation),
             "monthly_budget_usd": str(self._monthly_budget),

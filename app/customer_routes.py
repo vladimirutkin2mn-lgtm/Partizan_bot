@@ -9,6 +9,7 @@ import stripe
 from fastapi import APIRouter, Cookie, Depends, Header, HTTPException, Request, status
 from fastapi.responses import RedirectResponse
 
+from app.broad_research import BroadResearchUnavailableError
 from app.config import Settings, get_settings
 from app.customer_access_recovery import recover_paid_customer_access
 from app.customer_autopilot import customer_autopilot_service
@@ -78,6 +79,8 @@ def _require_customer_token(customer_token: str | None) -> str:
 
 
 def _project_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, BroadResearchUnavailableError):
+        return HTTPException(status_code=503, detail=str(exc))
     if isinstance(exc, CustomerProjectNotFoundError):
         return HTTPException(status_code=404, detail="Customer project not found")
     if isinstance(exc, CustomerProjectAccessError):
@@ -366,6 +369,7 @@ async def start_customer_deep_research(
             _require_customer_token(customer_token),
         )
     except (
+        BroadResearchUnavailableError,
         CustomerProjectNotFoundError,
         CustomerProjectAccessError,
         CustomerPaymentRequiredError,
@@ -391,6 +395,7 @@ async def answer_customer_clarification(
             payload,
         )
     except (
+        BroadResearchUnavailableError,
         CustomerProjectNotFoundError,
         CustomerProjectAccessError,
         CustomerPaymentRequiredError,

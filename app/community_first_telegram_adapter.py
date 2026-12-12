@@ -25,7 +25,7 @@ from app.platform_discovery import (
 from app.product_revisions import assert_source_current
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.search import SearchHit
-from app.telegram_audience_decisions import audience_revision, audience_summary
+from app.telegram_audience_decisions import audience_fingerprint, audience_revision, audience_summary
 from app.telegram_audience_semantic_fit import TelegramAudienceSemanticFit
 from app.telegram_community_promotion_rules import explicitly_prohibits_promotion
 from app.telegram_community_registry import (
@@ -58,6 +58,14 @@ TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES = 3
 TELEGRAM_NATIVE_REPLENISH_COOLDOWN = timedelta(hours=24)
 TELEGRAM_NATIVE_QUERY_CACHE_TTL = timedelta(days=7)
 _POST_JOIN_REFRESH_WINDOW = timedelta(hours=24)
+
+
+def native_audience_scope(store, product, icps) -> list[str | None]:
+    return [
+        assert_source_current(store, product),
+        audience_revision(store, product.id) or audience_fingerprint(icps),
+    ]
+
 
 _SEMANTIC_UTILITY_TERMS = {
     "site",
@@ -389,29 +397,26 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         cursor_namespace = "telegram_registered_native_refresh_cursor"
         cursor_key = str(self._product_id)
         cursor = self._store.get(cursor_namespace, cursor_key) or {}
-        offset = int(cursor.get("next_index") or 0) % len(handles) if handles else 0
-        batch_size = 3  # Matches the conservative known-peer native request budget.
+        if "rotation" in cursor:
+            # Finish each pass before starting a new one. New arrivals cannot
+            # move the rest of the batch by sorting before its previous position.
+            order = [handle for handle in cursor["rotation"] if handle in by_handle] or handles
+        else:
+            # Resume the saved position once when upgrading from the old index.
+            offset = int(cursor.get("next_index") or 0) % len(handles) if handles else 0
+            order = handles[offset:]
+        connector = self._research_connector
+        batch_size = min(3, getattr(connector, "known_handle_limit", 3))
         last_attempt = self._replenishment_timestamp(cursor.get("last_attempt_at"))
         previous_batch = set(cursor.get("last_batch") or []) if not cursor.get("blocked_until") else set()
         priority = [
             handle for handle in handles
             if handle in joined and not (handle in previous_batch and last_attempt >= joined[handle][1])
         ][:batch_size]
-        batch = list(priority)
-        next_offset = offset
-        # Prioritizing a group ahead of the cursor must not skip the next peers
-        # in the normal rotation. Progress only past peers selected here.
-        while next_offset < len(handles):
-            handle = handles[next_offset]
-            if handle not in batch:
-                if len(batch) == batch_size:
-                    break
-                batch.append(handle)
-            next_offset += 1
+        batch = [*priority, *(handle for handle in order if handle not in priority)][:batch_size]
         results = {}
         per_handle_error: dict[str, str] = {}
         inspection_error = None
-        connector = self._research_connector
         inspector = getattr(connector, "inspect_known", None)
         latest_inspector = getattr(connector, "inspect_latest_known", None)
 
@@ -526,11 +531,12 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 )
                 for handle in batch
             }
+            visited = [handle for handle in batch if handle in results or handle in per_handle_error]
             self._store.put(
                 cursor_namespace,
                 cursor_key,
                 {
-                    "next_index": next_offset % len(handles),
+                    "rotation": [handle for handle in order if handle not in visited],
                     "last_batch": batch,
                     "last_batch_latest_only": len(latest_only_handles) == len(batch),
                     "last_batch_latest_handles": latest_only_handles,
@@ -548,7 +554,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 cursor_namespace,
                 cursor_key,
                 {
-                    "next_index": offset,
+                    "rotation": order,
                     "last_batch": batch,
                     "last_batch_latest_only": len(latest_only_handles) == len(batch),
                     "last_batch_latest_handles": latest_only_handles,
@@ -685,6 +691,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             )
             if snapshot is not None:
                 self._remember_community(candidate)
+                if candidate.metadata.get("audience_decision") == "REJECTED":
+                    continue
                 # Registry research alone cannot supply a preview target.
                 # Synchronize the fresh native evidence to its unique saved
                 # opportunity; actionability remains a separate safety gate.
@@ -876,6 +884,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
 
         request, query, hypothesis = plans[digest]
         request = replace(request, topic=query)
+        scope = native_audience_scope(self._store, product, icps)
         saved = self._store.get("icp_generation", str(self._product_id)) or {}
         self._fit_icp = audience_summary(saved.get("icps") or icps)
         # A cross-worker reservation is needed in addition to the timestamp:
@@ -908,6 +917,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 cursor_key: digest,
                 "recent_queries": recent_queries,
                 "last_status": "STARTED",
+                "audience_scope": scope,
                 "last_candidate_count": 0,
                 "source": "TELETHON_NATIVE",
             }
@@ -1193,7 +1203,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             return
         self._apply_semantic_decision(metadata, semantic)
 
-    async def enrich_candidates(self, request, candidates, *, prospect_only=False):
+    async def enrich_candidates(self, request, candidates, *, prospect_only=False, paid_web_results=False):
         if self._product_id is not None:
             self._registry.apply_reviewed_corrections(self._product_id)
         pending, confirmed, blocked = [], [], []
@@ -1244,7 +1254,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         invites = [c for c in pending if c.metadata.get("access_state") == "JOIN_REQUIRED"]
         enriched = []
         incomplete = False
-        if unknown or not candidates:
+        if unknown or (not candidates and not paid_web_results):
             if isinstance(self._research_connector, TelegramResearchConnector):
                 settled = [
                     self._registry.hydrate_metadata(row)
@@ -1252,27 +1262,40 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     if prospect_only or self._registry.hydrate_metadata(row).get("audience_decision")
                     in {"CONFIRMED", "REJECTED"}
                 ]
-                snapshots = await self._research_connector.discover(
-                    query=request.topic or request.discovery_query.query,
-                    known_handles=[str(c.metadata.get("handle") or "") for c in unknown],
-                    # A Telegram username can be reassigned. Settled decisions for
-                    # verified entities exclude that numeric peer, not the next owner
-                    # of the name. Account write restrictions stay in force.
-                    excluded_handles={
-                        str(m.get("handle") or "").casefold() for m in settled
-                        if m.get("telegram_entity_id") is None
-                    }
-                    | self._publisher_access.restricted_handles(self._product_id),
-                    excluded_entity_ids={
-                        int(m["telegram_entity_id"])
-                        for m in settled
-                        if m.get("telegram_entity_id") is not None
-                    },
-                )
+                # Settle decisions by peer ID, so a new owner of the handle is
+                # still discoverable. Keep account write restrictions in force.
+                excluded_handles = {
+                    str(m.get("handle") or "").casefold() for m in settled
+                    if m.get("telegram_entity_id") is None
+                } | self._publisher_access.restricted_handles(self._product_id)
+                excluded_ids = {
+                    int(m["telegram_entity_id"]) for m in settled if m.get("telegram_entity_id") is not None
+                }
+                handles = [
+                    str(c.metadata.get("handle") or "") for c in unknown
+                    if str(c.metadata.get("handle") or "").casefold() not in excluded_handles
+                ]
+                if paid_web_results:
+                    inspected = await self._research_connector.inspect_known(handles)
+                    snapshots = [
+                        row.snapshot for row in inspected
+                        if row.status == "VERIFIED" and row.snapshot
+                        and row.snapshot.entity_id not in excluded_ids
+                        and row.snapshot.username.casefold() not in excluded_handles
+                    ]
+                else:
+                    snapshots = await self._research_connector.discover(
+                        query=request.topic or request.discovery_query.query,
+                        known_handles=handles,
+                        excluded_handles=excluded_handles,
+                        excluded_entity_ids=excluded_ids,
+                    )
                 incomplete = isinstance(snapshots, PartialTelegramSnapshots)
                 enriched = self._merge_native_snapshots(request, unknown, snapshots)
-            else:
+            elif not paid_web_results:
                 enriched = await TelegramDiscoveryAdapter.enrich_candidates(self, request, unknown)
+            else:
+                enriched = unknown
         if prospect_only:
             staged = []
             for candidate in enriched:
@@ -1474,7 +1497,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
     def _remember_community(self, candidate: PlatformCandidate) -> None:
         if self._product_id is None:
             return
-        self._registry.upsert(
+        row = self._registry.upsert(
             product_id=self._product_id,
             canonical_key=candidate.canonical_key,
             title=candidate.title,
@@ -1486,6 +1509,13 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 "audience_revision_id": self._source_audience_revision,
             },
         )
+        current = self._registry.hydrate_metadata(row)
+        if current.get("audience_decision") == "REJECTED":
+            candidate.metadata.update(
+                audience_decision="REJECTED", community_fit_pass=False, registry_confirmed=False,
+                community_fit_reason=current.get("community_fit_reason"),
+                action_target_url=None, action_target_specific=False, actionability="RESEARCH_ONLY",
+            )
 
     def _known_bad_targets(self) -> set[str]:
         if self._product_id is None:
