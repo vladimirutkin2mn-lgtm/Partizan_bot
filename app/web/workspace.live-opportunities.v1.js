@@ -85,7 +85,7 @@
     panel = document.createElement('section');
     panel.id = RESEARCH_PANEL_ID;
     panel.className = 'live-opportunities-panel';
-    panel.innerHTML = '<div class="live-opportunities-head"><div><h2 data-i18n="Сообщества для исследования">Communities to watch</h2><p data-i18n="Здесь пока исследуем аудиторию. Возможность публикации ещё не подтверждена.">Communities where Partizan is still checking the audience and publishing opportunities.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="live-opportunities-list"><div class="live-opportunities-empty">Checking research communities…</div></div>';
+    panel.innerHTML = '<div class="live-opportunities-head"><div><h2 data-i18n="Сообщества для исследования">Communities to watch</h2><p data-i18n="Партизан пока только изучает эти сообщества и ничего в них не публикует.">These are research leads, not publish targets.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="live-opportunities-list"><div class="live-opportunities-empty">Checking research communities…</div></div>';
     const livePanel = ensurePanel();
     if (livePanel && livePanel.nextSibling) activity.insertBefore(panel, livePanel.nextSibling);
     else activity.appendChild(panel);
