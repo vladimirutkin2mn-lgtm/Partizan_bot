@@ -717,8 +717,13 @@ with sync_playwright() as p:
     assert delayed, "Expected an independent channel request"
     delayed.pop().fulfill(json=channels)
     telegram.wait_for()
+    # A Telegram card may render from the workspace snapshot before the
+    # dedicated channel read finishes. Check the completed list.
+    mobile.wait_for_function("""platforms => platforms.every(platform =>
+        [...document.querySelectorAll('#growth-channels [data-v3-manage]')]
+            .some(card => card.dataset.v3Manage === platform && card.querySelector('.task-channel-icon'))
+    )""", arg=[channel["platform"] for channel in channels])
     marks = mobile.locator("#growth-channels .task-channel-icon")
-    assert marks.count() == len(channels)
     assert marks.evaluate_all("""icons => {
         const paths = icons.map(icon => getComputedStyle(icon).backgroundImage);
         return new Set(paths).size === icons.length && icons.every(icon =>
@@ -727,9 +732,10 @@ with sync_playwright() as p:
             getComputedStyle(icon).backgroundImage.startsWith('url("data:image/svg+xml,')
         );
     }"""), "Overview channel marks must render distinct centered artwork"
+    previous_scroll = mobile.evaluate("window.scrollY")
     mobile.locator("#growth-channels").scroll_into_view_if_needed()
     mobile.screenshot(path=str(OUT / "74-mobile-channel-marks.png"))
-    mobile.evaluate("window.scrollTo(0, 0)")
+    mobile.evaluate("y => window.scrollTo(0, y)", previous_scroll)
     mobile.screenshot(path=str(OUT / "60b-mobile-channels-ready.png"))
     assert abs(period_control.bounding_box()["x"] - control_x) <= 1, "Period changed position"
     assert abs(summary.bounding_box()["y"] - summary_top) <= 1, "Summary moved at channel completion"
