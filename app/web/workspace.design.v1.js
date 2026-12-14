@@ -377,7 +377,7 @@
       const state = channel.mode === 'OFF' ? 'Off' : paused ? 'Project paused'
         : channel.mode === 'RESEARCH_ONLY' ? 'Research only' : 'Enabled';
       const label = names[channel.platform] || channel.label || channel.platform;
-      return `<button type="button" class="growth-channel task-channel" data-task-channel="${escapeHtml(channel.platform)}" aria-label="Manage ${escapeHtml(label)}"><span><strong>${escapeHtml(label)}</strong><small>${escapeHtml(state)}</small></span><i aria-hidden="true">›</i></button>`;
+      return `<button type="button" class="growth-channel task-channel" data-task-channel="${escapeHtml(channel.platform)}" aria-label="Manage ${escapeHtml(label)}"><span class="task-channel-icon" aria-hidden="true"></span><span><strong>${escapeHtml(label)}</strong><small>${escapeHtml(state)}</small></span><i aria-hidden="true">›</i></button>`;
     }).join('');
     const channelHtml = growthData.channels_state === 'UNAVAILABLE'
       ? '<p role="alert">Channel controls are unavailable. <button class="text-button" data-retry-channel-controls>Retry channel controls</button></p>'
@@ -473,7 +473,10 @@
         ) : '',
       ].filter(Boolean).join(' ') : 'No Telegram drafts need review right now.'
       : current && actionRead.state === 'unavailable' ? 'The current Review queue could not be read.' : '';
-    const html = message ? `<span>${escapeHtml(message)}</span>${drafts.length ? ' <button type="button" class="ws-text-link" data-task-open-review>Open Review queue →</button>' : ''}` : '';
+    const html = message ? `<div>
+      <h3 data-i18n="Черновики Telegram">Telegram drafts</h3>
+      <p data-activity-review-copy>${escapeHtml(message)}</p>
+    </div>${drafts.length ? '<button type="button" class="button button-secondary" data-task-open-review>Open Review queue →</button>' : ''}` : '';
     if (target.innerHTML !== html) target.innerHTML = html;
     target.hidden = !message;
   };

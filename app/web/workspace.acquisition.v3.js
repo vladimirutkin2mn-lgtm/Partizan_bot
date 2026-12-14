@@ -343,10 +343,9 @@
       platform: channel.platform, title: channel.label || name(channel.platform),
       status: channel.mode === 'OFF' ? localized('Off', 'Выключено') : localized('Checking status…', 'Проверяем статус…'),
     }));
-    const markers = {TELEGRAM:'↗', INSTAGRAM:'∞', REDDIT:'r', TIKTOK:'♪'};
     const cards = rows.map(({platform, title, status}) => {
       const label = localized(`Manage ${title}`, `Настроить ${title}`);
-      return `<button class="growth-channel task-channel" type="button" aria-label="${esc(label)}" data-v3-manage="${esc(platform)}"><span class="task-channel-icon" aria-hidden="true">${esc(markers[platform] || '•')}</span><span><strong>${esc(title)}</strong><small>${esc(status)}</small></span><i aria-hidden="true">›</i></button>`;
+      return `<button class="growth-channel task-channel" type="button" aria-label="${esc(label)}" data-v3-manage="${esc(platform)}"><span class="task-channel-icon" aria-hidden="true"></span><span><strong>${esc(title)}</strong><small>${esc(status)}</small></span><i aria-hidden="true">›</i></button>`;
     }).join('');
     const channelHtml = data.channels_state === 'UNAVAILABLE'
       ? '<p role="alert">Channel controls are unavailable. Your results remain available. <button class="text-button" data-retry-channel-controls>Retry channel controls</button></p>'
