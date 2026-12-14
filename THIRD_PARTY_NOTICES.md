@@ -205,3 +205,10 @@ INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
 DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
+
+## Simple Icons
+
+The customer workspace uses the Meta, Reddit and TikTok marks as channel identifiers.
+The SVG outlines come from [Simple Icons 15.21.0](https://github.com/simple-icons/simple-icons/tree/15.21.0/icons).
+The Simple Icons project is published under [CC0 1.0 Universal](https://github.com/simple-icons/simple-icons/blob/15.21.0/LICENSE.md).
+The respective brand owners retain rights to their trademarks.

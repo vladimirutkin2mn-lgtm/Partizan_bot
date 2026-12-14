@@ -212,6 +212,10 @@ with sync_playwright() as p:
     assert not status_confirmation.is_visible()
     assert resume.evaluate("button => document.activeElement === button")
     assert all(not path.endswith("/autopilot/status") for path in requests)
+    page.locator('#workspace-navigation .task-more').click()
+    page.locator('#workspace-more-panel [data-workspace-section="activity"]').click()
+    assert page.locator('#discovery-activity-status [data-activity-action="RESUME"]').is_visible()
+    assert not page.locator('.workspace-global-pause').is_visible()
     page.set_viewport_size({"width": 1365, "height": 950})
     # History uses several distinct saved actions, including legacy missing dates.
     action["execution_at"] = "2026-11-26T18:40:00Z"
@@ -713,6 +717,19 @@ with sync_playwright() as p:
     assert delayed, "Expected an independent channel request"
     delayed.pop().fulfill(json=channels)
     telegram.wait_for()
+    marks = mobile.locator("#growth-channels .task-channel-icon")
+    assert marks.count() == len(channels)
+    assert marks.evaluate_all("""icons => {
+        const paths = icons.map(icon => getComputedStyle(icon).backgroundImage);
+        return new Set(paths).size === icons.length && icons.every(icon =>
+            !icon.textContent.trim() &&
+            getComputedStyle(icon).backgroundPosition === '50% 50%' &&
+            getComputedStyle(icon).backgroundImage.startsWith('url("data:image/svg+xml,')
+        );
+    }"""), "Overview channel marks must render distinct centered artwork"
+    mobile.locator("#growth-channels").scroll_into_view_if_needed()
+    mobile.screenshot(path=str(OUT / "74-mobile-channel-marks.png"))
+    mobile.evaluate("window.scrollTo(0, 0)")
     mobile.screenshot(path=str(OUT / "60b-mobile-channels-ready.png"))
     assert abs(period_control.bounding_box()["x"] - control_x) <= 1, "Period changed position"
     assert abs(summary.bounding_box()["y"] - summary_top) <= 1, "Summary moved at channel completion"
@@ -740,11 +757,23 @@ with sync_playwright() as p:
     mobile.screenshot(path=str(OUT / "61-mobile-empty-review.png"))
 
     mobile.get_by_role("button", name="View latest search").tap()
+    activity_status = mobile.locator("#discovery-activity-status")
     search_result = mobile.locator("[data-latest-search-result]")
     search_result.get_by_text("Write access confirmed", exact=True).wait_for()
-    review_status = mobile.locator("#discovery-activity-status [data-latest-search-review]")
+    schedule = activity_status.locator(".activity-v5-schedule")
+    assert schedule.locator("#discovery-run-title").is_visible()
+    assert not schedule.locator('[data-activity-action="PAUSE"]').count()
+    assert not activity_status.locator('[data-activity-field="next"]').is_visible()
+    assert not activity_status.locator('[data-activity-field="last"]').is_visible()
+    review_status = activity_status.locator("[data-latest-search-review]")
     review_status.get_by_text("No Telegram drafts need review right now.").wait_for()
     assert review_status.get_by_role("button").count() == 0
+    assert not search_result.locator("[data-latest-search-review]").count()
+    search_details = search_result.locator(".activity-v5-search-details")
+    assert not search_details.locator("[data-latest-search-drafts]").is_visible()
+    search_details.locator("summary").click()
+    assert search_details.locator("[data-latest-search-drafts]").is_visible()
+    search_details.locator("summary").click()
     assert mobile.locator(".discovery-source-details").get_attribute("open") is None
     review_tab = nav.locator('[data-workspace-section="review"]')
     more_tab = nav.locator(".task-more")

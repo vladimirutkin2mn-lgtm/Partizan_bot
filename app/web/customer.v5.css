@@ -229,8 +229,63 @@ body.workspace-task-layout dialog { border-radius: 16px; }
 .workspace-task-layout #growth-dashboard .task-channel > span:nth-child(2) { flex:1; text-align:left; }
 .workspace-task-layout #growth-dashboard .task-channel strong { font-size:13px; }
 .workspace-task-layout #growth-dashboard .task-channel small { font-size:12px; }
-.workspace-task-layout .task-channel .task-channel-icon { width:36px; height:36px; border-radius:11px; background:#e7f4ed; color:#08775c; }
-.workspace-task-layout [data-task-channel="TELEGRAM"] .task-channel-icon { background:#239fdf; border-radius:50%; color:white; }
+/* Channel marks use the same local artwork in Overview and Channels.
+   Meta, Reddit and TikTok path outlines https://github.com/simple-icons/simple-icons/tree/15.21.0/icons */
+.workspace-task-layout :is(.task-channel, #channel-snapshot .channel-snapshot-row) {
+  --channel-mark-bg: #e7f4ed;
+  --channel-mark-radius: 11px;
+  --channel-mark-size: 19px;
+  --channel-mark-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%2308775c%22%20d%3D%22M3%205h7v7H3V5Zm11%200h7v7h-7V5ZM3%2015h7v4H3v-4Zm11%200h7v4h-7v-4Z%22%2F%3E%3C%2Fsvg%3E");
+}
+.workspace-task-layout :is(.task-channel[data-v3-manage="TELEGRAM"], .task-channel[data-task-channel="TELEGRAM"], #channel-snapshot .channel-snapshot-row[data-platform="TELEGRAM"]) {
+  --channel-mark-bg: #239fdf;
+  --channel-mark-size: 21px;
+  --channel-mark-radius: 50%;
+  --channel-mark-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M21%203.2%202.8%2010.3c-1.6.6-1.6%201.5-.2%202l4.7%201.5L18.6%206.7c.5-.3.9-.1.5.3L10%2015.4l-.3%204.5q.7%200%201.2-.5l2.4-2.3%204.9%203.6q1.5.8%201.9-1L23%204.6q.4-2.1-2-1.4%22%2F%3E%3C%2Fsvg%3E");
+}
+.workspace-task-layout :is(.task-channel[data-v3-manage="INSTAGRAM"], .task-channel[data-task-channel="INSTAGRAM"], #channel-snapshot .channel-snapshot-row[data-platform="INSTAGRAM"]) {
+  --channel-mark-bg: #e8f1ff;
+  --channel-mark-size: 23px;
+  --channel-mark-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%230866ff%22%20d%3D%22M6.915%204.03c-1.968%200-3.683%201.28-4.871%203.113C.704%209.208%200%2011.883%200%2014.449c0%20.706.07%201.369.21%201.973a6.624%206.624%200%200%200%20.265.86%205.297%205.297%200%200%200%20.371.761c.696%201.159%201.818%201.927%203.593%201.927%201.497%200%202.633-.671%203.965-2.444.76-1.012%201.144-1.626%202.663-4.32l.756-1.339.186-.325c.061.1.121.196.183.3l2.152%203.595c.724%201.21%201.665%202.556%202.47%203.314%201.046.987%201.992%201.22%203.06%201.22%201.075%200%201.876-.355%202.455-.843a3.743%203.743%200%200%200%20.81-.973c.542-.939.861-2.127.861-3.745%200-2.72-.681-5.357-2.084-7.45-1.282-1.912-2.957-2.93-4.716-2.93-1.047%200-2.088.467-3.053%201.308-.652.57-1.257%201.29-1.82%202.05-.69-.875-1.335-1.547-1.958-2.056-1.182-.966-2.315-1.303-3.454-1.303zm10.16%202.053c1.147%200%202.188.758%202.992%201.999%201.132%201.748%201.647%204.195%201.647%206.4%200%201.548-.368%202.9-1.839%202.9-.58%200-1.027-.23-1.664-1.004-.496-.601-1.343-1.878-2.832-4.358l-.617-1.028a44.908%2044.908%200%200%200-1.255-1.98c.07-.109.141-.224.211-.327%201.12-1.667%202.118-2.602%203.358-2.602zm-10.201.553c1.265%200%202.058.791%202.675%201.446.307.327.737.871%201.234%201.579l-1.02%201.566c-.757%201.163-1.882%203.017-2.837%204.338-1.191%201.649-1.81%201.817-2.486%201.817-.524%200-1.038-.237-1.383-.794-.263-.426-.464-1.13-.464-2.046%200-2.221.63-4.535%201.66-6.088.454-.687.964-1.226%201.533-1.533a2.264%202.264%200%200%201%201.088-.285z%22%2F%3E%3C%2Fsvg%3E");
+}
+.workspace-task-layout :is(.task-channel[data-v3-manage="REDDIT"], .task-channel[data-task-channel="REDDIT"], #channel-snapshot .channel-snapshot-row[data-platform="REDDIT"]) {
+  --channel-mark-bg: #fff0e9;
+  --channel-mark-size: 22px;
+  --channel-mark-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23e83d00%22%20d%3D%22M12%200C5.373%200%200%205.373%200%2012c0%203.314%201.343%206.314%203.515%208.485l-2.286%202.286C.775%2023.225%201.097%2024%201.738%2024H12c6.627%200%2012-5.373%2012-12S18.627%200%2012%200Zm4.388%203.199c1.104%200%201.999.895%201.999%201.999%200%201.105-.895%202-1.999%202-.946%200-1.739-.657-1.947-1.539v.002c-1.147.162-2.032%201.15-2.032%202.341v.007c1.776.067%203.4.567%204.686%201.363.473-.363%201.064-.58%201.707-.58%201.547%200%202.802%201.254%202.802%202.802%200%201.117-.655%202.081-1.601%202.531-.088%203.256-3.637%205.876-7.997%205.876-4.361%200-7.905-2.617-7.998-5.87-.954-.447-1.614-1.415-1.614-2.538%200-1.548%201.255-2.802%202.803-2.802.645%200%201.239.218%201.712.585%201.275-.79%202.881-1.291%204.64-1.365v-.01c0-1.663%201.263-3.034%202.88-3.207.188-.911.993-1.595%201.959-1.595Zm-8.085%208.376c-.784%200-1.459.78-1.506%201.797-.047%201.016.64%201.429%201.426%201.429.786%200%201.371-.369%201.418-1.385.047-1.017-.553-1.841-1.338-1.841Zm7.406%200c-.786%200-1.385.824-1.338%201.841.047%201.017.634%201.385%201.418%201.385.785%200%201.473-.413%201.426-1.429-.046-1.017-.721-1.797-1.506-1.797Zm-3.703%204.013c-.974%200-1.907.048-2.77.135-.147.015-.241.168-.183.305.483%201.154%201.622%201.964%202.953%201.964%201.33%200%202.47-.81%202.953-1.964.057-.137-.037-.29-.184-.305-.863-.087-1.795-.135-2.769-.135Z%22%2F%3E%3C%2Fsvg%3E");
+}
+.workspace-task-layout :is(.task-channel[data-v3-manage="TIKTOK"], .task-channel[data-task-channel="TIKTOK"], #channel-snapshot .channel-snapshot-row[data-platform="TIKTOK"]) {
+  --channel-mark-bg: #161823;
+  --channel-mark-size: 20px;
+  --channel-mark-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpath%20fill%3D%22%23fff%22%20d%3D%22M12.525.02c1.31-.02%202.61-.01%203.91-.02.08%201.53.63%203.09%201.75%204.17%201.12%201.11%202.7%201.62%204.24%201.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01%202.92.01%205.84-.02%208.75-.08%201.4-.54%202.79-1.35%203.94-1.31%201.92-3.58%203.17-5.91%203.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9%201.12-3.72%202.58-4.96%201.66-1.44%203.98-2.13%206.15-1.72.02%201.48-.04%202.96-.04%204.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11%201.04-1.36%201.75-.21.51-.15%201.07-.14%201.61.24%201.64%201.82%203.02%203.5%202.87%201.12-.01%202.19-.66%202.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z%22%2F%3E%3C%2Fsvg%3E");
+}
+.workspace-task-layout .task-channel .task-channel-icon,
+.workspace-task-layout #channel-snapshot .channel-snapshot-name::before {
+  display: block;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: var(--channel-mark-radius);
+  background: var(--channel-mark-image) center / var(--channel-mark-size) no-repeat var(--channel-mark-bg);
+}
+.workspace-task-layout #channel-snapshot .channel-snapshot-name {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: center;
+}
+.workspace-task-layout #channel-snapshot .channel-snapshot-name::before {
+  content: "";
+  grid-row: 1 / span 2;
+  align-self: start;
+}
+.workspace-task-layout #channel-snapshot .channel-snapshot-name > :is(strong, small) {
+  grid-column: 2;
+  overflow-wrap: anywhere;
+}
+.workspace-task-layout #channel-snapshot .channel-snapshot-name:not(:has(small))::before {
+  grid-row: 1;
+}
 .workspace-task-layout #workspace :is(.task-queue-row,.rc-card,.channel-snapshot-row,.telegram-search-result,.project-details-card,.product-rescan-panel,.v3-metrics > div,.workspace-global-pause) {
   border:var(--v5-card); border-radius:15px; background:white; padding:19px;
 }
@@ -530,3 +585,304 @@ body.workspace-task-layout #design-budget #balance-available { font:700 35px/1.2
 .design-start #free-opportunity .opportunity-evidence strong { color:var(--rd-green); font-size:14px; }
 .design-start #free-opportunity .opportunity-evidence small,
 .design-start #free-opportunity .opportunity-boundary { color:var(--rd-muted); font-size:13px; overflow-wrap:anywhere; }
+
+/* Saved targets and audience evidence within Activity. */
+.workspace-task-layout [data-tab-panel="activity"] .live-opportunities-panel {
+  color: var(--rd-ink);
+  background: white;
+  border: var(--v5-card);
+  border-radius: 16px;
+  padding: 22px 24px;
+}
+.workspace-task-layout [data-tab-panel="activity"] .live-opportunities-head {
+  align-items: start;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.workspace-task-layout [data-tab-panel="activity"] .live-opportunities-head h2 {
+  margin: 0 0 4px;
+  font-size: 20px;
+  letter-spacing: -.035em;
+}
+.workspace-task-layout [data-tab-panel="activity"] :is(.live-opportunities-head p,.live-opportunities-empty) {
+  color: var(--rd-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.workspace-task-layout [data-tab-panel="activity"] .live-opportunity {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: var(--v5-card);
+  border-radius: 12px;
+  background: #f8faf9;
+  color: var(--rd-ink);
+  overflow-wrap: anywhere;
+}
+.workspace-task-layout [data-tab-panel="activity"] .live-opportunity-stale {
+  background: white;
+  opacity: 1;
+}
+.workspace-task-layout [data-tab-panel="activity"] .live-opportunity-top {
+  display: flex;
+  align-items: start;
+  flex-wrap: wrap;
+  gap: 7px 14px;
+}
+.workspace-task-layout [data-tab-panel="activity"] .live-opportunity-top strong {
+  font-size: 14px;
+  line-height: 1.4;
+}
+.workspace-task-layout [data-tab-panel="activity"] .live-opportunity-badges {
+  justify-content: flex-start;
+  margin: 0;
+}
+.workspace-task-layout [data-tab-panel="activity"] :is(.live-opportunities-count,.live-opportunity-badge) {
+  border: 0;
+  border-radius: 8px;
+  padding: 4px 8px;
+  background: #ecf3ef;
+  color: #39594d;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: normal;
+}
+.workspace-task-layout [data-tab-panel="activity"] .live-opportunity-badge.ready {
+  color: #14694c;
+  background: #e4f3e9;
+}
+.workspace-task-layout [data-tab-panel="activity"] .live-opportunity-badge.warn {
+  color: #835717;
+  background: #fff4db;
+}
+.workspace-task-layout [data-tab-panel="activity"] :is(.live-opportunity-meta,.research-community-note) {
+  margin: 0;
+  color: var(--rd-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.workspace-task-layout [data-tab-panel="activity"] .live-opportunity p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--rd-ink);
+}
+.workspace-task-layout [data-tab-panel="activity"] .live-opportunity-links {
+  margin: 0;
+}
+.workspace-task-layout [data-tab-panel="activity"] :is(.live-opportunity-links a,.live-opportunities-history summary,.live-opportunity summary) {
+  color: var(--rd-green);
+  font-size: 13px;
+  font-weight: 700;
+}
+.workspace-task-layout [data-tab-panel="activity"] .live-opportunities-history .live-opportunities-list {
+  margin-top: 10px;
+}
+.workspace-task-layout [data-tab-panel="activity"] .live-opportunity pre {
+  color: var(--rd-ink);
+  background: white;
+  font-size: 13px;
+}
+@media (max-width: 760px) {
+  .workspace-task-layout [data-tab-panel="activity"] .live-opportunities-panel { padding: 16px; }
+  .workspace-task-layout [data-tab-panel="activity"] .live-opportunity { padding: 13px; }
+}
+/* Activity separates the schedule, the last recorded run, and the current queue. */
+.workspace-task-layout #workspace:has(
+  [data-tab-panel="activity"]:not(.hidden) #telegram-discovery-panel:not(.hidden,[data-design-hidden])
+    #discovery-activity-status [data-activity-action="RESUME"]
+) .workspace-global-pause {
+  display: none;
+}
+.workspace-task-layout #discovery-activity-status {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 14px;
+  margin: 0 0 12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+#discovery-activity-status > :is(.activity-v5-schedule, .telegram-search-result, .activity-v5-review, .activity-v5-publication, .telegram-activity-details) {
+  min-width: 0;
+  margin: 0;
+  padding: 18px 20px;
+  border: var(--v5-card);
+  border-radius: 16px;
+  background: white;
+  overflow-wrap: anywhere;
+}
+#discovery-activity-status > :is(.activity-v5-review, .activity-v5-publication, .telegram-activity-details) {
+  grid-column: 1 / -1;
+}
+#discovery-activity-status .telegram-activity-top {
+  margin-bottom: 12px;
+}
+#discovery-activity-status .telegram-activity-top > span:first-child {
+  color: var(--rd-muted);
+  font-weight: 700;
+  letter-spacing: 0;
+}
+#discovery-activity-status .telegram-activity-badge {
+  border-radius: 999px;
+}
+#discovery-activity-status .telegram-activity-heading {
+  display: grid;
+  gap: 10px;
+}
+#discovery-activity-status .telegram-activity-heading h2 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 1.3;
+}
+#discovery-activity-status .telegram-activity-heading p:not([hidden]) {
+  margin-top: 6px;
+  max-width: 52ch;
+  color: var(--rd-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+#discovery-activity-status .telegram-activity-controls {
+  align-items: flex-start;
+  gap: 0;
+}
+#discovery-activity-status .telegram-activity-controls:has([data-activity-actions]:empty) {
+  display: none;
+}
+#discovery-activity-status .telegram-search-result-title {
+  justify-content: space-between;
+  row-gap: 4px;
+}
+#discovery-activity-status :is(.telegram-search-result-title, .activity-v5-review) h3 {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.35;
+}
+#discovery-activity-status .telegram-search-result-title span {
+  color: var(--rd-muted);
+  font-size: 12px;
+}
+#discovery-activity-status .telegram-search-counts:not([hidden]) {
+  margin: 12px 0 4px;
+  gap: 6px;
+}
+#discovery-activity-status .telegram-search-counts > div {
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: start;
+  gap: 4px;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: #f3f7f5;
+}
+#discovery-activity-status .telegram-search-counts > div dt {
+  color: var(--rd-muted);
+  font-size: 11px;
+}
+#discovery-activity-status .telegram-search-counts > div dd {
+  font: 700 24px/1.1 var(--v5-display);
+  color: var(--task-ink);
+}
+#discovery-activity-status .telegram-search-counts > div:has([data-access-count="ready"]) dd {
+  color: var(--rd-green);
+}
+#discovery-activity-status .telegram-search-result p {
+  color: var(--rd-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+#discovery-activity-status .activity-v5-search-details {
+  margin-top: 10px;
+}
+#discovery-activity-status > .telegram-activity-details {
+  padding-block: 12px;
+}
+#discovery-activity-status :is(.telegram-activity-details, .activity-v5-search-details) > summary,
+.workspace-task-layout #telegram-discovery-panel .discovery-source-details > summary {
+  padding: 2px 0;
+  color: var(--rd-green);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+#discovery-activity-status .activity-v5-review:not([hidden]) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+#discovery-activity-status .activity-v5-review p {
+  margin: 4px 0 0;
+  color: var(--rd-muted);
+  font-size: 13px;
+}
+#discovery-activity-status .activity-v5-review .button {
+  width: auto;
+  min-height: 40px;
+  color: var(--rd-green);
+  white-space: normal;
+}
+#discovery-activity-status .activity-v5-publication {
+  border-color: #efdfbf;
+  background: #fff9ed;
+}
+#discovery-activity-status :is(.activity-v5-publication, .activity-v5-publishing-details) p {
+  margin: 0;
+  color: var(--task-ink);
+  font-size: 13px !important;
+  line-height: 1.55;
+}
+#discovery-activity-status .activity-v5-publishing-details {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+.workspace-task-layout #telegram-discovery-panel {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.workspace-task-layout #telegram-discovery-panel .discovery-source-details {
+  margin-bottom: 0;
+  padding: 12px 20px;
+  border: var(--v5-card);
+  border-radius: 16px;
+  background: white;
+}
+.workspace-task-layout [data-tab-panel="activity"] > :is(.v3-progress-archive, #growth-learning-details) {
+  margin: 0 0 12px;
+  padding: 12px 20px;
+  border: var(--v5-card);
+  border-radius: 16px;
+  background: white;
+}
+.workspace-task-layout [data-tab-panel="activity"] > :is(.v3-progress-archive, #growth-learning-details) > summary {
+  padding: 2px 0;
+  color: var(--rd-green);
+  font-size: 13px;
+  font-weight: 600;
+}
+@media (max-width: 1120px) {
+  #discovery-activity-status .telegram-search-counts:not([hidden]) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .workspace-task-layout #discovery-activity-status {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  #discovery-activity-status > :is(.activity-v5-schedule, .telegram-search-result, .activity-v5-review, .activity-v5-publication),
+  .workspace-task-layout #telegram-discovery-panel .discovery-source-details {
+    padding: 14px;
+  }
+  #discovery-activity-status .telegram-activity-heading h2 {
+    font-size: 18px;
+  }
+  #discovery-activity-status .activity-v5-review .button {
+    width: 100%;
+  }
+}

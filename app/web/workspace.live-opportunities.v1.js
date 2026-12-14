@@ -72,7 +72,7 @@
     panel = document.createElement('section');
     panel.id = PANEL_ID;
     panel.className = 'live-opportunities-panel';
-    panel.innerHTML = '<div class="live-opportunities-head"><div><span class="eyebrow">Saved discoveries</span><h2>Saved opportunities &amp; historical snapshots</h2><p>Saved targets remain here across searches. Active Telegram groups have a saved write-access check. Drafts that need a decision are in Review queue.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="live-opportunities-list"><div class="live-opportunities-empty">Reading saved opportunities…</div></div>';
+    panel.innerHTML = '<div class="live-opportunities-head"><div><h2 data-i18n="Сохранённые площадки">Saved targets</h2><p data-i18n="Здесь показаны сохранённые проверки площадок. Готовность сообщений видна в очереди согласования.">Saved checks for these targets. The Review queue shows which drafts are ready.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="live-opportunities-list"><div class="live-opportunities-empty">Reading saved opportunities…</div></div>';
     activity.insertBefore(panel, activity.firstChild);
     return panel;
   };
@@ -85,7 +85,7 @@
     panel = document.createElement('section');
     panel.id = RESEARCH_PANEL_ID;
     panel.className = 'live-opportunities-panel';
-    panel.innerHTML = '<div class="live-opportunities-head"><div><span class="eyebrow">Audience research</span><h2>Communities to watch</h2><p>Relevant audience surfaces worth monitoring even when there is no safe, current post to act on. These are research leads, not publish targets.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="live-opportunities-list"><div class="live-opportunities-empty">Checking research communities…</div></div>';
+    panel.innerHTML = '<div class="live-opportunities-head"><div><h2 data-i18n="Сообщества для исследования">Communities to watch</h2><p data-i18n="Здесь пока исследуем аудиторию. Возможность публикации ещё не подтверждена.">Communities where Partizan is still checking the audience and publishing opportunities.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="live-opportunities-list"><div class="live-opportunities-empty">Checking research communities…</div></div>';
     const livePanel = ensurePanel();
     if (livePanel && livePanel.nextSibling) activity.insertBefore(panel, livePanel.nextSibling);
     else activity.appendChild(panel);
@@ -144,19 +144,51 @@
       root.querySelector('[data-activity-field="copy"]').after(last);
     }
     if (prefix === 'discovery-run') {
-      const result = document.createElement('div');
+      const schedule = document.createElement('div');
+      schedule.className = 'activity-v5-schedule';
+      const top = root.querySelector('.telegram-activity-top');
+      top.firstElementChild.textContent = 'Telegram';
+      schedule.append(top, root.querySelector('.telegram-activity-heading'));
+
+      const result = document.createElement('section');
       result.className = 'telegram-search-result'; result.dataset.latestSearchResult = '';
       result.innerHTML = `<div class="telegram-search-result-title"><h3 data-latest-search-heading>Last completed search</h3><span data-latest-search-completed hidden></span></div>
         <dl class="telegram-search-counts" data-latest-search-counts hidden>
           <div><dt>Targets checked</dt><dd data-access-count="checked"></dd></div>
-          <div><dt>Write access confirmed</dt><dd data-access-count="ready"></dd></div>
+          <div><dt data-i18n="Право писать подтверждено">Write access confirmed</dt><dd data-access-count="ready"></dd></div>
           <div><dt>Join needed</dt><dd data-access-count="join_required"></dd></div>
           <div><dt data-i18n="Нет подтверждения доступа">Not ready after access check</dt><dd data-access-count="excluded"></dd></div>
         </dl>
-        <p data-latest-search-access-note hidden></p><p data-latest-search-drafts hidden></p>
-        <p data-additional-community-search hidden></p>
-        <div data-latest-search-review hidden></div>`;
-      root.querySelector('.telegram-activity-heading').after(result);
+        <p data-latest-search-access-note hidden></p>
+        <details class="activity-v5-search-details" hidden>
+          <summary data-i18n="Подробности поиска">Search details</summary>
+          <p data-latest-search-drafts hidden></p>
+          <p data-additional-community-search hidden></p>
+        </details>`;
+
+      const review = document.createElement('section');
+      review.dataset.latestSearchReview = '';
+      review.className = 'activity-v5-review';
+      review.hidden = true;
+
+      // Detailed timestamps, policy and recorded publishing checks remain
+      // available in one disclosure. The top of the page shows each date once.
+      const details = root.querySelector('.telegram-activity-details');
+      const times = root.querySelector('.telegram-activity-times');
+      times.querySelector('[data-activity-field="last"]').closest('div').hidden = true;
+      times.querySelector('[data-activity-field="next"]').closest('div').hidden = true;
+      const facts = details.querySelector('dl');
+      facts.prepend(...times.children);
+      times.remove();
+      details.append(root.querySelector('.telegram-activity-zone'));
+      const publishingDetails = document.createElement('div');
+      publishingDetails.className = 'activity-v5-publishing-details';
+      details.append(publishingDetails);
+
+      const publication = document.createElement('div');
+      publication.className = 'activity-v5-publication';
+      publication.hidden = true;
+      root.append(schedule, result, review, publication, details);
     }
   };
 
@@ -174,15 +206,15 @@
     }
     const ru = document.documentElement.lang === 'ru';
     const reasons = ru ? [
-      access.blocked ? `нет права отправки или обсуждения — ${access.blocked}` : '',
-      access.check_failed ? `проверку не удалось завершить — ${access.check_failed}` : '',
-      access.other ? `другие причины — ${access.other}` : '',
+      access.blocked ? `Нет права отправки или обсуждения (${access.blocked})` : '',
+      access.check_failed ? `Незавершённые проверки (${access.check_failed})` : '',
+      access.other ? `Другие причины (${access.other})` : '',
     ] : [
       access.blocked ? `${access.blocked} without write access or an available discussion` : '',
-      access.check_failed ? `${countText(access.check_failed, 'check')} could not finish` : '',
+      access.check_failed ? `${countText(access.check_failed, 'access check')} could not finish` : '',
       access.other ? `${access.other} other ${access.other === 1 ? 'exclusion' : 'exclusions'}` : '',
     ];
-    return `${ru ? 'Проверка доступа' : 'Access check'}: ${reasons.filter(Boolean).join(' · ')}.`;
+    return reasons.filter(Boolean).join(' · ') + '.';
   };
 
   const setText = (node, text) => { if ((window.PartizanLocale?.originalText(node) ?? node.textContent) !== text) node.textContent = text; };
@@ -208,8 +240,8 @@
       .map(stage => [stage.label, stage.detail, stage.candidate_count > 0 ? `(${countText(stage.candidate_count, 'candidate')})` : ''].filter(Boolean).join(' '));
     const links = sources.find(stage => stage.stage === 'registry')?.linked_community_count;
     if (links > 0) detail.unshift(`${countText(links, 'new community reference')} awaiting verification`);
-    setOptionalText(result.querySelector('[data-additional-community-search]'),
-      time ? `Additional community search · ${time} MSK. ${detail.join('. ')}` : '');
+    const prospectText = time ? `Additional community search · ${time} MSK. ${detail.join('. ')}` : '';
+    setOptionalText(result.querySelector('[data-additional-community-search]'), prospectText);
     const counts = result.querySelector('[data-latest-search-counts]');
     counts.hidden = !access;
     counts.querySelectorAll('[data-access-count]').forEach(node => setText(node, access ? String(access[node.dataset.accessCount]) : ''));
@@ -222,6 +254,22 @@
       : prepared === 0 ? 'No drafts were prepared in this search.'
       : `${countText(prepared, 'draft')} prepared in this search.`;
     setOptionalText(result.querySelector('[data-latest-search-drafts]'), completed ? drafts : '');
+    result.querySelector('.activity-v5-search-details').hidden = !completed && !prospectText;
+  };
+
+  const placeActivityPublication = (root, outcome, publishing, execution, limits, state) => {
+    const notice = root.querySelector('.activity-v5-publication');
+    if (!notice) return;
+    const details = root.querySelector('.activity-v5-publishing-details');
+    const stopped = ['PAUSED', 'OFF', 'RESEARCH_ONLY'].includes(state);
+    const showLimit = !stopped && limits?.state === 'WAITING_LIMIT';
+    const showCheck = !stopped && !showLimit && ['BLOCKED', 'FAILED'].includes(execution?.state);
+    const place = (node, target) => {
+      if (node.parentElement !== target) target.append(node);
+    };
+    place(outcome, showCheck ? notice : details);
+    place(publishing, showLimit ? notice : details);
+    notice.hidden = !showCheck && !showLimit;
   };
 
   const renderActivityStatus = () => {
@@ -283,6 +331,8 @@
       if (state === 'OFF' || state === 'RESEARCH_ONLY') next = 'Automatic search is not enabled';
       if (state === 'SEARCHING') next = value.started_at ? `Started ${scheduleLabel(value.started_at)}` : 'Start time not available';
       put('badge', labels[0]); put('title', labels[1]); put('copy', labels[2]);
+      root.querySelector('[data-activity-field="copy"]').hidden =
+        prefix === 'discovery-run' && state === 'SCHEDULED';
       put('last', scheduleLabel(value?.last_success_at) || 'Not available');
       renderSearchResult(root, cached, value, readState);
       put('publication', scheduleLabel(value?.last_publication_at) || 'Not available');
@@ -296,23 +346,36 @@
       root.querySelector('[data-overdue-row]').hidden = !value?.overdue_at;
       put('overdue', scheduleLabel(value?.overdue_at) || 'Not available');
       let action = state === 'ACTION_REQUIRED' ? 'CONNECT' : ['OFF', 'RESEARCH_ONLY', 'NOT_SCHEDULED'].includes(state) ? 'CHANNELS' : '';
-      if (!root.querySelector('#growth-run-controls') && ['PAUSED', 'SCHEDULED', 'SEARCHING'].includes(state)) action = state === 'PAUSED' ? 'RESUME' : 'PAUSE';
+      if (!root.querySelector('#growth-run-controls') && state === 'PAUSED') action = 'RESUME';
       const actionLabel = ({ CONNECT: 'Reconnect Telegram', CHANNELS: 'Manage Telegram →', RESUME: 'Resume Partizan', PAUSE: 'Pause Partizan' })[action];
       const markup = action ? `<button type="button" class="telegram-activity-action${['CONNECT', 'RESUME'].includes(action) ? ' is-primary' : ''}" data-activity-action="${action}">${actionLabel}</button>` : '';
       const actions = root.querySelector('[data-activity-actions]'); if (actions.innerHTML !== markup) actions.innerHTML = markup;
       let outcome = root.querySelector('.telegram-activity-outcome');
-      if (!outcome) { outcome=document.createElement('p');outcome.className='telegram-activity-outcome';(root.querySelector('[data-latest-search-result]') || root.querySelector('.telegram-activity-heading')).after(outcome); }
-      const executionOutcome = value?.execution
-        ? `Publishing check${value.execution.recorded_at ? ' · ' + scheduleLabel(value.execution.recorded_at) : ''}: ${value.execution.message}`
+      if (!outcome) {
+        outcome = document.createElement('p');
+        outcome.className = 'telegram-activity-outcome';
+        (root.querySelector('[data-latest-search-result]') || root.querySelector('.telegram-activity-heading')).after(outcome);
+      }
+      const executionLabel = ru ? 'Проверка отправки' : 'Publishing check';
+      const executionTime = statusTime(value?.execution?.recorded_at);
+      const executionMessage = window.PartizanLocale?.copy(value?.execution?.message) ?? value?.execution?.message;
+      const executionOutcome = executionMessage
+        ? `${[executionLabel, executionTime].filter(Boolean).join(' · ')}: ${executionMessage}`
         : '';
       setOptionalText(outcome, executionOutcome);
       let publishing = root.querySelector('.telegram-publishing-status');
-      if (!publishing) {publishing=document.createElement('p');publishing.className='telegram-publishing-status';publishing.setAttribute('role','status');outcome.after(publishing);}
+      if (!publishing) {
+        publishing = document.createElement('p');
+        publishing.className = 'telegram-publishing-status';
+        publishing.setAttribute('role', 'status');
+        outcome.after(publishing);
+      }
       const limits = value?.publishing;
-      publishing.textContent = ['PAUSED','OFF','RESEARCH_ONLY'].includes(state)
+      const publishingCopy = ['PAUSED','OFF','RESEARCH_ONLY'].includes(state)
         ? (state==='PAUSED'?'Automatic publication is paused.':'Automatic publication is not enabled for this channel.')
         : limits ? `${limits.message}${limits.state==='WAITING_LIMIT' ? ' Up to '+limits.max_publishes_per_day+' confirmed publication(s) per rolling 24 hours. Next publication check allowed after '+scheduleLabel(limits.next_allowed_at)+'. This is not a scheduled send.' : ''}` : '';
-      publishing.hidden=!publishing.textContent;
+      setOptionalText(publishing, publishingCopy);
+      placeActivityPublication(root, outcome, publishing, value?.execution, limits, state);
     }
     window.PartizanWorkspaceV3?.compactStatus();
     window.dispatchEvent(new CustomEvent('partizan:telegram-search-rendered'));
@@ -448,13 +511,18 @@
     const recommendation = skipAccessBoilerplate ? '' : item.recommended_action;
     const accessDetail = savedAccess && /^Telegram publisher preflight: READY(?:\s*\([^)]*\))?$/i.test(item.publishability_detail ?? '')
       ? 'This saved check confirms neither a draft nor permission to send.' : item.publishability_detail;
+    const title = groupMessage ? String(item.title ?? '').replace(/ — community post surface$/, '') : item.title;
+    const rationale = publicRationale(item.rationale);
+    const details = [
+      rationale ? `<p>${escapeHtml(rationale)}</p>` : '',
+      recommendation ? `<div class="live-opportunity-action"><b>Partizan recommends</b><p>${escapeHtml(recommendation)}</p></div>` : '',
+      accessDetail ? `<p>${escapeHtml(accessDetail)}</p>` : '',
+    ].join('');
     return `<article class="live-opportunity${stale ? ' live-opportunity-stale' : ''}">
-      <div class="live-opportunity-top"><strong>${escapeHtml(item.title)}</strong><div class="live-opportunity-badges"><span class="live-opportunity-badge">${escapeHtml(freshnessLabel(item.freshness))}</span><span class="live-opportunity-badge ${badgeClass(item.publishability)}">${escapeHtml(accessLabel)}</span>${item.status === 'PUBLISHED' ? '<span class="live-opportunity-badge ready">Published</span>' : ''}</div></div>
+      <div class="live-opportunity-top"><strong>${escapeHtml(title)}</strong><div class="live-opportunity-badges"><span class="live-opportunity-badge">${escapeHtml(freshnessLabel(item.freshness))}</span><span class="live-opportunity-badge ${badgeClass(item.publishability)}">${escapeHtml(accessLabel)}</span>${item.status === 'PUBLISHED' ? '<span class="live-opportunity-badge ready">Published</span>' : ''}</div></div>
       <div class="live-opportunity-meta">${escapeHtml(item.platform)} · ${groupMessage ? 'Group message' : escapeHtml(item.kind)}${expires ? ` · useful until ${escapeHtml(expires)}` : ''}${checked ? ` · checked ${escapeHtml(checked)}` : ''}</div>
-      <p>${escapeHtml(publicRationale(item.rationale))}</p>
-      ${recommendation ? `<div class="live-opportunity-action"><b>Partizan recommends</b><p>${escapeHtml(recommendation)}</p></div>` : ''}
-      ${accessDetail ? `<p>${escapeHtml(accessDetail)}</p>` : ''}
       <div class="live-opportunity-links"><a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${groupMessage ? 'Open group' : 'Open target'} ↗</a></div>
+      ${details ? `<details><summary data-i18n="Подробности проверки">Check details</summary>${details}</details>` : ''}
       ${item.suggested_content ? `<details><summary>Draft Partizan would review before publishing</summary><pre>${escapeHtml(item.suggested_content)}</pre></details>` : ''}
     </article>`;
   };
@@ -475,9 +543,11 @@
       <div class="live-opportunity-meta">TELEGRAM${members ? ` · ${escapeHtml(members)} members` : ''}${checked ? ` · checked ${escapeHtml(checked)}` : ''}</div>
       ${scores && !document.body.classList.contains('workspace-v3') ? `<div class="research-score-row">${scores}</div>` : ''}
       ${participants}
-      ${item.rationale ? `<p>${escapeHtml(publicRationale(item.rationale))}</p>` : ''}
-      ${item.write_access_detail ? `<div class="research-community-note">${escapeHtml(item.write_access_detail)}</div>` : ''}
       <div class="live-opportunity-links"><a href="${escapeHtml(item.community_url)}" target="_blank" rel="noopener noreferrer">Open community ↗</a></div>
+      ${item.rationale || item.write_access_detail ? `<details><summary data-i18n="Подробности исследования">Research details</summary>
+        ${item.rationale ? `<p>${escapeHtml(publicRationale(item.rationale))}</p>` : ''}
+        ${item.write_access_detail ? `<div class="research-community-note">${escapeHtml(item.write_access_detail)}</div>` : ''}
+      </details>` : ''}
     </article>`;
   };
 
