@@ -4,11 +4,12 @@
   if (!root) return;
   const $ = id => document.getElementById(id);
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const tr = (en,ru) => document.documentElement.lang === 'ru' ? ru : en;
   const money = value => typeof value === 'number' && Number.isFinite(value)
     ? `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: value > 0 && value < .01 ? 3 : 2 })}` : '—';
   const day = value => {
     const date = new Date(value);
-    return Number.isFinite(date.getTime()) ? date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' }) : 'Unknown date';
+    return value && Number.isFinite(date.getTime()) ? date.toLocaleDateString(tr('en-GB','ru-RU'), { day: 'numeric', month: 'short', timeZone: 'UTC' }) : tr('Unknown date','Дата неизвестна');
   };
   const safeUrl = value => {
     try { const url = new URL(value); return ['https:', 'http:'].includes(url.protocol) ? url.href : ''; } catch (_) { return ''; }
@@ -23,8 +24,8 @@
     refreshStatus.hidden = !message;
   };
   const tasks = new Map([
-    ['DISCOVERY', 'Opportunity search'], ['AUDIENCE', 'Audience analysis'],
-    ['DRAFTING', 'Draft preparation'], ['OTHER', 'Other recorded work'],
+    ['DISCOVERY', ['Opportunity search','Поиск возможностей']], ['AUDIENCE', ['Audience analysis','Анализ аудитории']],
+    ['DRAFTING', ['Draft preparation','Подготовка черновиков']], ['OTHER', ['Other recorded work','Другие учтённые задачи']],
   ]);
   let costProject = null, costReport = null, costRequest = null, costError = false, costDenied = false;
   const costsVisible = () => Boolean(costProject && costProject === currentProject() && !costDenied
@@ -39,17 +40,17 @@
     costContent.setAttribute('aria-busy', 'false');
   };
   const costAmount = value => typeof value === 'number' && Number.isFinite(value) && value >= 0
-    ? (value > 0 && value < .000001 ? '<$0.000001' : `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`)
+    ? (value > 0 && value < .000001 ? tr('<$0.000001','<0,000001 $') : new Intl.NumberFormat(tr('en-US','ru-RU'), { style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:6 }).format(value))
     : null;
   const estimate = row => {
-    if (!row?.request_count) return 'No data';
+    if (!row?.request_count) return tr('No data','Нет данных');
     const amount = costAmount(row.estimated_cost_usd);
-    if (amount == null || !row.priced_request_count) return 'Cost unavailable';
-    return amount + (row.priced_request_count < row.request_count ? ' (partial)' : '');
+    if (amount == null || !row.priced_request_count) return tr('Cost unavailable','Стоимость неизвестна');
+    return amount + (row.priced_request_count < row.request_count ? tr(' (partial)',' (частично)') : '');
   };
   const counts = row => row?.request_count > 0 ? String(row.request_count) : '—';
   const reportDay = (row, label) => `<tr><th scope="row">${esc(label)}</th><td>${esc(counts(row))}</td><td>${esc(estimate(row))}</td></tr>`;
-  const rowsFor = (rows, first, label) => `<table class="results-performance-table" aria-label="${esc(label)}"><thead><tr><th scope="col">${first}</th><th scope="col">Requests</th><th scope="col">Estimated cost</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const rowsFor = (rows, first, label) => `<table class="results-performance-table" aria-label="${esc(label)}"><thead><tr><th scope="col">${esc(first)}</th><th scope="col">${tr('Requests','Запросы')}</th><th scope="col">${tr('Estimated cost','Оценка стоимости')}</th></tr></thead><tbody>${rows}</tbody></table>`;
   const showCostReport = () => {
     const period = costReport?.periods?.[$('results-period').value];
     if (!period || !costsVisible()) return;
@@ -58,13 +59,13 @@
     const recorded = daily.filter(row => row.request_count > 0);
     const subtotal = estimate(period);
     costContent.innerHTML = recorded.length ? `
-      <div class="results-chart-summary"><strong>${esc(subtotal)}</strong><span>${esc(counts(period))} recorded requests · ${esc(period.start)}–${esc(period.end)} · UTC</span></div>
-      ${period.priced_request_count < period.request_count ? `<p class="results-performance-note">Cost is available for ${esc(period.priced_request_count)} of ${esc(period.request_count)} recorded requests.</p>` : ''}
-      <div class="results-llm-daily" role="region" aria-label="Daily LLM costs" tabindex="0">${rowsFor(daily.map(row => reportDay(row, day(row.day))).join(''), 'Day', 'Daily OpenAI costs, UTC')}</div>
-      <label class="results-llm-task-label">Task breakdown<select id="results-llm-day">${recorded.map(row => `<option value="${esc(row.day)}">${esc(day(row.day))}</option>`).join('')}</select></label>
+      <div class="results-chart-summary"><strong>${esc(subtotal)}</strong><span>${esc(tr(`${counts(period)} recorded requests`,`Учтённых запросов: ${counts(period)}`))} · ${esc(period.start)}–${esc(period.end)} · UTC</span></div>
+      ${period.priced_request_count < period.request_count ? `<p class="results-performance-note">${esc(tr(`Cost is available for ${period.priced_request_count} of ${period.request_count} recorded requests.`,`Стоимость доступна для ${period.priced_request_count} из ${period.request_count} учтённых запросов.`))}</p>` : ''}
+      <div class="results-llm-daily" role="region" aria-label="${tr('Daily LLM costs','Расходы на модели по дням')}" tabindex="0">${rowsFor(daily.map(row => reportDay(row, day(row.day))).join(''), tr('Day','День'), tr('Daily OpenAI costs, UTC','Расходы на OpenAI по дням, UTC'))}</div>
+      <label class="results-llm-task-label">${tr('Task breakdown','Разбивка по задачам')}<select id="results-llm-day">${recorded.map(row => `<option value="${esc(row.day)}">${esc(day(row.day))}</option>`).join('')}</select></label>
       <div id="results-llm-tasks"></div>
-      <p class="results-performance-note">Dates without recorded requests show no data. Estimates cover recorded work and may not include all billed usage.</p>`
-      : '<p class="results-performance-empty">No daily LLM usage is recorded for this period.</p>';
+      <p class="results-performance-note">${tr('Dates without recorded requests show no data. Estimates cover recorded work and may not include all billed usage.','Для дней без учтённых запросов данных нет. Оценка относится к учтённой работе и может не включать все расходы по счетам.')}</p>`
+      : `<p class="results-performance-empty">${tr('No daily LLM usage is recorded for this period.','За выбранный период нет записей об использовании моделей по дням.')}</p>`;
     if (!recorded.length) return;
     const picker = $('results-llm-day');
     if (recorded.some(row => row.day === previousDay)) picker.value = previousDay;
@@ -72,19 +73,21 @@
       const row = recorded.find(item => item.day === picker.value);
       const breakdown = row?.by_task || [];
       $('results-llm-tasks').innerHTML = breakdown.length
-        ? rowsFor(breakdown.map(item => reportDay(item, tasks.get(item.task) || 'Other recorded work')).join(''), 'Task', 'LLM costs by task')
-        : '<p class="results-performance-note">No task breakdown was recorded for this day.</p>';
+        ? rowsFor(breakdown.map(item => reportDay(item, tr(...(tasks.get(item.task) || tasks.get('OTHER'))))).join(''), tr('Task','Задача'), tr('LLM costs by task','Расходы на модели по задачам'))
+        : `<p class="results-performance-note">${tr('No task breakdown was recorded for this day.','За этот день разбивка по задачам не сохранена.')}</p>`;
     };
     picker.addEventListener('change', showTasks);
     showTasks();
   };
+  const costLoadingMarkup = () => `<p class="results-performance-note" role="status">${tr('Reading daily LLM costs…','Загружаем расходы на модели по дням…')}</p>`;
+  const costErrorMarkup = () => `<p class="results-performance-note" role="status">${tr('Daily LLM costs could not be read.','Не удалось загрузить расходы на модели по дням.')}</p><button type="button" class="text-button" data-retry-llm-costs>${tr('Retry','Повторить')}</button>`;
   const readCosts = async () => {
     const requestedProject = costProject;
     const request = new AbortController();
     costRequest = request;
     const current = () => request === costRequest && costProject === requestedProject && costsVisible();
     costContent.setAttribute('aria-busy', 'true');
-    costContent.innerHTML = '<p class="results-performance-note" role="status">Reading daily LLM costs…</p>';
+    costContent.innerHTML = costLoadingMarkup();
     const timeout = window.setTimeout(() => request.abort(), 10000);
     try {
       const response = await fetch(`/customer/workspace/${encodeURIComponent(requestedProject)}/llm-costs`, {
@@ -106,7 +109,7 @@
     } catch (_) {
       if (!current()) return;
       costReport = null; costError = true;
-      costContent.innerHTML = '<p class="results-performance-note" role="status">Daily LLM costs could not be read.</p><button type="button" class="text-button" data-retry-llm-costs>Retry</button>';
+      costContent.innerHTML = costErrorMarkup();
     } finally {
       window.clearTimeout(timeout);
       if (request === costRequest) {
@@ -183,7 +186,12 @@
   $('results-chart-customers').addEventListener('click', () => { metric = 'customers'; render(); });
   $('results-chart-publications').addEventListener('click', () => { metric = 'publications'; render(); });
   $('results-chart-spend').addEventListener('click', () => { metric = 'spend'; render(); });
-  window.addEventListener('partizan:languagechange', render);
+  window.addEventListener('partizan:languagechange', () => {
+    render();
+    if (costReport) showCostReport();
+    else if (costsVisible() && costRequest) costContent.innerHTML = costLoadingMarkup();
+    else if (costsVisible() && costError) costContent.innerHTML = costErrorMarkup();
+  });
   $('results-more-publications').addEventListener('click', () => { visible += 10; render(); });
   root.addEventListener('click', event => {
     const button = event.target.closest('[data-performance-detail]');

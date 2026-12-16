@@ -201,6 +201,7 @@
     const trial = data.active_trial;
     const latestEvaluation = (data.recent_evaluations || [])[0];
 
+    $('autoresearch-overview-winner').toggleAttribute('data-i18n-ignore', Boolean(champion));
     $('autoresearch-overview-winner').textContent = champion
       ? compact(
         champion.variant.message_angle
@@ -213,6 +214,7 @@
       ? `${champion.variant.platform} · ${metricSummary(champion.evidence)}`
       : 'Public research can suggest tests, but it cannot create a winner.';
 
+    $('autoresearch-overview-test').toggleAttribute('data-i18n-ignore', Boolean(trial?.hypothesis));
     $('autoresearch-overview-test').textContent = trial
       ? compact(trial.hypothesis || `Testing ${trial.changed_dimensions.join(', ')}`)
       : (data.status === 'PAUSED' ? 'Continuous testing is paused' : 'Ready for the next test');
@@ -225,6 +227,7 @@
     $('autoresearch-overview-learning').textContent = latestEvaluation
       ? outcomeLabel(latestEvaluation.outcome)
       : statusLabel(data.status);
+    $('autoresearch-overview-learning-detail').toggleAttribute('data-i18n-ignore', Boolean(latestEvaluation?.rationale?.[0]));
     $('autoresearch-overview-learning-detail').textContent = latestEvaluation
       ? compact(
         (latestEvaluation.rationale || [])[0]
@@ -245,6 +248,9 @@
     $('autoresearch-overview-status').textContent = state.status;
     $('autoresearch-overview-status').classList.remove('good');
     $('autoresearch-overview-status').classList.add('warn');
+    for (const id of ['autoresearch-overview-winner','autoresearch-overview-test','autoresearch-overview-learning-detail']) {
+      $(id).removeAttribute('data-i18n-ignore');
+    }
     $('autoresearch-overview-winner').textContent = 'Initial research comes first';
     $('autoresearch-overview-winner-detail').textContent = 'Partizan will not invent a winning strategy before it has an evidence base.';
     $('autoresearch-overview-test').textContent = state.title;
@@ -330,6 +336,7 @@
       : 'Partizan will not invent a winner from public research.';
 
     const trial = data.active_trial;
+    $('autoresearch-testing-title').toggleAttribute('data-i18n-ignore', Boolean(trial?.hypothesis));
     if (trial) {
       $('autoresearch-testing-title').textContent = trial.hypothesis || 'New test';
       $('autoresearch-testing-meta').textContent = `${trial.challenger.platform} · changed ${trial.changed_dimensions.join(', ')} · planned test budget ${money(trial.challenger.test_budget)}`;

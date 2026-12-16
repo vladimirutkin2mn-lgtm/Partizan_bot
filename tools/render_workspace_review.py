@@ -676,12 +676,17 @@ with sync_playwright() as p:
     costs = page.locator('#results-llm-costs')
     page.locator('[data-task-llm]').click()
     costs.get_by_text('$0.017082 (partial)', exact=True).first.wait_for()
+    page.wait_for_function("""() => {
+        const summary = document.querySelector('#results-llm-costs summary');
+        const box = summary.getBoundingClientRect();
+        return box.top >= 0 && box.bottom <= innerHeight;
+    }""")
     assert 'No data' in costs.inner_text()
     assert 'Cost unavailable' in costs.inner_text()
     assert 'separate from Growth Balance' in costs.inner_text()
     costs.screenshot(path=str(OUT / "57-v3-llm-costs.png"))
     page.set_viewport_size({'width': 320, 'height': 844})
-    page.locator('[data-report-period="30"]').click()
+    page.locator('.v5-report-period [data-report-period="30"]').click()
     assert page.locator('#results-period').input_value() == "30"
     assert costs.locator('.results-llm-daily tbody tr').count() == 30
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'LLM costs overflow'
@@ -708,7 +713,7 @@ with sync_playwright() as p:
     mobile.goto("https://partizan.test/workspace?project=project-1")
     mobile.locator("#growth-channels [role=status]").wait_for()
     mobile.locator("#growth-run-title").filter(has_text="Next search").wait_for()
-    period_control = mobile.locator("#growth-period-select")
+    period_control = mobile.locator("#growth-period-control")
     recent = mobile.locator("#workspace-outcome-receipt")
     nav = mobile.locator("#workspace-navigation")
     summary = mobile.locator("#growth-dashboard .growth-summary")
@@ -834,7 +839,7 @@ with sync_playwright() as p:
     assert mobile.locator("#results-performance input[type=range]").count() == 0
     mobile.screenshot(path=str(OUT / "65-mobile-results-selected-day.png"))
     mobile.set_viewport_size({"width": 320, "height": 740})
-    mobile.locator('[data-report-period="30"]').tap()
+    mobile.locator('.v5-report-period [data-report-period="30"]').tap()
     assert results_period.input_value() == "30"
     assert days.count() == 30
     days.nth(22).tap()
@@ -843,7 +848,7 @@ with sync_playwright() as p:
         "document.documentElement.scrollWidth <= innerWidth"
     ), "30-day chart overflows the page"
     mobile.screenshot(path=str(OUT / "66-mobile-results-30-day.png"))
-    mobile.locator('[data-report-period="7"]').tap()
+    mobile.locator('.v5-report-period [data-report-period="7"]').tap()
     assert results_period.input_value() == "7"
     mobile.set_viewport_size({"width": 390, "height": 740})
 
@@ -917,7 +922,7 @@ with sync_playwright() as p:
     mobile.screenshot(path=str(OUT / "68-overview-ru.png"))
     trend.tap()
     mobile.get_by_role("heading", name="Результаты", exact=True).wait_for()
-    mobile.locator('[data-report-period="30"]').tap()
+    mobile.locator('.v5-report-period [data-report-period="30"]').tap()
     days = mobile.locator("#results-chart-bars [role=radio]")
     assert days.count() == 30
     days.nth(1).tap()
@@ -947,6 +952,76 @@ with sync_playwright() as p:
     assert mobile.locator("#growth-period-select").input_value() == "30"
     assert mobile.locator("[data-v3-publications-trend]").is_visible()
     mobile.close()
+
+    # Post-672 parity: a route switch from a long page must show the next
+    # heading; a short desktop page must not leave legal links mid-screen.
+    page.set_viewport_size({"width": 1365, "height": 950})
+    page.goto("https://partizan.test/workspace?project=project-1#/results?period=30")
+    page.reload()
+    page.locator("#results-chart-bars").wait_for()
+    page.evaluate("scrollTo(0,document.documentElement.scrollHeight)")
+    assert page.evaluate("scrollY") > 0
+    page.locator('[data-workspace-section="review"]').click()
+    page.get_by_text("No drafts need your review", exact=True).wait_for()
+    page.wait_for_function("scrollY === 0")
+    desktop_legal = page.locator('.rd-legal-footer [aria-label="Legal links"]')
+    box = desktop_legal.bounding_box()
+    assert box is not None and 0 <= 950 - box["y"] - box["height"] <= 100, box
+    page.screenshot(path=str(OUT / "75-desktop-empty-review.png"))
+    page.locator('[data-workspace-section="activity"]').click()
+    page.locator(".v5-activity-main").wait_for()
+    assert page.locator(".v5-activity-side").is_visible()
+    page.screenshot(path=str(OUT / "76-desktop-activity-columns.png"), full_page=True)
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    side_y = page.locator(".v5-activity-side").bounding_box()["y"]
+    main_y = page.locator(".v5-activity-main").bounding_box()["y"]
+    assert side_y < main_y
+    page.screenshot(path=str(OUT / "80-mobile-activity-columns.png"), full_page=True)
+    page.set_viewport_size({"width": 1365, "height": 950})
+    page.locator('[data-tab="settings"]').click()
+    page.locator("#settings-llm").click()
+    page.wait_for_function("""() => {
+        const details = document.getElementById('results-llm-costs');
+        const rect = details.querySelector('summary').getBoundingClientRect();
+        return details.open && rect.top >= 0 && rect.bottom <= innerHeight;
+    }""")
+    page.screenshot(path=str(OUT / "77-settings-llm-anchor.png"))
+
+    # Meta is preparation-only in this fixture. Entering or leaving its
+    # focused settings must not prepare an ad, mutate placements or launch.
+    channels.append(dict(
+        channels[0], platform="INSTAGRAM", label="Instagram & Facebook",
+        mode="OFF", publisher_mode="PARTIZAN_MANAGED", meta_account_mode="PARTIZAN_MANAGED",
+        meta_ad_preview_available=True, meta_ad_preview_enabled=True,
+        meta_delivery={"placement": "BOTH"}, connected=False,
+    ))
+    page.goto("https://partizan.test/workspace?project=project-1#/channels?period=7")
+    page.reload()
+    meta_card = page.locator('#channel-snapshot [data-design-manage="INSTAGRAM"]')
+    meta_card.click()
+    meta_settings = page.locator(".channel-manage-meta")
+    meta_settings.wait_for()
+    assert meta_settings.locator("[data-meta-placement]").input_value() == "BOTH"
+    assert meta_settings.locator('[data-meta-ad-preview="view"]').count() >= 1
+    assert not page.locator('[data-execution-platform="TELEGRAM"]').is_visible()
+    assert meta_settings.locator(".channel-manage-meta-advanced").get_attribute("open") is None
+    page.screenshot(path=str(OUT / "78-meta-focused-desktop.png"))
+    page.locator("#partizan-ui-language").select_option("ru")
+    page.wait_for_function("""() =>
+        document.querySelector('.channel-manage-meta [data-meta-placement]')
+            ?.closest('label').textContent.includes('Размещение')
+    """)
+    selected_placement = meta_settings.locator("[data-meta-placement] option:checked")
+    assert selected_placement.text_content() == "Facebook и Instagram"
+    for width in (320, 390, 430, 768):
+        page.set_viewport_size({"width": width, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.screenshot(path=str(OUT / "79-meta-focused-mobile-ru.png"), full_page=True)
+    meta_settings.locator("[data-meta-manage-back]").click()
+    assert not meta_settings.is_visible()
+    assert meta_card.is_visible()
 
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors

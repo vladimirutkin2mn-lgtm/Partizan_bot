@@ -101,8 +101,10 @@
     const image = webUrl(result.image_url, location.origin);
     record.version = result.version;
     record.feedback = result.feedback || '';
-    card.querySelector('[data-preview-field="text"]').textContent = result.primary_text;
-    card.querySelector('[data-preview-field="headline"]').textContent = result.headline;
+    for (const [field, value] of [['text', result.primary_text], ['headline', result.headline]]) {
+      const node = card.querySelector('[data-preview-field="' + field + '"]');
+      node.setAttribute('data-i18n-ignore', ''); node.textContent = value;
+    }
     record.placement = result.placement;
     record.destination = result.destination_summary;
     record.destinationHost = new URL(destination).hostname;
@@ -136,8 +138,7 @@
       if (!result) {
         status.textContent = record.canPrepare
           ? 'Turn on Meta in Channels to prepare an ad.'
-          : tr('This saved draft is no longer available. Open Meta settings to review the current draft.',
-               'Этот черновик больше недоступен. Откройте настройки Meta, чтобы проверить актуальный черновик.');
+          : 'This saved draft is no longer available. Open Meta settings to review the current draft.';
         placementControl.hidden = record.canPrepare;
         return;
       }
