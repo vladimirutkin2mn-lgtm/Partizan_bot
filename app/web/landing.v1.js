@@ -24,6 +24,18 @@
 
   const heroScanForm = document.getElementById('hero-scan-form');
   const heroProductLink = document.getElementById('hero-product-link');
+  const description = document.getElementById('hero-product-description');
+  const inputModes = document.querySelectorAll('[data-product-mode]');
+  const chooseInput = mode => {
+    const describe = mode === 'describe';
+    inputModes.forEach(tab => tab.setAttribute('aria-pressed', String(tab.dataset.productMode === mode)));
+    description.hidden = description.disabled = !describe;
+    heroProductLink.hidden = heroProductLink.disabled = describe;
+    heroScanForm.classList.toggle('is-description', describe);
+    document.getElementById('hero-transfer-error').hidden = true;
+    (describe ? description : heroProductLink).focus();
+  };
+  inputModes.forEach(tab => tab.addEventListener('click', () => chooseInput(tab.dataset.productMode)));
   const versionedStartLink = document.querySelector('a[href^="/start"]');
   const startRelease = versionedStartLink
     ? new URL(versionedStartLink.href, window.location.origin).searchParams.get('release')
@@ -37,8 +49,24 @@
     event.preventDefault();
     const query = new URLSearchParams();
     query.set('budget', String(defaultBudget));
+    query.set('new', '1');
     const productLink = heroProductLink?.value.trim();
-    if (productLink) query.set('product', productLink);
+    if (!description.disabled) {
+      query.set('mode', 'describe');
+      if (description.value.trim()) {
+        // Keep product descriptions out of URLs, browser history and server logs.
+        try {
+          const id = crypto.randomUUID();
+          sessionStorage.setItem('partizan-brief-' + id, description.value.trim());
+          query.set('draft', id);
+        } catch {
+          const message = document.getElementById('hero-transfer-error');
+          message.hidden = false;
+          message.textContent = 'Your browser could not carry over this text. Copy it and open the description form below.';
+          return;
+        }
+      }
+    } else if (productLink) query.set('product', productLink);
     window.location.assign(startDestination(query));
   });
 
@@ -46,6 +74,10 @@
     link.addEventListener('click', (event) => {
       event.preventDefault();
       const query = new URL(link.href, window.location.origin).searchParams;
+      if (query.get('mode') === 'describe' && description.disabled) {
+        chooseInput('describe');
+        return;
+      }
       query.set('budget', String(defaultBudget));
       window.location.assign(startDestination(query));
     });

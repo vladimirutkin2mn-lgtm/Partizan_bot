@@ -77,6 +77,7 @@ async function open(route, options = {}) {
       clone: () => ({ json }),
     };
   };
+  options.beforeScripts?.(w);
   const scripts = [...d.querySelectorAll('script')];
   // Inline scripts execute during parsing, deferred assets execute in document order.
   scripts.filter(s => !s.src).forEach(s => w.eval(s.textContent));
@@ -622,7 +623,9 @@ test('onboarding preserves input modes, real preview payload and goal selection'
   assert.equal(d.getElementById('goal').value, 'Get paying customers');
   d.querySelectorAll('.intake-step').forEach(node => node.classList.add('hidden'));
   d.getElementById('intake-budget-step').classList.remove('hidden'); await flush();
-  assert.equal(d.querySelector('[aria-current=step]').dataset.designStep, '3');
+  assert.equal(d.querySelectorAll('[data-design-step]').length, 4);
+  assert.equal(d.querySelector('[aria-current=step]').dataset.designStep, '2');
+  assert.match(d.querySelector('[aria-current=step]').textContent, /Test budget/);
   assert.equal(mutations(ui).length, 1); assert.deepEqual(ui.errors, []);
 });
 
@@ -673,7 +676,7 @@ test('simple workspace keeps live metrics, result sections and all server channe
   const ui = await open('/workspace'); t.after(ui.close);
   const { d } = ui;
   assert.equal(d.getElementById('workspace').classList.contains('hidden'), false, `${d.getElementById('notice').textContent} ${ui.errors.map(e => e.stack)}`);
-  assert.deepEqual([...d.querySelectorAll('.ws-nav button')].map(n => n.textContent), ['Overview', 'Review queue', 'Activity', 'Results', 'Strategy', 'Channels', 'Product brief', 'Project settings', 'Growth balance', 'More']);
+  assert.deepEqual([...d.querySelectorAll('.ws-nav button')].map(n => n.textContent), ['Overview', 'Review queue', 'Activity', 'Results', 'Channels', 'Strategy', 'Product brief', 'Project settings', 'Growth balance', 'More']);
   assert.deepEqual([...d.querySelectorAll('.ws-summary strong')].map(n => n.textContent), ['—', '$46.20', '—']);
   assert.equal(d.querySelector('.growth-budget strong').textContent, '$53.80');
   assert.equal(d.getElementById('design-project-name').textContent, project.name);
@@ -1902,6 +1905,10 @@ test('v3 folds every undated record including failed delivery with an unrelated 
   ui.d.querySelector('[data-workspace-section=activity]').click();await flush();
   const archive=ui.d.querySelector('.v3-undated-archive');assert.ok(archive);assert.equal(archive.open,false);
   assert.equal(archive.querySelectorAll('.community-action-card').length,2);
+  const status=ui.d.querySelector('[data-history-filter=status]');
+  assert.equal(status.value,'EXECUTED');
+  assert.equal(ui.d.querySelector('[data-history-filter=days]').value,'7');
+  status.value='ALL';status.dispatchEvent(new ui.w.Event('change',{bubbles:true}));
   const period=ui.d.querySelector('[data-history-filter=days]');period.value='UNKNOWN';period.dispatchEvent(new ui.w.Event('change',{bubbles:true}));
   assert.equal(archive.open,true);assert.equal(ui.d.querySelector('[data-action-id=failed]').hidden,false);
   period.value='7';period.dispatchEvent(new ui.w.Event('change',{bubbles:true}));
@@ -2119,6 +2126,11 @@ test('a waiting group draft names the destination, account and check without ena
   await flush();
   const queue = d.getElementById('workspace-review-queue');
   assert.match(queue.textContent, /Waiting for group access check/);
+  assert.equal(d.getElementById('task-review-badge').hidden, true);
+  assert.match(queue.textContent, /@example_sender/);
+  d.querySelector('[data-review-filter=ready]').click();
+  assert.equal(d.getElementById('review-filter-empty').hidden, false);
+  d.querySelector('[data-review-filter=all]').click();
   assert.doesNotMatch(queue.textContent, /https:\/\/t\.me\//);
   queue.querySelector('[data-review-community-action]').click();
   const destination = d.querySelector('.community-action-destination');
@@ -2151,7 +2163,7 @@ test('sidebar review queue only surfaces current drafts; editing clears confirma
     if (call.url.endsWith('/ready/draft')) { draft.content_text = call.body.edited_text; return {status:'PREPARED'}; }
   } }); t.after(ui.close);
   const {d,w}=ui;
-  assert.equal(d.getElementById('task-review-badge').textContent, '2');
+  assert.equal(d.getElementById('task-review-badge').textContent, '1');
   assert.equal(d.getElementById('workspace-next-review').dataset.reviewReady, 'true');
   assert.equal(d.getElementById('workspace-next-review-open').dataset.reviewCommunityAction, 'ready');
   d.querySelector('.ws-nav [data-workspace-section=review]').click(); await flush();
@@ -2159,6 +2171,17 @@ test('sidebar review queue only surfaces current drafts; editing clears confirma
   const queue=d.getElementById('workspace-review-queue');
   assert.match(queue.textContent, /Telegram group/); assert.doesNotMatch(queue.textContent,/Older plan/);
   assert.match(queue.textContent, /Ready for your confirmation.*Waiting for group access check/s);
+  assert.equal(queue.querySelectorAll('blockquote').length, 2);
+  assert.equal(queue.querySelector('blockquote').textContent, draft.content_text);
+  const filters = d.getElementById('review-toolbar');
+  assert.match(filters.textContent, /Ready · 1.*Waiting · 1/s);
+  filters.querySelector('[data-review-filter=waiting]').click();
+  assert.equal(queue.querySelector('[data-draft-state=ready]').hidden, true);
+  assert.equal(queue.querySelector('[data-draft-state=waiting]').hidden, false);
+  filters.querySelector('[data-review-filter=ready]').click();
+  assert.equal(queue.querySelector('[data-draft-state=waiting]').hidden, true);
+  assert.equal(queue.querySelector('[data-draft-state=ready]').hidden, false);
+  assert.equal(mutations(ui).length, 0);
   queue.querySelector('button').click();
   assert.match(d.getElementById('community-action-review').textContent, /not a reply/);
   assert.equal(d.getElementById('community-action-publish').textContent, 'Send to group');
@@ -2198,7 +2221,8 @@ test('Connect results is optional, suggests the project bot and distinguishes a 
   t.after(ui.close);
   const el = id => ui.d.getElementById(id);
   assert.deepEqual(mutations(ui), []);
-  assert.ok(!ui.calls.some(call => call.url === rcUrl));
+  assert.equal(ui.calls.filter(call => call.url === rcUrl && call.method === 'GET').length, 1);
+  assert.equal(el('workspace-goal-warning').hidden, true);
   await expandResultSetup(ui);
   assert.equal(el('rc-asset').value, 'bot');
   assert.equal(el('rc-goal').value, 'BOT_START');
@@ -2459,6 +2483,13 @@ test('direct Meta feedback opens the saved creative and sends notes against its 
   button.click(); await flush();
   const dialog = ui.d.getElementById('meta-ad-preview');
   assert.ok(dialog.open); assert.ok(dialog.querySelector('details').open);
+  const layout = dialog.querySelector('[data-preview-feed="FACEBOOK"]');
+  layout.click();
+  assert.equal(layout.getAttribute('aria-pressed'), 'true');
+  assert.equal(dialog.querySelector('article').dataset.feed, 'FACEBOOK');
+  assert.equal(dialog.querySelector('[data-preview-detail=placement]').textContent, 'Not selected');
+  assert.equal(dialog.querySelector('[data-preview-field=text]').textContent, preview.primary_text);
+  assert.equal(dialog.querySelector('img').getAttribute('src'), 'https://partizan.example/v1/public/creative-blobs/test');
   const note = dialog.querySelector('textarea');
   assert.equal(ui.d.activeElement, note);
   assert.deepEqual(mutations(ui), []);
@@ -2531,7 +2562,7 @@ test('workspace language switch preserves authored data, updates new controls, a
   d.querySelector('.ws-nav [data-workspace-section=review]').click();
   await flush();
   const opener = d.querySelector('#workspace-review-queue [data-review-community-action]');
-  assert.equal(opener.textContent, 'Посмотреть черновик');
+  assert.equal(opener.textContent, 'Что мешает отправке');
   opener.click();
   await flush();
   const draft = d.getElementById('community-action-edit');
@@ -2541,7 +2572,7 @@ test('workspace language switch preserves authored data, updates new controls, a
   draft.value = 'My unsaved edit';
   await switchTo('en');
   assert.equal(overview.textContent, 'Overview');
-  assert.equal(opener.textContent, 'View draft');
+  assert.equal(d.querySelector('#workspace-review-queue [data-review-community-action]').textContent, 'What blocks sending?');
   assert.equal(draft.value, 'My unsaved edit');
   assert.equal(picker.getAttribute('aria-label'), 'Interface language');
   assert.deepEqual(ui.errors, []);
@@ -2719,8 +2750,13 @@ test('Results pairs a current Meta draft and product with the saved goal and cle
       status:'awaiting_test', verified_at:null};
     return connection;
   }}); t.after(ui.close);
-  openResults(ui); await flush();
   const el = id => ui.d.getElementById(id);
+  assert.equal(el('workspace-goal-warning').hidden, false);
+  assert.match(el('workspace-goal-warning').textContent, /product link opens Telegram/);
+  ui.d.querySelector('[data-workspace-section="review"]').click(); await flush();
+  el('workspace-goal-warning').querySelector('button').click(); await flush();
+  assert.equal(el('results-connection').open, true);
+  assert.equal(ui.calls.filter(call => call.url === rcUrl).length, 1);
   assert.equal(el('rc-summary-warning').hidden, false);
   el('results-connection').open = true; await flush();
   assert.equal(el('rc-product-link').textContent, product.address);
@@ -2746,6 +2782,7 @@ test('Results pairs a current Meta draft and product with the saved goal and cle
   assert.match(el('rc-meta-link').textContent, /Нужно обновить черновик/);
   assert.equal(el('rc-open-meta').hasAttribute('data-meta-ad-preview'), false);
   assert.equal(el('rc-summary-warning').hidden, true);
+  assert.equal(el('workspace-goal-warning').hidden, true);
   assert.match(el('rc-saved-goal').textContent, /Telegram-бот · Запуск бота/);
   assert.doesNotMatch(el('rc-status').textContent, /Последний тест/);
   assert.deepEqual(ui.errors, []);
@@ -2841,4 +2878,66 @@ test('V5 overview trend follows the project measure and report period without wr
   assert.equal(d.getElementById('growth-customers').textContent, '3');
   assert.deepEqual(mutations(ui), []);
   assert.deepEqual(ui.errors, []);
+});
+
+test('explicit landing brief survives the handoff without opening a prior project or putting its text in the URL', async t => {
+  const landing = await open('/'); t.after(landing.close);
+  const field = landing.d.getElementById('hero-product-link');
+  field.value = 'https://example.test/product';
+  landing.d.querySelector('[data-product-mode="describe"]').click();
+  assert.equal(field.disabled, true);
+  const brief = 'A description with a private test phrase for the next step.';
+  const textarea = landing.d.getElementById('hero-product-description');
+  textarea.value = brief;
+  landing.d.querySelector('[data-product-mode="link"]').click();
+  assert.equal(field.value, 'https://example.test/product');
+  landing.d.querySelector('[data-product-mode="describe"]').click();
+  assert.equal(textarea.value, brief);
+  submit(landing, 'hero-scan-form');
+  const key = Object.keys(landing.w.sessionStorage).find(k => k.startsWith('partizan-brief-'));
+  assert.ok(key);
+  const ui = await open('/start', {
+    query:'?mode=describe&draft=' + key.slice('partizan-brief-'.length),
+    beforeScripts(w) {
+      w.localStorage.setItem('partizan.customer.project','previous');
+      w.localStorage.setItem('partizan.customer.token.previous','fixture');
+      w.sessionStorage.setItem(key, landing.w.sessionStorage.getItem(key));
+    }
+  }); t.after(ui.close);
+  assert.equal(ui.d.getElementById('brief').value, brief);
+  assert.equal(ui.w.sessionStorage.getItem(key),null);
+  assert.equal(ui.w.location.search,'?mode=describe');
+  assert.equal(ui.w.localStorage.getItem('partizan.customer.project'),'previous');
+  assert.equal(ui.calls.some(c => c.url.includes('/previous')),false);
+  assert.deepEqual(mutations(ui),[]);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('V5 history follows the report period, UTC midnight and confirmed status without losing the full archive', async t => {
+  const stamp = '2026-11-26T21:49:00Z';
+  const action = {action_id:'late', platform:'TELEGRAM', action_type:'COMMENT', action_status:'EXECUTED',
+    content_text:'Original message', execution_at:stamp};
+  const actions = [action, {...action,action_id:'older',execution_at:'2026-11-11T00:00:00Z'},
+    {...action,action_id:'draft',action_status:'PREPARED',prepared_at:stamp}];
+  const ui = await open('/workspace', {fixture:acquisitionFixture(),respond:call =>
+    call.url.endsWith('/community-actions') ? actions : undefined}); t.after(ui.close);
+  const {d,w}=ui;
+  d.querySelector('[data-workspace-section=activity]').click();
+  d.querySelector('#design-results-nav [data-design-result=history]').click(); await flush();
+  const shown = () => [...d.querySelectorAll('.community-action-card:not([hidden])')].map(n => n.dataset.actionId);
+  assert.deepEqual(shown(),['late']);
+  assert.match(d.querySelector('[data-action-id=late]').textContent,/26 Nov 2026.*21:49 UTC/);
+  d.querySelector('[data-report-period="30"]').click(); await flush();
+  assert.deepEqual(shown(),['late','older']);
+  assert.equal(d.getElementById('results-period').value,'30');
+  assert.equal(d.querySelector('[data-history-filter=days]').value,'30');
+  const lang = d.getElementById('partizan-ui-language');
+  lang.value='ru'; lang.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.match(d.querySelector('[data-action-id=late]').textContent,/26 нояб.*21:49 UTC/);
+  assert.match(d.querySelector('[data-history-filter=status]').textContent,/Все статусы/);
+  const status = d.querySelector('[data-history-filter=status]');
+  status.value='ALL'; status.dispatchEvent(new w.Event('change',{bubbles:true}));
+  assert.equal(shown().length,3);
+  assert.deepEqual(mutations(ui),[]);
+  assert.deepEqual(ui.errors,[]);
 });
