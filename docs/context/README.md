@@ -1,5 +1,21 @@
 # Контекст Партизана
 
+## CI / выкладка V5 · 17 декабря 2026
+
+PR #675 смёржен в `96eed7d`. В [CI на main](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/actions/runs/49901136640)
+браузерный набор прошёл, но серверное задание не стартовало: Docker Hub
+не выдавал токен для `postgres:16` (429; на повторе — ошибка
+аутентификации). Автоматическая выкладка пропущена.
+
+Кандидат восстановления CI использует предустановленный PostgreSQL 16 на
+GitHub-hosted ubuntu-24.04, проверяет фактическую версию и TCP-аутентификацию
+в прежней тестовой базе. Для сборки образа CI пробует Docker Official
+Image Python в Amazon ECR Public, затем Docker Hub при недоступности ECR.
+Production-default Dockerfile и Compose, миграции, pytest, визуальные
+проверки и условие выкладки только после успешного CI на main сохранены.
+[Официальный состав runner](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md)
+· [Открытая проверка](OPEN_ISSUES.md#ci-и-выкладка-v5).
+
 ## Кабинет V5 · приёмка после PR #672, 17 декабря 2026
 
 На боевом кабинете проверены основные разделы FemDom на desktop, на
