@@ -432,14 +432,14 @@
           </div>
         </form>
       </section>
-      <section class="product-voice-panel" aria-labelledby="product-voice-title">
-        <div class="product-voice-head">
+      <details class="product-voice-panel" aria-labelledby="product-voice-title">
+        <summary class="product-voice-head">
           <strong id="product-voice-title">Generated character &amp; tone</strong>
           <span id="product-voice-status" role="status">Loading saved voice…</span>
-        </div>
+        </summary>
         <p class="product-voice-hint">Saved writing style, not the wording of your Telegram messages. Previous versions remain visible for review.</p>
         <div id="product-voice-versions"></div>
-      </section>
+      </details>
       <div class="project-danger-zone">
         <div><strong>Delete project</strong><span>Remove this project from your workspace. Financial and experiment records are retained for audit integrity.</span></div>
         <button id="delete-project-button" class="project-delete-button" type="button">Delete project</button>
@@ -448,6 +448,8 @@
         <div><strong id="project-delete-confirm-title">Delete this project?</strong><span>This cannot be undone from the customer workspace.</span></div>
         <div><button id="project-delete-cancel" class="button button-secondary" type="button">Cancel</button><button id="project-delete-confirm-button" class="project-delete-confirm-button" type="button">Yes, delete project</button></div>
       </div>`;
+    const ownerActions = document.getElementById('settings-owner-actions');
+    if (ownerActions) card.prepend(ownerActions);
     settings.appendChild(card);
 
     const evidenceNav = document.createElement('nav');
@@ -472,8 +474,26 @@
     const sources = document.createElement('section'); sources.className = 'project-evidence-sources';
     const history = document.createElement('section'); history.className = 'project-evidence-history';
     card.append(sources, history);
-    const message = (parent, value) => {
-      const p = document.createElement('p'); p.textContent = value; parent.append(p);
+    const message = (parent, value, authored = false) => {
+      const p = document.createElement('p');
+      p.setAttribute(authored ? 'data-i18n-ignore' : 'data-ui-copy', '');
+      p.textContent = value; parent.append(p);
+    };
+    // Prefixes are interface labels, but the saved text/identifiers are historical data.
+    const labeledMessage = (parent, label, value) => {
+      const p = document.createElement('p');
+      const prefix = document.createElement('span');
+      prefix.setAttribute('data-ui-copy', ''); prefix.textContent = label;
+      const content = document.createElement('span');
+      content.setAttribute('data-i18n-ignore', ''); content.textContent = ' ' + value;
+      p.append(prefix, content); parent.append(p);
+    };
+    const evidenceDate = value => {
+      if (!value) return 'Date not recorded';
+      const date = new Date(value);
+      return Number.isFinite(date.getTime()) && /(?:Z|[+-]\d{2}:\d{2})$/i.test(String(value))
+        ? date.toLocaleString('en-GB', {dateStyle:'medium', timeStyle:'short', timeZone:'UTC'}) + ' UTC'
+        : String(value);
     };
     card.renderProjectEvidence = (data) => {
       card.savedProductEvidence = data;
@@ -487,35 +507,46 @@
       const original = data?.history?.original_submission;
       if (data?.history?.original_submission_available && original) {
         const h = document.createElement('h3'); h.textContent = 'Your original input'; sources.append(h);
-        message(sources, `Preserved · ${original.recorded_at || 'Date not recorded'} · Project creator`);
-        message(sources, original.description || 'No description supplied.');
-        if (original.product_link) message(sources, `Submitted product link: ${original.product_link}`);
-        if (original.website_url && original.website_url !== original.product_link) message(sources, `Submitted website: ${original.website_url}`);
+        message(sources, `Preserved · ${evidenceDate(original.recorded_at)} · Project creator`);
+        if (original.description) message(sources, original.description, true);
+        else message(sources, 'No description supplied.');
+        if (original.product_link) labeledMessage(sources, 'Submitted product link:', original.product_link);
+        if (original.website_url && original.website_url !== original.product_link) labeledMessage(sources, 'Submitted website:', original.website_url);
       } else {
         message(sources, 'Original submission was not separately captured. The current project description is not an immutable original.');
         message(sources, 'You can review the current product on the Product tab. Future confirmations will retain versions; an old original cannot be reconstructed automatically.');
       }
       if (data?.history?.earliest_saved_input) {
         const h = document.createElement('h3'); h.textContent = 'Earliest saved input'; sources.append(h);
-        message(sources, data.history.earliest_saved_input);
+        message(sources, data.history.earliest_saved_input, true);
       }
       const versions = data?.history?.versions || [];
       if (!versions.length) message(history, 'No saved product versions available. Review and confirm the product on the Product tab to establish a version for future changes.');
       versions.forEach((version, index) => {
         const item = document.createElement('details');
         const title = document.createElement('summary');
-        title.textContent = `Saved snapshot ${index + 1} · ${version.confirmed_at || 'Date not recorded'}`;
+        title.textContent = `Saved snapshot ${index + 1} · ${evidenceDate(version.confirmed_at)}`;
         item.append(title);
-        message(item, `Revision: ${version.revision_id || 'Not recorded'}`);
+        if (version.revision_id) labeledMessage(item, 'Revision:', version.revision_id);
+        else message(item, 'Revision not recorded.');
         message(item, version.changed_by ? 'Changed by the project owner.' : 'Author was not recorded.');
-        message(item, version.reason ? `Reason: ${version.reason}` : 'Change reason was not recorded.');
+        if (version.reason) labeledMessage(item, 'Reason:', version.reason);
+        else message(item, 'Change reason was not recorded.');
         const previous = versions[index - 1]?.facts;
         Object.entries(version.facts || {}).forEach(([key, value]) => {
           if (previous && JSON.stringify(previous[key]) === JSON.stringify(value)) return;
-          const heading = document.createElement('h4'); heading.textContent = key.replaceAll('_', ' '); item.append(heading);
-          const printable = v => Array.isArray(v) ? v.join('; ') : String(v ?? 'Not established');
-          if (previous) message(item, `Before: ${printable(previous[key])}`);
-          message(item, `${previous ? 'After: ' : ''}${printable(value)}`);
+          const heading = document.createElement('h4'); heading.setAttribute('data-ui-copy', ''); heading.textContent = key.replaceAll('_', ' '); item.append(heading);
+          const showFact = (label, v) => {
+            const printable = Array.isArray(v) ? v.join('; ') : String(v ?? '');
+            if (label) {
+              if (v == null) {
+                const p = document.createElement('p');
+                p.setAttribute('data-ui-copy', ''); p.textContent = label + ' Not established'; item.append(p);
+              } else labeledMessage(item, label, printable);
+            } else message(item, v == null ? 'Not established' : printable, v != null);
+          };
+          if (previous) showFact('Before:', previous[key]);
+          showFact(previous ? 'After:' : '', value);
         });
         history.append(item);
       });
@@ -542,8 +573,10 @@
         const wrapper = document.createElement('div');
         wrapper.className = 'product-voice-detail';
         const heading = document.createElement('b');
+        heading.setAttribute('data-ui-copy', '');
         heading.textContent = label;
         const content = document.createElement('p');
+        content.setAttribute('data-i18n-ignore', '');
         content.textContent = value || '—';
         wrapper.append(heading, content);
         parent.appendChild(wrapper);
@@ -555,12 +588,14 @@
         item.open = version.version_id === voice.active_version_id;
         const summary = document.createElement('summary');
         const heading = document.createElement('strong');
+        heading.setAttribute('data-ui-copy', '');
         heading.textContent = 'Version ' + version.version + ' · ' +
           (version.status === 'PREVIOUS_VOICE_REVIEW_REQUIRED' ? 'Previous, needs review'
             : version.status === 'ASSIGNED_VOICE' ? 'Saved assigned voice'
               : version.status === 'UNREVIEWED_CANDIDATE' ? 'Candidate, not selected'
                 : 'Previous candidate');
         const tone = document.createElement('span');
+        tone.setAttribute(profile.default_tone ? 'data-i18n-ignore' : 'data-ui-copy', '');
         tone.textContent = profile.default_tone || 'No tone in this profile';
         summary.append(heading, tone);
         item.appendChild(summary);
@@ -582,10 +617,16 @@
         ));
         const metadata = document.createElement('p');
         metadata.className = 'product-voice-metadata';
-        metadata.textContent = 'Version ID: ' + version.version_id +
-          ' · ' + version.generator_prompt_version +
-          ' · ' + (version.source_matches_current_product
-            ? 'Product source matches' : 'Product source has changed');
+        const label = document.createElement('span');
+        label.setAttribute('data-ui-copy', ''); label.textContent = 'Version ID:';
+        const identifier = document.createElement('span');
+        identifier.setAttribute('data-i18n-ignore', '');
+        identifier.textContent = ' ' + version.version_id + ' · ' + version.generator_prompt_version + ' · ';
+        const match = document.createElement('span');
+        match.setAttribute('data-ui-copy', '');
+        match.textContent = version.source_matches_current_product
+          ? 'Product source matches' : 'Product source has changed';
+        metadata.append(label, identifier, match);
         body.appendChild(metadata);
         item.appendChild(body);
         container.appendChild(item);
@@ -630,6 +671,7 @@
         const heading = document.createElement('b');
         const text = document.createElement('p');
         heading.textContent = label;
+        text.setAttribute(value ? 'data-i18n-ignore' : 'data-ui-copy', '');
         text.textContent = value || 'Not established yet';
         field.append(heading, text);
         summary.appendChild(field);
@@ -649,20 +691,35 @@
       document.getElementById('product-card-type').value = draft.proposed.product_type || '';
       document.getElementById('product-card-problem').value = draft.proposed.problem_or_desire || '';
       document.getElementById('product-card-use-cases').value = (draft.proposed.use_cases || []).join('\n');
-      document.getElementById('product-rescan-inferred-value').textContent =
-        draft.proposed.value_proposition || 'Not enough source information yet.';
-      document.getElementById('product-rescan-inferred-audience').textContent =
-        draft.proposed.known_audience || 'Not enough source information yet.';
+      const inferredFields = [
+        ['product-rescan-inferred-value', draft.proposed.value_proposition],
+        ['product-rescan-inferred-audience', draft.proposed.known_audience],
+      ];
+      for (const [id, value] of inferredFields) {
+        const field = document.getElementById(id);
+        field.toggleAttribute('data-i18n-ignore', Boolean(value));
+        field.toggleAttribute('data-ui-copy', !value);
+        field.textContent = value || 'Not enough source information yet.';
+      }
       const sourceStatus = draft.source_status || '';
       document.getElementById('product-rescan-source').textContent = sourceStatus === 'PUBLIC_SOURCE_READ'
         ? 'Product page checked. Review the proposed changes before saving.'
         : sourceStatus === 'SOURCE_UNAVAILABLE' ? 'The page is unavailable. Your saved details remain available.'
           : 'Based on your description and available product information.';
       const evidence = document.getElementById('product-rescan-evidence');
-      evidence.textContent = draft.source_excerpt ? 'Public evidence: ' + draft.source_excerpt : '';
+      evidence.replaceChildren();
+      if (draft.source_excerpt) {
+        const label = document.createElement('span'); label.setAttribute('data-ui-copy', '');
+        label.textContent = 'Public evidence:';
+        const excerpt = document.createElement('span'); excerpt.setAttribute('data-i18n-ignore', '');
+        excerpt.textContent = ' ' + draft.source_excerpt;
+        evidence.append(label, excerpt);
+      }
       evidence.classList.toggle('hidden', !draft.source_excerpt);
-      document.getElementById('product-rescan-inference-notice').textContent =
-        draft.inference_notice || ((draft.proposed.customer_hypotheses || []).length
+      const inference = document.getElementById('product-rescan-inference-notice');
+      inference.toggleAttribute('data-i18n-ignore', Boolean(draft.inference_notice));
+      inference.toggleAttribute('data-ui-copy', !draft.inference_notice);
+      inference.textContent = draft.inference_notice || ((draft.proposed.customer_hypotheses || []).length
           ? 'Audience suggestions are hypotheses for you to review.'
           : 'Missing facts are shown as not established yet.');
       document.getElementById('product-rescan-advanced').open = !draft.can_confirm;

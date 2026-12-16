@@ -26,12 +26,14 @@
   const heroProductLink = document.getElementById('hero-product-link');
   const description = document.getElementById('hero-product-description');
   const inputModes = document.querySelectorAll('[data-product-mode]');
+  const heroDescribeLink = document.getElementById('hero-describe-link');
   const chooseInput = mode => {
     const describe = mode === 'describe';
     inputModes.forEach(tab => tab.setAttribute('aria-pressed', String(tab.dataset.productMode === mode)));
     description.hidden = description.disabled = !describe;
     heroProductLink.hidden = heroProductLink.disabled = describe;
     heroScanForm.classList.toggle('is-description', describe);
+    if (heroDescribeLink) heroDescribeLink.hidden = describe;
     document.getElementById('hero-transfer-error').hidden = true;
     (describe ? description : heroProductLink).focus();
   };
@@ -62,6 +64,7 @@
         } catch {
           const message = document.getElementById('hero-transfer-error');
           message.hidden = false;
+          if (heroDescribeLink) heroDescribeLink.hidden = false;
           message.textContent = 'Your browser could not carry over this text. Copy it and open the description form below.';
           return;
         }

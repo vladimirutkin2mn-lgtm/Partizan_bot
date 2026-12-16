@@ -31,6 +31,7 @@
   let telegramAutomation = null;
   let channelReadProject = null;
   let channelReadGeneration = 0;
+  let channelDetailsReadFailed = false;
   let workspaceData = null;
   let seededWorkspace = null;
   let telegramModeDraft = null;
@@ -129,7 +130,11 @@
     document.head.append(style);
   };
 
-  const publisherModeLabel = (mode) => MODE_LABELS[mode] || mode || 'Manual';
+  const publisherModeLabel = (mode) => ({
+    MANUAL: tr(MODE_LABELS.MANUAL, 'Я сделаю сам'),
+    CLIENT_OWNED: tr(MODE_LABELS.CLIENT_OWNED, 'Использовать мой аккаунт'),
+    PARTIZAN_MANAGED: tr(MODE_LABELS.PARTIZAN_MANAGED, 'Доверить Partizan'),
+  })[mode] || mode || tr('Manual', 'Вручную');
 
   const connectionFor = (platform) => connectionState.get(platform) || null;
   const connectionActive = (platform) => connectionFor(platform)?.status === 'ACTIVE';
@@ -170,29 +175,30 @@
     && ['TELEGRAM', 'REDDIT'].includes(channel.platform)
     && !(connectionActive(channel.platform) || channel.connected === true);
 
-  const overviewControl = (channel) => {
+  const overviewControl = (channel, inSettings = false) => {
     if (partizanMeta(channel) && channel.mode !== 'AUTO') {
       const on = channel.meta_ad_preview_enabled === true;
-      return `<label class="channel-toggle-control"><input class="channel-toggle" type="checkbox" data-platform="INSTAGRAM" data-on-mode="RESEARCH_ONLY" aria-label="${tr('Prepare Meta ads', 'Подготовка рекламы в Meta')}"${on ? ' checked' : ''}><span class="channel-toggle-track" aria-hidden="true"></span><span class="channel-toggle-label">${on ? 'On' : 'Off'}</span></label>`;
+      return `<label class="channel-toggle-control"><input class="channel-toggle" type="checkbox" data-platform="INSTAGRAM" data-on-mode="RESEARCH_ONLY" aria-label="${tr('Prepare Meta ads', 'Подготовка рекламы в Meta')}"${on ? ' checked' : ''}><span class="channel-toggle-track" aria-hidden="true"></span><span class="channel-toggle-label">${on ? tr('On', 'Вкл.') : tr('Off', 'Выкл.')}</span></label>`;
     }
     const v3 = Boolean(workspaceData?.data?.performance?.periods?.['7']?.acquisition);
     if (v3) {
       const on = channel.mode === 'AUTO';
       if (!on && (channel.publisher_mode === 'MANUAL' || !canPublish(channel)
           || setupNeeded(channel) || connectionReadErrors.has(channel.platform))) {
-        return `<button class="channel-connect-button" type="button" data-focus-channel="${escapeHtml(channel.platform)}" data-i18n="Настроить продвижение">Set up promotion</button>`;
+        return inSettings ? '' : `<button class="channel-connect-button" type="button" data-focus-channel="${escapeHtml(channel.platform)}" data-i18n="Настроить продвижение">Set up promotion</button>`;
       }
-      return `<label class="channel-toggle-control"><input class="channel-toggle" type="checkbox" data-platform="${escapeHtml(channel.platform)}" data-on-mode="AUTO" aria-label="${escapeHtml(tr(`${channel.label} promotion enabled`, `Продвижение в ${channel.label}`))}"${on ? ' checked' : ''}><span class="channel-toggle-track" aria-hidden="true"></span><span class="channel-toggle-label">${on ? 'On' : 'Off'}</span></label>`;
+      return `<label class="channel-toggle-control"><input class="channel-toggle" type="checkbox" data-platform="${escapeHtml(channel.platform)}" data-on-mode="AUTO" aria-label="${escapeHtml(tr(`${channel.label} promotion enabled`, `Продвижение в ${channel.label}`))}"${on ? ' checked' : ''}><span class="channel-toggle-track" aria-hidden="true"></span><span class="channel-toggle-label">${on ? tr('On', 'Вкл.') : tr('Off', 'Выкл.')}</span></label>`;
     }
     if (setupNeeded(channel) && clientOwnedMode(channel)?.available) {
       return `<button class="channel-connect-button" type="button" data-focus-channel="${escapeHtml(channel.platform)}">Set up</button>`;
     }
     if (channel.platform === 'INSTAGRAM' && channel.publisher_mode === 'CLIENT_OWNED' && !channel.connected) {
+      if (inSettings) return '';
       if (!channel.autonomous_execution_available) return '<span class="channel-detail-status needs">Unavailable</span>';
       return '<button class="channel-connect-button" type="button" data-channel-connect="INSTAGRAM">Connect</button>';
     }
     const checked = channelEnabled(channel) ? ' checked' : '';
-    const label = channelEnabled(channel) ? 'On' : 'Off';
+    const label = channelEnabled(channel) ? tr('On', 'Вкл.') : tr('Off', 'Выкл.');
     return `<label class="channel-toggle-control"><input class="channel-toggle" type="checkbox" data-platform="${escapeHtml(channel.platform)}" data-on-mode="${escapeHtml(enabledMode(channel))}" aria-label="${escapeHtml(tr(`${channel.label} enabled`, `Канал ${channel.label} включён`))}"${checked}><span class="channel-toggle-track" aria-hidden="true"></span><span class="channel-toggle-label">${label}</span></label>`;
   };
 
@@ -236,7 +242,7 @@
     return modes.map((item) => {
       const selected = item.mode === channel.publisher_mode ? ' selected' : '';
       const disabled = item.available ? '' : ' disabled';
-      const suffix = item.available ? '' : ' — unavailable';
+      const suffix = item.available ? '' : tr(' — unavailable', ' — недоступно');
       return `<option value="${escapeHtml(item.mode)}"${selected}${disabled}>${escapeHtml(publisherModeLabel(item.mode) + suffix)}</option>`;
     }).join('');
   };
@@ -256,7 +262,9 @@
   const capabilitiesHtml = (channel) => (channel.capabilities || []).map((item) => {
     const ready = item.ready ? ' ready' : '';
     const title = item.blocker ? ` title="${escapeHtml(item.blocker)}"` : '';
-    return `<span class="channel-capability${ready}"${title}>${escapeHtml(CAPABILITY_LABELS[item.capability] || item.capability)} ${item.ready ? '✓' : '·'}</span>`;
+    const localized = { SEARCH: 'Поиск', DRAFT: 'Черновики', PUBLISH: 'Публикации', MEASURE: 'Измерение' };
+    const label = CAPABILITY_LABELS[item.capability] || item.capability;
+    return `<span class="channel-capability${ready}"${title}>${escapeHtml(tr(label, localized[item.capability] || label))} ${item.ready ? '✓' : '·'}</span>`;
   }).join('');
 
   const telegramNeedsReview = () => telegramAutomation?.review_policy !== 'AUTOMATIC';
@@ -285,7 +293,7 @@
     const disabled = automation.readiness_ok === false ? ' disabled' : '';
     const form = `<form class="telegram-automation-form" data-telegram-automation-enable><label class="telegram-automation-limit"><span>Maximum confirmed publishes per rolling 24 hours</span><input name="max_publishes_per_day" type="number" min="1" max="10" step="1" value="${Math.min(10, Math.max(1, cap))}" required></label><label class="telegram-automation-confirm"><input name="confirm_client_owned_execution" type="checkbox" required> <span>${telegramNeedsReview() ? 'I authorize Partizan to prepare Telegram drafts. Each comment still requires my review and exact-text confirmation before sending from this connected account. I can pause or revoke this permission at any time.' : 'I explicitly authorize Partizan to prepare, approve and publish eligible Telegram distribution actions from this connected account within the selected daily limit. I can pause or revoke this at any time.'}</span></label><label class="telegram-automation-confirm"><input name="allow_community_joins" type="checkbox"${automation.allow_community_joins === true ? ' checked' : ''}> <span>Allow Partizan to join relevant public Telegram groups automatically when required, after checking community rules and account permissions (maximum 3 joins per day).</span></label><div class="channel-connection-actions"><button class="button button-primary" type="submit"${disabled}${status === 'ENABLED' ? ' data-i18n="Сохранить настройки разрешения"' : ''}>${escapeHtml(buttonLabel)}</button></div></form>`;
     if (status === 'ENABLED') {
-      return `<div class="telegram-automation-panel"><header><div><strong>Telegram automation</strong><small>Up to ${cap} confirmed publish${cap === 1 ? '' : 'es'} per rolling 24 hours</small></div><span class="channel-detail-status ${statusClass}">${escapeHtml(statusLabel)}</span></header><div class="channel-connection-actions"><button class="button button-secondary" type="button" data-telegram-automation-pause>Pause automation</button><button class="button button-secondary" type="button" data-telegram-automation-revoke>Revoke automation</button></div><p class="channel-review-policy" role="status">${escapeHtml(telegramReviewCopy())}</p><p class="channel-safe-note">Saved permission and per-comment review are separate settings. Automatic community joins: ${automation.allow_community_joins ? 'enabled (up to 3/day)' : 'disabled'}. Community rules and account restrictions still apply.</p><details class="telegram-grant-edit"><summary data-i18n="Изменить разрешение и лимиты">Edit permission and limits</summary>${form}</details>${blockersHtml}</div>`;
+      return `<div class="telegram-automation-panel"><header><div><strong>Telegram automation</strong><small>${tr(`Up to ${cap} confirmed publish${cap === 1 ? '' : 'es'} per rolling 24 hours`, `Лимит подтверждённых публикаций за 24 часа: ${cap}`)}</small></div><span class="channel-detail-status ${statusClass}">${escapeHtml(statusLabel)}</span></header><div class="channel-connection-actions"><button class="button button-secondary" type="button" data-telegram-automation-pause>Pause automation</button><button class="button button-secondary" type="button" data-telegram-automation-revoke>Revoke automation</button></div><p class="channel-review-policy" role="status">${escapeHtml(telegramReviewCopy())}</p><p class="channel-safe-note">${tr('Saved permission and per-comment review are separate settings. Automatic community joins: ', 'Сохранённое разрешение и согласование каждого комментария — отдельные настройки. Автоматическое вступление в группы: ')}${automation.allow_community_joins ? tr('enabled (up to 3/day)', 'включено (до 3 в сутки)') : tr('disabled', 'выключено')}.${tr(' Community rules and account restrictions still apply.', ' Правила групп и ограничения аккаунта по-прежнему действуют.')}</p><details class="telegram-grant-edit"><summary data-i18n="Изменить разрешение и лимиты">Edit permission and limits</summary>${form}</details>${blockersHtml}</div>`;
     }
     return `<div class="telegram-automation-panel"><header><div><strong>Telegram automation</strong><small>${telegramNeedsReview() ? 'Authorize draft preparation with manual review' : 'Explicitly authorize bounded client-owned publishing'}</small></div><span class="channel-detail-status ${statusClass}">${escapeHtml(statusLabel)}</span></header>${form}${blockersHtml}<p class="channel-review-policy" role="status">${escapeHtml(telegramReviewCopy())}</p><p class="channel-safe-note">This authorization does not publish immediately. Target, content, connection health, duplicate guards, daily limits and provider readiness are re-checked at publish time.</p></div>`;
   };
@@ -298,13 +306,13 @@
     const connection = connectionFor('TELEGRAM');
     if (connection?.status === 'ACTIVE') {
       const label = connection.display_name || (connection.username ? `@${connection.username}` : 'Telegram account');
-      return `<div class="channel-connection-box"><div class="channel-connection-head"><div><strong>${escapeHtml(label)}</strong><small>Connected for client-owned Telegram execution</small></div><span class="channel-detail-status connected">Connected</span></div><div class="channel-connection-actions"><button class="button button-secondary" type="button" data-disconnect-channel="TELEGRAM">Disconnect</button></div><p class="channel-safe-note">Connection grants access only. Manual client-owned publishes still require an approved action and explicit per-item confirmation.</p>${telegramAutomationHtml()}</div>`;
+      return `<div class="channel-connection-box"><div class="channel-connection-head"><div><strong${connection.display_name || connection.username ? ' data-i18n-ignore' : ''}>${escapeHtml(label)}</strong><small>Connected for client-owned Telegram execution</small></div><span class="channel-detail-status connected">Connected</span></div><div class="channel-connection-actions"><button class="button button-secondary" type="button" data-disconnect-channel="TELEGRAM">Disconnect</button></div><p class="channel-safe-note">Connection grants access only. Manual client-owned publishes still require an approved action and explicit per-item confirmation.</p>${telegramAutomationHtml()}</div>`;
     }
     if (telegramChallenge) {
       const passwordField = telegramChallenge.status === 'PASSWORD_REQUIRED'
         ? '<input name="password" type="password" autocomplete="current-password" placeholder="2FA password" required>'
         : '<input name="password" type="password" autocomplete="current-password" placeholder="2FA password (only if requested)">';
-      return `<div class="channel-connection-box"><div class="channel-connection-head"><div><strong>Confirm Telegram login</strong><small>${escapeHtml(telegramChallenge.phone_hint || 'Code sent')}</small></div><span class="channel-detail-status needs">${escapeHtml(telegramChallenge.status)}</span></div><form class="channel-inline-form telegram-confirm" data-telegram-confirm><input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="Telegram code" required>${passwordField}<button class="button button-primary" type="submit">Confirm</button></form><p class="channel-safe-note">The code and 2FA password are sent only to the connection endpoint and are never persisted in this page.</p></div>`;
+      return `<div class="channel-connection-box"><div class="channel-connection-head"><div><strong>Confirm Telegram login</strong><small${telegramChallenge.phone_hint ? ' data-i18n-ignore' : ''}>${escapeHtml(telegramChallenge.phone_hint || 'Code sent')}</small></div><span class="channel-detail-status needs">${escapeHtml(telegramChallenge.status)}</span></div><form class="channel-inline-form telegram-confirm" data-telegram-confirm><input name="code" inputmode="numeric" autocomplete="one-time-code" placeholder="Telegram code" required>${passwordField}<button class="button button-primary" type="submit">Confirm</button></form><p class="channel-safe-note">The code and 2FA password are sent only to the connection endpoint and are never persisted in this page.</p></div>`;
     }
     return `<div class="channel-connection-box"><div class="channel-connection-head"><div><strong>Connect Telegram</strong><small>Use your own Telegram account only when a recommended action needs it.</small></div><span class="channel-detail-status needs">Not connected</span></div><form class="channel-inline-form" data-telegram-start><input name="phone_number" type="tel" autocomplete="tel" placeholder="+15551234567" required><button class="button button-primary" type="submit">Send code</button></form><p class="channel-safe-note">Connecting does not authorize a publish. Partizan still needs a prepared approved action before using this account.</p></div>`;
   };
@@ -312,13 +320,15 @@
   const telegramManageHtml = (channel) => {
     const paused = workspaceData?.projectId === currentProjectId()
       && workspaceData.data.autopilot?.autopilot_status === 'PAUSED';
-    const modeLabels = { AUTO: 'Enabled', RESEARCH_ONLY: 'Research only', OFF: 'Off' };
+    const modeLabels = { AUTO: tr('Enabled','Включено'), RESEARCH_ONLY: tr('Research only','Только поиск'), OFF: tr('Off','Выключено') };
     let title = 'Project status unavailable';
     let copy = 'The current project state could not be read. Reopen Telegram to retry.';
     if (paused) {
       title = 'Partizan is paused';
       copy = channel.mode === 'AUTO' ? 'Telegram is enabled, but new automatic acquisition is paused for this project.'
-        : `Telegram is ${channel.mode === 'OFF' ? 'off' : 'in research-only mode'}. Resuming Partizan keeps this Telegram mode.`;
+        : channel.mode === 'OFF'
+          ? tr('Telegram is off. Resuming Partizan keeps this Telegram mode.', 'Telegram выключен. После возобновления Partizan этот режим Telegram сохранится.')
+          : tr('Telegram is in research-only mode. Resuming Partizan keeps this Telegram mode.', 'Telegram работает только в режиме поиска. После возобновления Partizan этот режим Telegram сохранится.');
     } else if (channel.mode === 'OFF') {
       title = 'Telegram is off'; copy = 'Telegram is excluded from new automatic activity. Saved results and history remain available.';
     } else if (channel.mode === 'RESEARCH_ONLY') {
@@ -362,11 +372,12 @@
   };
 
   const applyManageView = () => {
-    const managing = focusedPlatform === 'TELEGRAM';
+    const managing = ['TELEGRAM', 'INSTAGRAM'].includes(focusedPlatform);
     const tab = document.querySelector('[data-tab-panel="channels"]');
-    tab.classList.toggle('is-managing-telegram', managing);
+    tab.classList.toggle('is-managing-telegram', focusedPlatform === 'TELEGRAM');
+    tab.classList.toggle('is-managing-meta', focusedPlatform === 'INSTAGRAM');
     tableBody.querySelectorAll(':scope > tr').forEach(row => {
-      row.hidden = managing && row.dataset.executionPlatform !== 'TELEGRAM';
+      row.hidden = managing && row.dataset.executionPlatform !== focusedPlatform;
     });
     if (managing) {
       const details = $('design-channel-details'); if (details) details.open = true;
@@ -381,12 +392,12 @@
     const connection = connectionFor('REDDIT');
     if (connection?.status === 'ACTIVE') {
       const scopes = Array.isArray(connection.scopes) && connection.scopes.length ? connection.scopes.join(', ') : 'verified scopes';
-      return `<div class="channel-connection-box"><div class="channel-connection-head"><div><strong>${escapeHtml(connection.username ? `u/${connection.username}` : 'Reddit account')}</strong><small>${escapeHtml(scopes)}</small></div><span class="channel-detail-status connected">Connected</span></div><div class="channel-connection-actions"><button class="button button-secondary" type="button" data-disconnect-channel="REDDIT">Disconnect</button></div><p class="channel-safe-note">OAuth access never overrides subreddit policy. Ambiguous or stale policy remains fail-closed, and each publish still needs explicit confirmation.</p></div>`;
+      return `<div class="channel-connection-box"><div class="channel-connection-head"><div><strong${connection.username ? ' data-i18n-ignore' : ''}>${escapeHtml(connection.username ? `u/${connection.username}` : 'Reddit account')}</strong><small${Array.isArray(connection.scopes) && connection.scopes.length ? ' data-i18n-ignore' : ''}>${escapeHtml(scopes)}</small></div><span class="channel-detail-status connected">Connected</span></div><div class="channel-connection-actions"><button class="button button-secondary" type="button" data-disconnect-channel="REDDIT">Disconnect</button></div><p class="channel-safe-note">OAuth access never overrides subreddit policy. Ambiguous or stale policy remains fail-closed, and each publish still needs explicit confirmation.</p></div>`;
     }
     return `<div class="channel-connection-box"><div class="channel-connection-head"><div><strong>Connect Reddit</strong><small>Authorize the customer-owned OAuth scopes required by the backend.</small></div><span class="channel-detail-status needs">Not connected</span></div><div class="channel-connection-actions"><button class="button button-primary" type="button" data-connect-channel="REDDIT">Connect Reddit →</button></div><p class="channel-safe-note">Connection does not mean permission to post. Community policy and explicit publish confirmation remain separate gates.</p></div>`;
   };
 
-  const connectionHtml = (channel) => {
+  const connectionHtml = (channel, includePreview = true) => {
     if (partizanMeta(channel)) {
       const verified = channel.meta_payment_setup_ready === true;
       const setupNote = channel.meta_account_mode === 'PARTIZAN_MANAGED' ? channel.execution_blocker : null;
@@ -394,22 +405,22 @@
       const options = [
         ['FACEBOOK', 'Facebook'],
         ['INSTAGRAM', 'Instagram'],
-        ['BOTH', 'Facebook and Instagram'],
+        ['BOTH', tr('Facebook and Instagram', 'Facebook и Instagram')],
       ].map(([value, label]) => `<option value="${value}" ${placement === value ? 'selected' : ''}>${label}</option>`).join('');
       return `<div class="channel-connection-box">
         <div class="channel-connection-head">
-          <div><strong>Partizan advertising account</strong><small>You do not need to connect a Meta account</small></div>
-          <span class="channel-detail-status ${verified ? 'connected' : 'needs'}">${verified ? 'Setup verified' : 'Setup pending'}</span>
+          <div><strong>${tr('Partizan advertising account', 'Рекламный аккаунт Partizan')}</strong><small>${tr('You do not need to connect a Meta account', 'Подключать свой аккаунт Meta не нужно')}</small></div>
+          <span class="channel-detail-status ${verified ? 'connected' : 'needs'}">${verified ? tr('Setup verified', 'Настройка проверена') : tr('Setup pending', 'Ожидает настройки')}</span>
         </div>
-        <label>Ad placements
+        <label>${tr('Ad placements', 'Размещение')}
           <select data-meta-placement>
-            <option value="" disabled ${placement ? '' : 'selected'}>Choose placements</option>
+            <option value="" disabled ${placement ? '' : 'selected'}>${tr('Choose placements', 'Выберите площадки')}</option>
             ${options}
           </select>
         </label>
-        <p>Meta optimizes for link clicks.</p>
-        ${previewLink(channel)}
-        ${setupNote ? `<p>${escapeHtml(setupNote)}</p>` : ''}
+        <p>${tr('Meta optimizes for link clicks.', 'Meta оптимизирует рекламу по переходам по ссылке.')}</p>
+        ${includePreview ? previewLink(channel) : ''}
+        ${setupNote ? `<p data-service-copy>${escapeHtml(setupNote)}</p>` : ''}
       </div>`;
     }
     if (channel.publisher_mode === 'PARTIZAN_MANAGED') {
@@ -501,6 +512,35 @@
     return rows.join('');
   }
 
+  function metaManageHtml(channel) {
+    const [status] = liveStatus(channel);
+    const preparing = isMetaPreparation(channel);
+    const toggle = overviewControl(channel, true);
+    const preview = previewLink(channel) + previewLink(channel, true);
+    const managed = channel.meta_account_mode === 'PARTIZAN_MANAGED';
+    const paused = projectActivity() === 'PAUSED';
+    return `<section class="channel-manage-meta" aria-labelledby="channel-manage-title">
+      <button type="button" class="text-button channel-manage-back" data-meta-manage-back>← ${tr('All channels', 'Все каналы')}</button>
+      <header><div><h2 id="channel-manage-title" tabindex="-1">${escapeHtml(channelTitle(channel))}</h2><p>${tr('Ad creative, placements and account settings.', 'Объявление, размещение и настройки аккаунта.')}</p></div>
+      <span class="channel-manage-badge">${escapeHtml(savedMode(channel))}</span></header>
+      <section class="channel-manage-status" aria-live="polite"><h3>${escapeHtml(status)}</h3>
+        <p>${preparing ? tr('Ad preparation and viewing saved drafts do not launch a paid campaign.', 'Подготовка и просмотр черновиков не запускают платную кампанию.') : tr('Saved settings apply subject to account readiness and project status.', 'Сохранённые настройки действуют с учётом готовности аккаунта и статуса проекта.')}</p>
+        ${paused ? `<small>${tr('Project is paused. Resume Partizan from Home when ready.', 'Проект на паузе. Возобновите работу Partizan на главной, когда будете готовы.')}</small>` : ''}
+      </section>
+      ${toggle ? `<div class="channel-manage-promotion"><strong>${preparing ? tr('Ad preparation', 'Подготовка объявления') : tr('Promotion', 'Продвижение')}</strong>${toggle}</div>` : ''}
+      <section class="channel-manage-meta-section"><h3>${tr('Ad draft', 'Черновик объявления')}</h3>
+        <p>${channel.meta_ad_preview_available ? tr('Review the saved ad and its version before providing feedback.', 'Посмотрите сохранённое объявление и его версию перед тем, как оставить отзыв.') : tr('No saved ad preview yet.', 'Сохранённого черновика пока нет.')}</p>
+        ${preview ? `<div class="channel-manage-meta-preview">${preview}</div>` : ''}
+      </section>
+      <section class="channel-manage-meta-section"><h3>${tr('Account and placements', 'Аккаунт и размещение')}</h3>${connectionHtml(channel, false)}</section>
+      <details class="channel-manage-meta-advanced"><summary>${tr('Execution settings', 'Настройки работы')}</summary>
+        ${managed ? `<p>${tr('Advertising is managed by Partizan.', 'Рекламой управляет Partizan.')}</p>`
+          : `<label class="channel-manage-publisher">${tr('Account used for publishing', 'Аккаунт для публикаций')}<select class="channel-publisher-select" data-platform="INSTAGRAM" aria-label="${tr('Meta execution mode', 'Режим работы Meta')}">${modeOptions(channel)}</select></label>`}
+        <p class="channel-mode-blocker" data-service-copy>${escapeHtml(modeBlocker(channel))}</p><div class="channel-capabilities">${capabilitiesHtml(channel)}</div>
+      </details>
+    </section>`;
+  }
+
   const channelTitle = channel => channel.platform === 'INSTAGRAM' && channel.label === 'Instagram & Facebook'
     ? tr(channel.label, 'Instagram и Facebook') : channel.label;
 
@@ -539,6 +579,9 @@
   };
 
   window.PartizanChannels = {
+    actionDestinationName(action, projectId) {
+      return action && projectId === currentProjectId() ? actionDestinationName(action) : null;
+    },
     overview(projectId) {
       if (!projectId || channelReadProject !== projectId || !overviewSignature) return null;
       return sortedChannels(latestChannels).map(channel => ({
@@ -547,10 +590,29 @@
     },
   };
 
+  const settingsUnavailable = platform => {
+    if (!['INSTAGRAM', 'TELEGRAM'].includes(platform)) {
+      return `<tr data-execution-platform="${escapeHtml(platform || '')}"><td colspan="7"><p role="alert">${tr('Channel settings could not be read. Reopen the channel to retry.', 'Не удалось прочитать настройки канала. Откройте канал ещё раз.')}</p></td></tr>`;
+    }
+    const meta = platform === 'INSTAGRAM';
+    return `<tr data-execution-platform="${platform}"><td colspan="7"><section class="channel-manage-${meta ? 'meta' : 'telegram'}"><button type="button" class="text-button channel-manage-back" data-${meta ? 'meta' : 'telegram'}-manage-back>← ${tr('All channels', 'Все каналы')}</button><p role="alert">${meta ? tr('Meta settings could not be read. Reopen Meta to retry.', 'Не удалось прочитать настройки Meta. Откройте Meta ещё раз.') : tr('Telegram settings could not be read. Reopen Telegram to retry.', 'Не удалось прочитать настройки Telegram. Откройте Telegram ещё раз.')}</p></section></td></tr>`;
+  };
+
   const renderDetails = (channels) => {
+    // Keep an overview cache for reading, but never recreate editable settings
+    // from a failed current read (including relocalization and DOM observers).
+    if (channelDetailsReadFailed) {
+      tableBody.innerHTML = settingsUnavailable(focusedPlatform);
+      applyManageView();
+      return;
+    }
     const expandedLimits = tableBody.querySelector('.channel-manage-limits')?.open === true;
     const expandedAccount = tableBody.querySelector('.channel-manage-account details')?.open === true;
+    const expandedMeta = tableBody.querySelector('.channel-manage-meta-advanced')?.open === true;
     tableBody.innerHTML = channels.map((channel) => {
+      if (focusedPlatform === 'INSTAGRAM' && channel.platform === 'INSTAGRAM') {
+        return `<tr class="channel-execution-row" data-execution-platform="INSTAGRAM"><td colspan="7"><div class="channel-execution-panel">${metaManageHtml(channel)}</div></td></tr>`;
+      }
       if (focusedPlatform === 'TELEGRAM' && channel.platform === 'TELEGRAM') {
         return `<tr class="channel-execution-row" data-execution-platform="TELEGRAM"><td colspan="7"><div class="channel-execution-panel">${telegramManageHtml(channel)}</div></td></tr>`;
       }
@@ -560,8 +622,12 @@
       const publisherControl = channel.meta_account_mode === 'PARTIZAN_MANAGED'
         ? '<p>Advertising is managed by Partizan.</p>'
         : `<select class="channel-publisher-select" data-platform="${escapeHtml(channel.platform)}" aria-label="${escapeHtml(channel.label)} execution mode">${modeOptions(channel)}</select>`;
-      return `<tr class="${channelEnabled(channel) ? '' : 'channel-off'}" data-platform="${escapeHtml(channel.platform)}"><td class="channel-name"><strong>${escapeHtml(channel.label)}</strong><small>${escapeHtml(channelSubline(channel))}</small></td><td><span class="channel-detail-status ${statusClass}">${escapeHtml(status)}</span></td><td class="${spendClass}">${money(channel.spend_usd)}</td><td class="${channel.paid_customers ? 'channel-metric' : 'channel-zero'}">${channel.paid_customers}</td><td class="${channel.cac_usd == null ? 'channel-zero' : 'channel-metric'}">${channel.cac_usd == null ? '—' : money(channel.cac_usd)}</td><td class="${channel.revenue_usd ? 'channel-metric' : 'channel-zero'}">${money(channel.revenue_usd)}</td><td class="${channel.roas == null ? 'channel-zero' : 'channel-metric'}">${roas(channel.roas)}</td></tr><tr class="channel-execution-row" data-execution-platform="${escapeHtml(channel.platform)}"><td colspan="7"><div class="channel-execution-panel${focused}"><div class="channel-mode-box"><h4>How this channel should execute</h4>${publisherControl}<p class="channel-mode-blocker">${escapeHtml(modeBlocker(channel))}</p><div class="channel-capabilities">${capabilitiesHtml(channel)}</div></div>${connectionHtml(channel)}</div></td></tr>`;
+      return `<tr class="${channelEnabled(channel) ? '' : 'channel-off'}" data-platform="${escapeHtml(channel.platform)}"><td class="channel-name"><strong>${escapeHtml(channel.label)}</strong><small>${escapeHtml(channelSubline(channel))}</small></td><td><span class="channel-detail-status ${statusClass}">${escapeHtml(status)}</span></td><td class="${spendClass}">${money(channel.spend_usd)}</td><td class="${channel.paid_customers ? 'channel-metric' : 'channel-zero'}">${channel.paid_customers}</td><td class="${channel.cac_usd == null ? 'channel-zero' : 'channel-metric'}">${channel.cac_usd == null ? '—' : money(channel.cac_usd)}</td><td class="${channel.revenue_usd ? 'channel-metric' : 'channel-zero'}">${money(channel.revenue_usd)}</td><td class="${channel.roas == null ? 'channel-zero' : 'channel-metric'}">${roas(channel.roas)}</td></tr><tr class="channel-execution-row" data-execution-platform="${escapeHtml(channel.platform)}"><td colspan="7"><div class="channel-execution-panel${focused}"><div class="channel-mode-box"><h4>How this channel should execute</h4>${publisherControl}<p class="channel-mode-blocker" data-service-copy>${escapeHtml(modeBlocker(channel))}</p><div class="channel-capabilities">${capabilitiesHtml(channel)}</div></div>${connectionHtml(channel)}</div></td></tr>`;
     }).join('');
+    if (focusedPlatform === 'INSTAGRAM' && !channels.some(channel => channel.platform === 'INSTAGRAM')) {
+      tableBody.innerHTML = settingsUnavailable('INSTAGRAM');
+    }
+    if (expandedMeta && tableBody.querySelector('.channel-manage-meta-advanced')) tableBody.querySelector('.channel-manage-meta-advanced').open = true;
     if (expandedLimits && tableBody.querySelector('.channel-manage-limits')) tableBody.querySelector('.channel-manage-limits').open = true;
     if (expandedAccount && tableBody.querySelector('.channel-manage-account details')) tableBody.querySelector('.channel-manage-account details').open = true;
     applyManageView();
@@ -675,10 +741,32 @@
     const label = action.action_status === 'EXECUTED' ? tr('Published','Опубликовано') : tr('Prepared','Подготовлено');
     return `${label} ${date.toLocaleString(tr('en-GB','ru-RU'), { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone:'UTC' })} UTC`;
   };
-  const actionDestinationName = (action) => action.review_destination_title
-    || (action.opportunity_title !== action.target_url && action.opportunity_title)
-    || (action.action_type === 'STANDALONE_POST' && action.platform === 'TELEGRAM'
-      ? tr('Telegram group', 'Группа Telegram') : action.platform);
+  const actionDestinationName = (action) => {
+    const meaningful = title => typeof title === 'string' && title.trim() &&
+      title.trim() !== action.target_url && title.trim().toLowerCase() !== `${String(action.platform).toLowerCase()} saved action`;
+    const captured = [action.review_destination_title, action.opportunity_title].find(meaningful);
+    if (captured) return captured;
+    if (workspaceData?.projectId === currentProjectId() && action.action_id) {
+      const periods = workspaceData.data?.performance?.periods || {};
+      for (const period of ['30', '7']) {
+        const record = periods[period]?.publications?.find(row =>
+          String(row.action_id) === String(action.action_id) && row.platform === action.platform && meaningful(row.title));
+        if (record) return record.title;
+      }
+    }
+    const target = safeActionTarget(action);
+    if (target && action.platform === 'TELEGRAM' && ['t.me', 'telegram.me'].includes(target.hostname.toLowerCase())) {
+      const segments = target.pathname.split('/').filter(Boolean);
+      const name = segments[0] === 's' ? segments[1] : segments[0];
+      if (/^[a-zA-Z0-9_]{4,32}$/.test(name || '') && !['joinchat', 'share', 'proxy', 'addstickers'].includes(name.toLowerCase())) return '@' + name;
+    }
+    if (target && action.platform === 'REDDIT' && /(^|\.)reddit\.com$/i.test(target.hostname)) {
+      const match = target.pathname.match(/^\/r\/([a-zA-Z0-9_]+)(?:\/|$)/);
+      if (match) return 'r/' + match[1];
+    }
+    return action.platform === 'TELEGRAM' ? tr('Telegram group', 'Группа Telegram')
+      : action.platform === 'REDDIT' ? tr('Reddit community', 'Сообщество Reddit') : action.platform;
+  };
   const safeActionTarget = (action) => {
     try {
       const url = new URL(action.target_url);
@@ -1058,7 +1146,7 @@
     }
     // Telegram has its own view with a back link at the top. Only the inline
     // controls of the other channels need to be scrolled into view.
-    if (focusedPlatform && focusedPlatform !== 'TELEGRAM') {
+    if (focusedPlatform && !['TELEGRAM', 'INSTAGRAM'].includes(focusedPlatform)) {
       const panel = tableBody.querySelector(`[data-execution-platform="${CSS.escape(focusedPlatform)}"] .channel-execution-panel`);
       if (panel) window.setTimeout(() => panel.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
     }
@@ -1071,6 +1159,7 @@
     const generation = ++channelReadGeneration;
     if (channelReadProject !== projectId) {
       channelReadProject = projectId;
+      channelDetailsReadFailed = false;
       focusedPlatform = null; telegramModeDraft = null; telegramModeBase = null;
       telegramModeMessage = ''; telegramChallenge = null; telegramAutomation = null;
       latestChannels = []; tableBody.innerHTML = ''; applyManageView();
@@ -1086,6 +1175,7 @@
       connectionState.clear(); state.connections.forEach((value, key) => connectionState.set(key, value));
       connectionReadErrors = state.errors; telegramAutomation = state.automation;
       automationReadFailed = state.automationError;
+      channelDetailsReadFailed = false;
       render(channels || []);
       const account = connectionFor('TELEGRAM');
       channelLaunchSnapshot = {
@@ -1107,10 +1197,12 @@
       window.dispatchEvent(new CustomEvent('partizan:channel-launch-state', {detail:channelLaunchSnapshot}));
       showNotice(error.message, true);
       refreshCommunityActions();
+      channelDetailsReadFailed = true;
       if (focusedPlatform === 'TELEGRAM') {
-        tableBody.innerHTML = '<tr><td colspan="7"><button type="button" class="text-button" data-telegram-manage-back>← All channels</button><p role="alert">Telegram settings could not be read. Reopen Telegram to retry.</p></td></tr>';
-        telegramModeDraft = null;
+        telegramModeDraft = null; telegramModeBase = null; telegramModeMessage = '';
       }
+      dataObserver.disconnect();
+      try { renderDetails(latestChannels); } finally { connectDataObserver(); }
       return false;
     }
   };
@@ -1164,17 +1256,18 @@
     const projectId = currentProjectId();
     const tab = document.querySelector('[data-tab-panel="channels"]');
     document.querySelector('.tab-button[data-tab="channels"]')?.click();
-    if (platform === 'TELEGRAM') scrollToChannelStart();
+    if (['TELEGRAM', 'INSTAGRAM'].includes(platform)) scrollToChannelStart();
     if (channelReadProject !== projectId) await refresh();
     if (projectId !== currentProjectId() || tab.classList.contains('hidden')) return;
     focusedPlatform = platform;
     telegramModeDraft = null; telegramModeBase = null; telegramModeMessage = '';
     if (latestChannels.length) render(latestChannels);
-    if (platform === 'TELEGRAM') scrollToChannelStart();
+    if (['TELEGRAM', 'INSTAGRAM'].includes(platform)) scrollToChannelStart();
     await refresh();
     if (projectId !== currentProjectId() || tab.classList.contains('hidden') || focusedPlatform !== platform) return;
-    if (platform === 'INSTAGRAM' && focus === 'placements') {
-      tableBody.querySelector('[data-execution-platform="INSTAGRAM"] [data-meta-placement]')?.focus({preventScroll:true});
+    if (platform === 'INSTAGRAM') {
+      const placement = focus === 'placements' ? tableBody.querySelector('[data-execution-platform="INSTAGRAM"] [data-meta-placement]') : null;
+      (placement || $('channel-manage-title') || tableBody.querySelector('[data-meta-manage-back]'))?.focus({preventScroll: !placement});
     }
     if (platform === 'TELEGRAM') {
       const disclosure = focus === 'permissions' ? tableBody.querySelector('.channel-manage-limits')
@@ -1186,19 +1279,13 @@
         const promotion = tableBody.querySelector('.channel-manage-promotion .channel-toggle');
         promotion?.closest('.channel-manage-promotion')?.scrollIntoView?.({block:'center'});
         (promotion || $('channel-manage-title'))?.focus({preventScroll:true});
-      } else $('channel-manage-title')?.focus({ preventScroll: true });
+      } else ($('channel-manage-title') || tableBody.querySelector('[data-telegram-manage-back]'))?.focus({ preventScroll: true });
     }
   };
 
   window.addEventListener('partizan:manage-channel', event => {
     const platform = event.detail?.platform;
-    if (platform === 'INSTAGRAM') {
-      const details = $('design-channel-details');
-      if (details) details.open = true;
-      focusChannel('INSTAGRAM', event.detail?.focus);
-    } else if (platform === 'TELEGRAM') {
-      focusChannel('TELEGRAM', event.detail?.focus);
-    }
+    if (['INSTAGRAM', 'TELEGRAM'].includes(platform)) focusChannel(platform, event.detail?.focus);
   });
 
   const receiveWorkspace = event => {
@@ -1207,6 +1294,7 @@
       workspaceData = { projectId, data };
       if (data.channels_state && data.channels_state !== 'READY') {
         ++channelReadGeneration;
+        channelDetailsReadFailed = true;
         latestChannels = []; overviewSignature = null;
         if (data.channels_state === 'UNAVAILABLE') {
           focusedPlatform = null; telegramModeDraft = null; telegramModeBase = null;
@@ -1217,7 +1305,7 @@
         }
         return;
       }
-      if (focusedPlatform === 'TELEGRAM' && latestChannels.length) render(latestChannels);
+      if (['INSTAGRAM', 'TELEGRAM'].includes(focusedPlatform) && latestChannels.length) render(latestChannels);
       scheduleRefresh();
     }
   };
@@ -1227,7 +1315,10 @@
     }
     if (!latestChannels.length || channelReadProject !== currentProjectId()) return;
     dataObserver.disconnect();
-    try { renderOverview(latestChannels); } finally { connectDataObserver(); }
+    try {
+      renderOverview(latestChannels);
+      if (['INSTAGRAM', 'TELEGRAM'].includes(focusedPlatform)) renderDetails(latestChannels);
+    } finally { connectDataObserver(); }
   });
   window.addEventListener('partizan:workspace-ready', receiveWorkspace);
   window.addEventListener('partizan:workspace-snapshot', receiveWorkspace);
@@ -1292,11 +1383,13 @@
     const platform = toggle.dataset.platform;
     toggle.disabled = true;
     const label = toggle.closest('.channel-toggle-control')?.querySelector('.channel-toggle-label');
-    if (label) label.textContent = toggle.checked ? 'On' : 'Off';
+    if (label) label.textContent = toggle.checked ? tr('On', 'Вкл.') : tr('Off', 'Выкл.');
     try {
       await updateChannel(platform, { mode });
       showNotice(platform === 'INSTAGRAM' && mode === 'RESEARCH_ONLY'
-        ? 'Ad preview prepared.' : `${platform === 'INSTAGRAM' ? 'Instagram & Facebook' : platform} ${toggle.checked ? 'enabled' : 'turned off'}.`);
+        ? tr('Ad preview prepared.', 'Предпросмотр объявления подготовлен.') : tr(
+          `${platform === 'INSTAGRAM' ? 'Instagram & Facebook' : platform} ${toggle.checked ? 'enabled' : 'turned off'}.`,
+          `${platform === 'INSTAGRAM' ? 'Instagram и Facebook' : platform}: ${toggle.checked ? 'включено' : 'выключено'}.`));
       await refresh();
     } catch (error) {
       showNotice(error.message, true);
@@ -1332,7 +1425,7 @@
     try {
       if (isPlacement) {
         await updateChannel(platform, { meta_placement: value });
-        showNotice('Ad placements saved.');
+        showNotice(tr('Ad placements saved.', 'Площадки размещения сохранены.'));
       } else {
         const publisher_mode = value;
         await updateChannel(platform, { publisher_mode });
@@ -1396,7 +1489,7 @@
             max_publishes_per_day: maximum,
           }),
         });
-        showNotice(`Telegram automation enabled with a maximum of ${telegramAutomation.max_publishes_per_day} confirmed publish${telegramAutomation.max_publishes_per_day === 1 ? '' : 'es'} per 24 hours.`);
+        showNotice(tr(`Telegram automation enabled with a maximum of ${telegramAutomation.max_publishes_per_day} confirmed publish${telegramAutomation.max_publishes_per_day === 1 ? '' : 'es'} per 24 hours.`, `Автоматизация Telegram включена. Лимит подтверждённых публикаций за 24 часа: ${telegramAutomation.max_publishes_per_day}.`));
       } else if (startForm) {
         const phone = new FormData(startForm).get('phone_number');
         telegramChallenge = await api(`/customer/workspace/${encodeURIComponent(projectId)}/telegram/connection/start`, {
@@ -1433,13 +1526,15 @@
   });
 
   tableBody.addEventListener('click', async (event) => {
-    if (event.target.closest('[data-telegram-manage-back]')) {
+    const back = event.target.closest('[data-telegram-manage-back], [data-meta-manage-back]');
+    if (back) {
       if (telegramModeSaving) return;
+      const platform = back.hasAttribute('data-meta-manage-back') ? 'INSTAGRAM' : 'TELEGRAM';
       focusedPlatform = null; telegramModeDraft = null; telegramModeBase = null; telegramModeMessage = '';
       render(latestChannels);
       if ($('design-channel-details')) $('design-channel-details').open = false;
       scrollToChannelStart();
-      document.querySelector('[data-design-manage="TELEGRAM"]')?.focus({ preventScroll: true });
+      document.querySelector(`[data-design-manage="${platform}"]`)?.focus({ preventScroll: true });
       return;
     }
     const connect = event.target.closest('[data-connect-channel]');
@@ -1543,6 +1638,7 @@
     channelLaunchSnapshot = null; communityReadState = null;
     ++projectEpoch;
     ++channelReadGeneration; channelReadProject = null; workspaceData = null;
+    channelDetailsReadFailed = false;
     focusedPlatform = null; telegramModeDraft = null; telegramModeBase = null;
     telegramModeSaving = false;
     telegramModeMessage = ''; telegramChallenge = null; telegramAutomation = null;

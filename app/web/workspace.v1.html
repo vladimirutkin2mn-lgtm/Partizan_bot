@@ -108,7 +108,11 @@
             <div class="v5-cover">
             <div class="workspace-outcome-head">
               <div><h2 id="workspace-outcome-heading" tabindex="-1" aria-describedby="growth-period-label">Performance</h2><span id="growth-period-label">All-time results · Recorded payments</span></div>
-              <label id="growth-period-control" hidden><span class="sr-only" data-i18n="Период">Period</span><select id="growth-period-select" aria-label="Overview reporting period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></label>
+              <div id="growth-period-control" class="v5-segment" role="group" aria-label="Period" hidden>
+                <select id="growth-period-select" aria-label="Overview reporting period" hidden><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select>
+                <button type="button" data-report-period="7" data-i18n="7 дней" aria-pressed="true">7 days</button>
+                <button type="button" data-report-period="30" data-i18n="30 дней" aria-pressed="false">30 days</button>
+              </div>
             </div>
           <div class="ws-summary growth-summary" aria-label="Project results">
             <div><span>Paying customers</span><strong id="growth-customers">—</strong><small id="growth-customers-note">No data yet</small></div>
@@ -286,6 +290,7 @@
               </div>
             </div>
           </details>
+          <section class="v5-results-chart" aria-labelledby="results-chart-title">
           <div class="results-performance-head">
             <div class="results-performance-period">
               <h2 id="results-chart-title" tabindex="-1">Acquisition over time</h2>
@@ -307,6 +312,7 @@
             <button type="button" id="results-day-next" aria-label="Next day">›</button>
           </div>
           <div class="results-chart-footer"><span id="results-chart-note">First recorded payment per identified customer.</span><span>Day · UTC</span></div>
+          </section>
           <section class="results-performance-section"><h2>Performance by channel</h2><p>Recorded results for the selected period.</p><table class="results-performance-table"><thead><tr><th>Channel</th><th>Spent, incl. fees</th><th>Customers</th><th>Cost / customer</th></tr></thead><tbody id="results-channel-rows"></tbody></table><p id="results-spend-note" class="results-performance-note"></p></section>
           <details id="results-llm-costs" class="results-performance-section" aria-labelledby="results-llm-costs-title" hidden>
             <summary><span id="results-llm-costs-title">LLM costs</span><small>Partizan operating costs</small></summary>
@@ -327,7 +333,7 @@
         </section>
 
         <section class="panel experiments-card" data-design-group="history">
-          <div class="section-head"><div><span class="eyebrow">Activity history</span><h2>Comments &amp; messages</h2></div></div>
+          <div class="section-head"><h2>Comments &amp; messages</h2></div>
           <details class="history-diagnostics"><summary>Activity details</summary><div class="history-grid"><div id="other-experiments"><h3>Other tests</h3><div id="experiments" class="activity-list"></div></div><div><h3>Recent decisions</h3><div id="decisions" class="activity-list"></div></div></div></details>
         </section>
 
@@ -342,20 +348,18 @@
       </section>
 
       <section class="tab-panel hidden" data-tab-panel="settings">
-        <section id="settings-shortcuts" class="v5-settings-group" hidden>
-          <h2 data-i18n="Управление проектом">Manage project</h2>
-          <button class="ws-text-link" type="button" data-v3-product data-i18n="Продукт и источники →">Product and sources →</button>
-          <button class="ws-text-link" type="button" data-v3-balance data-i18n="Бюджет и операции →">Budget and transactions →</button>
-          <button class="ws-text-link" type="button" data-open-goal data-i18n="Цель и отслеживание →">Goal and tracking →</button>
+        <section id="settings-owner-actions">
+          <h2 data-i18n="Для владельца">For the owner</h2>
           <button id="settings-llm" class="ws-text-link" type="button" data-i18n="Расходы на модели →" hidden>LLM costs →</button>
+          <a class="ws-text-link" href="/contact" data-i18n="Поддержка →">Support →</a>
         </section>
         <aside id="project-route" hidden>
           <section id="project-path" hidden>
             <h2 data-i18n="Путь к продукту">Path to the product</h2>
             <ol>
-              <li data-i18n="Сообщение в Telegram">Telegram message</li>
-              <li><button type="button" class="ws-text-link" id="project-profile" data-i18n="Профиль отправителя →">Sender profile →</button></li>
-              <li id="project-safe-destination" data-i18n-ignore></li>
+              <li><strong data-i18n="Сообщение в Telegram">Telegram message</strong><small data-i18n="Знакомство с продуктом через сообщение">Discover the product through a message</small></li>
+              <li><button type="button" class="ws-text-link" id="project-profile" data-i18n="Профиль отправителя →">Sender profile →</button><small data-i18n="Посмотреть сохранённые материалы профиля">Review saved profile materials</small></li>
+              <li><small data-i18n="Ссылка на продукт">Product destination</small><strong id="project-safe-destination" data-i18n-ignore></strong></li>
             </ol>
           </section>
           <section><h2 data-i18n="Что измеряем">Measurement goal</h2>
@@ -364,7 +368,13 @@
             <button type="button" class="ws-text-link" data-open-goal data-i18n="Настроить цель →">Set up goal →</button>
           </section>
         </aside>
-        <section class="settings-grid">
+        <section class="settings-grid v5-settings-group">
+          <h2 data-i18n="Управление проектом">Manage project</h2>
+          <div id="settings-shortcuts" hidden>
+            <button class="ws-text-link" type="button" data-v3-product data-i18n="Продукт и источники →">Product and sources →</button>
+            <button class="ws-text-link" type="button" data-open-goal data-i18n="Цель и отслеживание →">Goal and tracking →</button>
+            <button class="ws-text-link" type="button" data-v3-balance data-i18n="Бюджет и операции →">Budget and transactions →</button>
+          </div>
           <article class="panel balance-card">
             <div class="section-head"><div><span class="eyebrow">Acquisition budget</span><h2>Available budget</h2></div><span id="balance-state" class="status-pill">Not funded</span></div>
             <p id="funding-scope" class="section-copy"></p>
@@ -388,7 +398,6 @@
               <button class="button button-secondary" type="submit" data-i18n="Подтвердить разрешение">Confirm permission</button>
             </form>
           </article>
-        </section>
 
         <section class="panel integrations-card">
           <div class="section-head"><div><span class="eyebrow">Integrations</span><h2>Account access</h2></div><span id="meta-state" class="status-pill">Not connected</span></div>
@@ -404,6 +413,7 @@
             <button class="button button-primary" type="submit">Use this Meta account</button>
           </form>
           <p class="note">Other channels stay in Research only or Off until their customer-facing execution path is production-ready.</p>
+        </section>
         </section>
       </section>
     </div>
