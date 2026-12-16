@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     workspace_llm_cost_project_id: UUID | None = None
     workspace_llm_cost_operator_account_id: UUID | None = None
     workspace_llm_cost_tariffs_json: str = ""
+    # P4: aggregate read-only operator preview, separate from live discovery.
+    community_catalog_preview_enabled: bool = False
     telegram_catalog_discovery_enabled: bool = False
     telegram_paid_discovery_enabled: bool = False
     # Opt-in semantic fit: separate daily budget, never publisher authorization.
