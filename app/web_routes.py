@@ -14,6 +14,8 @@ _ASSETS = {
     "partizan.v1.css": "text/css; charset=utf-8",
     "partizan.v1.js": "text/javascript; charset=utf-8",
     "operator-auth.v1.css": "text/css; charset=utf-8",
+    "account-pool.v1.css": "text/css; charset=utf-8",
+    "account-pool.v1.js": "text/javascript; charset=utf-8",
     "operator-auth.v1.js": "text/javascript; charset=utf-8",
     "execution.v1.css": "text/css; charset=utf-8",
     "execution.v1.js": "text/javascript; charset=utf-8",
@@ -401,6 +403,12 @@ async def workspace(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> HTMLResponse:
     html = (_WEB_DIR / "index.v2.html").read_text(encoding="utf-8")
+    if settings.account_pool_enabled:
+        html = html.replace(
+            '<button id="open-account-pool" hidden',
+            '<button id="open-account-pool"',
+            1,
+        )
     marker = '<script src="/app/assets/partizan.v1.js" defer></script>'
     if marker not in html:
         raise HTTPException(status_code=500, detail="Workspace bootstrap marker missing")

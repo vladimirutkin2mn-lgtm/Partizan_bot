@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/app/assets/partizan.v1.css">
   <link rel="stylesheet" href="/app/assets/execution.v1.css">
   <link rel="stylesheet" href="/app/assets/paid-control.v1.css">
+  <link rel="stylesheet" href="/app/assets/account-pool.v1.css">
 </head>
 <body>
   <div class="ambient ambient-a"></div>
@@ -22,6 +23,7 @@
     <div class="topbar-actions">
       <span id="health-badge" class="health-badge"><i></i><span>проверяем API</span></span>
       <button id="open-current-execution" class="button button-ghost button-small hidden" type="button">Текущий запуск</button>
+      <button id="open-account-pool" hidden class="button button-ghost button-small" type="button" aria-haspopup="dialog">Пул аккаунтов</button>
       <button id="reset-workspace" class="button button-ghost button-small" type="button">Новый проект</button>
     </div>
   </header>
@@ -138,10 +140,73 @@
     </section>
   </aside>
 
+  <dialog id="account-pool" aria-labelledby="account-pool-title">
+    <header class="account-pool-header">
+      <div><h2 id="account-pool-title">Пул аккаунтов</h2><p>Заявки и проверка сессий Telegram. Подключение не распределяет аккаунт на проекты и не запускает публикации.</p></div>
+      <button id="close-account-pool" class="drawer-close" type="button" aria-label="Закрыть пул аккаунтов">×</button>
+    </header>
+    <div class="account-pool-toolbar">
+      <span id="account-pool-state" role="status">Не загружено</span>
+      <button id="account-pool-refresh" class="button button-ghost button-small" type="button">Обновить состояние</button>
+    </div>
+    <p id="account-pool-notice" role="status" aria-live="polite" hidden></p>
+    <div id="account-pool-content" hidden>
+      <section class="account-pool-section" aria-labelledby="account-pool-import-title">
+        <h3 id="account-pool-import-title">Добавить заявки</h3>
+        <form id="account-pool-import-form" autocomplete="off">
+          <div class="account-pool-fields">
+            <label for="account-pool-application">Приложение<select id="account-pool-application" required></select></label>
+            <label for="account-pool-role">Роль сессии<select id="account-pool-role" required></select></label>
+          </div>
+          <label for="account-pool-text" class="field-label">Номера и метки</label>
+          <textarea id="account-pool-text" class="compact" rows="4" autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="account-pool-import-help"></textarea>
+          <p id="account-pool-import-help" class="field-note">Только собственные аккаунты Partizan. По одному номеру на строку или CSV с колонками phone, label. Не вводите коды, пароли, ключи или строки сессий.</p>
+          <label class="account-pool-file">Или выбрать CSV / TXT<input id="account-pool-file" type="file" accept=".csv,.txt,text/csv,text/plain" autocomplete="off"></label>
+          <button id="account-pool-preview" class="button button-primary" type="submit">Проверить список</button>
+        </form>
+        <div id="account-pool-preview-result" hidden>
+          <p id="account-pool-preview-summary" class="account-pool-summary"></p>
+          <div class="account-pool-rows" id="account-pool-preview-rows"></div>
+          <div class="account-pool-actions">
+            <button id="account-pool-confirm" class="button button-primary" type="button">Создать заявки</button>
+            <button id="account-pool-discard" class="button button-ghost" type="button">Отмена</button>
+          </div>
+          <p class="field-note">Для импорта исправьте все ошибки. Дубликаты пропускаются. Код не запрашивается при импорте.</p>
+        </div>
+      </section>
+      <section class="account-pool-section" aria-labelledby="account-pool-intakes-title">
+        <h3 id="account-pool-intakes-title">Заявки</h3>
+        <p class="field-note">Выберите одну заявку, когда нужно подтвердить вход или проверить её состояние.</p>
+        <div class="account-pool-rows" id="account-pool-intakes"></div>
+        <div id="account-pool-login" hidden>
+          <div class="account-pool-login-head"><h4 id="account-pool-login-title"></h4><button id="account-pool-login-back" class="button button-ghost button-small" type="button">Закрыть заявку</button></div>
+          <p id="account-pool-login-state"></p>
+          <button id="account-pool-start" class="button button-primary" type="button" hidden>Запросить код</button>
+          <form id="account-pool-code-form" autocomplete="off" hidden>
+            <label for="account-pool-code" class="field-label">Код, полученный от Telegram</label>
+            <input id="account-pool-code" type="password" inputmode="numeric" autocomplete="off" spellcheck="false" maxlength="10" required>
+            <button class="button button-primary" type="submit">Подтвердить код</button>
+          </form>
+          <form id="account-pool-password-form" autocomplete="off" hidden>
+            <label for="account-pool-password" class="field-label">Пароль двухфакторной защиты Telegram</label>
+            <input id="account-pool-password" type="password" autocomplete="off" spellcheck="false" maxlength="256" required>
+            <button class="button button-primary" type="submit">Подтвердить пароль</button>
+          </form>
+        </div>
+      </section>
+      <section class="account-pool-section" aria-labelledby="account-pool-sessions-title">
+        <h3 id="account-pool-sessions-title">Сессии</h3>
+        <p class="field-note">Проверка существующей сессии не запрашивает новый код.</p>
+        <div class="account-pool-rows" id="account-pool-sessions"></div>
+      </section>
+    </div>
+  </dialog>
+
   <footer class="footer"><span>Partizan · dogfooding workspace</span><span>Execution over recommendations.</span></footer>
 
   <script src="/app/assets/partizan.v1.js" defer></script>
   <script src="/app/assets/execution.v2.js" defer></script>
   <script src="/app/assets/paid-control.v1.js" defer></script>
+  <script src="/app/assets/account-pool.v1.js" defer></script>
 </body>
 </html>
