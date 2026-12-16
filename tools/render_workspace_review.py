@@ -974,7 +974,9 @@ with sync_playwright() as p:
     page.screenshot(path=str(OUT / "76-desktop-activity-columns.png"), full_page=True)
     page.set_viewport_size({"width": 390, "height": 844})
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    assert page.locator(".v5-activity-side").bounding_box()["y"] < page.locator(".v5-activity-main").bounding_box()["y"]
+    side_y = page.locator(".v5-activity-side").bounding_box()["y"]
+    main_y = page.locator(".v5-activity-main").bounding_box()["y"]
+    assert side_y < main_y
     page.screenshot(path=str(OUT / "80-mobile-activity-columns.png"), full_page=True)
     page.set_viewport_size({"width": 1365, "height": 950})
     page.locator('[data-tab="settings"]').click()
@@ -1010,7 +1012,8 @@ with sync_playwright() as p:
         document.querySelector('.channel-manage-meta [data-meta-placement]')
             ?.closest('label').textContent.includes('Размещение')
     """)
-    assert meta_settings.locator("[data-meta-placement] option:checked").text_content() == "Facebook и Instagram"
+    selected_placement = meta_settings.locator("[data-meta-placement] option:checked")
+    assert selected_placement.text_content() == "Facebook и Instagram"
     for width in (320, 390, 430, 768):
         page.set_viewport_size({"width": width, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
