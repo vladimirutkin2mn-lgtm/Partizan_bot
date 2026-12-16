@@ -119,7 +119,7 @@ class CustomerAccountService:
             return
         self._store.delete(CUSTOMER_ACCOUNT_SESSION_NAMESPACE, self._session_key(session_token))
 
-    def account_for_session(self, session_token: str | None) -> dict:
+    def account_for_session(self, session_token: str | None, *, cleanup_expired: bool = True) -> dict:
         if not session_token:
             raise CustomerAccountAuthenticationError("Sign in to Partizan")
         record = self._store.get(CUSTOMER_ACCOUNT_SESSION_NAMESPACE, self._session_key(session_token))
@@ -127,7 +127,8 @@ class CustomerAccountService:
             raise CustomerAccountAuthenticationError("Partizan session is invalid")
         expires_at = self._as_utc(datetime.fromisoformat(str(record["expires_at"])))
         if expires_at <= datetime.now(UTC):
-            self._store.delete(CUSTOMER_ACCOUNT_SESSION_NAMESPACE, self._session_key(session_token))
+            if cleanup_expired:
+                self._store.delete(CUSTOMER_ACCOUNT_SESSION_NAMESPACE, self._session_key(session_token))
             raise CustomerAccountAuthenticationError("Partizan session has expired")
         account = self._store.get(CUSTOMER_ACCOUNT_NAMESPACE, str(record["account_id"]))
         if account is None:
@@ -170,6 +171,27 @@ class CustomerAccountService:
         if access is None or not access.get("customer_token"):
             raise CustomerProjectAccessError(project_id)
         return self.view(account_id), str(access["customer_token"])
+
+    def read_project_for_session(self, *, session_token: str | None, project_id: UUID) -> dict:
+        """Read an owned, live project without building a workspace or mutating session state."""
+        account = self.account_for_session(session_token, cleanup_expired=False)
+        account_id = UUID(str(account["id"]))
+        project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
+        if not project or project.get("deleted_at"):
+            raise CustomerProjectNotFoundError(project_id)
+        if project.get("id") != str(project_id) or project.get("customer_account_id") != str(account_id):
+            raise CustomerProjectAccessError(project_id)
+        access = self._store.get(
+            CUSTOMER_ACCOUNT_PROJECT_ACCESS_NAMESPACE,
+            self._project_access_key(account_id, project_id),
+        )
+        token = (access or {}).get("customer_token")
+        expected = project.get("customer_token_hash")
+        if not isinstance(token, str) or not token or not isinstance(expected, str):
+            raise CustomerProjectAccessError(project_id)
+        if not hmac.compare_digest(expected, hashlib.sha256(token.encode("utf-8")).hexdigest()):
+            raise CustomerProjectAccessError(project_id)
+        return project
 
     def view(self, account_id: UUID) -> CustomerAccountView:
         account = self._store.get(CUSTOMER_ACCOUNT_NAMESPACE, str(account_id))

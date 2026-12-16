@@ -30,6 +30,7 @@
 <link rel="stylesheet" href="/workspace/assets/workspace.locale.v1.css">
 
   <link rel="stylesheet" href="/workspace/assets/customer.v5.css">
+  <link rel="stylesheet" href="/workspace/assets/workspace.growth-plan.v1.css">
 </head>
 <body class="rd-surface ws-simple workspace-task-layout">
 
@@ -225,6 +226,37 @@
       </section>
 
       <section class="tab-panel hidden" data-tab-panel="activity"><div class="project-line" data-design-group="progress"><span id="project-market">—</span><i></i><span id="project-goal">—</span></div>
+        <section id="workspace-growth-plan" class="v5-growth-plan" data-design-group="research" data-design-hidden
+          data-i18n-ignore aria-labelledby="growth-plan-title" hidden>
+          <header class="growth-plan-header">
+            <div>
+              <h2 id="growth-plan-title">Growth plan</h2>
+              <p id="growth-plan-intro">Estimate the result within your budget and available opportunities.</p>
+            </div>
+            <span id="growth-plan-state" class="status-pill" role="status"></span>
+          </header>
+          <div class="growth-plan-goal">
+            <span id="growth-plan-event-label">Measurement goal</span>
+            <strong id="growth-plan-event">—</strong>
+            <button type="button" class="ws-text-link" data-open-goal id="growth-plan-tracking">Goal and tracking →</button>
+          </div>
+          <form id="growth-plan-form" aria-describedby="growth-plan-intro">
+            <div class="growth-plan-fields">
+              <label><span id="growth-plan-days-label">Days</span><input id="growth-plan-days" name="days" type="number" min="1" max="366" step="1" value="30" required></label>
+              <label><span id="growth-plan-budget-label">Budget, USD</span><input id="growth-plan-budget" name="budget_usd" type="number" min="0" max="999999999.999999" step="any" inputmode="decimal"></label>
+              <label><span id="growth-plan-target-label">Target results</span><input id="growth-plan-target" name="target_customers" type="number" min="1" max="1000000000" step="1"></label>
+              <label><span id="growth-plan-cac-label">Max. cost per result, USD</span><input id="growth-plan-cac" name="max_cac_usd" type="number" min="0" max="999999999.999999" step="any" inputmode="decimal"></label>
+            </div>
+            <div class="growth-plan-actions">
+              <button class="button button-secondary" type="submit" id="growth-plan-calculate">Calculate</button>
+              <button class="button button-primary" type="button" id="growth-plan-save" disabled>Save plan</button>
+              <small id="growth-plan-save-note">Saving a plan does not spend money or start promotion.</small>
+            </div>
+          </form>
+          <p id="growth-plan-notice" role="status" aria-live="polite" hidden></p>
+          <button id="growth-plan-retry" class="text-button" type="button" hidden>Retry loading plan</button>
+          <div id="growth-plan-result" aria-live="polite" hidden></div>
+        </section>
         <section id="activity-timeline" data-design-group="progress" hidden>
           <h2 data-i18n="Последние события">Recent events</h2>
           <ol></ol>
@@ -735,4 +767,5 @@
   </script>
 
 <script src="/workspace/assets/workspace.design.v1.js" defer=""></script><script src="/workspace/assets/workspace.performance.v1.js" defer></script><script src="/workspace/assets/workspace.acquisition.v3.js" defer></script><script src="/workspace/assets/workspace.results-connectors.v1.js" defer></script><script src="/workspace/assets/workspace.results-connection.v1.js" defer></script><dialog id="design-next-dialog" class="design-dialog" aria-labelledby="design-dialog-title"><div class="design-dialog-head"><h2 id="design-dialog-title">Your next move</h2><button id="design-close-review" type="button" aria-label="Close next move">×</button></div><div id="design-next-content"></div></dialog><script src="/workspace/assets/workspace.first-launch.v4.js" defer></script>
+<script src="/workspace/assets/workspace.growth-plan.v1.js" defer></script>
 </body></html>
