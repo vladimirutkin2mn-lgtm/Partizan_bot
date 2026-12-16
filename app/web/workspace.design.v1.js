@@ -65,8 +65,11 @@
   const pauseNotice = document.createElement('div'); pauseNotice.className = 'workspace-global-pause';
   pauseNotice.hidden = true;
   const pauseText = document.createElement('span'); pauseText.textContent = 'Acquisition is paused. Previous results remain available.';
-  pauseNotice.append(pauseText, $('resume-button'));
-  document.querySelector('.ws-page-heading').after(pauseNotice);
+  const pausedLabel = document.createElement('strong');
+  pausedLabel.dataset.i18n = 'На паузе'; pausedLabel.textContent = 'Paused';
+  pauseText.className = 'sr-only';
+  pauseNotice.append(pausedLabel, pauseText, $('resume-button'));
+  document.querySelector('.ws-page-heading .hero-actions').append(pauseNotice);
   const money = (value) => typeof value === 'number' && Number.isFinite(value)
     ? `$${value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: value > 0 && value < 0.01 ? 3 : 2 })}` : '—';
   const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
@@ -102,10 +105,10 @@
     toggleMore(false);
     if (mobileNav?.matches) {
       nav.append(primary, homeTab, routeButtons[0], resultsTab, more, morePanel);
-      morePanel.append(routeButtons[1], manage, routeButtons[2], channelsTab, projectEntry, settings, mobileBalance);
+      morePanel.append(routeButtons[1], manage, channelsTab, routeButtons[2], projectEntry, settings, mobileBalance);
     } else {
       nav.append(primary, homeTab, routeButtons[0], routeButtons[1], resultsTab, manage,
-        routeButtons[2], channelsTab, projectEntry, settings, mobileBalance, more, morePanel);
+        channelsTab, routeButtons[2], projectEntry, settings, mobileBalance, more, morePanel);
     }
   };
   mobileNav?.addEventListener('change', arrangeNavigation);
@@ -168,11 +171,29 @@
       snapshotCard.querySelector('.section-head')?.remove();
     }
     fold(document.querySelector('.channels-card'), 'Channel details & connections', 'design-channel-details');
+    const archives = [
+      ['live-opportunities-panel','Saved targets','Сохранённые площадки'],
+      ['research-communities-panel','Communities to watch','Сообщества для исследования'],
+      ['distribution-results-card','Spending and execution log','Расходы и журнал действий'],
+      ['distribution-learning-card','Decisions based on results','Решения по результатам'],
+    ];
+    for (const [id,label,ru] of archives) {
+      const node = $(id);
+      if (node?.parentElement !== activity) continue;
+      node.removeAttribute('data-design-hidden');
+      delete node.dataset.designGroup;
+      fold(node, label);
+      const wrapper = node.closest('.design-disclosure');
+      wrapper.classList.add('v5-activity-archive');
+      wrapper.querySelector('summary').dataset.i18n = ru;
+    }
     Array.from(activity.children).forEach((node) => {
       if (!node.dataset.designGroup) node.dataset.designGroup = node.id === 'community-action-inbox' ? 'history' : 'progress';
     });
     const searchStatus = $('telegram-discovery-panel');
     if (searchStatus && activity.firstElementChild !== searchStatus) activity.prepend(searchStatus);
+    const timeline = $('activity-timeline');
+    if (searchStatus && searchStatus.nextElementSibling !== timeline) searchStatus.after(timeline);
     filterResults();
   };
   const filterResults = () => {
@@ -206,6 +227,7 @@
     projectEntry.hidden = !signedIn;
     const projectName = growthData?.project?.name || $('project-details-name')?.textContent || 'Project';
     nav.dataset.section = workspaceSection;
+    workspace.dataset.page = onResults ? workspaceSection : tab === 'settings' && workspaceSection === 'project' ? 'project' : tab;
     const currentMore = onResults
       ? ({ activity: 'Activity', strategy: 'Strategy' })[workspaceSection]
       : tab === 'channels' ? 'Channels' : tab === 'settings' ? (workspaceSection === 'project' ? 'Product brief' : 'Project settings') : null;
@@ -221,7 +243,7 @@
     const projectMode = tab === 'settings' && workspaceSection === 'project';
     panel('settings').classList.toggle('workspace-project-mode', projectMode);
     Array.from(panel('settings').children).forEach(node => {
-      node.toggleAttribute('data-project-hidden', projectMode && !node.matches('.project-details-card') && !node.querySelector('.project-details-card'));
+      node.toggleAttribute('data-project-hidden', projectMode && !node.matches('.project-details-card, #project-route') && !node.querySelector('.project-details-card'));
     });
     document.querySelectorAll('.tab-button').forEach((button) => {
       const selected = (button.dataset.tab === tab || (button.dataset.tab === 'activity' && onResults))
@@ -300,7 +322,7 @@
     const choice = [$('execution-request-card'), $('channel-choice-card'), $('activation-card')]
       .find((node) => node && !node.classList.contains('hidden'));
     const activeProject = new URLSearchParams(location.search).get('project');
-    const draftReview = actionProject === activeProject ? actionRead.items[0] : null;
+    const draftReview = actionProject === activeProject ? actionRead.items.find(canReviewNow) : null;
     const current = $('current-work')?.querySelector('div');
     const paused = workspace.dataset.autopilotStatus === 'PAUSED';
     pauseNotice.hidden = !paused || workspace.classList.contains('hidden');
@@ -499,12 +521,67 @@
     }
     return ['Setup required before sending', 'Перед отправкой нужна настройка'];
   };
+  let reviewFilter = 'all';
+  const toolbar = $('review-toolbar');
+  const applyReviewFilter = () => {
+    toolbar.querySelectorAll('[data-review-filter]').forEach(button => {
+      button.setAttribute('aria-pressed', String(button.dataset.reviewFilter === reviewFilter));
+    });
+    const cards = [...queue.querySelectorAll('[data-draft-state]')];
+    for (const card of cards) card.hidden = reviewFilter !== 'all' && card.dataset.draftState !== reviewFilter;
+    const empty = $('review-filter-empty');
+    if (empty) {
+      empty.hidden = cards.some(card => !card.hidden);
+      empty.textContent = reviewFilter === 'ready'
+        ? reviewText('No drafts are ready for confirmation.', 'Готовых к согласованию черновиков пока нет.')
+        : reviewText('No drafts are waiting for checks.', 'Сейчас нет черновиков на проверке.');
+    }
+  };
+  toolbar.addEventListener('click', event => {
+    const button = event.target.closest('[data-review-filter]');
+    if (!button) return;
+    reviewFilter = button.dataset.reviewFilter;
+    applyReviewFilter();
+  });
+  $('review-footer').querySelector('button').addEventListener('click', () => {
+    resultsNav.querySelector('[data-design-result="history"]').click();
+  });
+  const draftCard = action => {
+    const ready = canReviewNow(action);
+    const [state, translated] = queueState(action);
+    const sender = ['TELEGRAM_ACCOUNT_CHANGED','TELEGRAM_ACCOUNT_REQUIRED'].includes(action.review_blocker_code)
+      ? '' : action.review_sender_label;
+    const prepared = action.prepared_at && new Date(action.prepared_at);
+    const stamp = prepared && Number.isFinite(prepared.getTime()) ? prepared.toLocaleString(reviewText('en-GB','ru-RU'),
+      {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit', timeZone:'Europe/Moscow'}) + reviewText(' MSK',' МСК') : '';
+    const type = action.action_type === 'STANDALONE_POST' ? reviewText('Group message','Сообщение в группу')
+      : action.action_type === 'REPLY' ? reviewText('Reply','Ответ') : reviewText('Comment','Комментарий');
+    const reason = action.review_blocker_code === 'WAITING_FOR_GROUP_ACCESS'
+      ? reviewText('Access must be verified for this group and sender.', 'Нужно проверить доступ к этой группе для выбранного отправителя.')
+      : reviewText(state, translated);
+    return `<article class="task-queue-row" data-draft-state="${ready ? 'ready' : 'waiting'}">
+      <div class="v5-draft-meta"><span data-i18n="${escapeHtml(translated)}">${escapeHtml(state)}</span><small>${escapeHtml(stamp)}</small></div>
+      <div><strong data-i18n-ignore>${escapeHtml(queueTitle(action))}</strong><small>${action.platform === 'TELEGRAM' ? 'Telegram' : 'Reddit'} · ${type}</small></div>
+      <blockquote>${escapeHtml(action.content_text || reviewText('Text unavailable','Текст недоступен'))}</blockquote>
+      <small>${reviewText('Sender','Отправитель')} · <b data-i18n-ignore>${escapeHtml(sender || reviewText('Not confirmed','Не подтверждён'))}</b></small>
+      ${!ready && reason !== reviewText(state,translated) ? `<p>${escapeHtml(reason)}</p>` : ''}
+      <button class="button ${ready ? 'button-primary' : 'button-secondary'}" type="button" data-review-community-action="${escapeHtml(action.action_id)}">${ready ? reviewText('Review draft','Проверить текст') : reviewText('What blocks sending?','Что мешает отправке')}</button>
+    </article>`;
+  };
   const renderReviewQueue = () => {
     const rows = [...actionRead.items].sort((a, b) => Number(canReviewNow(b)) - Number(canReviewNow(a))
       || String(b.prepared_at || '').localeCompare(String(a.prepared_at || '')));
     const badge = $('task-review-badge');
-    badge.hidden = !rows.length; setText(badge, rows.length ? String(rows.length) : '');
     const readyCount = rows.filter(canReviewNow).length;
+    const waitingCount = rows.length - readyCount;
+    badge.hidden = !readyCount; setText(badge, readyCount ? String(readyCount) : '');
+    toolbar.hidden = $('review-footer').hidden = !rows.length;
+    toolbar.querySelector('[data-task-channel]').hidden = !rows.some(row => row.platform === 'TELEGRAM');
+    for (const [key,label] of Object.entries({
+      all:reviewText('All','Все'),
+      ready:reviewText('Ready','Готовы') + ' · ' + readyCount,
+      waiting:reviewText('Waiting','На проверке') + ' · ' + waitingCount,
+    })) setText(toolbar.querySelector(`[data-review-filter="${key}"]`), label);
     badge.title = rows.length ? reviewText(
       `${readyCount} ready, ${rows.length - readyCount} waiting`,
       `Готовы: ${readyCount}, ожидают: ${rows.length - readyCount}`,
@@ -526,10 +603,7 @@
       delete homeReview.dataset.reviewReady;
       delete button.dataset.reviewCommunityAction;
     }
-    const html = rows.length ? rows.map(action => {
-      const [state, translated] = queueState(action);
-      return `<article class="task-queue-row"><div><strong data-i18n-ignore>${escapeHtml(queueTitle(action))}</strong><small>${escapeHtml(context(action))}</small><small data-i18n="${escapeHtml(translated)}">${escapeHtml(state)}</small></div><button class="button button-secondary" type="button" data-review-community-action="${escapeHtml(action.action_id)}">${canReviewNow(action) ? 'Review draft' : 'View draft'}</button></article>`;
-    }).join('')
+    const html = rows.length ? rows.map(draftCard).join('') + '<p id="review-filter-empty" role="status" hidden></p>'
       : actionRead.state === 'loading' ? '<p role="status">Reading drafts…</p>'
         : actionRead.state === 'unavailable' ? '<p role="status">Drafts could not be read.</p><button class="ws-text-link" type="button" data-task-retry-drafts>Try again</button>'
           : '<strong>No drafts need your review</strong><p>New drafts will appear here. Saved drafts and previous decisions stay in Activity history.</p><button class="ws-text-link" type="button" data-task-search-details>View latest search →</button>';
@@ -537,6 +611,8 @@
       reviewQueueMarkup = html;
       queue.innerHTML = html;
     }
+    queue.classList.toggle('v5-drafts', Boolean(rows.length));
+    applyReviewFilter();
     syncTelegramReview();
   };
   window.addEventListener('partizan:languagechange', renderReviewQueue);
@@ -554,7 +630,16 @@
   });
   window.addEventListener('partizan:workspace-loading', event => {
     if (actionProject !== event.detail?.projectId || !actionProject) {
+      reviewFilter = 'all';
       actionRead = {state:'loading', items:[]}; actionProject = null; renderReviewQueue();
+    }
+  });
+  window.addEventListener('partizan:workspace-refresh-failed', event => {
+    if (event.detail?.accessLost && actionProject === event.detail.projectId) {
+      reviewFilter = 'all';
+      actionProject = null;
+      actionRead = {state:'unavailable', items:[]};
+      renderReviewQueue();
     }
   });
   window.addEventListener('partizan:workspace-navigate', () => toggleMore(false));

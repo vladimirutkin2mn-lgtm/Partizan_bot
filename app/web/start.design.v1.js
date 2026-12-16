@@ -6,6 +6,17 @@
   if (!linkTab || !briefTab) return;
   let mode = 'link';
   let savedLink = $('product-link').value;
+  const query = new URLSearchParams(window.location.search);
+  const draft = query.get('draft');
+  if (query.get('mode') === 'describe' && /^[a-f0-9-]{36}$/i.test(draft || '')) {
+    const key = 'partizan-brief-' + draft;
+    try {
+      $('brief').value = sessionStorage.getItem(key) || $('brief').value;
+      sessionStorage.removeItem(key);
+    } catch { /* Storage may be unavailable on this device. */ }
+    query.delete('draft');
+    history.replaceState(history.state, '', location.pathname + '?' + query + location.hash);
+  }
   let savedBrief = $('brief').value;
   const chooseMode = (next) => {
     if (mode !== next) {
@@ -73,11 +84,9 @@
   const visible = (id) => !$(id).classList.contains('hidden');
   const syncProgress = () => {
     let step = 0;
-    if (visible('stage-unlocked')) step = 5;
-    else if (visible('stage-preview')) step = visible('account-gate') ? 5 : 4;
-    else if (visible('intake-budget-step')) step = 3;
-    else if (visible('intake-goal-step')) step = 2;
-    else if (visible('intake-understanding-step') || visible('intake-clarification-step')) step = 1;
+    if (visible('stage-unlocked') || visible('stage-preview')) step = 3;
+    else if (visible('intake-budget-step')) step = 2;
+    else if (visible('intake-goal-step')) step = 1;
     document.querySelectorAll('[data-design-step]').forEach((node, index) => {
       node.classList.toggle('active', index === step);
       node.classList.toggle('done', index < step);

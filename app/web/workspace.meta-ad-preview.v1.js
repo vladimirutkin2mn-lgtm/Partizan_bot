@@ -8,6 +8,25 @@
   const tr = (en, ru) => window.PartizanLocale?.t(en, ru) ?? en;
   const placements = {FACEBOOK:'Facebook', INSTAGRAM:'Instagram', BOTH:'Facebook + Instagram'};
 
+  const feeds = dialog.querySelector('[data-preview-feeds]');
+  const imageError = card.querySelector('[data-preview-image-error]');
+  const picture = card.querySelector('img');
+  function previewFeed(feed) {
+    card.dataset.feed = feed;
+    for (const button of feeds.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.previewFeed === feed));
+    }
+  }
+  feeds.addEventListener('click', event => {
+    const button = event.target.closest('[data-preview-feed]');
+    if (button) previewFeed(button.dataset.previewFeed);
+  });
+  picture.addEventListener('error', () => {
+    if (!picture.hasAttribute('src') || !current) return;
+    picture.hidden = true;
+    imageError.hidden = false;
+    retry.hidden = false;
+  });
   const status = dialog.querySelector('[role="status"]');
   const retry = dialog.querySelector('[data-preview-retry]');
   const notes = dialog.querySelector('details');
@@ -19,7 +38,7 @@
   let current = null;
 
   function clear() {
-    card.hidden = notes.hidden = retry.hidden = info.hidden = previewNote.hidden = placementControl.hidden = true;
+    feeds.hidden = imageError.hidden = card.hidden = notes.hidden = retry.hidden = info.hidden = previewNote.hidden = placementControl.hidden = true;
     for (const node of info.querySelectorAll('[data-preview-detail]')) node.textContent = '';
     notes.open = false;
     card.querySelector('img').removeAttribute('src');
@@ -88,7 +107,9 @@
     record.destination = result.destination_summary;
     record.destinationHost = new URL(destination).hostname;
     renderInfo(record);
-    card.querySelector('img').src = image;
+    previewFeed(record.placement === 'FACEBOOK' ? 'FACEBOOK' : 'INSTAGRAM');
+    feeds.hidden = picture.hidden = false;
+    picture.src = image;
     card.querySelector('a').href = destination;
     card.hidden = notes.hidden = false;
     note.value = record.feedback;

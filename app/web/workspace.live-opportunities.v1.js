@@ -378,7 +378,11 @@
       placeActivityPublication(root, outcome, publishing, value?.execution, limits, state);
     }
     window.PartizanWorkspaceV3?.compactStatus();
-    window.dispatchEvent(new CustomEvent('partizan:telegram-search-rendered'));
+    window.dispatchEvent(new CustomEvent('partizan:telegram-search-rendered', {detail:{
+      projectId, completedAt:cached?.latestSearch?.completed_at || value?.last_success_at,
+      checked:accessCounts(cached?.latestSearch?.access)?.checked,
+      lastPublicationAt:value?.last_publication_at,
+    }}));
   };
 
   document.addEventListener('click', event => {

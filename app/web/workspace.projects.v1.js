@@ -245,7 +245,9 @@
         '<div><strong>Understand your product</strong><small>Review what Partizan understood.</small></div>' +
         '<button id="activation-review-product" class="button button-primary" type="button">Review product</button></li>';
       document.getElementById('activation-review-product').addEventListener('click', () => {
-        document.querySelector('.tab-button[data-tab="settings"]')?.click();
+        const entry = document.getElementById('workspace-project-entry');
+        if (entry) entry.click();
+        else document.querySelector('.tab-button[data-tab="settings"]')?.click();
         const card = document.getElementById('project-details-card');
         if (card?.savedPending) card.showProductRescan(card.savedPending);
         card?.scrollIntoView({ behavior: 'smooth', block: 'start' });

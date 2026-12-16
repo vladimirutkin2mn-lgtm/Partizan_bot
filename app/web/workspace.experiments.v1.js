@@ -266,6 +266,7 @@
     const state = preResearchState(workspaceData);
     const node = $('autoresearch-error');
     node.classList.remove('ar-error');
+    $('autoresearch-status').textContent = state.status;
     node.classList.add('ar-prelaunch');
     node.innerHTML = `
       <span class="eyebrow">Before continuous testing</span>

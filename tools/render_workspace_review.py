@@ -540,6 +540,9 @@ with sync_playwright() as p:
     assert 'execution limit' in page.locator('#discovery-activity-status').inner_text()
     page.screenshot(path=str(OUT / "44-v3-execution-status.png"), full_page=True)
     page.locator('#design-results-nav [data-design-result="history"]').click()
+    assert page.locator('[data-history-filter="status"]').input_value() == "EXECUTED"
+    page.locator('[data-history-filter="status"]').select_option("ALL")
+    page.locator('[data-history-filter="days"]').select_option("ALL")
     assert page.locator('.v3-undated-archive').get_attribute('open') is None
     page.locator('.v3-undated-archive > summary').click()
     page.set_viewport_size({"width": 320, "height": 844})
@@ -678,7 +681,8 @@ with sync_playwright() as p:
     assert 'separate from Growth Balance' in costs.inner_text()
     costs.screenshot(path=str(OUT / "57-v3-llm-costs.png"))
     page.set_viewport_size({'width': 320, 'height': 844})
-    page.locator('#results-period').select_option('30')
+    page.locator('[data-report-period="30"]').click()
+    assert page.locator('#results-period').input_value() == "30"
     assert costs.locator('.results-llm-daily tbody tr').count() == 30
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'LLM costs overflow'
     costs.screenshot(path=str(OUT / "58-v3-llm-costs-320.png"))
@@ -830,7 +834,8 @@ with sync_playwright() as p:
     assert mobile.locator("#results-performance input[type=range]").count() == 0
     mobile.screenshot(path=str(OUT / "65-mobile-results-selected-day.png"))
     mobile.set_viewport_size({"width": 320, "height": 740})
-    results_period.select_option("30")
+    mobile.locator('[data-report-period="30"]').tap()
+    assert results_period.input_value() == "30"
     assert days.count() == 30
     days.nth(22).tap()
     assert days.nth(22).get_attribute("aria-checked") == "true"
@@ -838,7 +843,8 @@ with sync_playwright() as p:
         "document.documentElement.scrollWidth <= innerWidth"
     ), "30-day chart overflows the page"
     mobile.screenshot(path=str(OUT / "66-mobile-results-30-day.png"))
-    results_period.select_option("7")
+    mobile.locator('[data-report-period="7"]').tap()
+    assert results_period.input_value() == "7"
     mobile.set_viewport_size({"width": 390, "height": 740})
 
     # Reloading the same workspace in the background must not dismantle Results,
@@ -911,7 +917,7 @@ with sync_playwright() as p:
     mobile.screenshot(path=str(OUT / "68-overview-ru.png"))
     trend.tap()
     mobile.get_by_role("heading", name="Результаты", exact=True).wait_for()
-    mobile.locator("#results-period").select_option("30")
+    mobile.locator('[data-report-period="30"]').tap()
     days = mobile.locator("#results-chart-bars [role=radio]")
     assert days.count() == 30
     days.nth(1).tap()

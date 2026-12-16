@@ -136,7 +136,7 @@
       ${Number.isFinite(b.spendable_usd) ? definition(t('Available to spend now','Можно потратить сейчас'), money(b.spendable_usd)) : ''}</dl>
       ${b.launch_limit_reconciliation_required ? `<p role="status">${t('Paid actions are paused while provider charges are being reconciled.', 'Платные действия приостановлены на время сверки с площадкой.')} ${b.provider_excess_usd > 0 ? esc(t(`The provider reported ${money(b.provider_excess_usd)} above the authorized amount. This amount is excluded from your spend.`, `Площадка указала на ${money(b.provider_excess_usd)} больше согласованной суммы. Превышение исключено из ваших расходов.`)) : ''}</p>` : ''}
       <button type="button" class="text-button" data-v3-edit-limit>${b.launch_limit_usd === null ? t('Set limit','Установить лимит') : t('Change limit','Изменить лимит')}</button></section>` : '';
-    show(t('Growth balance', 'Баланс проекта'), `<div class="v3-metrics">
+    show(t('Growth balance', 'Баланс проекта'), `<div class="v5-budget"><section><div class="v3-metrics">
       ${metric(t('Available', 'Доступно'),money(b.available_usd))}
       ${metric(t('Reserved · not spent', 'В резерве'),money(b.reserved_usd))}
       ${metric(t('Spent · all time', 'Потрачено за всё время'),money(b.used_usd))}</div>
@@ -144,8 +144,8 @@
         ? esc(t(`${money(b.funded_usd)} added = ${money(b.used_usd)} spent + ${money(b.reserved_usd)} reserved + ${money(b.available_usd)} available.`,
           `Внесено ${money(b.funded_usd)} = потрачено ${money(b.used_usd)} + в резерве ${money(b.reserved_usd)} + доступно ${money(b.available_usd)}.`))
         : `${t('Total deposits', 'Всего внесено')} · ${esc(money(b.funded_usd))}. ${t('The balance breakdown could not be reconciled.', 'Сверить итоговый баланс с расходами и резервом не удалось.')}`}</p>
-      ${limit}
-      <h3>${t('Paid-test permission', 'Разрешение на рекламные тесты')}</h3>
+      </section>${limit}
+      <section><h3>${t('Paid-test permission', 'Разрешение на рекламные тесты')}</h3>
       <dl>${definition(t('Status', 'Статус'), $('paid-permission-state').textContent)}${target}</dl>
       <p>${esc($('funding-scope').textContent)}</p>
       <div class="v3-actions"><button class="button button-primary" type="button" data-v3-fund>${t('Add funds', 'Пополнить баланс')}</button>
@@ -154,13 +154,13 @@
         ${definition(t('Advertising spend', 'Расходы на рекламу'), money(b.acquisition_spend_usd))}
         ${definition(feeLabel, money(b.management_fee_usd))}
         ${definition(t('Channel execution fees', 'Плата за действия в каналах'), money(b.execution_fee_usd))}</dl></details>
-      <h3>${t('Recorded transactions', 'История операций')}</h3>
+      </section><section class="v5-transactions"><h3>${t('Recorded transactions', 'История операций')}</h3>
       <p class="${performance?.spending_history_reconciled ? 'v3-meta' : 'v3-unknown'}">${performance?.spending_history_reconciled
         ? t('Dated expenses match total spend. Advertising costs include the allocated management fee.', 'Расходы по датам совпадают с итоговой суммой. В расходы на рекламу входит комиссия за управление.')
         : t('Dated transactions could not be reconciled with total spend.', 'Сверить операции с известной датой и общую сумму расходов не удалось.')}</p>
       ${records || `<p>${t('No matching transaction records are available.', 'Записей об операциях пока нет.')}</p>`}
       ${performance?.spending_history_truncated ? `<p>${t('Showing the 200 most recent available records.', 'Показаны 200 последних доступных записей.')}</p>` : ''}
-      <details><summary>${t('More budget and payment controls', 'Бюджет и оплата')}</summary><button class="text-button" data-v3-native-budget>${t('Open budget settings →', 'Открыть настройки бюджета →')}</button></details>`);
+      <details><summary>${t('More budget and payment controls', 'Бюджет и оплата')}</summary><button class="text-button" data-v3-native-budget>${t('Open budget settings →', 'Открыть настройки бюджета →')}</button></details></section></div>`);
   };
 
   window.addEventListener('partizan:languagechange', () => {
@@ -432,6 +432,41 @@
     text('workspace-outcome-heading', localized('Performance', 'Показатели'));
     $('growth-measurement-summary')?.remove();
   }
+  let searchEvent;
+  function renderTimeline() {
+    const panel = $('activity-timeline');
+    const report = selected();
+    panel.hidden = !report;
+    if (!report) return;
+    const events = [];
+    function add(when, title, description) {
+      const time = new Date(when);
+      if (!when || !Number.isFinite(time.getTime())) return;
+      const utcDay = time.toISOString().slice(0,10);
+      if (utcDay < report.start || utcDay > report.end) return;
+      events.push({time, title, description});
+    }
+    const publication = localized('Published','Опубликовано');
+    for (const post of report.publications || []) add(post.published_at, publication, post.title || name(post.platform));
+    if (searchEvent?.projectId === project()) {
+      const {completedAt, checked, lastPublicationAt} = searchEvent;
+      add(completedAt, localized('Telegram search completed','Завершён поиск в Telegram'),
+        Number.isInteger(checked) ? localized('Targets checked · ','Проверено площадок · ') + checked : '');
+      if (!report.publications?.length && report.publication_count > 0) add(lastPublicationAt, publication, 'Telegram');
+    }
+    const html = events.sort((a,b) => b.time - a.time).slice(0,5).map(event =>
+      `<li><time datetime="${event.time.toISOString()}">${esc(resultDate(event.time))}</time><strong>${esc(event.title)}</strong><span data-i18n-ignore>${esc(event.description)}</span></li>`
+    ).join('') || `<li>${localized('No dated events available for this period.', 'За выбранный период нет событий с известной датой.')}</li>`;
+    if (panel.timelineMarkup !== html) {
+      panel.querySelector('ol').innerHTML = html;
+      panel.timelineMarkup = html;
+    }
+  }
+  window.addEventListener('partizan:telegram-search-rendered', event => {
+    searchEvent = event.detail;
+    renderTimeline();
+  });
+
   function renderHome(data) {
     const id = data?.project?.project_id;
     if (!id || id !== project()) return false;
@@ -443,6 +478,12 @@
     lastProject=id; latest={projectId:id,data};
     const p = selected(), a = p.acquisition, b = data.autopilot?.growth_balance || {};
     homePeriod(); renderOutcome(p);
+    renderTimeline();
+    $('settings-shortcuts').hidden = false;
+    $('settings-llm').hidden = data.llm_costs_available !== true;
+    document.querySelectorAll('[data-report-period]').forEach(button => {
+      button.setAttribute('aria-pressed', String(button.dataset.reportPeriod === period));
+    });
     const primary = $('growth-customers'), secondary = $('growth-cac');
     const labels = {WORK:'Подтверждённые публикации', VISIT:'Зарегистрированные переходы', PAID:'Платящие клиенты с атрибуцией',
       SIGNUP:'Первые регистрации с атрибуцией', BOT_START:'Первые запуски бота с атрибуцией'};
@@ -476,9 +517,9 @@
     const pauseCopy=document.querySelector('.workspace-global-pause > span');if(pauseCopy)pauseCopy.textContent=localized('New automatic work is paused. Check Activity for any unfinished external work.', 'Новые автоматические действия приостановлены. Проверьте незавершённые действия в разделе «Активность».');
     const published = p.publications || [];
     text('design-recent-title',published[0]?.title || 'No confirmed publications in this period');
-    text('design-recent-copy',published[0] ? date(published[0].published_at) : 'A draft or queued task is not a completed publication.');
+    text('design-recent-copy',published[0] ? resultDate(published[0].published_at) : 'A draft or queued task is not a completed publication.');
     $('growth-publication-details').hidden = !published.length;
-    $('growth-publication-list').innerHTML = published.slice(0,3).map(row=>`<button class="v3-record" data-v3-publication="${esc(row.action_id)}"><strong>${esc(row.title)}</strong><span>${esc(date(row.published_at))} →</span></button>`).join('');
+    $('growth-publication-list').innerHTML = published.slice(0,3).map(row=>`<button class="v3-record" data-v3-publication="${esc(row.action_id)}"><strong>${esc(row.title)}</strong><span>${esc(resultDate(row.published_at))} →</span></button>`).join('');
     renderOverviewChannels(data);
     $('workspace-balance-entry').hidden=false; text('workspace-balance-entry',`${money(b.available_usd)} available ↗`);
     document.body.classList.add('workspace-v3');
@@ -553,7 +594,8 @@
     }
     const last = rows.length - 1;
     const max = Math.max(1, ...rows.map(r => r.count));
-    const x = i => last ? i * 500 / last : 250;
+    const bars = acquisition.kind === 'WORK';
+    const x = i => bars ? (i + .5) * 500 / rows.length : last ? i * 500 / last : 250;
     const y = i => 140 - 132 * rows[i].count / max;
     let path = 'M' + x(0) + ' ' + y(0);
     for (let i = 1; i <= last; i++) {
@@ -566,15 +608,21 @@
       return `<span style="left:${x(i)/5}%">${parseChartDay(r.day).getUTCDate()}</span>`;
     }).join('');
     plot.innerHTML = `
-      <div class="v5-readout"><strong></strong><span></span></div>
+      <div class="v5-readout"><strong></strong><span></span>
+        <button type="button" aria-label="${localized('Previous day','Предыдущий день')}" data-day-shift="-1">‹</button>
+        <button type="button" aria-label="${localized('Next day','Следующий день')}" data-day-shift="1">›</button>
+      </div>
       <div class="v5-plot">
         <svg aria-hidden="true" viewBox="0 0 500 144" preserveAspectRatio="none">
           <defs><linearGradient id="daily-tint" x2="0" y2="1">
             <stop stop-color="#36bb81" stop-opacity=".28"/><stop offset="1" stop-color="#36bb81" stop-opacity=".02"/>
           </linearGradient></defs>
           <path d="M0 8H500 M0 41H500 M0 74H500 M0 107H500 M0 140H500" stroke="#d8e6df" stroke-dasharray="3 4"/>
-          <path d="${path} L${x(last)} 140 H${x(0)}Z" fill="url(#daily-tint)"/>
-          <path d="${path}" stroke="#08775c" stroke-width="2.6" vector-effect="non-scaling-stroke" fill="none"/>
+          ${bars ? rows.map((row,i) => {
+            const width = Math.min(28, 325 / rows.length);
+            return `<rect x="${x(i)-width/2}" y="${y(i)}" width="${width}" height="${140-y(i)}" rx="4" fill="#08795e"/>`;
+          }).join('') : `<path d="${path} L${x(last)} 140 H${x(0)}Z" fill="url(#daily-tint)"/>
+          <path d="${path}" stroke="#08775c" stroke-width="2.6" vector-effect="non-scaling-stroke" fill="none"/>`}
         </svg>
         <span class="v5-max">${max}</span><span class="v5-min">0</span>
         <i aria-hidden="true"></i>
@@ -590,16 +638,23 @@
       const count = measureCount(measure, rows[i].count);
       plot.querySelector('strong').textContent = count;
       plot.querySelector('.v5-readout span').textContent = date;
+      plot.querySelector('[data-day-shift="-1"]').disabled = i === 0;
+      plot.querySelector('[data-day-shift="1"]').disabled = i === last;
       marker.style.left = x(i) / 5 + '%';
       marker.style.top = y(i) / 1.44 + '%';
       control.setAttribute('aria-valuetext', date + ' · ' + count);
     }
+    plot.querySelectorAll('[data-day-shift]').forEach(button => button.addEventListener('click', () => {
+      control.value = String(control.valueAsNumber + Number(button.dataset.dayShift));
+      control.dispatchEvent(new Event('input', {bubbles:true}));
+    }));
     control.addEventListener('input', inspect);
     control.addEventListener('pointermove', event => {
       if (event.pointerType !== 'mouse' || event.buttons) return;
       const box = control.getBoundingClientRect();
       if (!box.width) return;
-      control.value = String(Math.round((event.clientX - box.left) * last / box.width));
+      const fraction = (event.clientX - box.left) / box.width;
+      control.value = String(bars ? Math.floor(fraction * rows.length) : Math.round(fraction * last));
       inspect();
     });
     inspect();
@@ -778,7 +833,9 @@
       return `<tr><th scope="row"><button class="text-button" data-v3-channel="${esc(c.platform)}">${esc(name(c.platform))} →</button></th><td>${esc(money(c.spent_usd))}</td><td>${n??'Not measured'}</td><td>${a.kind==='WORK'?'Not measured':esc(money(cost))}</td></tr>`;
     }).join('')+(p.unassigned_spend_usd>0?`<tr><th scope="row">Unassigned spend</th><td>${esc(money(p.unassigned_spend_usd))}</td><td>Not assigned</td><td>—</td></tr>`:'');
     text('results-spend-note',spent?'Period costs include fees. Acquisition costs are withheld where measurement and spending coverage differ.':`Dated period costs are unavailable. Canonical all-time spend: ${money(payload.all_time_spent_usd)}.`);
-    const pubTable=$('results-publication-rows').closest('.results-performance-section');pubTable.querySelector('h2').textContent='Confirmed publications';pubTable.querySelector('p').textContent='Open an item for its content, original context and historical preparation basis. Times are shown in UTC.';
+    const pubTable=$('results-publication-rows').closest('.results-performance-section');
+    pubTable.classList.add('v5-published');
+    pubTable.querySelector('h2').textContent='Confirmed publications';pubTable.querySelector('p').textContent='Open an item for its content, original context and historical preparation basis. Times are shown in UTC.';
     $('results-publication-rows').innerHTML=p.publications.slice(0,visible).map(row=>`<tr><td><strong>${esc(row.title)}</strong><small>${esc(name(row.platform))}</small></td><td>${esc(resultDate(row.published_at))}</td><td>${a.kind==='PAID'&&row.customers!=null?row.customers:'Not measured'}</td><td><button class="text-button" data-v3-publication="${esc(row.action_id)}">Details →</button></td></tr>`).join('');
     $('results-publications-empty').hidden=p.publications.length>0;
     text('results-publications-empty','No confirmed publications in this period. Drafts and attempts are not counted.');
@@ -798,9 +855,20 @@
       .observe(costs, {attributes:true, attributeFilter:['hidden']});
   }
 
-  const historyFilters={status:'ALL',days:'ALL',platform:'ALL'};
+  // All-time and undated views stay local to History until the report period changes.
+  const historyFilters={status:'EXECUTED',days:null,platform:'ALL'};
+  let historyPeriod = null;
+  function setHistoryHeading(title, publishedOnly) {
+    const heading = publishedOnly ? localized('Confirmed publications','Подтверждённые публикации')
+      : localized('Comments & messages','Комментарии и сообщения');
+    if (title && title.textContent !== heading) title.textContent = heading;
+  }
   const filterHistory=()=>{
     if(!enabled())return;
+    if (historyPeriod !== period) {
+      historyPeriod = period;
+      historyFilters.days = period;
+    }
     let controls=$('workspace-history-filters');
     const inbox=$('community-action-inbox');if(!inbox)return;
     if(!controls){
@@ -809,13 +877,21 @@
       inbox.before(controls);
     }
     controls.querySelectorAll('[data-history-filter]').forEach(n=>n.value=historyFilters[n.dataset.historyFilter]);
+    const publishedOnly = historyFilters.status === 'EXECUTED';
+    const draftAdvice = inbox.querySelector('header');
+    if (draftAdvice) draftAdvice.hidden = publishedOnly;
+    const title = inbox.closest('.experiments-card')?.querySelector('.section-head h2');
+    setHistoryHeading(title, publishedOnly);
     const cards=[...inbox.querySelectorAll('.community-action-card')], asOf=new Date(current()?.performance?.as_of).getTime();let shown=0;
+    const range=current()?.performance?.periods?.[historyFilters.days];
+    const from=Date.parse(range?.start + 'T00:00:00Z');
+    const until=Date.parse(range?.end + 'T00:00:00Z') + 86400000;
     for(const card of cards){
       const stamp=card.dataset.actionStatus==='EXECUTED'?card.dataset.executedAt:card.dataset.preparedAt, time=stamp?new Date(stamp).getTime():NaN;
-      const known=Number.isFinite(time), cutoff=asOf-(Number(historyFilters.days)-1)*86400000;
+      const known=Number.isFinite(time);
       const visible=(historyFilters.status==='ALL'||card.dataset.actionStatus===historyFilters.status)
         &&(historyFilters.platform==='ALL'||card.dataset.platform===historyFilters.platform)
-        &&(historyFilters.days==='ALL'||(historyFilters.days==='UNKNOWN'?!known:known&&time>=new Date(cutoff).setUTCHours(0,0,0,0)&&time<=asOf));
+        &&(historyFilters.days==='ALL'||(historyFilters.days==='UNKNOWN'?!known:known&&time>=from&&time<until&&time<=asOf));
       card.hidden=!visible;shown+=visible?1:0;
     }
     inbox.querySelectorAll('.community-action-day').forEach(group=>{
@@ -827,17 +903,36 @@
         if(historyFilters.days==='UNKNOWN')archive.open=true;
       }
     });
-    text('workspace-history-coverage',`${shown} of ${cards.length} retained actions · unknown dates are not invented`);
+    const empty = cards.length && !shown && publishedOnly;
+    text('workspace-history-coverage',empty ? localized('No matching publications · UTC','По этим условиям публикаций нет · UTC') : localized(`Showing ${shown} of ${cards.length} saved actions · UTC`,`Показано ${shown} из ${cards.length} сохранённых действий · UTC`));
   };
-  document.addEventListener('change',e=>{if(e.target.dataset.historyFilter){historyFilters[e.target.dataset.historyFilter]=e.target.value;filterHistory();}});
+  document.addEventListener('change', event => {
+    const {historyFilter} = event.target.dataset;
+    if (!historyFilter) return;
+    historyFilters[historyFilter] = event.target.value;
+    if (historyFilter === 'days' && ['7','30'].includes(event.target.value)) selectPeriod(event.target.value);
+    filterHistory();
+  });
   window.addEventListener('partizan:community-actions-rendered',filterHistory);
 
   const entry=document.createElement('button');entry.type='button';entry.id='workspace-balance-entry';entry.className='ws-section-button';entry.hidden=true;entry.dataset.v3Balance='';document.querySelector('.ws-account').append(entry);
   entry.addEventListener('click', () => {
     if (!enabled()) $('growth-balance-details').click();
   });
-  function clear(){clearOutcome();nestedDetails.clear();latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();delete $('growth-channels').dataset.channelCards;historyFilters.status='ALL';historyFilters.days='ALL';historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('growth-period-control').hidden=true;text('growth-period-label','All-time results · Recorded payments');$('results-acquisition-summary')?.remove();clearResultsPlot();}
+  function clear(){
+    $('settings-shortcuts').hidden = true;
+    $('activity-timeline').hidden = true;
+    $('activity-timeline').querySelector('ol').replaceChildren();
+    $('activity-timeline').timelineMarkup = '';
+    searchEvent = null;
+    clearOutcome();nestedDetails.clear();latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();delete $('growth-channels').dataset.channelCards;historyFilters.status='EXECUTED';historyPeriod=null;historyFilters.days=null;historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('growth-period-control').hidden=true;text('growth-period-label','All-time results · Recorded payments');$('results-acquisition-summary')?.remove();clearResultsPlot();}
   window.PartizanWorkspaceV3={renderHome,renderResults,clear,compactStatus};
+  function selectPeriod(days) {
+    historyFilters.days = days;
+    const filter = $('growth-period-select');
+    filter.value = days;
+    filter.dispatchEvent(new Event('change', {bubbles:true}));
+  }
   function applyRoute(){
     if(!enabled())return;
     const [path,query]=location.hash.replace(/^#\//,'').split('?'), parts=(path||'overview').split('/');
@@ -860,6 +955,10 @@
   }
   document.addEventListener('click',event=>{
     const el=event.target.closest('button');if(!el||!enabled())return;
+    if (el.matches('[data-report-period]')) {
+      selectPeriod(el.dataset.reportPeriod);
+      return;
+    }
     if (el.matches('[data-overview-month]')) {
       const filter = $('growth-period-select');
       filter.value = '30';
@@ -897,7 +996,7 @@
       heading.focus({preventScroll:true});heading.scrollIntoView?.({block:'center'});
       return;
     }
-    if(el.matches('[data-outcome-tracking]')){
+    if(el.matches('[data-outcome-tracking],[data-open-goal]')){
       navigate('results');setHash('results');
       const connection = $('results-connection');
       connection.open = true;
@@ -905,7 +1004,7 @@
       return;
     }
     if(el.matches('[data-task-search-details]')){navigate('activity',{view:'progress'});setHash('activity/progress');return;}
-    if(el.matches('[data-task-llm]')){const costs=$('results-llm-costs');costs.open=true;costs.querySelector('summary').focus();return;}
+    if(el.matches('[data-task-llm],#settings-llm')){navigate('results');setHash('results');const costs=$('results-llm-costs');costs.open=true;costs.querySelector('summary').focus();return;}
     if(el.matches('[data-v3-close]')){if(isDetailRoute(location.hash)){closeRoute();}else close();return;}
     if(el.matches('[data-v3-back]')){history.back();return;}
     if(el.matches('[data-v3-product]')){close();navigate('project');setHash('project/product');return;}
@@ -916,7 +1015,7 @@
       window.dispatchEvent(new CustomEvent('partizan:open-spending-limit', {detail:{projectId:project()}})); return;
     }
     if(el.matches('[data-v3-balance],#growth-balance-details')){event.preventDefault();setHash('balance');balance();return;}
-    if(el.matches('[data-v3-profile]')){if(location.hash.startsWith('#/profile?'))profile();else setHash('profile');return;}
+    if(el.matches('[data-v3-profile],#project-profile')){if(location.hash.startsWith('#/profile?'))profile();else setHash('profile');return;}
     if(el.matches('[data-v3-measurement]')){setHash('measurement');measurement();return;}
     if(el.matches('[data-v3-permission]')){
       close();

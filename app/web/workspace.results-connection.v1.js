@@ -85,6 +85,13 @@
         'Ссылка на продукт открывает другого бота. Сверьте её с сохранённой целью.',
       );
     }
+    if (!draft && (connection.asset_type === 'bot' && target.kind !== 'bot'
+        || ['channel', 'group'].includes(connection.asset_type) && ['bot', 'website'].includes(target.kind))) {
+      return tr(
+        'Check the product link against the saved Telegram goal.',
+        'Сверьте ссылку на продукт с сохранённой целью в Telegram.',
+      );
+    }
     if (draft && (connection.asset_type === 'bot' && draft.kind !== 'bot'
         || ['channel', 'group'].includes(connection.asset_type) && ['bot', 'website'].includes(draft.kind))) {
       return tr(
@@ -96,6 +103,11 @@
   }
 
   function presentScope() {
+    const alert = $('workspace-goal-warning');
+    alert.hidden = true;
+    alert.querySelector('p').textContent = '';
+    $('project-route').hidden = true;
+    for (const id of ['project-safe-destination', 'project-measurement', 'project-measurement-status']) $(id).textContent = '';
     const scope = $('rc-scope');
     scope.hidden = !saved?.product_id;
     const warning = $('rc-summary-warning');
@@ -143,7 +155,20 @@
         proof.append(node);
       }
     }
-    const mismatch = goalMismatch(product, metaDraft, saved);
+    const productMismatch = goalMismatch(product, null, saved);
+    const mismatch = goalMismatch(product, metaDraft, saved) || productMismatch;
+    $('project-route').hidden = false;
+    $('project-path').hidden = !['bot','telegram','invite'].includes(product?.kind);
+    $('project-safe-destination').textContent = destinationLabel(product);
+    $('project-measurement').textContent = $('rc-saved-goal').textContent;
+    $('project-measurement-status').textContent = Array.from(proof.children, node => node.textContent).join(' ');
+    alert.hidden = !mismatch;
+    if (mismatch) {
+      const reason = productMismatch && saved.asset_type === 'website'
+        ? tr('The product link opens Telegram.', 'Ссылка на продукт ведёт в Telegram.')
+        : productMismatch || mismatch;
+      alert.querySelector('p').textContent = $('rc-saved-goal').textContent + '. ' + reason;
+    }
     const notice = $('rc-mismatch');
     notice.hidden = !mismatch;
     notice.textContent = mismatch;
@@ -348,7 +373,7 @@
     } finally { if (current(revision)) setBusy(false); }
   }
   const load = () => {
-    if (!project || loading || !visible()) return;
+    if (!project || loading) return;
     attempted = true;
     return run(async active => {
       const connection = await request(base());
@@ -370,6 +395,8 @@
     if (changed) reset();
     project = data.project;
     presentScope();
+    // The same read supplies Overview, Review and Product. Connector setup stays lazy.
+    if (changed && data.performance?.periods?.['7']?.acquisition) load();
     if (changed && location.hash.split('?')[0] === '#/results/connect') {
       window.dispatchEvent(new CustomEvent('partizan:workspace-navigate', {detail:{section:'results'}}));
       card.open = true;

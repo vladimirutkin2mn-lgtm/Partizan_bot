@@ -88,7 +88,17 @@
             <button id="pause-button" class="button button-secondary hidden ws-run-state" type="button">Pause Partizan</button>
             <button id="resume-button" class="button button-primary hidden ws-run-state" type="button">Resume Partizan</button>
           </div>
-        </section><nav id="design-results-nav" class="design-results-nav hidden" aria-label="Results sections"><button type="button" data-design-result="performance">Performance</button><button type="button" data-design-result="progress" data-i18n="Поиск">Search</button><button type="button" data-design-result="research">Research</button><button type="button" data-design-result="tests">Tests</button><button type="button" data-design-result="history" data-i18n="История публикаций">Publication history</button></nav>
+        </section>
+        <aside id="workspace-goal-warning" hidden>
+          <div><strong data-i18n="Сверьте цель и ссылку на продукт">Check the goal and the product link</strong><p data-i18n-ignore></p></div>
+          <button type="button" class="button button-secondary" data-open-goal data-i18n="Сверить цель →">Review goal →</button>
+        </aside>
+        <div class="v5-section-controls">
+        <div class="v5-segment v5-report-period" role="group" aria-label="Period">
+          <button type="button" data-report-period="7" data-i18n="7 дней">7 days</button>
+          <button type="button" data-report-period="30" data-i18n="30 дней">30 days</button>
+        </div>
+        <nav id="design-results-nav" class="design-results-nav hidden" aria-label="Results sections"><button type="button" data-design-result="performance">Performance</button><button type="button" data-design-result="progress" data-i18n="Работа системы">Search</button><button type="button" data-design-result="research">Research</button><button type="button" data-design-result="tests">Tests</button><button type="button" data-design-result="history" data-i18n="История публикаций">Publication history</button></nav></div>
 
 
       <section class="tab-panel" data-tab-panel="overview">
@@ -211,7 +221,23 @@
       </section>
 
       <section class="tab-panel hidden" data-tab-panel="activity"><div class="project-line" data-design-group="progress"><span id="project-market">—</span><i></i><span id="project-goal">—</span></div>
+        <section id="activity-timeline" data-design-group="progress" hidden>
+          <h2 data-i18n="Последние события">Recent events</h2>
+          <ol></ol>
+        </section>
+        <div class="v5-review-toolbar" data-design-group="review" id="review-toolbar" hidden>
+          <div class="v5-segment" role="group" aria-label="Draft status">
+            <button type="button" data-review-filter="all" aria-pressed="true">All</button>
+            <button type="button" data-review-filter="ready" aria-pressed="false"></button>
+            <button type="button" data-review-filter="waiting" aria-pressed="false"></button>
+          </div>
+          <button type="button" class="ws-text-link" data-task-channel="TELEGRAM" data-i18n="Настройки Telegram →">Telegram settings →</button>
+        </div>
         <section id="workspace-review-queue" data-design-group="review" aria-label="Drafts waiting for review"><p role="status">Reading drafts…</p></section>
+        <div class="v5-review-footer" data-design-group="review" id="review-footer" hidden>
+          <span data-i18n="Проверка доступа сама по себе не отправляет сообщение.">Checking access does not send a message.</span>
+          <button type="button" class="ws-text-link" data-review-history data-i18n="История публикаций →">Publication history →</button>
+        </div>
         <section id="results-performance" data-design-group="performance" aria-label="Acquisition performance">
           <details id="results-connection" class="rc-card">
             <summary><span><strong>Connect results</strong><small id="rc-summary">See what people do after they follow a campaign link.</small><small id="rc-summary-warning" data-i18n-ignore hidden></small></span></summary>
@@ -316,6 +342,28 @@
       </section>
 
       <section class="tab-panel hidden" data-tab-panel="settings">
+        <section id="settings-shortcuts" class="v5-settings-group" hidden>
+          <h2 data-i18n="Управление проектом">Manage project</h2>
+          <button class="ws-text-link" type="button" data-v3-product data-i18n="Продукт и источники →">Product and sources →</button>
+          <button class="ws-text-link" type="button" data-v3-balance data-i18n="Бюджет и операции →">Budget and transactions →</button>
+          <button class="ws-text-link" type="button" data-open-goal data-i18n="Цель и отслеживание →">Goal and tracking →</button>
+          <button id="settings-llm" class="ws-text-link" type="button" data-i18n="Расходы на модели →" hidden>LLM costs →</button>
+        </section>
+        <aside id="project-route" hidden>
+          <section id="project-path" hidden>
+            <h2 data-i18n="Путь к продукту">Path to the product</h2>
+            <ol>
+              <li data-i18n="Сообщение в Telegram">Telegram message</li>
+              <li><button type="button" class="ws-text-link" id="project-profile" data-i18n="Профиль отправителя →">Sender profile →</button></li>
+              <li id="project-safe-destination" data-i18n-ignore></li>
+            </ol>
+          </section>
+          <section><h2 data-i18n="Что измеряем">Measurement goal</h2>
+            <strong id="project-measurement" data-i18n-ignore></strong>
+            <p id="project-measurement-status" data-i18n-ignore></p>
+            <button type="button" class="ws-text-link" data-open-goal data-i18n="Настроить цель →">Set up goal →</button>
+          </section>
+        </aside>
         <section class="settings-grid">
           <article class="panel balance-card">
             <div class="section-head"><div><span class="eyebrow">Acquisition budget</span><h2>Available budget</h2></div><span id="balance-state" class="status-pill">Not funded</span></div>
@@ -375,13 +423,18 @@
       <div><dt data-i18n="Размещения">Placements</dt><dd data-preview-detail="placement" data-i18n-ignore></dd></div>
       <div><dt data-i18n="Версия">Version</dt><dd data-preview-detail="version" data-i18n-ignore></dd></div>
     </dl>
-    <p class="meta-preview-note" data-preview-note data-i18n="Так выглядит сохранённый креатив. Отображение в Meta зависит от выбранного размещения." hidden>Saved creative. The layout in Meta depends on the selected placement.</p>
+    <p class="meta-preview-note" data-preview-note data-i18n="Переключатель меняет только вид черновика. Размещения выбираются в настройках Meta." hidden>Switching feeds changes the preview only. Choose placements in Meta settings.</p>
     <button class="text-button" type="button" data-preview-placements data-i18n="Открыть настройки Meta" hidden>Open Meta settings</button>
+    <div class="v5-segment" data-preview-feeds role="group" aria-label="Preview layout" hidden>
+      <button type="button" data-preview-feed="INSTAGRAM">Instagram</button>
+      <button type="button" data-preview-feed="FACEBOOK">Facebook</button>
+    </div>
     <article hidden>
-      <p data-preview-field="text"></p>
+      <p data-preview-field="text" data-i18n-ignore></p>
       <img alt="Ad creative">
+      <p data-preview-image-error hidden data-i18n="Изображение не загрузилось. Обновите предпросмотр.">Image unavailable. Reload the preview.</p>
       <div class="meta-ad-action">
-        <div><strong data-preview-field="headline"></strong><small data-preview-field="destination"></small></div>
+        <div><strong data-preview-field="headline" data-i18n-ignore></strong><small data-preview-field="destination"></small></div>
         <a class="button button-secondary" target="_blank" rel="noopener noreferrer">Learn more</a>
       </div>
     </article>

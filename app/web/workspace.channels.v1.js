@@ -525,7 +525,11 @@
   };
 
   const renderOverview = channels => {
-    const contents = channels.length ? sortedChannels(channels).map(channelCard).join('')
+    const showUnavailable = ['TELEGRAM','INSTAGRAM','REDDIT','TIKTOK'].every(id => channels.some(c => c.platform === id))
+      && !channels.some(c => /google/i.test(c.platform) || /google ads/i.test(c.label));
+    const unavailable = showUnavailable ? `<aside class="v5-disabled-channel"><strong>Google Ads</strong>
+      <span>${tr('Unavailable for this project','Недоступно для этого проекта')}</span></aside>` : '';
+    const contents = channels.length ? sortedChannels(channels).map(channelCard).join('') + unavailable
       : '<div class="channel-snapshot-empty">No channel data yet.</div>';
     if (overviewSignature === contents && snapshot.firstElementChild?.dataset.channelOverview === 'true') return;
     overviewSignature = contents;
@@ -664,12 +668,12 @@
     const date = raw ? new Date(raw) : null;
     return date && Number.isFinite(date.getTime()) ? date : null;
   };
-  const dateGroup = (action) => actionDate(action)?.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone:'Europe/Moscow' }) || 'Date not recorded';
+  const dateGroup = (action) => actionDate(action)?.toLocaleDateString(tr('en-GB','ru-RU'), { day: 'numeric', month: 'long', year: 'numeric', timeZone:'UTC' }) || tr('Date not recorded','Дата неизвестна');
   const actionStamp = (action) => {
     const date = actionDate(action);
-    if (!date) return 'Date not recorded';
-    const label = action.action_status === 'EXECUTED' ? 'Published' : 'Prepared';
-    return `${label} ${date.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone:'Europe/Moscow' })} MSK`;
+    if (!date) return tr('Date not recorded','Дата неизвестна');
+    const label = action.action_status === 'EXECUTED' ? tr('Published','Опубликовано') : tr('Prepared','Подготовлено');
+    return `${label} ${date.toLocaleString(tr('en-GB','ru-RU'), { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone:'UTC' })} UTC`;
   };
   const actionDestinationName = (action) => action.review_destination_title
     || (action.opportunity_title !== action.target_url && action.opportunity_title)
@@ -730,8 +734,8 @@
         const button = communityActionButton(action) + rating;
         const details = usesHistoryDraftPreview(action)
           ? `<div class="community-action-details"><div class="community-action-actions"><small>${stamp}</small>${button}</div></div>`
-          : `<details class="community-action-details" data-action-details="${escapeHtml(action.action_id)}"${expanded.has(String(action.action_id)) ? ' open' : ''}><summary><span>${stamp}</span><span>${published ? 'View publication' : 'View draft'}</span></summary><div class="community-action-expanded"><pre>${escapeHtml(action.content_text || 'No saved text')}</pre><p>Account mode · ${escapeHtml(publisherModeLabel(action.publisher_mode))}</p>${observations}<div class="community-action-actions">${button || '<span>Review this action in activity details.</span>'}</div></div></details>`;
-        return `<article class="community-action-card" data-action-id="${escapeHtml(action.action_id)}" data-display-at="${escapeHtml(actionDate(action)?.toISOString() || '')}" data-prepared-at="${escapeHtml(action.prepared_at || '')}" data-platform="${escapeHtml(action.platform)}" data-action-status="${escapeHtml(action.action_status)}" data-executed-at="${escapeHtml(action.execution_at || '')}" data-action-type="${escapeHtml(action.action_type)}"><div class="community-action-heading"><strong data-i18n-ignore>${escapeHtml(actionDestinationName(action))}</strong><span class="community-action-status${published ? ' is-published' : ''}">${escapeHtml(actionStatusLabel(action))}</span></div><div class="community-action-context">${escapeHtml(action.platform === 'TELEGRAM' ? 'Telegram' : action.platform === 'REDDIT' ? 'Reddit' : action.platform)} · ${escapeHtml(actionTypeLabel(action))} · ${actionTarget(action) || 'Target not recorded'}</div><p class="community-action-copy">${escapeHtml(action.content_text || 'No saved text')}</p>${details}</article>`;
+          : `<details class="community-action-details" data-action-details="${escapeHtml(action.action_id)}"${expanded.has(String(action.action_id)) ? ' open' : ''}><summary><span>${stamp}</span><span>${published ? tr('View publication','Посмотреть публикацию') : tr('View draft','Посмотреть черновик')}</span></summary><div class="community-action-expanded"><pre>${escapeHtml(action.content_text || 'No saved text')}</pre><p>${tr('Account mode','Режим работы')} · <span data-ui-publisher-mode>${escapeHtml(publisherModeLabel(action.publisher_mode))}</span></p>${observations}<div class="community-action-actions">${button || '<span>Review this action in activity details.</span>'}</div></div></details>`;
+        return `<article class="community-action-card" data-action-id="${escapeHtml(action.action_id)}" data-display-at="${escapeHtml(actionDate(action)?.toISOString() || '')}" data-prepared-at="${escapeHtml(action.prepared_at || '')}" data-platform="${escapeHtml(action.platform)}" data-action-status="${escapeHtml(action.action_status)}" data-executed-at="${escapeHtml(action.execution_at || '')}" data-action-type="${escapeHtml(action.action_type)}"><div class="community-action-heading"><strong data-i18n-ignore>${escapeHtml(actionDestinationName(action))}</strong><span class="community-action-status${published ? ' is-published' : ''}">${escapeHtml(actionStatusLabel(action))}</span></div><div class="community-action-context">${escapeHtml(action.platform === 'TELEGRAM' ? 'Telegram' : action.platform === 'REDDIT' ? 'Reddit' : action.platform)} · <span>${escapeHtml(actionTypeLabel(action))}</span> · ${actionTarget(action) || 'Target not recorded'}</div><p class="community-action-copy">${escapeHtml(action.content_text || 'No saved text')}</p>${details}</article>`;
       }).join('')}</section>`).join('') + '</div>';
     }
     syncCommunityExperimentRows();
@@ -876,8 +880,8 @@
       );
     } else if (action.review_blocker_code === 'WAITING_FOR_GROUP_ACCESS') {
       blockedPolicy = tr(
-        'Sending needs a current plan and a fresh access check for this group and account. See the latest Telegram checks in Activity.',
-        'Для отправки нужны актуальный план и свежая проверка доступа к этой группе для этого аккаунта. Последние проверки Telegram доступны в «Активности».',
+        'Sending needs a current plan and a fresh access check for this group and account. The Activity summary covers all groups. The last check for this sender is shown above.',
+        'Для отправки нужны актуальный план и свежая проверка доступа к этой группе для этого аккаунта. Выше показаны данные проверки для этого отправителя. В «Активности» собрана статистика по всем группам.',
       );
     }
     $('community-action-policy-note').textContent = !canPublish
@@ -889,7 +893,7 @@
     const latestChecks = $('community-action-checks');
     latestChecks.hidden = savedOnly || !waitingForAccess || canPublish;
     latestChecks.disabled = false;
-    latestChecks.textContent = tr('View latest Telegram checks →', 'Посмотреть последние проверки Telegram →');
+    latestChecks.textContent = tr('All Telegram checks →', 'Сводка проверок Telegram →');
     $('community-action-publish').textContent = comment ? 'Publish comment' : standalone ? 'Send to group' : 'Publish reply';
     $('community-action-confirm').checked = false;
     $('community-action-confirm').disabled = !canPublish;
@@ -1218,6 +1222,9 @@
     }
   };
   window.addEventListener('partizan:languagechange', () => {
+    if (communityActionsProjectId === currentProjectId() && communityActions.length) {
+      renderCommunityActions(communityActions, communityReadState);
+    }
     if (!latestChannels.length || channelReadProject !== currentProjectId()) return;
     dataObserver.disconnect();
     try { renderOverview(latestChannels); } finally { connectDataObserver(); }

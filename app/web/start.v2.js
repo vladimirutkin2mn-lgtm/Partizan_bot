@@ -836,7 +836,9 @@
   const bootstrap = async () => {
     if (params.get('login') === 'required') showNotice('Sign in or create a workspace after analyzing your product.');
     const callbackHandled = await bootstrapCallbacks();
-    if (!callbackHandled) await resumeStoredProject();
+    // An explicit new product takes priority over a previous pre-account draft.
+    const newProduct = initialProductLink || params.get('mode') === 'describe' || params.get('new') === '1';
+    if (!callbackHandled && !newProduct) await resumeStoredProject();
   };
 
   bootstrap().catch((error) => showNotice(error.message, true));
