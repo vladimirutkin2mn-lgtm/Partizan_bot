@@ -6,6 +6,7 @@ const web=path.resolve(__dirname,'../../app/web');
 const markup=fs.readFileSync(path.join(web,'index.v2.html'),'utf8');
 const script=fs.readFileSync(path.join(web,'account-pool.v1.js'),'utf8');
 const auth=fs.readFileSync(path.join(web,'operator-auth.v1.js'),'utf8');
+const resultsScript=fs.readFileSync(path.join(web,'results.v1.js'),'utf8');
 const base='/v1/operator/pool';
 const id1='01000000-0000-4000-8000-000000000001',id2='01000000-0000-4000-8000-000000000002';
 const session1='02000000-0000-4000-8000-000000000001',session2='02000000-0000-4000-8000-000000000002';
@@ -52,6 +53,38 @@ async function setup(t,respond,enabled=true){
     select:(i=0)=>$('intakes').querySelectorAll('button')[i].click(),
     put:(id,value)=>{$(id).value=value;$(id).dispatchEvent(new w.Event('input',{bubbles:true}));}};
 }
+
+test('existing /app results navigation observer converges on locked and unlocked states',async t=>{
+  const dom=new JSDOM(markup,{url:'https://partizan.test/app',runScripts:'outside-only'});
+  t.after(()=>dom.window.close());
+  const w=dom.window,d=w.document,Real=w.MutationObserver;
+  // Bound a regression rather than letting a self-triggered observer hang the test process.
+  let callbacks=0;
+  w.MutationObserver=class extends Real {
+    constructor(cb) {
+      super((records,observer)=>{
+        ++callbacks;
+        if(callbacks>20){observer.disconnect();return;}
+        cb(records,observer);
+      });
+    }
+  };
+  w.eval(resultsScript);await tick();
+  const step=d.getElementById('results-step');
+  assert.equal(step.disabled,true);
+  assert.ok(callbacks<=1,'locked startup observer must settle');
+  const before=callbacks;
+  w.sessionStorage.setItem('partizan.workspace.v1',JSON.stringify({productId:'synthetic-product',plays:{}}));
+  const trigger=d.querySelector('.progress-step[data-step="product"]');
+  trigger.classList.add('complete');await tick();
+  assert.equal(step.disabled,false);
+  assert.ok(callbacks-before<=2,'unlock must settle');
+  const after=callbacks;
+  w.sessionStorage.removeItem('partizan.workspace.v1');
+  trigger.classList.remove('complete');await tick();
+  assert.equal(step.disabled,true);
+  assert.ok(callbacks-after<=2,'relocking must settle');
+});
 
 test('disabled feature has no trigger or transport, enabled pool reads only on explicit open through operator auth',async t=>{
   const disabled=await setup(t,()=>{throw Error('unexpected transport');},false);

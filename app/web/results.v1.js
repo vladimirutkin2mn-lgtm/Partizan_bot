@@ -174,7 +174,8 @@
     const button = $("#results-step");
     if (!button) return;
     const unlocked = resultsUnlocked();
-    button.disabled = !unlocked;
+    const disabled = !unlocked;
+    if (button.disabled !== disabled) button.disabled = disabled;
     button.classList.toggle("complete", Boolean(analytics && analytics.experiment_count > 0));
   }
 
