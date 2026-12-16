@@ -4,6 +4,8 @@ from fastapi import Depends, FastAPI, HTTPException, status
 from sqlalchemy import text
 
 from app import customer_execution_request_routes
+from app.account_pool_routes import router as account_pool_router
+from app.community_catalog_routes import router as community_catalog_operator_router
 from app.config import get_settings
 from app.customer_account_routes import router as customer_account_router
 from app.customer_autoresearch_routes import router as customer_autoresearch_router
@@ -66,6 +68,7 @@ app = FastAPI(
     dependencies=[Depends(require_control_plane_operator)],
 )
 app.include_router(web_router)
+app.include_router(account_pool_router)
 app.include_router(customer_router)
 app.include_router(customer_account_router)
 app.include_router(customer_results_router)
@@ -94,6 +97,7 @@ app.include_router(distribution_play_router)
 app.include_router(customer_execution_request_routes.operator_router)
 app.include_router(customer_telegram_membership_router)
 app.include_router(operator_telegram_membership_router)
+app.include_router(community_catalog_operator_router)
 
 
 @app.get("/health", tags=["system"])
