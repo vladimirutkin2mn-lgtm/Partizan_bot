@@ -37,6 +37,7 @@ from app.logging import configure_logging
 from app.managed_distribution_routes import customer_router as customer_managed_distribution_router
 from app.operator_auth import require_control_plane_operator
 from app.product_intake import product_intake_service
+from app.project_profile_allocation_routes import router as profile_allocation_operator_router
 from app.publication_rating_routes import router as publication_rating_router
 from app.results_telegram_membership import router as results_telegram_membership_router
 from app.results_website_analytics import router as results_website_analytics_router
@@ -98,6 +99,7 @@ app.include_router(customer_execution_request_routes.operator_router)
 app.include_router(customer_telegram_membership_router)
 app.include_router(operator_telegram_membership_router)
 app.include_router(community_catalog_operator_router)
+app.include_router(profile_allocation_operator_router)
 
 
 @app.get("/health", tags=["system"])

@@ -217,3 +217,18 @@ jobs:
         run: ruff check app/community_catalog*.py app/community_targets.py tests/test_community_catalog*.py tests/test_community_targets.py
       - name: Offline catalog and operator boundary
         run: pytest -q tests/test_community_catalog*.py tests/test_community_targets.py
+
+  profile-allocation-p5:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - name: Lint P5 and P4 internal integration
+        run: ruff check app/project_profile_*.py app/profile_allocation_planner.py app/community_catalog_planning.py tests/test_project_profile_*.py tests/test_profile_allocation_planner.py tests/test_database_project_profile_assignments.py
+      - name: Offline schedule, strategy, reservations and HTTP boundary
+        run: pytest -q tests/test_project_profile_*.py tests/test_profile_allocation_planner.py tests/test_community_catalog*.py tests/test_community_targets.py
