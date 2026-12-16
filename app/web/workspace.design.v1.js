@@ -5,6 +5,13 @@
   if (!workspace) return;
   const panel = (name) => document.querySelector(`[data-tab-panel="${name}"]`);
   const activity = panel('activity');
+  // Activity's independent columns must not share row heights with one another.
+  const activityMain = document.createElement('div');
+  activityMain.className = 'v5-activity-main'; activityMain.dataset.designGroup = 'progress';
+  const activitySide = document.createElement('div');
+  activitySide.className = 'v5-activity-side'; activitySide.dataset.designGroup = 'progress';
+  // The search status comes first in the single-column reading order.
+  activity.append(activitySide, activityMain);
   const dialog = $('design-next-dialog');
   const content = $('design-next-content');
   const resultsNav = $('design-results-nav');
@@ -12,6 +19,10 @@
   let navigatingResult = false;
   let growthData = null;
   let workspaceSection = 'results';
+  let preserveSectionScroll = false;
+  const scrollToSectionStart = () => {
+    if (!preserveSectionScroll) window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+  };
   const nav = document.querySelector('.ws-nav');
   nav.querySelector('[data-tab="overview"]').textContent = 'Overview';
   const routeButtons = [];
@@ -49,7 +60,7 @@
       const badge = document.createElement('span'); badge.id = 'task-review-badge'; badge.hidden = true;
       button.append(badge);
     }
-    button.addEventListener('click', () => showResult(({ 'Review queue':'review', Activity:'progress', Strategy:'research' })[label]));
+    button.addEventListener('click', () => showResult(({ 'Review queue':'review', Activity:'progress', Strategy:'research' })[label], false));
     nav.querySelector('[data-tab="channels"]').before(button); routeButtons.push(button);
   });
   const projectEntry = document.createElement('button'); projectEntry.type = 'button';
@@ -144,7 +155,8 @@
     const summary = document.createElement('summary'); summary.textContent = label;
     node.before(details); details.append(summary, node);
   };
-  fold(document.querySelector('.balance-card'), 'Budget', 'design-budget');
+  fold(document.querySelector('.balance-card'), 'Funding controls', 'design-budget');
+  $('design-budget').querySelector('summary').dataset.i18n = 'Пополнение баланса';
   fold(document.querySelector('.guardrail-card'), 'Paid-test permission', 'design-paid-permission');
   $('design-paid-permission').querySelector('summary').dataset.i18n = 'Разрешение на рекламные тесты';
   fold(document.querySelector('.integrations-card'), 'Connected accounts', 'design-accounts');
@@ -161,7 +173,7 @@
     ['autoresearch-overview', 'performance-finance', 'performance-metrics', 'performance-overview'].forEach((id) => {
       const node = $(id);
       const wrapper = node?.closest('.design-disclosure') || node;
-      if (wrapper && wrapper.parentElement !== activity) {
+      if (wrapper && wrapper.parentElement !== activity && wrapper.parentElement !== activityMain) {
         wrapper.dataset.designGroup = 'progress'; activity.prepend(wrapper);
       }
     });
@@ -190,10 +202,15 @@
     Array.from(activity.children).forEach((node) => {
       if (!node.dataset.designGroup) node.dataset.designGroup = node.id === 'community-action-inbox' ? 'history' : 'progress';
     });
-    const searchStatus = $('telegram-discovery-panel');
-    if (searchStatus && activity.firstElementChild !== searchStatus) activity.prepend(searchStatus);
+    // Keep the native controls, disclosure state and IDs. Only the top-level
+    // progress groups move; Results, review, history and research stay separate.
+    for (const node of Array.from(activity.children)) {
+      if (node.dataset.designGroup !== 'progress' || node === activityMain || node === activitySide || node.matches('.project-line')) continue;
+      node.removeAttribute('data-design-hidden');
+      (node.id === 'telegram-discovery-panel' ? activitySide : activityMain).append(node);
+    }
     const timeline = $('activity-timeline');
-    if (searchStatus && searchStatus.nextElementSibling !== timeline) searchStatus.after(timeline);
+    if (timeline?.parentElement === activityMain && activityMain.firstElementChild !== timeline) activityMain.prepend(timeline);
     filterResults();
   };
   const filterResults = () => {
@@ -264,7 +281,7 @@
     filterResults();
     if (tab !== 'overview' || !signedIn) closeReview();
   };
-  const showResult = (name) => {
+  const showResult = (name, scroll = true) => {
     workspaceSection = name === 'review' ? 'review' : ['progress', 'history'].includes(name) ? 'activity' : ['research', 'tests'].includes(name) ? 'strategy' : 'results';
     resultSection = name;
     const button = name === 'tests' ? tests : document.querySelector('.tab-button[data-tab="activity"]');
@@ -274,6 +291,7 @@
     if (button) delete button.dataset.workspaceInternalNavigation;
     navigatingResult = false;
     filterResults(); syncTabs();
+    if (scroll) scrollToSectionStart();
   };
   document.querySelectorAll('[data-design-result]').forEach((button) => {
     if (button === tests) return;
@@ -422,8 +440,8 @@
       button.dataset.designManage = row.dataset.platform; button.textContent = 'Manage ›';
       button.setAttribute('aria-label', `Manage ${row.querySelector('strong')?.textContent || row.dataset.platform}`);
       button.addEventListener('click', () => {
-        if (row.dataset.platform === 'TELEGRAM') {
-          window.dispatchEvent(new CustomEvent('partizan:manage-channel', { detail: { platform: 'TELEGRAM' } }));
+        if (['TELEGRAM', 'INSTAGRAM'].includes(row.dataset.platform)) {
+          window.dispatchEvent(new CustomEvent('partizan:manage-channel', { detail: { platform: row.dataset.platform } }));
           return;
         }
         $('design-channel-details').open = true;
@@ -436,7 +454,8 @@
     });
   };
   document.addEventListener('click', (event) => {
-    if (event.target.closest('[data-focus-channel]')) $('design-channel-details').open = true;
+    const focus = event.target.closest('[data-focus-channel]');
+    if (focus && !['TELEGRAM', 'INSTAGRAM'].includes(focus.dataset.focusChannel)) $('design-channel-details').open = true;
   }, true);
   const structureObserver = new MutationObserver(organize);
   structureObserver.observe(panel('overview'), { childList: true });
@@ -465,13 +484,21 @@
   });
   window.addEventListener('partizan:workspace-navigate', event => {
     const section = event.detail?.section;
-    if (section === 'review') showResult('review');
-    else if (section === 'results') showResult('performance');
-    else if (section === 'activity') showResult(event.detail.view === 'history' ? 'history' : 'progress');
-    else if (section === 'strategy') showResult(event.detail.view === 'tests' ? 'tests' : 'research');
-    else if (section === 'project') projectEntry.click();
-    else if (['overview', 'channels', 'settings'].includes(section)) {
-      document.querySelector(`.tab-button[data-tab="${section}"]`)?.click();
+    // Route restoration and background snapshots replay the bound tab controls.
+    // They must not override the browser's own history/anchor scroll position.
+    const previous = preserveSectionScroll;
+    preserveSectionScroll = previous || event.detail?.scroll === false;
+    try {
+      if (section === 'review') showResult('review');
+      else if (section === 'results') showResult('performance');
+      else if (section === 'activity') showResult(event.detail.view === 'history' ? 'history' : 'progress');
+      else if (section === 'strategy') showResult(event.detail.view === 'tests' ? 'tests' : 'research');
+      else if (section === 'project') projectEntry.click();
+      else if (['overview', 'channels', 'settings'].includes(section)) {
+        document.querySelector(`.tab-button[data-tab="${section}"]`)?.click();
+      }
+    } finally {
+      preserveSectionScroll = previous;
     }
   });
   const syncTelegramReview = () => {
@@ -661,7 +688,20 @@
     if (e.target.closest('[data-task-open-review]')) routeButtons[0].click();
   });
   nav.addEventListener('click', e => {
-    if (e.target.closest('button') && !e.target.closest('.task-more')) toggleMore(false);
+    const button = e.target.closest('button');
+    if (!button || button === more) return;
+    toggleMore(false);
+  });
+  // Wait until the delegated document handler has put the new section into
+  // history. Resetting before the hash push would overwrite the previous
+  // history entry's scroll position. No delayed scroll may race an anchor.
+  window.addEventListener('click', e => {
+    const button = e.target.closest('#workspace-navigation button');
+    if (!button) return;
+    if (routeButtons.includes(button) || button === projectEntry ||
+        button.matches('.tab-button:not([data-workspace-internal-navigation]):not([data-project-navigation])')) {
+      scrollToSectionStart();
+    }
   });
   summaryObserver.observe(workspace, { attributes: true, attributeFilter: ['data-autopilot-status'] });
   organize(); syncSummary(); syncTabs(); syncChannels(); syncTelegramReview();

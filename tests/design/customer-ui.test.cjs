@@ -2883,14 +2883,18 @@ test('V5 overview trend follows the project measure and report period without wr
 test('explicit landing brief survives the handoff without opening a prior project or putting its text in the URL', async t => {
   const landing = await open('/'); t.after(landing.close);
   const field = landing.d.getElementById('hero-product-link');
+  const fallback = landing.d.getElementById('hero-describe-link');
+  assert.equal(fallback.hidden, false);
   field.value = 'https://example.test/product';
   landing.d.querySelector('[data-product-mode="describe"]').click();
   assert.equal(field.disabled, true);
+  assert.equal(fallback.hidden, true);
   const brief = 'A description with a private test phrase for the next step.';
   const textarea = landing.d.getElementById('hero-product-description');
   textarea.value = brief;
   landing.d.querySelector('[data-product-mode="link"]').click();
   assert.equal(field.value, 'https://example.test/product');
+  assert.equal(fallback.hidden, false);
   landing.d.querySelector('[data-product-mode="describe"]').click();
   assert.equal(textarea.value, brief);
   submit(landing, 'hero-scan-form');
@@ -2927,7 +2931,7 @@ test('V5 history follows the report period, UTC midnight and confirmed status wi
   const shown = () => [...d.querySelectorAll('.community-action-card:not([hidden])')].map(n => n.dataset.actionId);
   assert.deepEqual(shown(),['late']);
   assert.match(d.querySelector('[data-action-id=late]').textContent,/26 Nov 2026.*21:49 UTC/);
-  d.querySelector('[data-report-period="30"]').click(); await flush();
+  d.querySelector('.v5-report-period [data-report-period="30"]').click(); await flush();
   assert.deepEqual(shown(),['late','older']);
   assert.equal(d.getElementById('results-period').value,'30');
   assert.equal(d.querySelector('[data-history-filter=days]').value,'30');
@@ -2940,4 +2944,439 @@ test('V5 history follows the report period, UTC midnight and confirmed status wi
   assert.equal(shown().length,3);
   assert.deepEqual(mutations(ui),[]);
   assert.deepEqual(ui.errors,[]);
+});
+
+
+for (const mobile of [false, true]) {
+  test(`V5 ${mobile ? 'mobile More' : 'desktop sidebar'} section navigation resets scroll without replaying a reset on route restoration`, async t => {
+    const resets = [];
+    let scroll = 0;
+    const ui = await open('/workspace', {
+      query: '?project=project-1', fixture: acquisitionFixture(),
+      beforeScripts(w) {
+        w.matchMedia = query => ({ matches: mobile && query === '(max-width:760px)', addEventListener() {}, removeEventListener() {} });
+        w.scrollTo = options => { resets.push({...options, hash:w.location.hash}); scroll = options.top; };
+      },
+    }); t.after(ui.close);
+    const { d, w } = ui, nav = d.getElementById('workspace-navigation');
+    const controls = [
+      ['[data-tab=channels]', 'Channels'], ['[data-workspace-section=strategy]', 'Strategy'],
+      ['[data-tab=overview]', 'Overview'], ['[data-workspace-section=review]', 'Review queue'],
+      ['[data-tab=activity]', 'Results'], ['[data-workspace-section=activity]', 'Activity'],
+      ['#workspace-project-entry', project.name], ['[data-tab=settings]', 'Project settings'],
+    ];
+    for (const [selector, heading] of controls) {
+      const button = nav.querySelector(selector);
+      if (mobile && button.closest('#workspace-more-panel')) {
+        nav.querySelector('.task-more').click();
+        assert.equal(nav.classList.contains('task-menu-open'), true);
+      }
+      resets.length = 0; scroll = 203;
+      button.click(); await flush();
+      assert.equal(scroll, 0, `${selector} returns to page start`);
+      assert.equal(resets.length, 1, `${selector} scrolls once, not on hash replay`);
+      assert.equal(resets[0].behavior, 'instant');
+      assert.equal(resets[0].hash, w.location.hash, 'route is recorded before resetting scroll');
+      assert.equal(d.getElementById('design-page-title').textContent, heading);
+      assert.equal(nav.classList.contains('task-menu-open'), false);
+    }
+    scroll = 427; resets.length = 0;
+    w.history.back(); await flush(); await flush();
+    assert.equal(d.getElementById('design-page-title').textContent, project.name);
+    assert.equal(scroll, 427, 'history restoration is not overridden by the route replay');
+    assert.equal(resets.length, 0);
+    w.history.forward(); await flush(); await flush();
+    assert.equal(d.getElementById('design-page-title').textContent, 'Project settings');
+    assert.equal(resets.length, 0);
+    w.dispatchEvent(new w.CustomEvent('partizan:workspace-snapshot', { detail: { projectId:'project-1', data:acquisitionFixture() } }));
+    await flush();
+    assert.equal(resets.length, 0, 'refreshing the same route does not interrupt current scroll');
+    assert.equal(mutations(ui).length, 0);
+    assert.deepEqual(ui.errors, []);
+  });
+}
+
+test('Activity progress columns keep independent native groups and route visibility after a snapshot', async t => {
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture()}); t.after(ui.close);
+  const {d, w} = ui;
+  const activity = d.querySelector('[data-tab-panel="activity"]');
+  const main = activity.querySelector(':scope > .v5-activity-main');
+  const side = activity.querySelector(':scope > .v5-activity-side');
+  assert.ok(main && side);
+  assert.equal(main.firstElementChild.id, 'activity-timeline');
+  assert.ok(main.contains(d.getElementById('performance-overview')));
+  assert.ok(main.contains(d.querySelector('.v3-progress-archive')));
+  assert.ok(main.querySelector('.v5-activity-archive'));
+  assert.equal(side.firstElementChild.id, 'telegram-discovery-panel');
+  assert.equal(side.children.length, 1);
+  d.querySelector('[data-workspace-section=activity]').click(); await flush();
+  assert.equal(main.hasAttribute('data-design-hidden'), false);
+  assert.equal(side.hasAttribute('data-design-hidden'), false);
+  assert.equal(d.getElementById('activity-timeline').hasAttribute('data-design-hidden'), false);
+  d.querySelector('[data-design-result=history]').click(); await flush();
+  assert.equal(main.hasAttribute('data-design-hidden'), true);
+  assert.equal(side.hasAttribute('data-design-hidden'), true);
+  assert.equal(d.getElementById('community-action-inbox').hasAttribute('data-design-hidden'), false);
+  w.dispatchEvent(new w.CustomEvent('partizan:workspace-snapshot', {detail:{projectId:'project-1', data:acquisitionFixture()}}));
+  await flush();
+  assert.equal(activity.querySelectorAll(':scope > .v5-activity-main').length, 1);
+  assert.equal(activity.querySelectorAll(':scope > .v5-activity-side').length, 1);
+  assert.equal(main.firstElementChild.id, 'activity-timeline');
+  assert.equal(side.firstElementChild.id, 'telegram-discovery-panel');
+  assert.equal(main.hasAttribute('data-design-hidden'), true);
+  assert.equal(side.hasAttribute('data-design-hidden'), true);
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
+
+test('V5 focused Meta settings show only the chosen channel and keep saved preview and placement separate', async t => {
+  const meta = {...channels[0], platform:'INSTAGRAM', label:'Instagram & Facebook',
+    mode:'RESEARCH_ONLY', publisher_mode:'PARTIZAN_MANAGED', meta_account_mode:'PARTIZAN_MANAGED',
+    meta_ad_preview_enabled:true, meta_ad_preview_available:true, meta_payment_setup_ready:false,
+    execution_ready:false, meta_delivery:{placement:'BOTH'}};
+  const preview = {project_id:'project-1', version:'saved-v5-meta', placement:'BOTH',
+    primary_text:'Source text', headline:'Saved ad', cta_type:'LEARN_MORE',
+    destination_url:'https://example.test/product', image_url:'/v1/public/creative-blobs/test'};
+  const ui = await open('/workspace', {query:'?project=project-1', respond(call) {
+    if (call.url.endsWith('/channels')) {
+      if (call.method === 'PUT') meta.meta_delivery.placement = call.body.channels[0].meta_placement;
+      return [...channels, meta];
+    }
+    if (call.url.endsWith('/meta/ad-preview')) return preview;
+  }}); t.after(ui.close);
+  const d = ui.d;
+  d.querySelector('.ws-nav [data-tab="channels"]').click();
+  d.querySelector('#channel-snapshot [data-design-manage="INSTAGRAM"]').click();
+  await flush(); await flush();
+  const panel = () => d.querySelector('.channel-manage-meta');
+  const tab = d.querySelector('[data-tab-panel=channels]');
+  assert.ok(tab.classList.contains('is-managing-meta'));
+  assert.equal(d.querySelectorAll('#channels-table-body > tr:not([hidden])').length, 1);
+  assert.equal(d.activeElement, d.getElementById('channel-manage-title'));
+  assert.equal(panel().querySelector('[data-meta-placement]').value, 'BOTH');
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new ui.w.Event('change', {bubbles:true})); await flush();
+  assert.equal(panel().querySelector('[data-meta-placement] option:checked').textContent, 'Facebook и Instagram');
+  picker.value = 'en'; picker.dispatchEvent(new ui.w.Event('change', {bubbles:true})); await flush();
+  assert.equal(panel().querySelector('[data-meta-placement] option:checked').textContent, 'Facebook and Instagram');
+  assert.match(panel().textContent, /Project is paused/);
+  assert.match(panel().textContent, /Setup pending/);
+  assert.equal(panel().querySelector('.channel-manage-meta-advanced').open, false);
+  assert.equal(panel().querySelector('[data-connect-channel="INSTAGRAM"]'), null);
+  assert.equal(panel().querySelector('.channel-publisher-select'), null);
+  assert.deepEqual(mutations(ui), []);
+  panel().querySelector('[data-meta-ad-preview=view]').click(); await flush();
+  const dialog = d.getElementById('meta-ad-preview');
+  assert.equal(dialog.open, true);
+  dialog.querySelector('[data-preview-feed=FACEBOOK]').click();
+  assert.equal(dialog.querySelector('[data-preview-field=headline]').textContent, 'Saved ad');
+  assert.match(dialog.querySelector('[data-preview-detail=placement]').textContent, /Facebook.*Instagram/);
+  assert.deepEqual(mutations(ui), []);
+  dialog.querySelector('[data-preview-close]').click();
+  panel().querySelector('[data-meta-manage-back]').click();
+  assert.equal(tab.classList.contains('is-managing-meta'), false);
+  assert.equal(d.getElementById('design-channel-details').open, false);
+  assert.equal(d.activeElement, d.querySelector('#channel-snapshot [data-design-manage=INSTAGRAM]'));
+  assert.deepEqual(mutations(ui), []);
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:manage-channel', {detail:{platform:'INSTAGRAM', focus:'placements'}}));
+  await flush(); await flush();
+  const placement = panel().querySelector('[data-meta-placement]');
+  assert.equal(d.activeElement, placement);
+  placement.value = 'FACEBOOK';
+  placement.dispatchEvent(new ui.w.Event('change', {bubbles:true})); await flush(); await flush();
+  assert.deepEqual(mutations(ui).map(c=>[c.method,c.url,c.body]), [
+    ['PUT','/customer/workspace/project-1/channels',{channels:[{platform:'INSTAGRAM',meta_placement:'FACEBOOK'}]}],
+  ]);
+  assert.equal(panel().querySelector('[data-meta-placement]').value, 'FACEBOOK');
+  assert.deepEqual(ui.errors, []);
+});
+
+test('V5 history uses real saved community names before generic saved-action labels', async t => {
+  const data = acquisitionFixture();
+  data.performance.periods['30'].publications = [{action_id:'exact-action', platform:'TELEGRAM',
+    title:'A real recorded community', target_url:'https://t.me/example/201', published_at:'2026-12-10T12:03:00Z'}];
+  const action = {action_id:'exact-action', platform:'TELEGRAM', action_type:'COMMENT', action_status:'EXECUTED',
+    review_destination_title:'Telegram saved action', opportunity_title:'Telegram saved action',
+    target_url:'https://t.me/example/201', content_text:'Exact publication text', execution_at:'2026-12-10T12:03:00Z'};
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:data, respond(call) {
+    if (call.url.endsWith('/community-actions')) return [action, {...action, action_id:'fallback', target_url:'https://t.me/public_group/202'}];
+    if (call.url.endsWith('/channels')) return manageChannels();
+  }}); t.after(ui.close);
+  assert.equal(ui.d.querySelector('[data-action-id=exact-action] .community-action-heading strong').textContent, 'A real recorded community');
+  assert.equal(ui.d.querySelector('[data-action-id=fallback] .community-action-heading strong').textContent, '@public_group');
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
+
+test('V5 RU product evidence and voice localize only interface labels and return to EN', async t => {
+  const history = {
+    original_submission_available:true, original_submission:{description:'Overview',recorded_at:'2026-11-26T21:49:00Z',product_link:'https://example.test/product'},
+    earliest_saved_input:'Product', versions:[
+      {revision_id:'ref-1',confirmed_at:'2026-11-26T21:49:00Z',facts:{description:'Results'}},
+      {revision_id:'ref-2',confirmed_at:'2026-12-01T01:00:00Z',reason:'Settings',facts:{description:'Review draft'}}
+    ]
+  };
+  const voice = {status:'REVIEW_REQUIRED', active_version_id:'v1',versions:[{
+    version:1, version_id:'v1',status:'PREVIOUS_VOICE_REVIEW_REQUIRED',generator_prompt_version:'saved-voice-v1',
+    source_matches_current_product:true, character:{
+      character_summary:'Character',default_tone:'Default tone',speech_traits:['Review draft'],adaptation_rules:['Results'],
+      style_instruction:'Complete style instruction',derivation_summary:'Overview',fact_refs:['description'],
+      examples:[{surface:'Informal discussion',context:'Original context',message:'Review draft',origin:'SYNTHETIC_UNVERIFIED'}]
+    }
+  }]};
+  const ui = await open('/workspace', {query:'?project=project-1',fixture:acquisitionFixture(),
+    respond:call => call.url.endsWith('/product') ? {product:{name:'Product',description:'Results'},history,voice} : undefined});
+  t.after(ui.close);
+  const {d,w}=ui;
+  const switchTo = async language => {
+    const picker=d.getElementById('partizan-ui-language');
+    picker.value=language; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  };
+  const sources = d.querySelector('.project-evidence-sources'), snapshots = d.querySelector('.project-evidence-history');
+  const panel = d.querySelector('.product-voice-panel');
+  assert.equal(panel.tagName,'DETAILS'); assert.equal(panel.open,false);
+  await switchTo('ru');
+  assert.match(sources.textContent,/Сохранено · 26 нояб\..*21:49 UTC/);
+  assert.equal(sources.querySelector('p[data-i18n-ignore]').textContent,'Overview');
+  assert.match(snapshots.textContent,/Сохранённая версия 1 · 26 нояб\..*21:49 UTC/);
+  assert.match(snapshots.textContent,/До: Results/);
+  assert.match(snapshots.textContent,/После: Review draft/);
+  assert.match(snapshots.textContent,/Причина: Settings/);
+  assert.match(panel.textContent,/Версия 1 · Предыдущая версия, нужна проверка/);
+  assert.equal(panel.querySelector('.product-voice-detail b').textContent,'Характер');
+  assert.equal(panel.querySelector('.product-voice-detail p').textContent,'Character');
+  assert.match(panel.textContent,/Синтетический пример 1 · Неформальное обсуждение \(не опубликованное сообщение\)/);
+  assert.match(panel.textContent,/ID версии: v1 · saved-voice-v1 · Источник продукта актуален/);
+  panel.open=true;
+  await switchTo('en');
+  assert.equal(panel.open,true,'language changes preserve disclosure selection');
+  assert.match(sources.textContent,/Preserved · 26 Nov.*21:49 UTC/);
+  assert.match(snapshots.textContent,/Before: Results/);
+  assert.match(panel.textContent,/Version 1 · Previous, needs review/);
+  assert.deepEqual(mutations(ui),[]);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('V5 RU product empty states and Strategy test evidence guard are localized for preference at boot', async t => {
+  const data=acquisitionFixture();
+  data.project.research_state='READY';
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:data,
+    beforeScripts:w=>w.localStorage.setItem('partizan-workspace-ui-language','ru'),
+    respond:call=>{
+      if(call.url.endsWith('/product'))return {product:{name:'Product',description:'Promoted asset: original description'},history:{versions:[]},pending:{status:'PENDING'}};
+      if(call.url.endsWith('/autoresearch'))return {status:'NO_BASELINE',configured:false,remaining_research_budget:null,provenance:[],recent_trials:[],recent_evaluations:[]};
+    }});
+  t.after(ui.close);
+  const {d,w}=ui;
+  assert.match(d.querySelector('.project-evidence-sources').textContent,/Первоначальное описание отдельно не сохранялось/);
+  assert.match(d.querySelector('.project-evidence-history').textContent,/Сохранённых версий пока нет/);
+  assert.match(d.querySelector('#product-rescan-status').textContent,/Готовое уточнение ждёт проверки/);
+  assert.match(d.querySelector('#product-card-summary .product-impact-status').textContent,/В старом описании остались технические сведения/);
+  d.getElementById('autoresearch-tab').click();await flush();
+  assert.match(d.getElementById('autoresearch-winner-metrics').textContent,/Чтобы определить лучший вариант/);
+  assert.match(d.getElementById('autoresearch-testing-meta').textContent,/Бюджет на исследование ограничен/);
+  assert.match(d.getElementById('autoresearch-boundary').textContent,/Источники исследования помогают обосновать выбор теста/);
+  const picker=d.getElementById('partizan-ui-language');
+  picker.value='en';picker.dispatchEvent(new w.Event('change',{bubbles:true}));await flush();
+  assert.equal(d.getElementById('autoresearch-winner-metrics').textContent,'Partizan will not invent a winner from public research.');
+  assert.deepEqual(mutations(ui),[]);assert.deepEqual(ui.errors,[]);
+});
+
+
+// Layout topology is asserted here; viewport geometry is covered by browser acceptance.
+test('V5 settings group keeps native project controls and owner actions, with saved voice collapsed', async t => {
+  const ui = await open('/workspace', {
+    query:'?project=project-1#/settings?period=7',
+    fixture:acquisitionFixture(),
+  });
+  t.after(ui.close);
+  const {d}=ui;
+  assert.equal(d.getElementById('workspace').dataset.page, 'settings');
+  const projectGroup=d.querySelector('.settings-grid.v5-settings-group');
+  assert.ok(projectGroup.querySelector('#fund-form'));
+  assert.ok(projectGroup.querySelector('#guardrail-form'));
+  assert.ok(projectGroup.querySelector('#meta-options-form'));
+  assert.ok(projectGroup.querySelector('#settings-shortcuts [data-v3-balance]'));
+  const ownerGroup=d.getElementById('settings-owner-actions');
+  const product=d.getElementById('project-details-card');
+  assert.equal(ownerGroup.parentElement, product);
+  assert.ok(ownerGroup.querySelector('#settings-llm'));
+  assert.equal(ownerGroup.querySelector('a').getAttribute('href'), '/contact');
+  const voice=product.querySelector('details.product-voice-panel');
+  assert.ok(voice);
+  assert.equal(voice.open, false);
+  assert.ok(voice.querySelector('summary #product-voice-status'));
+  assert.ok(voice.querySelector('#product-voice-versions'));
+  voice.open=true;
+  assert.equal(voice.open,true);
+  assert.ok(product.querySelector('#delete-project-button'));
+  assert.ok(product.querySelector('#product-rescan-form'));
+  d.getElementById('workspace-project-entry').click(); await flush();
+  assert.equal(d.getElementById('workspace').dataset.page, 'project');
+  assert.equal(projectGroup.hasAttribute('data-project-hidden'), true);
+  assert.equal(product.hasAttribute('data-project-hidden'), false);
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('V5 result chart groups existing interactive controls under one heading and keeps summaries separate', async t => {
+  const ui=await open('/workspace',{query:'?project=project-1#/results?period=7',fixture:acquisitionFixture()});
+  t.after(ui.close);
+  const {d}=ui;
+  const chart=d.querySelector('.v5-results-chart');
+  const results=d.getElementById('results-performance');
+  assert.equal(chart.parentElement,results);
+  assert.equal(chart.getAttribute('aria-labelledby'),'results-chart-title');
+  for (const id of ['results-chart-title','results-chart-bars','results-day-selection','results-chart-note','results-chart-spend']) {
+    assert.ok(chart.contains(d.getElementById(id)), id + ' must be in the chart');
+  }
+  assert.equal(d.getElementById('results-acquisition-summary').parentElement,results);
+  assert.equal(d.getElementById('results-connection').parentElement,results);
+  assert.equal(d.getElementById('results-llm-costs').parentElement,results);
+  d.getElementById('results-chart-spend').click();
+  assert.equal(d.getElementById('results-chart-spend').getAttribute('aria-pressed'),'true');
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
+
+test('V5 overview and Results period buttons share one read-only reporting period', async t => {
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture()});
+  t.after(ui.close);
+  const overview = ui.d.getElementById('growth-period-control');
+  const month = overview.querySelector('[data-report-period="30"]');
+  assert.equal(overview.hidden, false);
+  assert.ok(month);
+  month.click(); await flush();
+  assert.equal(month.getAttribute('aria-pressed'), 'true');
+  assert.equal(overview.querySelector('[data-report-period="7"]').getAttribute('aria-pressed'), 'false');
+  assert.equal(ui.d.getElementById('growth-period-select').value, '30');
+  assert.equal(ui.d.getElementById('results-period').value, '30');
+  openResults(ui); await flush();
+  const week = ui.d.querySelector('.v5-report-period [data-report-period="7"]');
+  assert.equal(week.getAttribute('aria-pressed'), 'false');
+  week.click(); await flush();
+  assert.equal(overview.querySelector('[data-report-period="7"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(ui.d.getElementById('growth-period-select').value, '7');
+  assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
+});
+
+test('V5 LLM shortcut reveals, focuses and scrolls the owner-only section after route replay', async t => {
+  const data = {...acquisitionFixture(), llm_costs_available:true};
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:data, respond:c=>c.url===llmCostUrl?llmCostReport():undefined});
+  t.after(ui.close);
+  const settings = ui.d.querySelector('.ws-nav [data-tab="settings"]');
+  settings.click(); await flush();
+  ui.d.getElementById('settings-llm').click(); await flush(); await flush();
+  const card = ui.d.getElementById('results-llm-costs');
+  const heading = card.querySelector('summary');
+  assert.equal(card.open,true);
+  assert.equal(card.hidden,false);
+  assert.equal(heading.dataset.testScrolled,'true');
+  assert.equal(ui.d.activeElement,heading);
+  assert.match(ui.w.location.hash, /#\/results\?period=7$/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('V5 Activity combines dated retained events without counting failed/undated actions as publications', async t => {
+  const data = acquisitionFixture();
+  for (const p of Object.values(data.performance.periods)) {
+    p.publications = p.publications.slice(0,1);
+    p.publication_count = 1; p.acquisition.count = 1;
+  }
+  data.autopilot.recent_decisions = [
+    {kind:'GROWTH_CONTROL',recorded_at:'2026-11-26T16:00:00Z',outcome:'CONTINUED',decision:'CONTINUE',reasons:[]},
+    {kind:'GROWTH_CONTROL',outcome:'CONTINUED',decision:'CONTINUE',reasons:[]},
+  ];
+  const actions = [
+    {action_id:'published-0',platform:'TELEGRAM',action_type:'COMMENT',action_status:'EXECUTED',execution_outcome:'EXECUTED',execution_at:'2026-11-26T12:00:00Z',prepared_at:'2026-11-22T09:00:00Z',opportunity_title:'Telegram saved action',target_url:'https://t.me/example/2148'},
+    {action_id:'draft',platform:'TELEGRAM',action_type:'STANDALONE_POST',action_status:'PREPARED',prepared_at:'2026-11-25T10:00:00Z',review_access_checked_at:'2026-11-26T09:00:00Z',review_destination_title:'Saved draft community'},
+    {action_id:'past',platform:'TELEGRAM',action_type:'COMMENT',action_status:'PREPARED',prepared_at:'2026-11-20T13:00:00Z',opportunity_title:'Older dated draft'},
+    {action_id:'undated',platform:'TELEGRAM',action_type:'COMMENT',action_status:'PREPARED',prepared_at:'invalid',opportunity_title:'Undated draft'},
+    {action_id:'failed',platform:'TELEGRAM',action_type:'COMMENT',action_status:'FAILED',execution_outcome:'FAILED',execution_at:'2026-11-26T11:00:00Z',opportunity_title:'Failed execution'},
+    {action_id:'receipt-only',platform:'TELEGRAM',action_type:'COMMENT',action_status:'EXECUTED',execution_outcome:'EXECUTED',execution_at:'2026-11-26T11:00:00Z',opportunity_title:'Receipt creation is not publication'},
+    {action_id:'future',platform:'TELEGRAM',action_type:'COMMENT',action_status:'PREPARED',prepared_at:'2026-11-27T21:00:00Z',opportunity_title:'Future draft'},
+    ...Array.from({length:6},(_,i)=>({action_id:'additional-'+i,platform:'TELEGRAM',action_type:'COMMENT',action_status:'PREPARED',prepared_at:'2026-11-25T11:00:00Z',opportunity_title:'Extra draft '+i})),
+  ];
+  const ui = await open('/workspace',{query:'?project=project-1',fixture:data,respond:c=>c.url.endsWith('/community-actions')?actions:undefined});
+  t.after(ui.close);
+  const panel = ui.d.getElementById('activity-timeline');
+  assert.equal(panel.querySelectorAll(':scope > ol li').length,8);
+  const more = panel.querySelector(':scope > details');
+  assert.equal(more.hidden,false);
+  const all = [...panel.querySelectorAll('li')];
+  assert.equal(all.filter(row=>row.querySelector('strong')?.textContent==='Published').length,1);
+  assert.match(panel.textContent,/Draft prepared.*Saved draft community/s);
+  assert.match(panel.textContent,/Access checked/);
+  assert.match(panel.textContent,/Growth decision recorded/);
+  assert.doesNotMatch(panel.textContent,/Undated draft|Failed execution|Older dated draft|Receipt creation is not publication|Future draft/);
+  more.open=true;
+  ui.d.querySelector('#growth-period-control [data-report-period="30"]').click(); await flush();
+  assert.match(panel.textContent,/Older dated draft/);
+  assert.equal(more.open,true);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('V5 LLM report uses Russian dates and generated labels without another request', async t => {
+  const ui = await open('/workspace',{fixture:{...acquisitionFixture(),llm_costs_available:true},respond:c=>c.url===llmCostUrl?llmCostReport():undefined});
+  t.after(ui.close);
+  openResults(ui); await flush();
+  const lang=ui.d.getElementById('partizan-ui-language');
+  lang.value='ru'; lang.dispatchEvent(new ui.w.Event('change',{bubbles:true})); await flush();
+  const content=ui.d.getElementById('results-llm-costs-content');
+  assert.match(content.textContent,/Учтённых запросов: 5/);
+  assert.match(content.textContent,/нояб/);
+  assert.match(content.textContent,/Нет данных/);
+  assert.match(content.textContent,/Подготовка черновиков/);
+  assert.doesNotMatch(content.textContent,/recorded requests|\bNov\b|No data/);
+  assert.equal(ui.calls.filter(call=>call.url===llmCostUrl).length,1);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('V5 failed focused channel reads cannot restore stale settings on language change', async t => {
+  for (const platform of ['INSTAGRAM','TELEGRAM']) {
+    const meta = {...channels[0], platform:'INSTAGRAM', label:'Instagram & Facebook',
+      mode:'RESEARCH_ONLY', publisher_mode:'PARTIZAN_MANAGED', meta_account_mode:'PARTIZAN_MANAGED',
+      meta_ad_preview_enabled:true, meta_ad_preview_available:true, meta_delivery:{placement:'BOTH'}};
+    let fail = false;
+    const ui = await open('/workspace', {query:'?project=project-1', respond:manageRespond([...manageChannels(),meta], call=>{
+      if (fail && call.method === 'GET' && call.url.endsWith('/channels')) throw new Error('mock temporary channel read failure');
+    })}); t.after(ui.close);
+    const d = ui.d, body = d.getElementById('channels-table-body');
+    d.querySelector('.ws-nav [data-tab=channels]').click();
+    const openSettings = async () => {
+      d.querySelector(`#channel-snapshot [data-design-manage=${platform}]`).click();
+      await flush(); await flush();
+    };
+    const selector = platform === 'INSTAGRAM' ? '[data-meta-placement]' : '[name=telegram_mode]';
+    const back = platform === 'INSTAGRAM' ? '[data-meta-manage-back]' : '[data-telegram-manage-back]';
+    await openSettings();
+    assert.ok(body.querySelector(selector));
+    // Fail the current scoped refresh while retaining the last overview.
+    fail = true;
+    ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:manage-channel',{detail:{platform}}));
+    await flush(); await flush();
+    assert.equal(body.querySelector(selector), null);
+    assert.ok(body.querySelector('[role=alert]'));
+    assert.ok(body.querySelector(back));
+    assert.ok(d.querySelector(`#channel-snapshot [data-design-manage=${platform}]`));
+    const lang = d.getElementById('partizan-ui-language');
+    for (const language of ['ru','en']) {
+      lang.value = language; lang.dispatchEvent(new ui.w.Event('change',{bubbles:true}));
+      await flush();
+      assert.equal(body.querySelector(selector), null, 'language changes cannot restore stale editable settings');
+      assert.ok(body.querySelector('[role=alert]'));
+      assert.ok(body.querySelector(back));
+    }
+    body.querySelector(back).click();
+    await flush();
+    assert.equal(body.querySelector(selector), null);
+    fail = false;
+    await openSettings();
+    assert.ok(body.querySelector(selector), 'a successful new read restores current controls');
+    assert.deepEqual(mutations(ui), []);
+    assert.deepEqual(ui.errors, []);
+  }
 });

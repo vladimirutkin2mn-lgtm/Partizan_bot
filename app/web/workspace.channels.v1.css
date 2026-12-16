@@ -68,3 +68,43 @@
   }
   #channel-snapshot .channel-live-status { justify-self: start; max-width: none; }
 }
+
+/* Focused Meta settings use the native channel update and preview handlers. */
+.is-managing-meta > .channel-snapshot-card,
+.is-managing-meta > #design-channel-details > summary,
+.is-managing-meta .channels-head,
+.is-managing-meta .channels-summary,
+.is-managing-meta .channels-card > .note,
+.is-managing-meta .channel-table > thead { display: none; }
+.ws-simple :is(.is-managing-meta, .is-managing-telegram) > #design-channel-details { border: 0; }
+.ws-simple :is(.is-managing-meta, .is-managing-telegram) > #design-channel-details > .channels-card { border: 0; padding: 0; margin: 0; background: transparent; }
+.is-managing-meta .channel-table-wrap { overflow: visible; border: 0; }
+.ws-simple .is-managing-meta .channel-table,
+.is-managing-meta .channel-table tbody,
+.is-managing-meta .channel-table tr,
+.is-managing-meta .channel-table td { display: block; width: 100%; min-width: 0; border: 0; padding: 0 !important; background: transparent; }
+.is-managing-meta .channel-table tr[hidden] { display: none !important; }
+.ws-simple .is-managing-meta .channel-execution-panel { display: block; padding: 0; border: 0; outline: 0; background: transparent; }
+.channel-manage-meta { max-width: 680px; min-width: 0; margin: 0 auto; }
+.channel-manage-meta .channel-manage-back { font-size: 13px; margin: 0 0 22px; padding: 0; color: var(--accent); }
+.channel-manage-meta > header { display: flex; justify-content: space-between; align-items: start; gap: 12px; flex-wrap: wrap; margin-bottom: 22px; }
+.channel-manage-meta #channel-manage-title { font-size: 27px; line-height: 1.25; margin: 0 0 5px; color: var(--text); }
+.channel-manage-meta h3 { font-size: 15px; font-weight: 600; line-height: 1.4; margin: 0 0 6px; }
+.channel-manage-meta p, .channel-manage-meta small { font-size: 13px; line-height: 1.55; color: var(--muted); margin: 5px 0; overflow-wrap: anywhere; }
+.channel-manage-meta .channel-manage-badge { max-width: 100%; white-space: normal; line-height: 1.4; }
+.channel-manage-meta-section { padding: 22px 0; border-bottom: 1px solid var(--line); }
+.channel-manage-meta .channel-connection-box { min-width: 0; border: 0; padding: 12px 0 0; background: transparent; }
+.channel-manage-meta .channel-connection-head { flex-wrap: wrap; }
+.channel-manage-meta .channel-connection-head strong { font-size: 14px; }
+.channel-manage-meta .channel-connection-head small { font-size: 12px; }
+.channel-manage-meta .channel-connection-box label { display: block; margin-top: 18px; font-size: 13px; color: var(--soft); }
+.channel-manage-meta select { display: block; min-height: 42px; width: min(100%, 330px); margin: 8px 0; padding: 6px 12px; background: var(--surface, #fff); color: var(--text); border: 1px solid var(--line-strong); border-radius: 7px; font: inherit; }
+.channel-manage-meta-preview { display: flex; align-items: center; gap: 12px 18px; flex-wrap: wrap; margin-top: 10px; }
+.channel-manage-meta-preview .meta-preview-link { min-height: 36px; }
+.channel-manage-meta-preview .meta-preview-link:first-child { border: 1px solid var(--line-strong); border-radius: 7px; padding: 6px 12px; text-decoration: none; }
+.channel-manage-meta-advanced { padding: 16px 0; }
+.channel-manage-meta-advanced summary { color: var(--accent); cursor: pointer; margin-bottom: 10px; }
+@media (max-width: 600px) {
+  .channel-manage-meta select { font-size: 16px; }
+  .channel-manage-meta .channel-manage-back, .channel-manage-meta-preview .meta-preview-link { min-height: 44px; }
+}
