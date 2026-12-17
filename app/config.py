@@ -3,7 +3,7 @@ from functools import lru_cache
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     results_telegram_bot_token: SecretStr | None = None
     results_telegram_bot_username: str = ""
     results_telegram_webhook_secret: SecretStr | None = None
+    # P3 is operator-only and independent of existing client/research sessions.
+    account_pool_enabled: bool = False
+    account_pool_live_login_enabled: bool = False
+    account_pool_telegram_applications: SecretStr | None = Field(default=None, repr=False, exclude=True)
     telegram_research_provider: str = "unavailable"
     telegram_research_public_ready: bool = False
     telegram_research_api_id: int | None = None
@@ -128,6 +132,7 @@ class Settings(BaseSettings):
         "results_metrica_client_secret",
         "results_telegram_bot_token",
         "results_telegram_webhook_secret",
+        "account_pool_telegram_applications",
         "telegram_research_api_hash",
         "telegram_research_session",
         "telegram_client_publish_api_hash",

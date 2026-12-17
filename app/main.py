@@ -4,6 +4,7 @@ from fastapi import Depends, FastAPI, HTTPException, status
 from sqlalchemy import text
 
 from app import customer_execution_request_routes
+from app.account_pool_routes import router as account_pool_router
 from app.community_catalog_routes import router as community_catalog_operator_router
 from app.config import get_settings
 from app.customer_account_routes import router as customer_account_router
@@ -11,6 +12,7 @@ from app.customer_autoresearch_routes import router as customer_autoresearch_rou
 from app.customer_channel_routes import router as customer_channel_router
 from app.customer_channel_selection_routes import router as customer_channel_selection_router
 from app.customer_economics_routes import router as customer_economics_router
+from app.customer_growth_plan_routes import router as customer_growth_plan_router
 from app.customer_learning_routes import router as customer_learning_router
 from app.customer_live_opportunity_routes import router as customer_live_opportunity_router
 from app.customer_marketing_memory_routes import router as customer_marketing_memory_router
@@ -66,6 +68,7 @@ app = FastAPI(
     dependencies=[Depends(require_control_plane_operator)],
 )
 app.include_router(web_router)
+app.include_router(account_pool_router)
 app.include_router(customer_router)
 app.include_router(customer_account_router)
 app.include_router(customer_results_router)
@@ -81,6 +84,7 @@ app.include_router(customer_channel_router)
 app.include_router(customer_channel_selection_router)
 app.include_router(customer_execution_request_routes.customer_router)
 app.include_router(customer_economics_router)
+app.include_router(customer_growth_plan_router)
 app.include_router(customer_learning_router)
 app.include_router(customer_managed_distribution_router)
 app.include_router(customer_reddit_router)
