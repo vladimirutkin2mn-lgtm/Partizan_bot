@@ -1,7 +1,8 @@
 """Read-only Telegram catalog preview, before starting discovery or reserving spend.
 
 The operator supplies a set of possible targets and up to two hypothetical
-profiles. All evidence, including alias resolution, must come from the store.
+profiles. P5 can compare three internally on the same snapshot. All evidence,
+including alias resolution, must come from the store.
 A preview is neither a delivery authorization nor a request to fill a deficit.
 No legacy metadata, paid provider, Telegram client or writer is used here.
 """
@@ -67,7 +68,7 @@ class CatalogRequest:
         if not isinstance(self.filters, FactAttributes):
             raise ValueError("INVALID_CATALOG_FILTER")
         if (
-            not isinstance(self.profiles, tuple) or not 1 <= len(self.profiles) <= 2
+            not isinstance(self.profiles, tuple) or not 1 <= len(self.profiles) <= 3
             or not all(isinstance(profile, AccountIdentity) for profile in self.profiles)
             or len(set(self.profiles)) != len(self.profiles)
         ):
@@ -111,8 +112,17 @@ class CatalogPlan:
                 for name in ("primary", "secondary", "intersection", "union", "added")
             }
         else:
-            count = len({row.target.key for row in rows if row.allowed and row.target is not None})
-            totals = {"primary": count, "secondary": 0, "intersection": 0, "union": count, "added": 0}
+            # For the internal three-profile case, secondary denotes the union
+            # of the additional profiles. Public P4 still accepts 1–2.
+            primary = {row.target.key for row in rows if row.allowed and row.target is not None
+                       and row.account == self.profiles[0]}
+            secondary = {row.target.key for row in rows if row.allowed and row.target is not None
+                         and row.account in self.profiles[1:]}
+            totals = {
+                "primary": len(primary), "secondary": len(secondary),
+                "intersection": len(primary & secondary), "union": len(primary | secondary),
+                "added": len(secondary - primary),
+            }
         decisions = Counter(row.decision for row in self.decisions)
         return {
             "permitted_communities": self.permitted_communities,

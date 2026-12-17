@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     workspace_llm_cost_tariffs_json: str = ""
     # P4: aggregate read-only operator preview, separate from live discovery.
     community_catalog_preview_enabled: bool = False
+    # P5 aggregate operator preview; this never enables allocation or execution.
+    profile_allocation_preview_enabled: bool = False
     telegram_catalog_discovery_enabled: bool = False
     telegram_paid_discovery_enabled: bool = False
     # Opt-in semantic fit: separate daily budget, never publisher authorization.
