@@ -372,11 +372,18 @@ body.workspace-task-layout dialog { border-radius: 16px; }
   #workspace-first-launch .first-launch-intro :is(p,summary,a) { max-width:100%; }
   #workspace-outcome-hero[data-metric-kind] .workspace-outcome-head { gap:6px 10px; }
   #workspace-outcome-hero[data-metric-kind] #growth-period-select { padding:6px; font-size:12px; }
-  #workspace-outcome-hero[data-metric-kind] #growth-period-label { font-size:11px; text-shadow:0 1px 3px #0f352e; }
+  #workspace-outcome-hero[data-metric-kind] #growth-period-label {
+    display:inline-block; max-width:100%; padding:4px 8px; border-radius:6px;
+    font-size:13px; line-height:1.4; color:white; background-color:#133f35;
+    overflow-wrap:anywhere;
+  }
   #growth-dashboard #workspace-outcome-hero[data-metric-kind] .growth-summary { width:100%; grid-template-columns:repeat(3,minmax(0,1fr)); gap:19px 0; }
   #growth-dashboard #workspace-outcome-hero[data-metric-kind] .growth-summary > div { align-items:start; }
   #growth-dashboard #workspace-outcome-hero[data-metric-kind] .growth-summary > div:nth-child(n+3) { padding-left:10px; margin-left:2px; border-top:0; }
   #growth-dashboard #workspace-outcome-hero[data-metric-kind] .growth-summary span { font-size:11px; line-height:1.35; hyphens:auto; }
+  #growth-dashboard #workspace-outcome-hero[data-metric-kind] #growth-measurement-summary > span {
+    hyphens:none; overflow-wrap:normal;
+  }
   #growth-dashboard #workspace-outcome-hero[data-metric-kind] .growth-summary strong { text-align:left; font-size:18px; }
   #growth-dashboard #workspace-outcome-hero[data-metric-kind] .growth-summary > div:first-child span { font-size:14px; max-width:80%; }
   #growth-dashboard #workspace-outcome-hero[data-metric-kind] #growth-customers { font-size:46px; }
@@ -395,13 +402,32 @@ body.workspace-task-layout dialog { border-radius: 16px; }
   .workspace-task-layout :is(button,input,summary,select,textarea,[tabindex]) { scroll-margin-block:14px calc(15px + var(--task-bottom-nav)); }
   .workspace-task-layout dialog :is(button,input,summary,select,textarea,[tabindex]) { scroll-margin-bottom:15px; }
 }
+@media(max-width:430px) {
+  /* Keep the full translated navigation labels in their own touch targets.
+     Reserve the same taller height for More and the footer. */
+  body.workspace-task-layout { --task-bottom-nav:calc(70px + env(safe-area-inset-bottom)); }
+  body.workspace-task-layout .ws-header .ws-nav > button {
+    min-width:0; min-height:59px; box-sizing:border-box; justify-content:flex-start;
+    white-space:normal; overflow-wrap:normal; hyphens:none; line-height:1.2; font-size:11px;
+  }
+  #workspace-outcome-hero[data-metric-kind] .workspace-outcome-head {
+    flex-direction:column-reverse; flex-wrap:nowrap; align-items:flex-start; gap:8px;
+  }
+  #workspace-outcome-hero[data-metric-kind] .workspace-outcome-head > div:first-child { min-width:0; max-width:100%; }
+}
 @media(max-width:380px) {
   body.workspace-task-layout .rd-workspace-content { padding-inline:11px; }
   .workspace-task-layout #design-page-title { font-size:22px; }
-  body.workspace-task-layout .ws-header .ws-nav > button { font-size:10px; }
+  body.workspace-task-layout .ws-header .ws-nav {
+    grid-template-columns:minmax(0,.9fr) minmax(0,1.2fr) minmax(0,1.05fr) minmax(0,.85fr);
+  }
   body.workspace-task-layout .hero-actions :is(#pause-button,#partizan-ui-language) { padding-inline:6px; font-size:11px; }
   #workspace-outcome-hero[data-metric-kind] .v5-cover { padding:15px; }
   #growth-dashboard #workspace-outcome-hero[data-metric-kind] .growth-summary strong { font-size:16px; }
+  /* Give the existing measurement metric enough room for unbroken words. */
+  #growth-dashboard #workspace-outcome-hero[data-metric-kind] .growth-summary:has(#growth-measurement-summary:not([hidden])) {
+    grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.25fr);
+  }
 }
 
 /* Public entry */
@@ -556,7 +582,6 @@ body.workspace-task-layout #design-budget #balance-available { font:700 35px/1.2
     border-top:none; border-left:1px solid #ffffff36;
   }
   .workspace-task-layout #workspace .ws-page-heading .hero-actions #pause-button { font-size:11.5px; }
-  #workspace-outcome-hero[data-metric-kind] #growth-period-label { font-size:10.5px; color:white; }
 }
 @media(max-width:365px) {
   .workspace-task-layout #workspace #pause-button::before { display:none; }

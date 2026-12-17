@@ -60,7 +60,9 @@ def test_autonomous_execution_controls_live_in_customer_workspace_not_start() ->
     assert "One real opportunity researched" in workspace.text
     assert "Research starts before spend." in workspace.text
     assert "Fund a recommended paid test when needed" in workspace.text
-    assert "Activity history" in workspace.text
+    assert 'data-design-result="history"' in workspace.text
+    assert "Publication history" in workspace.text
+    assert 'data-design-group="history"' in workspace.text
     assert "Comments &amp; messages" in workspace.text
     assert "Activity details" in workspace.text
     assert "© 2026 Partizan Labs" in workspace.text
