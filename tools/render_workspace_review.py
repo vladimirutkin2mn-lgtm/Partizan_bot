@@ -993,7 +993,9 @@ with sync_playwright() as p:
                     const rects = [];
                     while (walker.nextNode()) {
                         const node = walker.currentNode;
-                        if (!node.textContent.trim() || node.parentElement.closest('#task-review-badge')) continue;
+                        if (!node.textContent.trim() || node.parentElement.closest('#task-review-badge')) {
+                            continue;
+                        }
                         range.selectNodeContents(node);
                         rects.push(...range.getClientRects());
                     }
@@ -1010,7 +1012,8 @@ with sync_playwright() as p:
         assert len(labels) == 4, labels
         assert any('На согласование' in label['text'] for label in labels), labels
         assert all(label['inside'] and label['height'] >= 44 for label in labels), (width, labels)
-        assert all(right['left'] - left['right'] >= 4 for left, right in zip(labels, labels[1:])), (width, labels)
+        adjacent = zip(labels[:-1], labels[1:], strict=True)
+        assert all(right['left'] - left['right'] >= 4 for left, right in adjacent), (width, labels)
         assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
 
         hero_readability = mobile.locator('#growth-period-label').evaluate("""label => {
@@ -1030,7 +1033,9 @@ with sync_playwright() as p:
                     insideCard: date.left >= card.left && date.right <= card.right};
         }""")
         assert hero_readability['fontSize'] >= 12, (width, hero_readability)
-        assert hero_readability['alpha'] == 1 and hero_readability['contrast'] >= 4.5, (width, hero_readability)
+        assert hero_readability['alpha'] == 1 and hero_readability['contrast'] >= 4.5, (
+            width, hero_readability
+        )
         assert hero_readability['belowControls'] and hero_readability['insideCard'], (width, hero_readability)
 
         customer_label = mobile.locator('#growth-measurement-summary > span')
@@ -1063,7 +1068,9 @@ with sync_playwright() as p:
         mobile.locator(f'#workspace[data-page="{section}"]').wait_for()
         if visible_selector:
             mobile.locator(visible_selector).wait_for()
-        assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"430px {section} overflow"
+        assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth"), (
+            f"430px {section} overflow"
+        )
         assert nav.bounding_box()['height'] >= 44
 
     def open_more_section(selector):
@@ -1102,7 +1109,8 @@ with sync_playwright() as p:
     assert_mobile_section('results', '#results-llm-costs[open]')
     mobile.wait_for_function("""() => {
         const summary = document.querySelector('#results-llm-costs summary').getBoundingClientRect();
-        return summary.top >= 0 && summary.bottom <= document.getElementById('workspace-navigation').getBoundingClientRect().top;
+        const nav = document.getElementById('workspace-navigation').getBoundingClientRect();
+        return summary.top >= 0 && summary.bottom <= nav.top;
     }""")
     mobile.close()
 
