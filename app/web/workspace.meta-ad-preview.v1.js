@@ -2,6 +2,7 @@
   const dialog = document.getElementById('meta-ad-preview');
   if (!dialog) return;
   const card = dialog.querySelector('article');
+  const scrollport = dialog.querySelector('[data-preview-scroll]');
   const info = dialog.querySelector('[data-preview-info]');
   const placementControl = dialog.querySelector('[data-preview-placements]');
   const previewNote = dialog.querySelector('[data-preview-note]');
@@ -26,7 +27,9 @@
     picture.hidden = true;
     imageError.hidden = false;
     retry.hidden = false;
+    keepFocusedFeedbackVisible();
   });
+  picture.addEventListener('load', keepFocusedFeedbackVisible);
   const status = dialog.querySelector('[role="status"]');
   const retry = dialog.querySelector('[data-preview-retry]');
   const notes = dialog.querySelector('details');
@@ -46,6 +49,7 @@
     for (const node of card.querySelectorAll('[data-preview-field]')) node.textContent = '';
     note.value = '';
     status.textContent = '';
+    scrollport.scrollTop = 0;
   }
 
   function close() {
@@ -57,6 +61,26 @@
   }
 
   const active = record => current === record && dialog.open && record.project === project();
+
+  // The top-layer dialog has its own scrollport. Moving focus alone is not
+  // sufficient when the preview has expanded (or its image loads late).
+  // Reveal the whole form if it fits; otherwise prioritize the text field.
+  function revealFeedback() {
+    if (!current || notes.hidden || !notes.open || !scrollport.clientHeight || !active(current)) return;
+    const top = scrollport.getBoundingClientRect().top + scrollport.clientTop + 8;
+    const bottom = top + scrollport.clientHeight - 16;
+    const bounds = form.getBoundingClientRect();
+    const target = bounds.height <= bottom - top ? bounds : note.getBoundingClientRect();
+    if (target.top < top || target.height > bottom - top) scrollport.scrollTop += target.top - top;
+    else if (target.bottom > bottom) scrollport.scrollTop += target.bottom - bottom;
+  }
+  function keepFocusedFeedbackVisible() {
+    if (notes.contains(document.activeElement)) revealFeedback();
+  }
+  notes.addEventListener('toggle', revealFeedback);
+  window.addEventListener('resize', keepFocusedFeedbackVisible);
+  window.visualViewport?.addEventListener('resize', keepFocusedFeedbackVisible);
+
   async function request(record, suffix = '', method = 'GET', body) {
     const response = await fetch('/customer/workspace/' + encodeURIComponent(record.project) + '/meta/ad-preview' + suffix, {
       credentials: 'same-origin', cache: 'no-store', method,
@@ -120,7 +144,8 @@
     status.textContent = '';
     if (record.opener.hasAttribute('data-preview-feedback')) {
       notes.open = true;
-      note.focus();
+      note.focus({preventScroll: true});
+      revealFeedback();
     }
   }
 

@@ -476,8 +476,8 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 .results-chart-bars.results-chart-interactive{height:auto;grid-auto-columns:minmax(0,1fr);gap:2px;max-width:100%;overflow-x:auto;overscroll-behavior-inline:contain;align-items:stretch;border:0;margin:0 0 14px;padding-bottom:4px;background:repeating-linear-gradient(to top,transparent 0,transparent 53px,var(--line) 54px,transparent 55px) top/100% 165px no-repeat}
 .results-chart-bars.results-chart-interactive.results-chart-dense{grid-auto-columns:minmax(0,1fr);gap:1px}
 .results-chart-interactive .results-chart-day{width:100%;min-width:0;height:auto;justify-content:flex-start;border:0;border-radius:6px;padding:0 1px 5px;background:transparent;color:var(--text);font:inherit;cursor:pointer}
-.results-chart-interactive .results-chart-day[aria-checked=true]{background:rgba(37,118,81,.12);box-shadow:inset 0 0 0 1px rgba(37,118,81,.42)}
-.results-chart-interactive .results-chart-day:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.results-chart-interactive .results-chart-day[aria-checked=true]{background:transparent;box-shadow:none}
+.results-chart-interactive .results-chart-day:focus-visible{outline:none}
 .results-chart-interactive .results-day-plot{height:165px;border-bottom:1px solid var(--line);width:100%;display:flex;justify-content:flex-end;align-items:center;flex-direction:column}
 .results-chart-interactive .results-day-plot i{min-height:2px}
 .results-chart-interactive[data-measure=spend] .results-day-plot i{background:#527b91}
@@ -488,21 +488,14 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 .results-chart-interactive.results-chart-dense .results-chart-day .results-chart-tick{font-size:10px;min-height:1.35em}
 .results-chart-dense .results-chart-day:first-child .results-chart-tick{align-self:flex-start}
 .results-chart-dense .results-chart-day:last-child .results-chart-tick{align-self:flex-end}
-@media(hover:hover){.results-chart-interactive .results-chart-day:hover:not([aria-checked=true]){background:rgba(37,118,81,.07)}}
-/* Keep mobile interaction feedback above the baseline so dense date labels stay clear. */
-@media(max-width:760px){
-  .results-chart-interactive .results-chart-day{-webkit-tap-highlight-color:transparent}
-  .results-chart-interactive .results-chart-day[aria-checked=true]{background:transparent;box-shadow:none}
-  .results-chart-interactive .results-day-plot{border-radius:4px 4px 0 0}
-  .results-chart-interactive .results-chart-day[aria-checked=true] .results-day-plot{background:rgba(37,118,81,.12);box-shadow:inset 0 0 0 1px rgba(37,118,81,.42)}
-  .results-chart-interactive .results-chart-day:focus-visible{outline:none}
-  .results-chart-interactive .results-chart-day:focus-visible .results-day-plot{outline:2px solid var(--accent);outline-offset:-2px}
-  .results-chart-interactive .results-chart-day:active:not([aria-checked=true]) .results-day-plot{background:rgba(37,118,81,.12)}
-}
-@media(max-width:760px) and (hover:hover){
-  .results-chart-interactive .results-chart-day:hover:not([aria-checked=true]){background:transparent}
-  .results-chart-interactive .results-chart-day:hover:not([aria-checked=true],:active) .results-day-plot{background:rgba(37,118,81,.07)}
-}
+/* Draw selection and keyboard focus inside the plot on desktop as well as
+   touch screens: the date axis is part of the hit target, not the paint area. */
+.results-chart-interactive .results-day-plot{border-radius:4px 4px 0 0}
+.results-chart-interactive .results-chart-day[aria-checked=true] .results-day-plot{background:rgba(37,118,81,.12);box-shadow:inset 0 0 0 1px rgba(37,118,81,.42)}
+.results-chart-interactive .results-chart-day:focus-visible .results-day-plot{outline:2px solid var(--accent);outline-offset:-2px}
+.results-chart-interactive .results-chart-day:active:not([aria-checked=true]) .results-day-plot{background:rgba(37,118,81,.12)}
+@media(hover:hover){.results-chart-interactive .results-chart-day:hover:not([aria-checked=true],:active) .results-day-plot{background:rgba(37,118,81,.07)}}
+@media(max-width:760px){.results-chart-interactive .results-chart-day{-webkit-tap-highlight-color:transparent}}
 @media(pointer:coarse){.results-period-group select{min-height:44px;font-size:16px}.results-chart-controls button{min-height:44px}}
 @media(max-width:420px){
   .results-chart-interactive:not(.results-chart-dense) .results-chart-day .results-chart-tick{font-size:0}
@@ -739,7 +732,24 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 #publication-rating-form textarea { width:100%; margin-top:4px; padding:8px; resize:vertical; font:inherit; }
 #publication-rating-form button { justify-self:start; }
 
-#meta-ad-preview { width:min(460px,calc(100% - 24px)); }
+#meta-ad-preview {
+  width:min(460px,calc(100% - 24px)); max-height:min(88svh,calc(100dvh - 24px));
+  padding:0; overflow:hidden;
+}
+#meta-ad-preview[open] { display:flex; flex-direction:column; }
+#meta-ad-preview .design-dialog-head {
+  flex:none; margin:0; padding:16px 24px; border-bottom:1px solid var(--rd-line);
+}
+#meta-ad-preview .design-dialog-head h2 { font-size:21px; line-height:1.3; }
+#meta-ad-preview [data-preview-close] { min-width:44px; min-height:44px; }
+#meta-ad-preview .meta-preview-body {
+  min-height:0; padding:18px 24px 24px; overflow:auto; overscroll-behavior:contain; scroll-padding-block:8px;
+}
+@media(max-width:430px) {
+  #meta-ad-preview .design-dialog-head { padding:10px 16px; gap:8px; }
+  #meta-ad-preview .design-dialog-head h2 { font-size:18px; }
+  #meta-ad-preview .meta-preview-body { padding:16px; }
+}
 #meta-ad-preview [role="status"]:empty { display:none; }
 #meta-ad-preview [hidden] { display:none !important; }
 #meta-ad-preview .meta-preview-info { display:flex; flex-wrap:wrap; gap:8px 18px; margin:0 0 8px; }

@@ -38,11 +38,11 @@
         <button class="tab-button" type="button" data-tab="channels">Channels</button>
 
         <button class="tab-button" type="button" data-tab="settings" aria-label="Open settings"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 7h9m4 0h3M4 17h3m4 0h9"></path><circle cx="15" cy="7" r="2"></circle><circle cx="9" cy="17" r="2"></circle></svg></button>
-      </nav><div class="ws-account"><details id="project-menu" class="design-project-menu"><summary class="ws-project"><span class="ws-project-initial" aria-hidden="true">P</span><span id="design-project-name">Your projects</span><span aria-hidden="true">⌄</span></summary><div id="account-nav" class="account-nav hidden">
+      </nav><div class="ws-account"><details id="project-menu" class="design-project-menu"><summary class="ws-project"><span class="ws-project-initial" aria-hidden="true">P</span><span class="ws-project-identity"><strong id="design-project-name">Your projects</strong><small id="design-project-type" hidden></small></span><span aria-hidden="true">⌄</span></summary><div id="account-nav" class="account-nav hidden">
       <select id="project-switcher" class="project-switcher hidden" aria-label="Partizan project"></select>
       <span id="account-email"></span>
       <button id="logout-button" type="button">Sign out</button>
-    </div></details></div><nav class="design-auth-nav" aria-label="Public navigation"><a href="/">Back to site</a><a href="/workspace">Sign in →</a></nav></div></header>
+    </div></details><div id="workspace-account-profile" hidden><span class="workspace-account-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="8" r="3"></circle><path d="M5.5 20v-2a6.5 6.5 0 0 1 13 0v2"></path></svg></span><div><strong id="workspace-profile-email" data-i18n-ignore></strong><small data-i18n="Аккаунт проекта">Project account</small></div></div></div><nav class="design-auth-nav" aria-label="Public navigation"><a href="/">Back to site</a><a href="/workspace">Sign in →</a></nav></div></header>
 
   <main class="rd-workspace-content">
     <section id="login-gate" class="login-gate rd-auth hidden" aria-labelledby="workspace-login-title"><aside class="rd-auth-story"><div><span class="rd-eyebrow">Your next customers are out there</span><h2>Pick up where<br>you left off.</h2><p>Your product, your channels and every lesson learned. Together in one place.</p></div><div class="rd-auth-preview"><div><strong>Daily English</strong><span class="rd-badge">Sample project</span></div><span class="rd-eyebrow">Your next move</span><h3>Make five minutes a daily habit.</h3><p>A focused community test, built around the people most likely to try your product.</p><div style="font-size:13px;color:#bdd7c5;margin-bottom:0">✓ Ready for your review</div></div></aside>
@@ -120,8 +120,8 @@
             <div><span>Cost per customer</span><strong id="growth-cac">—</strong><small id="growth-cac-note">No data yet</small></div>
           </div>
             </div>
-            <div id="workspace-overview-chart-slot"></div>
             <div id="workspace-outcome-receipt" hidden></div>
+            <div id="workspace-overview-chart-slot"></div>
           </section>
           <div id="workspace-outcome-tracking" class="workspace-outcome-tracking" hidden><span></span><button type="button" class="ws-text-link" data-outcome-tracking data-i18n="Настроить отслеживание →">Tracking setup →</button></div>
           <section id="workspace-next-review" class="task-next" aria-labelledby="workspace-next-review-label" hidden><div><span id="workspace-next-review-label">Needs your review</span><strong id="workspace-next-review-title"></strong><small id="workspace-next-review-context"></small></div><button id="workspace-next-review-open" class="button button-primary" type="button">Review draft</button></section>
@@ -243,8 +243,40 @@
           <button type="button" class="ws-text-link" data-review-history data-i18n="История публикаций →">Publication history →</button>
         </div>
         <section id="results-performance" data-design-group="performance" aria-label="Acquisition performance">
+          <section class="v5-results-chart" aria-labelledby="results-chart-title">
+          <div class="results-performance-head">
+            <div class="results-performance-period">
+              <h2 id="results-chart-title" tabindex="-1">Acquisition over time</h2>
+              <div class="results-period-group"><p id="results-period-dates">Results are not available yet</p><select id="results-period" aria-label="Period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></div>
+              <p id="results-refresh-status" role="status" hidden></p>
+            </div>
+          </div>
+          <div class="results-chart-controls" role="group" aria-label="Chart measure"><button type="button" id="results-chart-customers" aria-pressed="true">Customers</button><button type="button" id="results-chart-publications" aria-pressed="false" hidden>Publications</button><button type="button" id="results-chart-spend" aria-pressed="false">Spend</button></div>
+          <div class="results-chart-summary" aria-live="polite"><strong id="results-chart-total">—</strong><span id="results-chart-companion">No payment data yet</span></div>
+          <div class="results-plot-frame">
+            <div id="results-chart-scale" aria-hidden="true" hidden><span></span><span></span></div>
+            <div id="results-chart-bars" class="results-chart-bars" role="img" hidden></div>
+          </div>
+          <p id="results-chart-empty" class="results-performance-empty">The latest results could not be read.</p>
+          <div id="results-day-selection" class="results-day-selection" hidden>
+            <span id="results-day-hint" class="results-chart-a11y">Select a day on the chart</span>
+            <button type="button" id="results-day-previous" aria-label="Previous day">‹</button>
+            <output id="results-day-readout" aria-live="polite" aria-atomic="true"></output>
+            <button type="button" id="results-day-next" aria-label="Next day">›</button>
+          </div>
+          <div class="results-chart-footer"><span id="results-chart-note">First recorded payment per identified customer.</span><span>Day · UTC</span></div>
+          </section>
+          <section id="results-measurement-card" aria-labelledby="results-measurement-title">
+            <header class="v5-measurement-head"><h2 id="results-measurement-title" data-i18n="Измерение цели">Goal measurement</h2><button type="button" id="results-measurement-info" class="ws-text-link" data-v3-measurement data-i18n="Как считаем →" hidden>How we measure →</button></header>
+            <p id="rc-report-coverage" data-i18n-ignore hidden></p>
+            <dl class="v5-measurement-facts">
+              <div id="rc-overview-goal-row" hidden><dt data-i18n="Сохранённая цель">Saved goal</dt><dd id="rc-overview-goal" data-i18n-ignore></dd></div>
+              <div id="rc-overview-spend-row" hidden><dt data-i18n="Расход за период">Period spend</dt><dd id="rc-overview-spend" data-i18n-ignore></dd></div>
+            </dl>
+            <p id="rc-summary">See what people do after they follow a campaign link.</p>
+            <p id="rc-summary-warning" data-i18n-ignore hidden></p>
           <details id="results-connection" class="rc-card">
-            <summary><span><strong>Connect results</strong><small id="rc-summary">See what people do after they follow a campaign link.</small><small id="rc-summary-warning" data-i18n-ignore hidden></small></span></summary>
+            <summary aria-describedby="rc-summary"><span><strong>Connect results</strong></span></summary>
             <div class="rc-body">
               <p id="rc-notice" role="status" aria-live="polite"></p>
               <button type="button" class="text-button" id="rc-retry" hidden>Retry connection</button>
@@ -290,28 +322,6 @@
               </div>
             </div>
           </details>
-          <section class="v5-results-chart" aria-labelledby="results-chart-title">
-          <div class="results-performance-head">
-            <div class="results-performance-period">
-              <h2 id="results-chart-title" tabindex="-1">Acquisition over time</h2>
-              <div class="results-period-group"><p id="results-period-dates">Results are not available yet</p><select id="results-period" aria-label="Period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></div>
-              <p id="results-refresh-status" role="status" hidden></p>
-            </div>
-          </div>
-          <div class="results-chart-controls" role="group" aria-label="Chart measure"><button type="button" id="results-chart-customers" aria-pressed="true">Customers</button><button type="button" id="results-chart-publications" aria-pressed="false" hidden>Publications</button><button type="button" id="results-chart-spend" aria-pressed="false">Spend</button></div>
-          <div class="results-chart-summary" aria-live="polite"><strong id="results-chart-total">—</strong><span id="results-chart-companion">No payment data yet</span></div>
-          <div class="results-plot-frame">
-            <div id="results-chart-scale" aria-hidden="true" hidden><span></span><span></span></div>
-            <div id="results-chart-bars" class="results-chart-bars" role="img" hidden></div>
-          </div>
-          <p id="results-chart-empty" class="results-performance-empty">The latest results could not be read.</p>
-          <div id="results-day-selection" class="results-day-selection" hidden>
-            <span id="results-day-hint" class="results-chart-a11y">Select a day on the chart</span>
-            <button type="button" id="results-day-previous" aria-label="Previous day">‹</button>
-            <output id="results-day-readout" aria-live="polite" aria-atomic="true"></output>
-            <button type="button" id="results-day-next" aria-label="Next day">›</button>
-          </div>
-          <div class="results-chart-footer"><span id="results-chart-note">First recorded payment per identified customer.</span><span>Day · UTC</span></div>
           </section>
           <section class="results-performance-section"><h2>Performance by channel</h2><p>Recorded results for the selected period.</p><table class="results-performance-table"><thead><tr><th>Channel</th><th>Spent, incl. fees</th><th>Customers</th><th>Cost / customer</th></tr></thead><tbody id="results-channel-rows"></tbody></table><p id="results-spend-note" class="results-performance-note"></p></section>
           <details id="results-llm-costs" class="results-performance-section" aria-labelledby="results-llm-costs-title" hidden>
@@ -426,36 +436,38 @@
       <h2 id="meta-ad-preview-title">Ad preview</h2>
       <button type="button" data-preview-close aria-label="Close ad preview">×</button>
     </header>
-    <p role="status" aria-live="polite"></p>
-    <button type="button" class="text-button" data-preview-retry hidden>Reload preview</button>
-    <dl class="meta-preview-info" data-preview-info hidden>
-      <div><dt data-i18n="Состояние">Status</dt><dd data-i18n="Черновик">Draft</dd></div>
-      <div><dt data-i18n="Размещения">Placements</dt><dd data-preview-detail="placement" data-i18n-ignore></dd></div>
-      <div><dt data-i18n="Версия">Version</dt><dd data-preview-detail="version" data-i18n-ignore></dd></div>
-    </dl>
-    <p class="meta-preview-note" data-preview-note data-i18n="Переключатель меняет только вид черновика. Размещения выбираются в настройках Meta." hidden>Switching feeds changes the preview only. Choose placements in Meta settings.</p>
-    <button class="text-button" type="button" data-preview-placements data-i18n="Открыть настройки Meta" hidden>Open Meta settings</button>
-    <div class="v5-segment" data-preview-feeds role="group" aria-label="Preview layout" hidden>
-      <button type="button" data-preview-feed="INSTAGRAM">Instagram</button>
-      <button type="button" data-preview-feed="FACEBOOK">Facebook</button>
-    </div>
-    <article hidden>
-      <p data-preview-field="text" data-i18n-ignore></p>
-      <img alt="Ad creative">
-      <p data-preview-image-error hidden data-i18n="Изображение не загрузилось. Обновите предпросмотр.">Image unavailable. Reload the preview.</p>
-      <div class="meta-ad-action">
-        <div><strong data-preview-field="headline" data-i18n-ignore></strong><small data-preview-field="destination"></small></div>
-        <a class="button button-secondary" target="_blank" rel="noopener noreferrer">Learn more</a>
+    <div class="meta-preview-body" data-preview-scroll>
+      <p role="status" aria-live="polite"></p>
+      <button type="button" class="text-button" data-preview-retry hidden>Reload preview</button>
+      <dl class="meta-preview-info" data-preview-info hidden>
+        <div><dt data-i18n="Состояние">Status</dt><dd data-i18n="Черновик">Draft</dd></div>
+        <div><dt data-i18n="Размещения">Placements</dt><dd data-preview-detail="placement" data-i18n-ignore></dd></div>
+        <div><dt data-i18n="Версия">Version</dt><dd data-preview-detail="version" data-i18n-ignore></dd></div>
+      </dl>
+      <p class="meta-preview-note" data-preview-note data-i18n="Переключатель меняет только вид черновика. Размещения выбираются в настройках Meta." hidden>Switching feeds changes the preview only. Choose placements in Meta settings.</p>
+      <button class="text-button" type="button" data-preview-placements data-i18n="Открыть настройки Meta" hidden>Open Meta settings</button>
+      <div class="v5-segment" data-preview-feeds role="group" aria-label="Preview layout" hidden>
+        <button type="button" data-preview-feed="INSTAGRAM">Instagram</button>
+        <button type="button" data-preview-feed="FACEBOOK">Facebook</button>
       </div>
-    </article>
-    <details hidden>
-      <summary>Give feedback</summary>
-      <p class="meta-preview-note" data-i18n="Отзыв сохраняется к этой версии. Текст и изображение в черновике остаются прежними.">Your note is saved with this version of the draft. The creative stays as shown.</p>
-      <form>
-        <label>What would you change?<textarea name="feedback" rows="3" maxlength="2000" required></textarea></label>
-        <button type="submit" class="button button-secondary" disabled>Save feedback</button>
-      </form>
-    </details>
+      <article hidden>
+        <p data-preview-field="text" data-i18n-ignore></p>
+        <img alt="Ad creative">
+        <p data-preview-image-error hidden data-i18n="Изображение не загрузилось. Обновите предпросмотр.">Image unavailable. Reload the preview.</p>
+        <div class="meta-ad-action">
+          <div><strong data-preview-field="headline" data-i18n-ignore></strong><small data-preview-field="destination"></small></div>
+          <a class="button button-secondary" target="_blank" rel="noopener noreferrer">Learn more</a>
+        </div>
+      </article>
+      <details hidden>
+        <summary>Give feedback</summary>
+        <p class="meta-preview-note" data-i18n="Отзыв сохраняется к этой версии. Текст и изображение в черновике остаются прежними.">Your note is saved with this version of the draft. The creative stays as shown.</p>
+        <form>
+          <label>What would you change?<textarea name="feedback" rows="3" maxlength="2000" required></textarea></label>
+          <button type="submit" class="button button-secondary" disabled>Save feedback</button>
+        </form>
+      </details>
+    </div>
   </dialog>
   <script src="/workspace/assets/workspace.meta-ad-preview.v1.js" defer></script>
   <dialog id="publication-rating" class="design-dialog" aria-labelledby="publication-rating-title">

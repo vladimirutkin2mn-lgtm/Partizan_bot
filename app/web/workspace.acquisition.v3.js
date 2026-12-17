@@ -275,6 +275,13 @@
   function renderOverviewBudget(balance) {
     const limited = Number.isFinite(balance.launch_limit_usd);
     const available = outcomeMoney(balance.available_usd);
+    // The sidebar and mobile More menu expose the same wallet. Keep the
+    // Overview card only when it communicates additional constraints.
+    $('growth-budget-value').closest('.growth-budget').toggleAttribute(
+      'data-sidebar-balance-sufficient',
+      Number.isFinite(balance.available_usd) && !limited && !(balance.reserved_usd > 0)
+        && !balance.launch_limit_reconciliation_required
+    );
     text('growth-budget-value', limited ? outcomeMoney(balance.spendable_usd) : available);
     text('growth-budget-title', limited
       ? localized('Available to use now', 'Можно использовать сейчас')
@@ -421,6 +428,7 @@
     text('growth-customers-note', 'No data yet');
     text('growth-cac-note', 'No data yet');
     text('growth-budget-value', '—');
+    $('growth-budget-value').closest('.growth-budget').removeAttribute('data-sidebar-balance-sufficient');
     text('design-recent-title', 'No confirmed publications yet');
     text('design-recent-copy', 'Published messages will appear in Activity.');
     const receipt = $('workspace-outcome-receipt');
@@ -784,6 +792,10 @@
     selectedResultsDay = null;
     if (resultsPlot.classList.contains('results-chart-interactive')) resetResultsPlot();
     text('results-chart-title','Acquisition over time');
+    for (const id of ['rc-report-coverage','rc-overview-spend-row','results-measurement-info']) $(id).hidden = true;
+    text('rc-report-coverage','');
+    text('rc-overview-spend','');
+    delete $('results-measurement-card').dataset.coverage;
   };
   const renderResultsPlot = (rows, measure, label, emptyMessage) => {
     const values = rows.flatMap(row => {
@@ -871,13 +883,36 @@
     text('results-chart-total',showSpend?money(spent?p.spent_usd:null):total);
     text('results-chart-companion',showSpend?measureCount(resultsMeasures.WORK,workCount):periodSpend);
     let totals=$('results-acquisition-summary');
-    if(!totals){totals=document.createElement('div');totals.id='results-acquisition-summary';totals.className='v3-metrics';const chart=$('results-performance').querySelector('.v5-results-chart');if(chart)chart.before(totals);else $('results-performance').querySelector('.results-performance-head').after(totals);}
-    totals.innerHTML=metric(localized(a.label,resultsMeasures[a.kind]?.tab || 'Результаты'),count)+metric(localized('Spent','Потрачено'),money(spent?p.spent_usd:null))+metric(a.kind==='WORK'?localized('Communities with publications','Сообщества с публикациями'):localized(costLabel(a),a.kind==='VISIT'?'Цена перехода':'Цена результата'),a.kind==='WORK'?a.community_count??'—':money(a.cost_per_result_usd));
+    if (!totals) {
+      totals=document.createElement('section');
+      totals.id='results-acquisition-summary';
+      totals.className='v5-results-summary';
+      totals.setAttribute('aria-labelledby','results-summary-title');
+      totals.innerHTML=`<header class="v5-results-summary-head"><h2 id="results-summary-title" data-i18n="Что удалось подтвердить">Confirmed results</h2><button type="button" class="ws-text-link" data-open-goal data-i18n="Подключить результаты →">Connect results →</button></header><div class="v3-metrics"></div>`;
+      $('results-performance').querySelector('.v5-results-chart').before(totals);
+    }
+    const metrics=totals.querySelector('.v3-metrics');
+    metrics.innerHTML=a.kind==='WORK'
+      ? metric(localized('Confirmed publications','Подтверждённые публикации'),count)
+        + metric(localized('Communities with publications','Сообщества с публикациями'),a.community_count??'—')
+        + metric(localized('Customers acquired','Привлечённые клиенты'),'—')
+      : metric(primaryLabel,count)+metric(localized('Spent','Потрачено'),money(spent?p.spent_usd:null))
+        + metric(localized(costLabel(a),a.kind==='VISIT'?'Цена перехода':'Цена результата'),money(a.cost_per_result_usd));
     if (p.meta_bot) {
-      totals.insertAdjacentHTML('beforeend',
+      metrics.insertAdjacentHTML('beforeend',
         metric('Meta link visits', p.meta_bot.link_visits, 'Recorded by Partizan campaign links.')
         + metric('Bot starts from Meta', p.meta_bot.confirmed_bot_starts ?? 'Not connected', 'Confirmed by the Telegram bot.'));
     }
+    // Report coverage is separate from provider/connection state. In particular,
+    // confirmed work is never shown as an observed customer count or a zero CAC.
+    const measurementCard=$('results-measurement-card');
+    measurementCard.dataset.coverage=a.kind==='WORK'?'work-only':'events';
+    text('rc-report-coverage',a.kind==='WORK'
+      ? localized('Only confirmed publications are counted. This report cannot determine acquired customers or acquisition cost.',
+        'Учитываются подтверждённые публикации. По этому отчёту нельзя определить число привлечённых клиентов и стоимость привлечения.')
+      : measurementText(a));
+    text('rc-overview-spend',money(spent?p.spent_usd:null));
+    for (const id of ['rc-report-coverage','rc-overview-spend-row','results-measurement-info']) $(id).hidden = false;
     const dailySpend=new Map(spent?(p.daily||[]).map(row=>[row.day,row.spent_usd]):[]);
     const dailyWork=new Map(publications.map(row=>[row.day,row.count]));
     const series=showSpend?Array.from(dailySpend,([day,count])=>({day,count})):showWork?publications:a.daily||[];

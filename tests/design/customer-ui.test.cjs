@@ -3233,7 +3233,9 @@ test('V5 result chart groups existing interactive controls under one heading and
     assert.ok(chart.contains(d.getElementById(id)), id + ' must be in the chart');
   }
   assert.equal(d.getElementById('results-acquisition-summary').parentElement,results);
-  assert.equal(d.getElementById('results-connection').parentElement,results);
+  const measurement=d.getElementById('results-measurement-card');
+  assert.equal(measurement.parentElement,results);
+  assert.equal(d.getElementById('results-connection').parentElement,measurement);
   assert.equal(d.getElementById('results-llm-costs').parentElement,results);
   d.getElementById('results-chart-spend').click();
   assert.equal(d.getElementById('results-chart-spend').getAttribute('aria-pressed'),'true');
@@ -3241,6 +3243,46 @@ test('V5 result chart groups existing interactive controls under one heading and
   assert.deepEqual(ui.errors, []);
 });
 
+
+test('V5 Results keeps truthful measurement coverage accessible above the connection disclosure', async t => {
+  const data=acquisitionFixture();
+  data.performance.periods['30'].spend_state='UNAVAILABLE';
+  data.performance.periods['30'].spent_usd=null;
+  const ui=await open('/workspace',{query:'?project=project-1#/results?period=7',fixture:data,respond(call) {
+    if (call.url===rcUrl) return {...rcInitial,asset_type:'website',event_type:'SIGNUP',status:'awaiting_test'};
+  }});
+  t.after(ui.close);
+  const el=id=>ui.d.getElementById(id), card=el('results-measurement-card'), details=el('results-connection');
+  assert.equal(details.open,false);
+  assert.equal(details.querySelector('summary').getAttribute('aria-describedby'),'rc-summary');
+  assert.equal(details.contains(el('rc-report-coverage')),false);
+  assert.equal(el('rc-report-coverage').hidden,false);
+  assert.match(el('rc-report-coverage').textContent,/cannot determine acquired customers or acquisition cost/);
+  assert.match(el('rc-overview-goal').textContent,/Website · Sign-up/);
+  assert.match(el('rc-overview-spend').textContent,/25\.6/);
+  assert.match(el('rc-summary').textContent,/View connected sources/);
+  const stats=el('results-acquisition-summary');
+  const values=Array.from(stats.querySelectorAll('.v3-metrics > div'), node=>[node.querySelector('span').textContent,node.querySelector('strong').textContent]);
+  assert.deepEqual(values,[['Confirmed publications','12'],['Communities with publications','1'],['Customers acquired','—']]);
+  assert.ok(!ui.calls.some(call=>call.url===rcUrl+'/analytics'));
+  stats.querySelector('[data-open-goal]').click(); await flush();
+  assert.equal(details.open,true);
+  assert.equal(ui.d.activeElement,details.querySelector('summary'));
+  assert.ok(card.contains(el('rc-form')));
+  details.open=false; await flush();
+  el('results-measurement-info').click(); await flush();
+  assert.equal(el('workspace-evidence-dialog').open,true);
+  assert.match(el('workspace-evidence-title').textContent,/What can be measured/);
+  el('workspace-evidence-dialog').querySelector('[data-v3-close]').click(); await flush();
+  ui.d.querySelector('.v5-report-period [data-report-period="30"]').click(); await flush();
+  assert.equal(el('rc-overview-spend').textContent,'—');
+  const locale=el('partizan-ui-language');
+  locale.value='ru'; locale.dispatchEvent(new ui.w.Event('change',{bubbles:true})); await flush();
+  assert.match(el('rc-report-coverage').textContent,/нельзя определить число привлечённых клиентов/);
+  assert.match(el('rc-overview-goal').textContent,/Сайт · Регистрация/);
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
 
 test('V5 overview and Results period buttons share one read-only reporting period', async t => {
   const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture()});
@@ -3379,4 +3421,79 @@ test('V5 failed focused channel reads cannot restore stale settings on language 
     assert.deepEqual(mutations(ui), []);
     assert.deepEqual(ui.errors, []);
   }
+});
+
+
+test('V5 compact navigation uses real product type and account, and shortens only the mobile Russian label', async t => {
+  let mobile = true, mediaChange;
+  const data = acquisitionFixture();
+  const ui = await open('/workspace', {
+    query:'?project=project-1', fixture:data,
+    beforeScripts(w) {
+      w.matchMedia = query => ({
+        get matches() { return mobile && query === '(max-width:760px)'; },
+        addEventListener(type, callback) { if (query === '(max-width:760px)' && type === 'change') mediaChange = callback; },
+        removeEventListener() {},
+      });
+    },
+  });
+  t.after(ui.close);
+  const {d,w} = ui, el = id => d.getElementById(id);
+  assert.equal(el('design-project-type').textContent, 'Website / product');
+  assert.equal(el('workspace-profile-email').textContent, account.email);
+  assert.equal(el('workspace-account-profile').hidden, false);
+  assert.match(el('workspace-account-profile').textContent, /Project account/);
+  const originalReview = d.querySelector('[data-workspace-section="review"]');
+  el('partizan-ui-language').value = 'ru';
+  el('partizan-ui-language').dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.match(el('design-project-type').textContent, /Сайт или продукт/);
+  assert.equal(originalReview.querySelector('span[data-i18n]').textContent, 'Согласование');
+  originalReview.click(); await flush();
+  assert.match(w.location.hash, /review/);
+  assert.equal(el('design-page-title').textContent, 'На согласование');
+  mobile = false; mediaChange?.(); await flush();
+  assert.equal(d.querySelector('[data-workspace-section="review"]'), originalReview);
+  assert.equal(originalReview.querySelector('span[data-i18n]').textContent, 'На согласование');
+  el('partizan-ui-language').value = 'en';
+  el('partizan-ui-language').dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.equal(originalReview.querySelector('span[data-i18n]').textContent, 'Review queue');
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('V5 sidebar falls back to a real source category when the product type is unrecorded', async t => {
+  const data = acquisitionFixture();
+  data.project = {...data.project, project_type:null, source_type:'TELEGRAM'};
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:data, respond:call =>
+    call.url === '/customer/account/projects' ? [{...data.project}] : undefined});
+  t.after(ui.close);
+  assert.equal(ui.d.getElementById('design-project-type').textContent, 'Telegram product');
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('V5 compact Overview keeps the wallet action and moves the same goal warning after the period summary', async t => {
+  const data = acquisitionFixture();
+  data.project = {...data.project, product_link:'https://t.me/ExampleProductBot'};
+  Object.assign(data.autopilot.growth_balance, {reserved_usd:0, launch_limit_usd:null});
+  const ui = await open('/workspace', {
+    query:'?project=project-1', fixture:data,
+    respond:call => call.url === rcUrl ? {...rcInitial, product_destination:{kind:'bot',address:'t.me/exampleproductbot'}, asset_type:'website', event_type:'SIGNUP'} : undefined,
+  });
+  t.after(ui.close);
+  const {d} = ui, el = id => d.getElementById(id);
+  const warning = el('workspace-goal-warning');
+  assert.equal(warning.hidden, false);
+  assert.equal(warning.previousElementSibling.className, 'v5-cover');
+  assert.equal(warning.parentElement.id, 'workspace-outcome-hero');
+  assert.equal(el('growth-budget-value').closest('.growth-budget').hasAttribute('data-sidebar-balance-sufficient'), true);
+  el('workspace-balance-entry').click(); await flush();
+  assert.equal(el('workspace-evidence-dialog').open, true);
+  d.querySelector('[data-v3-close]').click();
+  d.querySelector('[data-workspace-section="review"]').click(); await flush();
+  assert.equal(warning.parentElement.id, 'workspace');
+  d.querySelector('[data-tab="overview"]').click(); await flush();
+  assert.equal(warning.parentElement.id, 'workspace-outcome-hero');
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
 });

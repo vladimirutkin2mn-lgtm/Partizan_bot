@@ -110,6 +110,8 @@
     for (const id of ['project-safe-destination', 'project-measurement', 'project-measurement-status']) $(id).textContent = '';
     const scope = $('rc-scope');
     scope.hidden = !saved?.product_id;
+    $('rc-overview-goal-row').hidden = scope.hidden;
+    $('rc-overview-goal').textContent = '';
     const warning = $('rc-summary-warning');
     warning.hidden = true;
     warning.textContent = '';
@@ -139,6 +141,7 @@
          tr(goals[saved.asset_type][saved.event_type], goalTranslations[saved.event_type]),
          bot?.kind === 'bot' ? destinationLabel(bot) : null].filter(Boolean).join(' · ')
       : tr('Goal not selected', 'Цель не выбрана');
+    $('rc-overview-goal').textContent = $('rc-saved-goal').textContent;
     const proof = $('rc-status');
     proof.replaceChildren();
     if (saved.asset_type) {
@@ -217,7 +220,6 @@
     $('rc-bot-url').disabled = busy || $('rc-asset').value !== 'bot';
   }
   function presentStatus() {
-    const prefix = saved.asset_type ? assets[saved.asset_type] + ' · ' + goals[saved.asset_type][saved.event_type] : '';
     const states = {
       not_connected: 'Choose a destination to measure product results.',
       awaiting_test: 'Waiting for the first test or live event.',
@@ -231,7 +233,7 @@
     };
     const status = saved.asset_type && saved.asset_type !== 'bot'
       ? optionalSourceStates[saved.status] || states[saved.status] : states[saved.status];
-    summary(prefix ? prefix + ' · ' + status : status);
+    summary(status);
     const count = $('rc-count'), liveCount = saved.live_count;
     count.hidden = !Number.isInteger(liveCount) || !['verified','receiving'].includes(saved.status) && !liveCount;
     const sourceNames = {TELEGRAM:'Telegram', INSTAGRAM:'Meta', REDDIT:'Reddit', TIKTOK:'TikTok'};
@@ -285,7 +287,7 @@
       isCurrent,
       updateStatus: message => {
         if (!isCurrent()) return;
-        if (message) summary(assets[saved.asset_type] + ' · ' + goals[saved.asset_type][saved.event_type] + ' · ' + message);
+        if (message) summary(message);
         else presentStatus();
       },
     });

@@ -60,6 +60,56 @@ test('Meta preview opens an existing creative and saves optional feedback agains
   assert.match(ui.dialog.textContent, /Feedback saved/);
 });
 
+test('Meta feedback reveals the form in its own modal, including a late image resize and short viewport', async t => {
+  const ui = setup(t, () => draft);
+  ui.trigger.dataset.metaAdPreview = 'view';
+  ui.trigger.setAttribute('data-preview-feedback', '');
+  const {dialog} = ui;
+  const scrollport = dialog.querySelector('[data-preview-scroll]');
+  const details = dialog.querySelector('details');
+  const form = details.querySelector('form');
+  const note = form.elements.feedback;
+  let formTop = 600, formHeight = 160, viewportHeight = 300;
+  Object.defineProperty(scrollport, 'clientHeight', {get: () => viewportHeight});
+  scrollport.getBoundingClientRect = () => ({top: 100});
+  const rect = (top, height) => ({top: top - scrollport.scrollTop, bottom: top + height - scrollport.scrollTop, height});
+  form.getBoundingClientRect = () => rect(formTop, formHeight);
+  note.getBoundingClientRect = () => rect(formTop + 30, 90);
+  const inside = node => {
+    const bounds = node.getBoundingClientRect();
+    return bounds.top >= 108 && bounds.bottom <= 100 + viewportHeight - 8;
+  };
+
+  ui.trigger.click(); await settle();
+  assert.ok(details.open);
+  assert.equal(ui.d.activeElement, note);
+  assert.ok(inside(form));
+  formTop += 170;
+  dialog.querySelector('img').dispatchEvent(new ui.w.Event('load'));
+  assert.ok(inside(form));
+  formHeight = 350; viewportHeight = 180;
+  ui.w.dispatchEvent(new ui.w.Event('resize'));
+  assert.ok(inside(note), 'the input remains visible if the whole form cannot fit');
+  assert.equal(ui.calls.length, 1);
+  assert.equal(ui.calls[0].method, 'GET');
+
+  dialog.querySelector('[data-preview-close]').click();
+  assert.equal(ui.d.activeElement, ui.trigger);
+  assert.equal(scrollport.scrollTop, 0);
+  ui.trigger.removeAttribute('data-preview-feedback');
+  ui.trigger.click(); await settle();
+  assert.equal(details.open, false);
+  assert.equal(scrollport.scrollTop, 0);
+  formHeight = 160; viewportHeight = 300;
+  details.querySelector('summary').focus();
+  details.open = true;
+  details.dispatchEvent(new ui.w.Event('toggle'));
+  assert.ok(inside(form), 'opening feedback from the preview reveals the form too');
+  assert.equal(ui.d.activeElement, details.querySelector('summary'));
+  assert.deepEqual(ui.calls.map(call => call.method), ['GET', 'GET']);
+  dialog.querySelector('[data-preview-close]').click();
+});
+
 test('Viewing a missing draft only prepares when explicitly enabled and the returned project must match', async t => {
   const ui = setup(t, c => c.method === 'GET' ? null : {...draft, project_id: 'another-project'});
   ui.trigger.dataset.metaAdPreview = 'view';

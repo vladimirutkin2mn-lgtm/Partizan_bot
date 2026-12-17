@@ -110,6 +110,14 @@ def route(req):
     if path == "/workspace":
         req.fulfill(body=html, content_type="text/html")
         return
+    if path == "/v1/public/creative-blobs/demo-meta":
+        req.fulfill(
+            body='<svg xmlns="http://www.w3.org/2000/svg" width="500" height="820">'
+                 '<rect width="500" height="820" fill="#215b48"/>'
+                 '<text x="30" y="90" fill="white" font-size="24">Synthetic ad creative</text></svg>',
+            content_type="image/svg+xml",
+        )
+        return
     if req.request.method not in ("GET", "HEAD"):
         requests.append(path)
     payload = {}
@@ -123,6 +131,15 @@ def route(req):
         payload = llm_costs
     elif path.endswith("/channels"):
         payload = channels
+    elif path.endswith("/meta/ad-preview"):
+        payload = dict(
+            project_id="project-1", version="visual-preview-version", placement="BOTH",
+            headline="Demo product", cta_type="LEARN_MORE", feedback="Prior saved note for this version",
+            primary_text="Saved synthetic ad. This preview is only for visual review. " * 5,
+            image_url="/v1/public/creative-blobs/demo-meta",
+            destination_url="https://example.test/product",
+            destination_summary={"kind": "website", "address": "example.test/product"},
+        )
     elif path.endswith("/product"):
         payload = {"product": {"name": "Demo product", "description": "Saved product facts"},
                    "history": {"earliest_saved_input": "Earliest saved source text",
@@ -511,6 +528,97 @@ with sync_playwright() as p:
             coverage_note="Customer response is not measured.",
         )
         data["performance"]["periods"][str(days)] = period
+    # Desktop V5 Results: the period summary is one card, the chart and visible
+    # measurement coverage share an aligned row, and selecting/focusing a date
+    # never paints the axis. Configuration can expand without clipping or
+    # changing any goal, account, balance or permission.
+    desktop_results = browser.new_page(viewport={"width": 1365, "height": 950})
+    desktop_results.on("pageerror", lambda error: errors.append(str(error)))
+    desktop_results.route("**/*", route)
+    desktop_results.route(
+        "**/customer/workspace/project-1/results-connection",
+        lambda req: req.fulfill(json=dict(
+            product_id="demo-product", asset_type="website", event_type="SIGNUP",
+            status="awaiting_test", key_configured=False,
+            test_url="/v1/demo/results-connection/test", live_url="/v1/demo/distribution-events",
+        )),
+    )
+    desktop_results.goto("https://partizan.test/workspace?project=project-1#/results?period=7")
+    result_summary = desktop_results.locator("#results-acquisition-summary")
+    result_chart = desktop_results.locator(".v5-results-chart")
+    result_measurement = desktop_results.locator("#results-measurement-card")
+    result_goal = result_measurement.locator("#rc-overview-goal")
+    result_setup = result_measurement.locator("#results-connection")
+    result_goal.filter(has_text="Website · Sign-up").wait_for()
+    assert not result_setup.get_attribute("open")
+    assert result_measurement.locator("#rc-report-coverage").is_visible()
+    assert result_measurement.locator("#rc-overview-spend").inner_text() == "$1.00"
+    assert result_summary.locator(".v3-metrics > div").last.locator("strong").inner_text() == "—"
+    for width in (1365, 1060):
+        desktop_results.set_viewport_size({"width": width, "height": 950})
+        chart_box, measurement_box = result_chart.bounding_box(), result_measurement.bounding_box()
+        assert abs(chart_box["y"] - measurement_box["y"]) <= 1
+        assert chart_box["x"] + chart_box["width"] + 12 <= measurement_box["x"]
+        chart_bottom = chart_box["y"] + chart_box["height"]
+        measurement_bottom = measurement_box["y"] + measurement_box["height"]
+        assert abs(chart_bottom - measurement_bottom) <= 1
+        assert desktop_results.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    desktop_results.set_viewport_size({"width": 1365, "height": 950})
+    for days in (7, 30):
+        desktop_results.locator(f'.v5-report-period [data-report-period="{days}"]').click()
+        bars = desktop_results.locator("#results-chart-bars").get_by_role("radio")
+        assert bars.count() == days
+        bars.first.click()
+        bars.first.press("ArrowRight")
+        selected_day = desktop_results.locator('#results-chart-bars [aria-checked="true"]')
+        assert selected_day.count() == 1
+        selection = selected_day.evaluate("""button => {
+            const plot = button.querySelector('.results-day-plot');
+            const ticks = [...button.parentElement.querySelectorAll('.results-chart-tick')];
+            return {buttonBackground: getComputedStyle(button).backgroundColor,
+                    buttonShadow: getComputedStyle(button).boxShadow,
+                    plotHighlight: getComputedStyle(plot).backgroundColor,
+                    plotShadow: getComputedStyle(plot).boxShadow,
+                    plotBottom: plot.getBoundingClientRect().bottom,
+                    tickTop: Math.min(...ticks.map(tick => tick.getBoundingClientRect().top)),
+                    focused: button.matches(':focus-visible'), outline: getComputedStyle(plot).outlineStyle,
+                    outlineOffset: parseFloat(getComputedStyle(plot).outlineOffset)};
+        }""")
+        assert selection['buttonBackground'] == 'rgba(0, 0, 0, 0)', selection
+        assert selection['buttonShadow'] == 'none', selection
+        assert selection['plotHighlight'] != 'rgba(0, 0, 0, 0)', selection
+        assert selection['plotShadow'] != 'none', selection
+        assert selection['plotBottom'] <= selection['tickTop'] + 1, selection
+        if selection['focused']:
+            assert selection['outline'] != 'none' and selection['outlineOffset'] <= 0, selection
+    desktop_results.evaluate("window.scrollTo(0, 0)")
+    desktop_results.screenshot(path=str(OUT / "results-v5-desktop-coverage.png"), full_page=True)
+    result_summary.locator('[data-open-goal]').click()
+    assert result_setup.get_attribute("open") is not None
+    assert result_setup.locator(":scope > summary").evaluate("el => el === document.activeElement")
+    assert result_setup.locator("#rc-form").is_visible()
+    assert desktop_results.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    desktop_results.screenshot(path=str(OUT / "results-v5-desktop-connection.png"), full_page=True)
+    result_setup.locator(":scope > summary").click()
+    assert result_setup.get_attribute("open") is None
+    # The persistent measurement card also needs to stack on small screens,
+    # with the new summary metrics fitting without clipping or overlap.
+    desktop_results.locator("#partizan-ui-language").select_option("ru")
+    desktop_results.locator("#results-measurement-title").filter(has_text="Измерение цели").wait_for()
+    for width in (320, 390, 430):
+        desktop_results.set_viewport_size({"width": width, "height": 740})
+        summary_box = result_summary.bounding_box()
+        chart_box = result_chart.bounding_box()
+        measurement_box = result_measurement.bounding_box()
+        assert summary_box["y"] + summary_box["height"] <= chart_box["y"]
+        assert chart_box["y"] + chart_box["height"] <= measurement_box["y"]
+        assert desktop_results.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+        assert result_measurement.locator("#rc-report-coverage").is_visible()
+        assert result_measurement.locator("#rc-overview-goal").is_visible()
+        desktop_results.evaluate("window.scrollTo(0, 0)")
+        desktop_results.screenshot(path=str(OUT / f"results-v5-ru-{width}.png"), full_page=True)
+    desktop_results.close()
+
     activity.update(
         state="SCHEDULED",
         as_of=datetime.now(UTC).isoformat(),
@@ -1010,7 +1118,8 @@ with sync_playwright() as p:
         }""")
         labels.sort(key=lambda label: label['buttonLeft'])
         assert len(labels) == 4, labels
-        assert any('На согласование' in label['text'] for label in labels), labels
+        assert any('Согласование' in label['text'] for label in labels), labels
+        assert all('На согласование' not in label['text'] for label in labels), labels
         assert all(label['inside'] and label['height'] >= 44 for label in labels), (width, labels)
         adjacent = zip(labels[:-1], labels[1:], strict=True)
         assert all(right['left'] - left['right'] >= 4 for left, right in adjacent), (width, labels)
@@ -1180,6 +1289,44 @@ with sync_playwright() as p:
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
     page.set_viewport_size({"width": 390, "height": 844})
     page.screenshot(path=str(OUT / "79-meta-focused-mobile-ru.png"), full_page=True)
+
+    # Both feedback entry points must reveal the existing version-bound editor
+    # inside the modal scrollport, even after a tall creative has loaded.
+    meta_dialog = page.locator("#meta-ad-preview")
+    feedback_visible = """() => {
+        const dialog = document.getElementById('meta-ad-preview');
+        const form = dialog.querySelector('details form');
+        const box = dialog.getBoundingClientRect();
+        const field = form.getBoundingClientRect();
+        const scrollport = dialog.querySelector("[data-preview-scroll]");
+        const body = scrollport.getBoundingClientRect();
+        const close = dialog.querySelector("[data-preview-close]").getBoundingClientRect();
+        const top = body.top + scrollport.clientTop;
+        return dialog.open && dialog.querySelector('details').open &&
+            dialog.querySelector('article img').naturalHeight > 0 &&
+            box.top >= 0 && box.bottom <= innerHeight &&
+            box.left >= 0 && box.right <= innerWidth &&
+            close.top >= box.top && close.bottom <= body.top &&
+            field.top >= top && field.bottom <= top + scrollport.clientHeight;
+    }"""
+    for width, height in ((1365, 950), (1365, 620), (320, 620), (390, 740), (430, 740)):
+        page.set_viewport_size({"width": width, "height": height})
+        meta_settings.locator('[data-preview-feedback]').click()
+        page.wait_for_function(feedback_visible)
+        assert meta_dialog.locator("textarea").input_value() == "Prior saved note for this version"
+        assert meta_dialog.locator("textarea").evaluate("element => document.activeElement === element")
+        assert not meta_dialog.locator('form button[type="submit"]').is_enabled()
+        if (width, height) in ((1365, 620), (320, 620)):
+            assert meta_dialog.locator("[data-preview-scroll]").evaluate("element => element.scrollTop > 0")
+            page.screenshot(path=str(OUT / f"meta-feedback-{width}x{height}.png"))
+        meta_dialog.locator('[data-preview-close]').click()
+        meta_settings.locator('[data-meta-ad-preview="view"]:not([data-preview-feedback])').click()
+        meta_dialog.locator('article').wait_for()
+        assert not meta_dialog.locator('details').get_attribute('open')
+        meta_dialog.locator('details summary').click()
+        page.wait_for_function(feedback_visible)
+        meta_dialog.locator('[data-preview-close]').click()
+    page.set_viewport_size({"width": 390, "height": 844})
     meta_settings.locator("[data-meta-manage-back]").click()
     assert not meta_settings.is_visible()
     assert meta_card.is_visible()
