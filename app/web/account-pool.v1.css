@@ -1,0 +1,114 @@
+#open-account-pool { white-space: nowrap; }
+#open-account-pool[hidden] { display: none !important; }
+#account-pool {
+  width: min(760px, calc(100% - 32px));
+  max-width: none;
+  max-height: calc(100% - 32px);
+  padding: 26px;
+  overflow-y: auto;
+  background: var(--surface-strong, #141820);
+  color: var(--text, #f3f4f6);
+  border: 1px solid var(--line-strong, #363b45);
+  border-radius: var(--radius, 18px);
+  box-shadow: var(--shadow);
+}
+#account-pool::backdrop { background: rgba(4, 6, 9, .76); backdrop-filter: blur(4px); }
+#account-pool [hidden] { display: none !important; }
+#account-pool h2, #account-pool h3, #account-pool h4 { margin: 0; line-height: 1.3; }
+#account-pool h2 { font-size: 26px; }
+#account-pool h3 { font-size: 17px; }
+#account-pool p { margin: 8px 0; }
+#account-pool .account-pool-header,
+#account-pool .account-pool-toolbar,
+#account-pool .account-pool-login-head,
+#account-pool .account-pool-actions {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+}
+#account-pool .account-pool-header { align-items: flex-start; padding-bottom: 14px; }
+#account-pool .account-pool-header p,
+#account-pool .field-note,
+#account-pool .account-pool-toolbar { color: var(--muted-strong); font-size: 13px; }
+#account-pool .drawer-close { flex: 0 0 auto; }
+#account-pool .account-pool-toolbar {
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
+  margin-bottom: 16px;
+  font-weight: 600;
+}
+#account-pool-notice {
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-small);
+  background: var(--surface-soft);
+  font-size: 13px;
+}
+#account-pool-notice[data-error] { border-color: rgba(255,127,134,.42); color: #ffd6d8; }
+#account-pool .account-pool-section {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  padding: 16px;
+  margin-bottom: 14px;
+}
+#account-pool .account-pool-section:last-child { margin-bottom: 0; }
+#account-pool .account-pool-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0; }
+#account-pool .account-pool-fields label { display: grid; gap: 6px; font-size: 13px; color: var(--muted-strong); min-width: 0; }
+#account-pool select {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-small);
+  background: var(--surface-soft);
+  color: var(--text);
+  font: inherit;
+}
+#account-pool textarea { min-height: 100px; resize: vertical; }
+#account-pool .account-pool-file { display: grid; gap: 6px; margin: 8px 0 12px; font-size: 13px; color: var(--muted-strong); }
+#account-pool .account-pool-file input { min-height: 42px; padding: 8px; font-size: 12px; }
+#account-pool .account-pool-summary { color: var(--muted-strong); font-weight: 600; font-size: 13px; }
+#account-pool .account-pool-rows { display: grid; gap: 8px; }
+#account-pool .account-pool-row {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-soft);
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
+}
+#account-pool .account-pool-row strong, #account-pool .account-pool-row small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+#account-pool .account-pool-row strong { font-size: 14px; }
+#account-pool .account-pool-row small { font-size: 12px; color: var(--muted-strong); }
+#account-pool .account-pool-row [data-state] { font-size: 12px; color: var(--muted-strong); }
+#account-pool .account-pool-row [data-state="error"] { color: var(--red); }
+#account-pool .account-pool-row [data-state="ok"] { color: var(--acid); }
+#account-pool .account-pool-row [data-state="warn"] { color: var(--amber); }
+#account-pool .account-pool-row .button { grid-column: 2; }
+#account-pool .account-pool-row [aria-pressed="true"] { border-color: var(--acid); color: var(--acid); }
+#account-pool .account-pool-actions { justify-content: flex-start; flex-wrap: wrap; margin-top: 12px; }
+#account-pool #account-pool-login {
+  padding: 12px;
+  margin-top: 12px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-small);
+}
+#account-pool #account-pool-login p { color: var(--muted-strong); font-size: 13px; }
+#account-pool #account-pool-login form .button { margin-top: 10px; }
+@media (max-width: 560px) {
+  #account-pool { width: calc(100% - 16px); max-height: calc(100% - 16px); padding: 14px; }
+  #account-pool .account-pool-section { padding: 12px; }
+  #account-pool .account-pool-fields, #account-pool .account-pool-row { grid-template-columns: minmax(0, 1fr); }
+  #account-pool .account-pool-row .button { grid-column: 1; width: 100%; }
+  #account-pool .account-pool-toolbar { align-items: flex-start; flex-direction: column; }
+  #account-pool .account-pool-actions > .button { flex: 1; }
+}
+@media (max-width: 960px) {
+  body:has(#open-account-pool:not([hidden])) .topbar { flex-wrap: wrap; gap: 8px; padding-top: 8px; padding-bottom: 8px; }
+  body:has(#open-account-pool:not([hidden])) .topbar-actions { flex-wrap: wrap; gap: 8px; max-width: 100%; }
+}

@@ -39,6 +39,29 @@ jobs:
           npm ci --ignore-scripts
           node --test tests/design/growth-plan.test.cjs
 
+  account-pool-p3:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install app test dependencies
+        run: python -m pip install -e ".[dev]"
+      - name: Check pool intake, auth, secret handling and HTTP boundary
+        run: |
+          ruff check app/account_pool_*.py tests/test_account_pool_*.py
+          pytest -q tests/test_account_pool_*.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Check operator pool interactions
+        run: |
+          npm ci --ignore-scripts
+          node --test tests/design/account-pool.test.cjs
+
   test:
     # The GitHub-hosted 24.04 runner includes PostgreSQL 16. Do not depend on
     # Docker Hub authentication to initialize the job before its first step.
