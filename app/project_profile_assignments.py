@@ -317,12 +317,15 @@ class ProfileAssignments:
         new = {**deepcopy(old or {}), "project_id": project, "revision": (old or {}).get("revision", 0) + 1}
         return SCOPES, project, old, new
 
-    def _strategy(self, context, strategy_id, strategy_revision, requirement, now):
+    def _strategy(
+        self, context, strategy_id, strategy_revision, requirement, now, *, execution_recheck=False,
+    ):
         from app.project_profile_strategy import StrategyVersionStore
 
         try:
             return StrategyVersionStore(self.store).guard_current(
                 context, _uid(strategy_id), strategy_revision, requirement, now=now,
+                execution_recheck=execution_recheck,
             )
         except ValueError:
             raise AssignmentError("strategy_or_plan_stale") from None
@@ -577,8 +580,6 @@ class ProfileAssignments:
         self, project_id, binding_id, *, generation, expected_binding_revision: int,
         action_id, candidate: TargetCandidate, slot_at: datetime, now: datetime,
     ) -> LogicalClaim:
-        from app.project_profile_strategy import StrategyRequirement, resolve_strategy_context
-
         project, binding_id, action_id, generation = map(
             _uid, (project_id, binding_id, action_id, generation),
         )
@@ -601,10 +602,51 @@ class ProfileAssignments:
         previous = replay()
         if previous:
             return previous
+        row, changes = self._claim_changes(
+            project, binding_id, generation=generation, expected_binding_revision=expected_binding_revision,
+            action_id=action_id, candidate=candidate, slot_at=slot_at, now=now,
+        )
+        if not self.store.replace_snapshots(changes):
+            prior = replay()
+            if prior is not None:
+                return prior
+            raise AssignmentError("claim_conflict")
+        return _claim_view(row)
+
+    def _claim_changes(
+        self, project, binding_id, *, generation, expected_binding_revision,
+        action_id, candidate, slot_at, now, existing=None, require_active=False,
+    ):
+        """Read/validate one logical claim, returning CAS guards without writing.
+
+        P7 uses the same exact target/slot/limit checks before reservation and
+        again immediately before simulated dispatch. The existing claim is
+        excluded from its own quota check, not from any other action's checks.
+        """
+        from app.community_evidence_revision import evidence_guard
+        from app.project_profile_strategy import StrategyRequirement, resolve_strategy_context
+
+        project, binding_id, action_id, generation = map(
+            _uid, (project, binding_id, action_id, generation),
+        )
+        now, slot_at = _when(now), _when(slot_at)
+        _revision(expected_binding_revision)
+        if not isinstance(candidate, TargetCandidate):
+            raise AssignmentError("target_unavailable")
+        key = f"{project}:{action_id}"
+        intent = _sha([binding_id, generation, expected_binding_revision, candidate.key,
+                       candidate.approved_theme, slot_at.isoformat()])
+        if existing is not None and (
+            existing.get("intent") != intent or existing.get("status") != "RESERVED"
+            or existing.get("action_id") != action_id
+        ):
+            raise AssignmentError("claim_unavailable")
+        evidence_revision = evidence_guard(self.store)
         binding, native_key = self._binding(project, binding_id)
         if (
             binding["generation"] != generation or binding["revision"] != expected_binding_revision
-            or binding["status"] not in {"RESERVED", "ACTIVE"} or binding["role"] != "PUBLISH"
+            or binding["status"] not in ({"ACTIVE"} if require_active else {"RESERVED", "ACTIVE"})
+            or binding["role"] != "PUBLISH"
         ):
             raise AssignmentError("binding_unavailable")
         profile_guards = []
@@ -616,7 +658,7 @@ class ProfileAssignments:
         try:
             context = resolve_strategy_context(
                 self.store, project, binding["segment_id"], now=now,
-                expected_plan_revision=binding["plan_revision"],
+                expected_plan_revision=binding["plan_revision"], execution_recheck=require_active,
             )
             requirement = StrategyRequirement(**{**binding["requirement"],
                 "formats": tuple(binding["requirement"]["formats"])})
@@ -624,6 +666,7 @@ class ProfileAssignments:
             raise AssignmentError("strategy_or_plan_stale") from None
         version, guards = self._strategy(
             context, binding["strategy_id"], binding["strategy_revision"], requirement, now,
+            execution_recheck=require_active,
         )
         start, end = self._plan_period(context, now)
         decision, decision_guards = self._approved(context, version, now)
@@ -656,7 +699,8 @@ class ProfileAssignments:
         if self._candidate_target(context, version, ready, candidate, evidence, slot_at) != target:
             raise AssignmentError("target_unavailable")
         active = [claim for claim in self.store.list_namespace(CLAIMS, match={"project_id": project})
-                  if claim["status"] != "PROVEN_NO_EFFECT"]
+                  if claim["status"] != "PROVEN_NO_EFFECT"
+                  and (existing is None or claim["action_id"] != action_id)]
         for claim in active:
             if claim["target_key"] == target.key or _theme_overlap(claim, target):
                 raise AssignmentError("target_claimed")
@@ -700,16 +744,19 @@ class ProfileAssignments:
             "window_start": target.window_start.isoformat() if target.window_start else None,
             "window_end": target.window_end.isoformat() if target.window_end else None,
         }
-        if not self.store.replace_snapshots([
+        if existing is not None:
+            if any(existing.get(field) != row[field] for field in (
+                "action_id", "project_id", "binding_id", "generation", "plan_revision",
+                "strategy_revision", "allocation_revision", "native_key", "target_key",
+                "slot_at", "intent",
+            )):
+                raise AssignmentError("claim_unavailable")
+            row = existing
+        return row, [
             *guards, *pool_guards, *profile_guards, capacity_guard, *decision_guards, scope,
-            (BINDINGS, native_key, binding, binding),
-            (CLAIMS, key, None, row),
-        ]):
-            prior = replay()
-            if prior is not None:
-                return prior
-            raise AssignmentError("claim_conflict")
-        return _claim_view(row)
+            evidence_revision, (BINDINGS, native_key, binding, binding),
+            (CLAIMS, key, existing, row),
+        ]
 
     def close_action(
         self, project_id, binding_id, *, generation, action_id, outcome: str, now: datetime,
@@ -725,6 +772,8 @@ class ProfileAssignments:
         old = self.store.get(CLAIMS, key)
         if old is None or old["binding_id"] != binding_id or old["generation"] != generation:
             raise AssignmentError("claim_unavailable")
+        if old.get("p7_managed"):
+            raise AssignmentError("p7_receipt_required")
         if old["status"] == outcome:
             return _claim_view(old)
         if old["status"] != "RESERVED" or now < _when(datetime.fromisoformat(old["created_at"])):

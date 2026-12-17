@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import uuid4
 
+from app.community_evidence_revision import mutate_evidence
 from app.runtime_store import RuntimeStateStore
 
 # Deliberate allowlists: additions require review, not free-form classification.
@@ -316,7 +317,7 @@ class CommunityCatalog:
             project_id, purposes, basis_id, expires_at, now, False,
         )
         row = _json_row(permission)
-        if not self.store.replace_snapshots([
+        if not mutate_evidence(self.store, [
             (_PERMISSION, source_id, old, row),
             (_PERMISSION_HISTORY, _key(source_id, permission.revision), None, row),
         ]):
@@ -333,7 +334,7 @@ class CommunityCatalog:
             raise CatalogConflict("permission_revision_conflict")
         row = {**old, "revision": expected_revision + 1, "revoked": True,
                "updated_at": _time(now).isoformat()}
-        if not self.store.replace_snapshots([
+        if not mutate_evidence(self.store, [
             (_PERMISSION, source_id, old, row),
             (_PERMISSION_HISTORY, _key(source_id, row["revision"]), None, row),
         ]):
@@ -412,7 +413,7 @@ class CommunityCatalog:
             grant.revision, method, verified_at, expires_at,
         )
         row = {**_json_row(facts), "scope": grant.scope, "project_id": grant.project_id}
-        if not self.store.replace_snapshots([
+        if not mutate_evidence(self.store, [
             (_PERMISSION, source_id, grant_row, grant_row),
             (_FACT_HEAD, head_key, old_head, row),
             (_FACT_COUNTER, identity.key, counter, {"revision": revision}),
@@ -581,7 +582,7 @@ class CommunityCatalog:
             updated["automatic"] = {}
         else:
             updated["automatic"] = {**head["automatic"], method: row}
-        if not self.store.replace_snapshots([
+        if not mutate_evidence(self.store, [
             (_PERMISSION, facts.source_id, grant_row, grant_row),
             (_FACT_HEAD, head_key, facts_row, facts_row),
             (_FACT_COUNTER, context.identity.key, counter, counter),
@@ -616,7 +617,7 @@ class CommunityCatalog:
         if old_claim and _parse_time(old_claim["expires_at"]) > at:
             return None
         facts, head_key, facts_row, grant_row = current
-        if not self.store.replace_snapshots([
+        if not mutate_evidence(self.store, [
             (_EVALUATION, key, old_claim, claim),
             (_PERMISSION, facts.source_id, grant_row, grant_row),
             (_FACT_HEAD, head_key, facts_row, facts_row),
@@ -650,4 +651,4 @@ class CommunityCatalog:
             except CatalogConflict:
                 return self.get_fit(context, method=method, now=at)
         finally:
-            self.store.replace_snapshots([(_EVALUATION, key, claim, None)])
+            mutate_evidence(self.store, [(_EVALUATION, key, claim, None)])

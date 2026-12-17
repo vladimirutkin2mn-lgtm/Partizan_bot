@@ -256,7 +256,7 @@ def _active(row: dict) -> bool:
 
 def _read_strategy_plan(
     store: RuntimeStateStore, project_id: UUID | str, segment_id: UUID | str, *,
-    now: datetime, expected_plan_revision: int | None,
+    now: datetime, expected_plan_revision: int | None, execution_recheck: bool = False,
 ) -> tuple[StrategyContext, ProjectGrowthSnapshot, dict, list[SnapshotChange]]:
     project_id, segment_id = _uuid(project_id), _uuid(segment_id)
     now = _now(now)
@@ -322,6 +322,17 @@ def _read_strategy_plan(
     fresh = ProjectGrowthSnapshotService(store).capture(project, days=request["days"], now=now)
     serialized = _json_value(asdict(fresh))
     serialized.pop("as_of")
+    if execution_recheck:
+        # A reviewed schedule remains an upper bound when its own holds and
+        # settled fees change the wallet. P7 separately checks live spendable,
+        # obligations and tariff under the shared wallet lock. All other
+        # inputs (including price, goal, source and rights) still match.
+        if fresh.wallet.spendable_usd is None or fresh.wallet.reconciliation_required is not False:
+            raise StrategyConflict("WALLET_RECHECK_REQUIRED")
+        serialized["wallet"] = persisted["wallet"]
+        serialized["facts"]["observed_telegram_execution_fees_usd"] = persisted["facts"][
+            "observed_telegram_execution_fees_usd"
+        ]
     if (
         fingerprint({"snapshot": serialized, "request": request}) != payload["input_digest"]
         or fresh.product_id != product_id or fresh.product_revision != product_rev
@@ -354,20 +365,22 @@ def _read_strategy_plan(
 
 def resolve_strategy_plan(
     store: RuntimeStateStore, project_id: UUID | str, segment_id: UUID | str, *,
-    now: datetime, expected_plan_revision: int | None = None,
+    now: datetime, expected_plan_revision: int | None = None, execution_recheck: bool = False,
 ) -> tuple[StrategyContext, ProjectGrowthSnapshot, dict]:
     context, snapshot, request, _ = _read_strategy_plan(
         store, project_id, segment_id, now=now, expected_plan_revision=expected_plan_revision,
+        execution_recheck=execution_recheck,
     )
     return context, snapshot, request
 
 
 def resolve_strategy_context(
     store: RuntimeStateStore, project_id: UUID | str, segment_id: UUID | str, *,
-    now: datetime, expected_plan_revision: int | None = None,
+    now: datetime, expected_plan_revision: int | None = None, execution_recheck: bool = False,
 ) -> StrategyContext:
     return resolve_strategy_plan(
         store, project_id, segment_id, now=now, expected_plan_revision=expected_plan_revision,
+        execution_recheck=execution_recheck,
     )[0]
 
 
@@ -405,10 +418,12 @@ class StrategyVersionStore:
     def __init__(self, store: RuntimeStateStore) -> None:
         self.store = store
 
-    def _current(self, context: StrategyContext, now: datetime) -> list[SnapshotChange]:
+    def _current(
+        self, context: StrategyContext, now: datetime, *, execution_recheck: bool = False,
+    ) -> list[SnapshotChange]:
         current, _, _, guards = _read_strategy_plan(
             self.store, context.project_id, context.segment_id,
-            now=now, expected_plan_revision=context.plan_revision,
+            now=now, expected_plan_revision=context.plan_revision, execution_recheck=execution_recheck,
         )
         if current != context:
             raise StrategyConflict("STRATEGY_CONTEXT_CHANGED")
@@ -569,11 +584,11 @@ class StrategyVersionStore:
 
     def guard_current(
         self, context: StrategyContext, strategy_id: str, strategy_revision: int,
-        requirement: StrategyRequirement, *, now: datetime,
+        requirement: StrategyRequirement, *, now: datetime, execution_recheck: bool = False,
     ) -> tuple[StrategyVersion, list[SnapshotChange]]:
         """CAS guard for a logical assignment/claim, not execution authorization."""
         now = _now(now)
-        guards = self._current(context, now)
+        guards = self._current(context, now, execution_recheck=execution_recheck)
         version, head, row = self._family_version(context, requirement)
         if (
             version is None or version.strategy_id != _uuid(strategy_id)
