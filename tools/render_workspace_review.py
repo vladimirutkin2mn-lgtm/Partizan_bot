@@ -826,6 +826,29 @@ with sync_playwright() as p:
     days = chart.get_by_role("radio")
     results_period = mobile.locator("#results-period")
     day_detail = mobile.locator("#results-day-readout")
+
+    def assert_chart_selection_above_ticks():
+        selected = chart.locator('[role="radio"][aria-checked="true"]')
+        assert selected.count() == 1
+        geometry = selected.evaluate("""button => {
+            const plot = button.querySelector('.results-day-plot');
+            const axisTop = Math.min(...[...button.parentElement.querySelectorAll('.results-chart-tick')]
+                .map(tick => tick.getBoundingClientRect().top));
+            const buttonStyle = getComputedStyle(button), plotStyle = getComputedStyle(plot);
+            return {buttonBackground: buttonStyle.backgroundColor, buttonShadow: buttonStyle.boxShadow,
+                    plotBackground: plotStyle.backgroundColor, plotShadow: plotStyle.boxShadow,
+                    focusVisible: button.matches(':focus-visible'), plotOutline: plotStyle.outlineStyle,
+                    plotOutlineOffset: parseFloat(plotStyle.outlineOffset),
+                    plotBottom: plot.getBoundingClientRect().bottom, axisTop};
+        }""")
+        assert geometry['buttonBackground'] == 'rgba(0, 0, 0, 0)', geometry
+        assert geometry['buttonShadow'] == 'none', geometry
+        assert geometry['plotBackground'] != 'rgba(0, 0, 0, 0)', geometry
+        assert geometry['plotShadow'] != 'none', geometry
+        assert geometry['plotBottom'] <= geometry['axisTop'] + 1, geometry
+        if geometry['focusVisible']:
+            assert geometry['plotOutline'] != 'none' and geometry['plotOutlineOffset'] <= 0, geometry
+
     assert results_period.evaluate(
         "p => p.closest('.results-period-group').contains(document.getElementById('results-period-dates'))"
     )
@@ -836,14 +859,20 @@ with sync_playwright() as p:
     assert "publication" in day_detail.inner_text()
     days.first.press("ArrowRight")
     assert days.nth(1).get_attribute("aria-checked") == "true"
+    assert_chart_selection_above_ticks()
     assert mobile.locator("#results-performance input[type=range]").count() == 0
     mobile.screenshot(path=str(OUT / "65-mobile-results-selected-day.png"))
     mobile.set_viewport_size({"width": 320, "height": 740})
     mobile.locator('.v5-report-period [data-report-period="30"]').tap()
     assert results_period.input_value() == "30"
     assert days.count() == 30
+    for day in (days.first, days.last):
+        day.tap()
+        assert day.get_attribute("aria-checked") == "true"
+        assert_chart_selection_above_ticks()
     days.nth(22).tap()
     assert days.nth(22).get_attribute("aria-checked") == "true"
+    assert_chart_selection_above_ticks()
     assert mobile.evaluate(
         "document.documentElement.scrollWidth <= innerWidth"
     ), "30-day chart overflows the page"
@@ -927,6 +956,7 @@ with sync_playwright() as p:
     assert days.count() == 30
     days.nth(1).tap()
     assert days.nth(1).get_attribute("aria-checked") == "true"
+    assert_chart_selection_above_ticks()
     mobile.screenshot(path=str(OUT / "69-results-month-ru.png"))
     mobile.reload()
     mobile.wait_for_function("document.documentElement.lang === 'ru'")
@@ -947,10 +977,133 @@ with sync_playwright() as p:
     mobile.set_viewport_size({"width": 320, "height": 740})
     assert not mobile.locator("[data-v3-publications-trend]").is_visible()
     assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Empty week overflows"
+
+    # Protect the Russian bottom tabs, the hero date against the artwork, and
+    # the full customer metric label on small touch screens. A page-wide
+    # scrollWidth check alone would miss overlapping text inside adjacent cells.
+    for width in (320, 360):
+        mobile.set_viewport_size({"width": width, "height": 740})
+        labels = nav.evaluate("""nav => {
+            const range = document.createRange();
+            return [...nav.querySelectorAll(':scope > button')]
+                .filter(button => button.getBoundingClientRect().width > 0)
+                .map(button => {
+                    const box = button.getBoundingClientRect();
+                    const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+                    const rects = [];
+                    while (walker.nextNode()) {
+                        const node = walker.currentNode;
+                        if (!node.textContent.trim() || node.parentElement.closest('#task-review-badge')) continue;
+                        range.selectNodeContents(node);
+                        rects.push(...range.getClientRects());
+                    }
+                    return {text: button.textContent.trim(), height: box.height,
+                            buttonLeft: box.left, buttonRight: box.right,
+                            left: Math.min(...rects.map(rect => rect.left)),
+                            right: Math.max(...rects.map(rect => rect.right)),
+                            inside: rects.length > 0 && rects.every(rect =>
+                                rect.left >= box.left - 1 && rect.right <= box.right + 1 &&
+                                rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1)};
+                });
+        }""")
+        labels.sort(key=lambda label: label['buttonLeft'])
+        assert len(labels) == 4, labels
+        assert any('На согласование' in label['text'] for label in labels), labels
+        assert all(label['inside'] and label['height'] >= 44 for label in labels), (width, labels)
+        assert all(right['left'] - left['right'] >= 4 for left, right in zip(labels, labels[1:])), (width, labels)
+        assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+
+        hero_readability = mobile.locator('#growth-period-label').evaluate("""label => {
+            const style = getComputedStyle(label);
+            const rgb = color => color.match(/[\\d.]+/g).map(Number);
+            const luminance = color => rgb(color).slice(0, 3).map(value => {
+                const s = value / 255;
+                return s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4;
+            }).reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+            const light = luminance(style.color), dark = luminance(style.backgroundColor);
+            const date = label.getBoundingClientRect();
+            const controls = document.getElementById('growth-period-control').getBoundingClientRect();
+            const card = label.closest('.v5-cover').getBoundingClientRect();
+            return {fontSize: parseFloat(style.fontSize), alpha: rgb(style.backgroundColor)[3] ?? 1,
+                    contrast: (Math.max(light, dark) + .05) / (Math.min(light, dark) + .05),
+                    belowControls: date.top >= controls.bottom - 1,
+                    insideCard: date.left >= card.left && date.right <= card.right};
+        }""")
+        assert hero_readability['fontSize'] >= 12, (width, hero_readability)
+        assert hero_readability['alpha'] == 1 and hero_readability['contrast'] >= 4.5, (width, hero_readability)
+        assert hero_readability['belowControls'] and hero_readability['insideCard'], (width, hero_readability)
+
+        customer_label = mobile.locator('#growth-measurement-summary > span')
+        assert customer_label.inner_text() == 'Привлечённые клиенты'
+        customer_text = customer_label.evaluate("""label => {
+            const word = label.firstChild;
+            const range = document.createRange();
+            const box = label.closest('#growth-measurement-summary').getBoundingClientRect();
+            const style = getComputedStyle(label);
+            return {hyphens: style.hyphens, wordsFit: [...word.textContent.matchAll(/\\S+/g)].every(match => {
+                range.setStart(word, match.index);
+                range.setEnd(word, match.index + match[0].length);
+                const rects = [...range.getClientRects()];
+                return rects.length === 1 && rects[0].left >= box.left - 1 && rects[0].right <= box.right + 1;
+            })};
+        }""")
+        assert customer_text['hyphens'] == 'none' and customer_text['wordsFit'], (width, customer_text)
+
+    mobile.set_viewport_size({"width": 320, "height": 740})
     mobile.screenshot(path=str(OUT / "71-overview-quiet-week-ru-320.png"))
     month_shortcut.tap()
     assert mobile.locator("#growth-period-select").input_value() == "30"
     assert mobile.locator("[data-v3-publications-trend]").is_visible()
+
+    # Cover the wider 430px phone through real navigation in the same already
+    # loaded Russian fixture rather than rendering an additional full suite.
+    mobile.set_viewport_size({"width": 430, "height": 740})
+
+    def assert_mobile_section(section, visible_selector=None):
+        mobile.locator(f'#workspace[data-page="{section}"]').wait_for()
+        if visible_selector:
+            mobile.locator(visible_selector).wait_for()
+        assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth"), f"430px {section} overflow"
+        assert nav.bounding_box()['height'] >= 44
+
+    def open_more_section(selector):
+        more.tap()
+        panel.locator(selector).tap()
+        assert not panel.is_visible()
+
+    assert_mobile_section('overview', '#growth-dashboard')
+    mobile.evaluate("scrollTo(0, 0)")
+    mobile.screenshot(path=str(OUT / "81-mobile-overview-ru-430.png"))
+    review_tab.tap()
+    assert_mobile_section('review', '#workspace-review-queue')
+    open_more_section('[data-workspace-section="activity"]')
+    assert_mobile_section('activity', '.v5-activity-main')
+    mobile.locator('#design-results-nav [data-design-result="history"]').tap()
+    assert_mobile_section('activity', '#workspace-history-filters')
+    results_tab.tap()
+    assert_mobile_section('results', '#results-chart-bars')
+    assert_chart_selection_above_ticks()
+    chart.scroll_into_view_if_needed()
+    mobile.screenshot(path=str(OUT / "82-mobile-results-ru-430.png"))
+    open_more_section('[data-tab="channels"]')
+    assert_mobile_section('channels', '#channel-snapshot')
+    mobile.locator('#channel-snapshot [data-design-manage="TELEGRAM"]').tap()
+    assert_mobile_section('channels', '.channel-manage-telegram [data-telegram-manage-back]')
+    mobile.locator('.channel-manage-account-row').wait_for()
+    mobile.evaluate("scrollTo(0, 0)")
+    mobile.screenshot(path=str(OUT / "83-mobile-telegram-ru-430.png"))
+    open_more_section('[data-workspace-section="strategy"]')
+    assert_mobile_section('strategy', '#workspace-strategy-summary')
+    open_more_section('#workspace-project-entry')
+    assert_mobile_section('project', '.project-evidence-nav')
+    open_more_section('[data-tab="settings"]')
+    assert_mobile_section('settings', '#settings-llm')
+    mobile.locator('#settings-llm').tap()
+    assert_mobile_section('results', '#results-llm-costs[open]')
+    mobile.wait_for_function("""() => {
+        const summary = document.querySelector('#results-llm-costs summary').getBoundingClientRect();
+        return summary.top >= 0 && summary.bottom <= document.getElementById('workspace-navigation').getBoundingClientRect().top;
+    }""")
     mobile.close()
 
     # Post-672 parity: a route switch from a long page must show the next
