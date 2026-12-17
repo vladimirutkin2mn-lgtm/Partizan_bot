@@ -40,28 +40,32 @@ jobs:
           node --test tests/design/growth-plan.test.cjs
 
   test:
-    runs-on: ubuntu-latest
-
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: partizan
-          POSTGRES_PASSWORD: partizan
-          POSTGRES_DB: partizan
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U partizan -d partizan"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
+    # The GitHub-hosted 24.04 runner includes PostgreSQL 16. Do not depend on
+    # Docker Hub authentication to initialize the job before its first step.
+    runs-on: ubuntu-24.04
 
     env:
       DATABASE_URL: postgresql+asyncpg://partizan:partizan@localhost:5432/partizan
 
     steps:
       - uses: actions/checkout@v4
+      - name: Start PostgreSQL 16 on the isolated runner
+        shell: bash
+        env:
+          PGPASSWORD: partizan
+        run: |
+          sudo systemctl start postgresql.service
+          # Preserve the previous postgres:16 service's test-only superuser,
+          # database name, password and TCP authentication.
+          sudo -u postgres psql -X -v ON_ERROR_STOP=1 \
+            -c "CREATE ROLE partizan LOGIN SUPERUSER PASSWORD 'partizan'"
+          sudo -u postgres createdb --owner=partizan partizan
+          version="$(psql -X -h localhost -U partizan -d partizan -v ON_ERROR_STOP=1 -tA -c 'SHOW server_version_num')"
+          if [[ ! "$version" =~ ^16[0-9]{4}$ ]]; then
+            echo "::error::Expected PostgreSQL 16, received server_version_num=$version"
+            exit 1
+          fi
+          echo "Authenticated test database is PostgreSQL $version"
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -150,7 +154,17 @@ jobs:
             exit 1
           fi
       - name: Build production image
-        run: docker build --tag partizan-bot:ci .
+        shell: bash
+        run: |
+          # Docker's verified public ECR image is the same official Python
+          # image family. Keep the production default in Dockerfile unchanged.
+          base_image=public.ecr.aws/docker/library/python:3.12-slim
+          if ! docker pull "$base_image"; then
+            echo "::warning::Official ECR Python image unavailable; trying Docker Hub"
+            base_image=docker.io/library/python:3.12-slim
+            docker pull "$base_image"
+          fi
+          docker build --tag partizan-bot:ci --build-arg PYTHON_BASE_IMAGE="$base_image" .
 
   workspace-visual:
     runs-on: ubuntu-latest
