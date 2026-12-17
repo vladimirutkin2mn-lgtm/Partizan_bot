@@ -337,6 +337,11 @@
 
   const renderAccountNav = () => {
     $('account-email').textContent = account.email;
+    // The account API supplies an email, not a personal name or verified owner role.
+    const profileEmail = String(account.email || '').trim();
+    $('workspace-profile-email').textContent = profileEmail;
+    $('workspace-profile-email').title = profileEmail;
+    $('workspace-account-profile').hidden = !profileEmail;
     $('account-nav').classList.remove('hidden');
     const switcher = $('project-switcher');
     switcher.innerHTML = account.projects.map((item) => {
@@ -372,6 +377,9 @@
     $('loading').classList.add('hidden');
     $('workspace').classList.add('hidden');
     $('account-nav').classList.add('hidden');
+    $('workspace-account-profile').hidden = true;
+    $('workspace-profile-email').textContent = '';
+    $('workspace-profile-email').removeAttribute('title');
     $('login-gate').classList.remove('hidden');
     if (message) showNotice(message, true);
   };

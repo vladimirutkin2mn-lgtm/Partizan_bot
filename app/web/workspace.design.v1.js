@@ -26,6 +26,7 @@
   const nav = document.querySelector('.ws-nav');
   nav.querySelector('[data-tab="overview"]').textContent = 'Overview';
   const routeButtons = [];
+  let reviewLabel;
   const more = document.createElement('button');
   more.type = 'button'; more.className = 'ws-section-button task-more'; more.textContent = 'More';
   const morePanel = document.createElement('div');
@@ -57,6 +58,10 @@
     button.className = 'ws-section-button'; button.textContent = label;
     button.dataset.workspaceSection = label === 'Review queue' ? 'review' : label.toLowerCase();
     if (label === 'Review queue') {
+      reviewLabel = document.createElement('span');
+      reviewLabel.textContent = label;
+      reviewLabel.dataset.i18n = 'На согласование';
+      button.replaceChildren(reviewLabel);
       const badge = document.createElement('span'); badge.id = 'task-review-badge'; badge.hidden = true;
       button.append(badge);
     }
@@ -114,6 +119,13 @@
   const mobileNav = window.matchMedia?.('(max-width:760px)');
   const arrangeNavigation = () => {
     toggleMore(false);
+    const reviewTranslation = mobileNav?.matches ? 'Согласование' : 'На согласование';
+    if (reviewLabel.dataset.i18n !== reviewTranslation) {
+      reviewLabel.dataset.i18n = reviewTranslation;
+      // Let the locale adapter repaint the new scoped translation; the same
+      // button, route, badge and keyboard target are preserved.
+      reviewLabel.textContent = 'Review queue';
+    }
     if (mobileNav?.matches) {
       nav.append(primary, homeTab, routeButtons[0], resultsTab, more, morePanel);
       morePanel.append(routeButtons[1], manage, channelsTab, routeButtons[2], projectEntry, settings, mobileBalance);
@@ -226,6 +238,9 @@
       else button.removeAttribute('aria-current');
     });
   };
+  const goalWarning = $('workspace-goal-warning');
+  const goalWarningOrigin = document.createComment('Goal warning position outside Overview');
+  goalWarning.before(goalWarningOrigin);
   const activeTab = () => document.querySelector('[data-tab-panel]:not(.hidden)')?.dataset.tabPanel || 'overview';
   const syncTabs = () => {
     const tab = activeTab();
@@ -240,9 +255,22 @@
     const onResults = tab === 'activity' || tab === 'experiments';
     document.querySelector('.ws-nav').classList.toggle('hidden', !signedIn);
     settings.classList.toggle('hidden', !signedIn);
+    if (!signedIn) {
+      const type = $('design-project-type');
+      type.hidden = true;
+      type.textContent = '';
+      delete type.dataset.projectId;
+      delete type.dataset.savedType;
+    }
     resultsNav.classList.toggle('hidden', !onResults || ['results', 'review'].includes(workspaceSection));
     projectEntry.hidden = !signedIn;
     const projectName = growthData?.project?.name || $('project-details-name')?.textContent || 'Project';
+    const cover = document.querySelector('#workspace-outcome-hero[data-metric-kind] > .v5-cover');
+    if (signedIn && tab === 'overview' && cover) {
+      if (cover.nextElementSibling !== goalWarning) cover.after(goalWarning);
+    } else if (goalWarningOrigin.nextSibling !== goalWarning) {
+      goalWarningOrigin.after(goalWarning);
+    }
     nav.dataset.section = workspaceSection;
     workspace.dataset.page = onResults ? workspaceSection : tab === 'settings' && workspaceSection === 'project' ? 'project' : tab;
     const currentMore = onResults
@@ -372,6 +400,22 @@
     const select = $('project-switcher');
     const projectName = growthData?.project?.project_id === select.value && growthData.project.name;
     setText($('design-project-name'), projectName || select.options[select.selectedIndex]?.textContent || 'Your projects');
+    const type = $('design-project-type');
+    const currentProject = growthData?.project?.project_id === select.value ? growthData.project : null;
+    // If project navigation has an explicit stored type, retain it; otherwise
+    // expose the source category supplied by the workspace (not a guessed type).
+    const sourceLabels = { WEBSITE: 'Website / product', TELEGRAM: 'Telegram product',
+      IOS_APP: 'iOS app', ANDROID_APP: 'Android app', GITHUB: 'GitHub / open-source project',
+      CHROME_EXTENSION: 'Chrome extension', PRODUCT_PAGE: 'Public product page',
+      OTHER_PUBLIC_URL: 'Public product link' };
+    if (type.dataset.projectId !== select.value || !type.dataset.savedType) {
+      const source = currentProject && sourceLabels[currentProject.source_type];
+      const label = currentProject ? (source || 'Product type not specified') : '';
+      type.dataset.projectId = select.value;
+      delete type.dataset.savedType;
+      setText(type, label);
+      type.hidden = !label;
+    }
   };
   const syncGrowth = () => {
     if (!growthData) return;

@@ -857,6 +857,14 @@
     card.dataset.projectId = String(project.project_id);
     document.getElementById('project-details-name').textContent = project.name || 'Project details';
     document.getElementById('project-details-type').textContent = projectTypeLabels[project.project_type] || 'Project';
+    const navType = document.getElementById('design-project-type');
+    const savedType = projectTypeLabels[project.project_type];
+    if (navType && savedType && String(project.project_id) === currentProjectId()) {
+      navType.dataset.projectId = String(project.project_id);
+      navType.dataset.savedType = 'true';
+      navType.textContent = savedType;
+      navType.hidden = false;
+    }
     document.getElementById('product-card-refresh-source').classList.toggle('hidden', !project.reference_url);
     const link = document.getElementById('project-details-link');
     if (project.reference_url) {
