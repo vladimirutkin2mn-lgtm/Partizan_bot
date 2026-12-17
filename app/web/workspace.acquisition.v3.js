@@ -236,14 +236,16 @@
     const basis = selected()?.publications?.find(p => p.preparation_basis)?.preparation_basis;
     const decisions = (current()?.autopilot?.recent_decisions || []).filter(d => d.kind === 'GROWTH_CONTROL' && ['SCALE','CONTINUE','MODIFY','STOP'].includes(d.decision) && !['FAILED','BLOCKED'].includes(d.outcome));
     const detail = (heading, body) => `<section><h3>${esc(heading)}</h3>${body}</section>`;
+    const decisionLabels = {SCALE:localized('Scale','Масштабировать'),CONTINUE:localized('Continue','Продолжить'),MODIFY:localized('Modify','Изменить'),STOP:localized('Stop','Остановить')};
     summary.innerHTML = `<h2>The approach & its evidence</h2>
-      <p class="v3-meta">${reviewed ? 'Saved product understanding' : pending ? 'Proposed understanding · waiting for your review' : 'Product understanding needs review'}${saved?.product_revision_id ? ' · revision '+esc(saved.product_revision_id.slice(0,12)) : ''}</p>
+      <p class="v3-meta">${reviewed ? localized('Saved product understanding','Сохранённое описание продукта') : pending ? localized('Proposed understanding · waiting for your review','Предложенное описание · ожидает проверки') : localized('Product understanding needs review','Описание продукта требует проверки')}${saved?.product_revision_id ? localized(' · revision ',' · версия ')+esc(saved.product_revision_id.slice(0,12)) : ''}</p>
       ${!reviewed || saved?.dependent_research_status === 'REFRESH_REQUIRED' ? '<p class="v3-unknown">Review the product basis before treating the audience or approach below as current. Historical actions keep their own saved basis.</p>' : ''}
-      ${detail('Product & value',`<p>${esc(legacy && !pending ? current()?.project?.brief || 'The saved legacy description needs review.' : facts.description || 'No product description is available yet.')}</p>`)}
-      ${detail('Who we are looking for',hypotheses.length ? '<ul>'+hypotheses.map(h=>`<li>${esc(h)}</li>`).join('')+'</ul><p class="v3-meta">Product-derived hypotheses; customer response has not validated these segments.</p>' : '<p data-ui-copy>No specific audience hypothesis is saved. Review the product details to establish the basis for future research.</p>')}
-      ${detail('Approach recorded for the latest available publication',basis ? `<p>${esc(basis.approach?.hypothesis || 'No hypothesis recorded')}</p><p class="v3-meta">Historical preparation · ${esc(date(basis.prepared_at))}. This is not proof of today’s active strategy.</p>` : '<p data-ui-copy>No preparation approach was retained for these historical publications. A new strategy or learning is not inferred from their existence.</p>')}
-      ${detail('Character & tone',voice ? `<p>${esc(voice.character?.character_summary)}</p><p>${esc(voice.character?.default_tone)}</p>` : '<p data-ui-copy>No current assigned writing style is recorded. Saved candidates and previous versions can be inspected in the product settings.</p>')}
-      ${detail('Recorded learning decisions',decisions.length ? decisions.slice(0,5).map(d=>`<p><strong>${esc(d.decision || d.outcome || 'Saved decision')}</strong> · ${esc((d.reasons || []).join('; '))}</p>`).join('') : '<p data-ui-copy>No retained learning decision explains a change of approach yet. Operational checks are shown in Activity.</p>')}
+      ${detail('Product & value',`<p data-i18n-ignore>${esc(legacy && !pending ? current()?.project?.brief || localized('The saved legacy description needs review.','Прежнее описание требует проверки.') : facts.description || localized('No product description is available yet.','Описание продукта пока недоступно.'))}</p>`)}
+      ${detail('Who we are looking for',hypotheses.length ? '<ul data-i18n-ignore>'+hypotheses.map(h=>`<li>${esc(h)}</li>`).join('')+'</ul><p class="v3-meta">'+localized('Product-derived hypotheses; customer response has not validated these segments.','Эти гипотезы основаны на описании продукта. Отклик клиентов пока их не подтвердил.')+'</p>' : '<p data-ui-copy>No specific audience hypothesis is saved. Review the product details to establish the basis for future research.</p>')}
+      ${detail('Approach recorded for the latest available publication',basis ? `<p data-i18n-ignore>${esc(basis.approach?.hypothesis || localized('No hypothesis recorded','Гипотеза не сохранена'))}</p><p class="v3-meta">${localized('Historical preparation','Подход на момент подготовки')} · ${esc(date(basis.prepared_at))}. ${localized('This is not proof of today’s active strategy.','Эта запись не подтверждает текущую стратегию.')}</p>` : '<p data-ui-copy>No preparation approach was retained for these historical publications. A new strategy or learning is not inferred from their existence.</p>')}
+      ${detail(localized('Next hypothesis','Следующая гипотеза'),`<p data-ui-copy>${localized('A confirmed next hypothesis with a success criterion and evaluation period is not available in these records.','В доступных записях нет подтверждённой следующей гипотезы с критерием успеха и сроком проверки.')}</p>`)}
+      ${detail('Character & tone',voice ? `<p data-i18n-ignore>${esc(voice.character?.character_summary)}</p><p data-i18n-ignore>${esc(voice.character?.default_tone)}</p>` : '<p data-ui-copy>No current assigned writing style is recorded. Saved candidates and previous versions can be inspected in the product settings.</p>')}
+      ${detail('Recorded learning decisions',decisions.length ? decisions.slice(0,5).map(d=>`<p><strong>${esc(decisionLabels[d.decision] || localized('Saved decision','Сохранённое решение'))}</strong> · <span data-i18n-ignore>${esc((d.reasons || []).map(reason=>window.PartizanLocale?.copy(reason) ?? reason).join('; '))}</span></p>`).join('') : '<p data-ui-copy>No retained learning decision explains a change of approach yet. Operational checks are shown in Activity.</p>')}
       ${detail('Still unknown',`<p data-ui-copy>${esc(selected().acquisition.kind === 'WORK' ? 'Customer response is not measured. Publications do not establish visits, bot starts or customers.' : 'Recorded attribution does not prove incremental impact or identify which audience hypothesis works best.')}</p>`)}
       <div class="v3-actions"><button class="text-button" data-v3-product>Review product & sources →</button><button class="text-button" data-v3-tests>Tests & learning →</button></div>`;
     for (const [node,label] of [[$('telegram-communities-panel'),'Saved communities & access evidence'],[document.querySelector('.research-card'),'Research archive · hypotheses and source diagnostics']]) {
@@ -432,38 +434,98 @@
     text('workspace-outcome-heading', localized('Performance', 'Показатели'));
     $('growth-measurement-summary')?.remove();
   }
-  let searchEvent;
+  let searchEvent, actionEvents;
   function renderTimeline() {
     const panel = $('activity-timeline');
     const report = selected();
     panel.hidden = !report;
     if (!report) return;
-    const events = [];
-    function add(when, title, description) {
+    // Each row uses a persisted timestamp. The History endpoint is a retained
+    // action snapshot, not an event journal: never derive transition dates
+    // (approval, rejection, etc.) from its current action status.
+    const events = new Map();
+    const asOf = Date.parse(current()?.performance?.as_of);
+    function add(key, when, title, description) {
       const time = new Date(when);
       if (!when || !Number.isFinite(time.getTime())) return;
       const utcDay = time.toISOString().slice(0,10);
-      if (utcDay < report.start || utcDay > report.end) return;
-      events.push({time, title, description});
+      if (utcDay < report.start || utcDay > report.end || (Number.isFinite(asOf) && time.getTime() > asOf)) return;
+      if (!events.has(key)) events.set(key,{time, title, description});
     }
     const publication = localized('Published','Опубликовано');
-    for (const post of report.publications || []) add(post.published_at, publication, post.title || name(post.platform));
-    if (searchEvent?.projectId === project()) {
-      const {completedAt, checked, lastPublicationAt} = searchEvent;
-      add(completedAt, localized('Telegram search completed','Завершён поиск в Telegram'),
-        Number.isInteger(checked) ? localized('Targets checked · ','Проверено площадок · ') + checked : '');
-      if (!report.publications?.length && report.publication_count > 0) add(lastPublicationAt, publication, 'Telegram');
+    const actionKey = action => JSON.stringify([action.platform, action.action_id]);
+    const posts = new Map((report.publications || []).map(post => [actionKey(post),post]));
+    for (const [key,post] of posts) add('publication:'+key, post.published_at, publication, post.title || name(post.platform));
+    if (actionEvents?.projectId === project() && actionEvents.state === 'ready') {
+      for (const action of actionEvents.actions || []) {
+        if (!action.action_id) continue;
+        const key = actionKey(action);
+        const title = posts.get(key)?.title || window.PartizanChannels?.actionDestinationName?.(action,project()) || name(action.platform);
+        add('draft:'+key, action.prepared_at, localized('Draft prepared','Подготовлен черновик'), title);
+        // History's execution_at may be receipt creation rather than actual
+        // publication time. Only the canonical Results rows can establish
+        // a confirmed, dated publication.
+        add('access:'+key, action.review_access_checked_at, localized('Access checked','Проверен доступ к площадке'), title);
+        add('observation:'+key, action.observation_checked_at, localized('Publication observation checked','Проверена публикация'), title);
+      }
     }
-    const html = events.sort((a,b) => b.time - a.time).slice(0,5).map(event =>
+    const decisions = {
+      LAUNCH:localized('Launch decision recorded','Записано решение о запуске'),
+      PAID_ACTIVATION:localized('Paid activation check recorded','Записана проверка запуска рекламы'),
+      GROWTH_CONTROL:localized('Growth decision recorded','Записано решение о продвижении'),
+    };
+    const outcomes = {
+      SCALE:localized('Scale','Масштабировать'), CONTINUE:localized('Continue','Продолжить'),
+      MODIFY:localized('Modify','Изменить'), STOP:localized('Stop','Остановить'),
+      BLOCKED:localized('Blocked','Заблокировано'), FAILED:localized('Failed','Не удалось'),
+      SKIPPED:localized('Skipped','Пропущено'),
+    };
+    for (const record of current()?.autopilot?.recent_decisions || []) {
+      if (!decisions[record.kind]) continue;
+      const stamp = record.recorded_at;
+      const key = JSON.stringify([record.kind,stamp,record.outcome,record.decision,record.reasons]);
+      // Only recognized user-facing states here: internal enums and detailed
+      // diagnostics remain in the saved decision details.
+      add('decision:'+key, stamp, decisions[record.kind], outcomes[record.decision] || outcomes[record.outcome] || '');
+    }
+    if (searchEvent?.projectId === project()) {
+      const {completedAt, checked, attemptAt, attemptState, executionAt, additionalStartedAt} = searchEvent;
+      add('search:completed', completedAt, localized('Telegram search completed','Завершён поиск в Telegram'),
+        Number.isInteger(checked) ? localized('Targets checked · ','Проверено площадок · ') + checked : '');
+      if (['FAILED','SEARCHING'].includes(attemptState) && Date.parse(attemptAt) !== Date.parse(completedAt))
+        add('search:attempt', attemptAt, attemptState === 'FAILED'
+          ? localized('Telegram search did not complete','Поиск в Telegram не завершён')
+          : localized('Telegram search started','Начат поиск в Telegram'), '');
+      add('search:additional', additionalStartedAt, localized('Additional community search started','Начат дополнительный поиск сообществ'), '');
+      add('search:execution', executionAt, localized('Telegram publishing check recorded','Записана проверка отправки в Telegram'), '');
+    }
+    const rows = [...events.values()].sort((a,b) => b.time - a.time);
+    const row = event =>
       `<li><time datetime="${event.time.toISOString()}">${esc(resultDate(event.time))}</time><strong>${esc(event.title)}</strong><span data-i18n-ignore>${esc(event.description)}</span></li>`
-    ).join('') || `<li>${localized('No dated events available for this period.', 'За выбранный период нет событий с известной датой.')}</li>`;
+    const initial = rows.slice(0,8).map(row).join('') || `<li>${localized('No dated events available for this period.', 'За выбранный период нет событий с известной датой.')}</li>`;
+    const more = rows.length > 8 ? `<summary>${esc(localized(`Show other available events (${rows.length - 8})`,`Другие сохранённые события (${rows.length - 8})`))}</summary><ol>${rows.slice(8).map(row).join('')}</ol>` : '';
+    const note = localized('Available dated records through the report snapshot, UTC; not a complete activity log.', 'Доступные записи с известной датой на момент формирования отчёта, UTC; это не полный журнал действий.');
+    const html = JSON.stringify([initial,more,note]);
     if (panel.timelineMarkup !== html) {
-      panel.querySelector('ol').innerHTML = html;
+      panel.querySelector(':scope > ol').innerHTML = initial;
+      let details = panel.querySelector(':scope > details');
+      if (!details) { details=document.createElement('details');panel.append(details); }
+      details.hidden = !more;
+      details.innerHTML = more;
+      let coverage = panel.querySelector('.activity-timeline-coverage');
+      if (!coverage) { coverage=document.createElement('p');coverage.className='v3-meta activity-timeline-coverage';panel.append(coverage); }
+      coverage.textContent = note;
       panel.timelineMarkup = html;
     }
   }
   window.addEventListener('partizan:telegram-search-rendered', event => {
+    if (event.detail?.projectId !== project()) return;
     searchEvent = event.detail;
+    renderTimeline();
+  });
+  window.addEventListener('partizan:community-actions-rendered', event => {
+    if (event.detail?.projectId !== project()) return;
+    actionEvents = event.detail;
     renderTimeline();
   });
 
@@ -806,11 +868,11 @@
     const periodSpend=spent
       ? localized(`${money(p.spent_usd)} spent in this period`,`Расходы за период · ${money(p.spent_usd)}`)
       : localized('Period spend unavailable','Данные о расходах за период недоступны');
-    text('results-chart-total',showSpend?money(p.spent_usd):total);
+    text('results-chart-total',showSpend?money(spent?p.spent_usd:null):total);
     text('results-chart-companion',showSpend?measureCount(resultsMeasures.WORK,workCount):periodSpend);
     let totals=$('results-acquisition-summary');
-    if(!totals){totals=document.createElement('div');totals.id='results-acquisition-summary';totals.className='v3-metrics';$('results-performance').querySelector('.results-performance-head').after(totals);}
-    totals.innerHTML=metric(a.label,count)+metric('Spent',money(p.spent_usd))+metric(a.kind==='WORK'?'Communities with publications':costLabel(a),a.kind==='WORK'?a.community_count??'—':money(a.cost_per_result_usd));
+    if(!totals){totals=document.createElement('div');totals.id='results-acquisition-summary';totals.className='v3-metrics';const chart=$('results-performance').querySelector('.v5-results-chart');if(chart)chart.before(totals);else $('results-performance').querySelector('.results-performance-head').after(totals);}
+    totals.innerHTML=metric(localized(a.label,resultsMeasures[a.kind]?.tab || 'Результаты'),count)+metric(localized('Spent','Потрачено'),money(spent?p.spent_usd:null))+metric(a.kind==='WORK'?localized('Communities with publications','Сообщества с публикациями'):localized(costLabel(a),a.kind==='VISIT'?'Цена перехода':'Цена результата'),a.kind==='WORK'?a.community_count??'—':money(a.cost_per_result_usd));
     if (p.meta_bot) {
       totals.insertAdjacentHTML('beforeend',
         metric('Meta link visits', p.meta_bot.link_visits, 'Recorded by Partizan campaign links.')
@@ -832,14 +894,14 @@
       const cost=a.kind!=='WORK'&&n>0&&c.spent_usd!=null?c.spent_usd/n:null;
       return `<tr><th scope="row"><button class="text-button" data-v3-channel="${esc(c.platform)}">${esc(name(c.platform))} →</button></th><td>${esc(money(c.spent_usd))}</td><td>${n??'Not measured'}</td><td>${a.kind==='WORK'?'Not measured':esc(money(cost))}</td></tr>`;
     }).join('')+(p.unassigned_spend_usd>0?`<tr><th scope="row">Unassigned spend</th><td>${esc(money(p.unassigned_spend_usd))}</td><td>Not assigned</td><td>—</td></tr>`:'');
-    text('results-spend-note',spent?'Period costs include fees. Acquisition costs are withheld where measurement and spending coverage differ.':`Dated period costs are unavailable. Canonical all-time spend: ${money(payload.all_time_spent_usd)}.`);
+    text('results-spend-note',spent?localized('Period costs include fees. Acquisition costs are withheld where measurement and spending coverage differ.','Расходы за период включают комиссии. Стоимость результата не рассчитывается, если расходы и измеренные события охватывают разные каналы.'):localized(`Dated period costs are unavailable. Canonical all-time spend: ${money(payload.all_time_spent_usd)}.`,`Расходы с датой за период недоступны. Подтверждённые расходы за всё время: ${money(payload.all_time_spent_usd)}.`));
     const pubTable=$('results-publication-rows').closest('.results-performance-section');
     pubTable.classList.add('v5-published');
     pubTable.querySelector('h2').textContent='Confirmed publications';pubTable.querySelector('p').textContent='Open an item for its content, original context and historical preparation basis. Times are shown in UTC.';
     $('results-publication-rows').innerHTML=p.publications.slice(0,visible).map(row=>`<tr><td><strong>${esc(row.title)}</strong><small>${esc(name(row.platform))}</small></td><td>${esc(resultDate(row.published_at))}</td><td>${a.kind==='PAID'&&row.customers!=null?row.customers:'Not measured'}</td><td><button class="text-button" data-v3-publication="${esc(row.action_id)}">Details →</button></td></tr>`).join('');
     $('results-publications-empty').hidden=p.publications.length>0;
     text('results-publications-empty','No confirmed publications in this period. Drafts and attempts are not counted.');
-    text('results-publication-coverage',`${Math.min(visible,p.publications.length)} of ${p.publication_count} confirmed publications · Publication date and acquisition-event date are separate.`);
+    text('results-publication-coverage',localized(`${Math.min(visible,p.publications.length)} of ${p.publication_count} confirmed publications · Publication date and acquisition-event date are separate.`,`Показано ${Math.min(visible,p.publications.length)} из ${p.publication_count} подтверждённых публикаций · Дата публикации и дата события атрибуции могут различаться.`));
     $('results-more-publications').hidden=visible>=p.publications.length;
     const definitions=$('results-performance').querySelector('.results-performance-definitions');definitions.innerHTML=`<summary>Measurement definitions & coverage</summary><p>${esc(measurementText(a))}</p><button class="text-button" data-v3-measurement>What is measured →</button>`;
     return true;
@@ -922,9 +984,11 @@
   function clear(){
     $('settings-shortcuts').hidden = true;
     $('activity-timeline').hidden = true;
-    $('activity-timeline').querySelector('ol').replaceChildren();
+    $('activity-timeline').querySelector(':scope > ol').replaceChildren();
+    $('activity-timeline').querySelector(':scope > details')?.remove();
+    $('activity-timeline').querySelector('.activity-timeline-coverage')?.remove();
     $('activity-timeline').timelineMarkup = '';
-    searchEvent = null;
+    searchEvent = null; actionEvents = null;
     clearOutcome();nestedDetails.clear();latest=null;evidence=null;undatedExpanded=false;$('workspace-strategy-summary')?.remove();close();dialog.replaceChildren();savedFocus=null;$('growth-publication-list')?.replaceChildren();$('growth-channels')?.replaceChildren();delete $('growth-channels').dataset.channelCards;historyFilters.status='EXECUTED';historyPeriod=null;historyFilters.days=null;historyFilters.platform='ALL';$('workspace-history-filters')?.remove();entry.hidden=true;document.body.classList.remove('workspace-v3');$('growth-period-control').hidden=true;text('growth-period-label','All-time results · Recorded payments');$('results-acquisition-summary')?.remove();clearResultsPlot();}
   window.PartizanWorkspaceV3={renderHome,renderResults,clear,compactStatus};
   function selectPeriod(days) {
@@ -940,7 +1004,7 @@
     if(['7','30'].includes(requested))period=requested;
     applyingRoute=true;
     if(['overview','review','results','activity','strategy','channels','project','settings'].includes(parts[0])){
-      close();navigate(parts[0],{view:parts[1]});
+      close();navigate(parts[0],{view:parts[1],scroll:false});
       if(parts[0]==='project'&&parts[1])document.querySelectorAll('.project-evidence-nav button').forEach(b=>{if(b.dataset.projectView===parts[1])b.click();});
     }
     if(parts[0]==='publication')publication(parts[1]);
@@ -952,6 +1016,25 @@
     if(parts[0]==='results')revealPlotDay(resultsPlot.querySelector('button[aria-checked=true]'));
     if(current())renderHome(current());
     applyingRoute=false;
+  }
+  function revealLlmCosts() {
+    // Results' owner-only costs section becomes visible via the performance
+    // adapter after the route changes. Wait for route replay/layout before
+    // focusing and scrolling the actual heading rather than the old panel.
+    const requestedProject = project();
+    navigate('results');setHash('results');
+    const costs = $('results-llm-costs');
+    costs.open = true;
+    const frame = callback => typeof window.requestAnimationFrame === 'function'
+      ? window.requestAnimationFrame(callback) : window.setTimeout(callback, 0);
+    frame(() => frame(() => {
+      if (project() !== requestedProject || !/^#\/results(?:\?|$)/.test(location.hash)
+          || costs.hidden || costs.closest('.tab-panel.hidden,[data-design-hidden]')) return;
+      costs.open = true;
+      const heading = costs.querySelector('summary');
+      heading.focus({preventScroll:true});
+      heading.scrollIntoView?.({block:'center',inline:'nearest'});
+    }));
   }
   document.addEventListener('click',event=>{
     const el=event.target.closest('button');if(!el||!enabled())return;
@@ -1004,7 +1087,7 @@
       return;
     }
     if(el.matches('[data-task-search-details]')){navigate('activity',{view:'progress'});setHash('activity/progress');return;}
-    if(el.matches('[data-task-llm],#settings-llm')){navigate('results');setHash('results');const costs=$('results-llm-costs');costs.open=true;costs.querySelector('summary').focus();return;}
+    if(el.matches('[data-task-llm],#settings-llm')){revealLlmCosts();return;}
     if(el.matches('[data-v3-close]')){if(isDetailRoute(location.hash)){closeRoute();}else close();return;}
     if(el.matches('[data-v3-back]')){history.back();return;}
     if(el.matches('[data-v3-product]')){close();navigate('project');setHash('project/product');return;}
@@ -1064,4 +1147,5 @@
   window.addEventListener('partizan:workspace-ready', receiveWorkspace);
   window.addEventListener('partizan:workspace-snapshot', receiveWorkspace);
   window.dispatchEvent(new CustomEvent('partizan:workspace-snapshot-request'));
+  window.dispatchEvent(new CustomEvent('partizan:launch-state-request', {detail:{projectId:project()}}));
 })();

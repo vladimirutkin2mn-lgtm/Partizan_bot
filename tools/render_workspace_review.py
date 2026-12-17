@@ -676,12 +676,17 @@ with sync_playwright() as p:
     costs = page.locator('#results-llm-costs')
     page.locator('[data-task-llm]').click()
     costs.get_by_text('$0.017082 (partial)', exact=True).first.wait_for()
+    page.wait_for_function("""() => {
+        const summary = document.querySelector('#results-llm-costs summary');
+        const box = summary.getBoundingClientRect();
+        return box.top >= 0 && box.bottom <= innerHeight;
+    }""")
     assert 'No data' in costs.inner_text()
     assert 'Cost unavailable' in costs.inner_text()
     assert 'separate from Growth Balance' in costs.inner_text()
     costs.screenshot(path=str(OUT / "57-v3-llm-costs.png"))
     page.set_viewport_size({'width': 320, 'height': 844})
-    page.locator('[data-report-period="30"]').click()
+    page.locator('.v5-report-period [data-report-period="30"]').click()
     assert page.locator('#results-period').input_value() == "30"
     assert costs.locator('.results-llm-daily tbody tr').count() == 30
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), 'LLM costs overflow'
@@ -708,7 +713,7 @@ with sync_playwright() as p:
     mobile.goto("https://partizan.test/workspace?project=project-1")
     mobile.locator("#growth-channels [role=status]").wait_for()
     mobile.locator("#growth-run-title").filter(has_text="Next search").wait_for()
-    period_control = mobile.locator("#growth-period-select")
+    period_control = mobile.locator("#growth-period-control")
     recent = mobile.locator("#workspace-outcome-receipt")
     nav = mobile.locator("#workspace-navigation")
     summary = mobile.locator("#growth-dashboard .growth-summary")
@@ -821,6 +826,29 @@ with sync_playwright() as p:
     days = chart.get_by_role("radio")
     results_period = mobile.locator("#results-period")
     day_detail = mobile.locator("#results-day-readout")
+
+    def assert_chart_selection_above_ticks():
+        selected = chart.locator('[role="radio"][aria-checked="true"]')
+        assert selected.count() == 1
+        geometry = selected.evaluate("""button => {
+            const plot = button.querySelector('.results-day-plot');
+            const axisTop = Math.min(...[...button.parentElement.querySelectorAll('.results-chart-tick')]
+                .map(tick => tick.getBoundingClientRect().top));
+            const buttonStyle = getComputedStyle(button), plotStyle = getComputedStyle(plot);
+            return {buttonBackground: buttonStyle.backgroundColor, buttonShadow: buttonStyle.boxShadow,
+                    plotBackground: plotStyle.backgroundColor, plotShadow: plotStyle.boxShadow,
+                    focusVisible: button.matches(':focus-visible'), plotOutline: plotStyle.outlineStyle,
+                    plotOutlineOffset: parseFloat(plotStyle.outlineOffset),
+                    plotBottom: plot.getBoundingClientRect().bottom, axisTop};
+        }""")
+        assert geometry['buttonBackground'] == 'rgba(0, 0, 0, 0)', geometry
+        assert geometry['buttonShadow'] == 'none', geometry
+        assert geometry['plotBackground'] != 'rgba(0, 0, 0, 0)', geometry
+        assert geometry['plotShadow'] != 'none', geometry
+        assert geometry['plotBottom'] <= geometry['axisTop'] + 1, geometry
+        if geometry['focusVisible']:
+            assert geometry['plotOutline'] != 'none' and geometry['plotOutlineOffset'] <= 0, geometry
+
     assert results_period.evaluate(
         "p => p.closest('.results-period-group').contains(document.getElementById('results-period-dates'))"
     )
@@ -831,19 +859,25 @@ with sync_playwright() as p:
     assert "publication" in day_detail.inner_text()
     days.first.press("ArrowRight")
     assert days.nth(1).get_attribute("aria-checked") == "true"
+    assert_chart_selection_above_ticks()
     assert mobile.locator("#results-performance input[type=range]").count() == 0
     mobile.screenshot(path=str(OUT / "65-mobile-results-selected-day.png"))
     mobile.set_viewport_size({"width": 320, "height": 740})
-    mobile.locator('[data-report-period="30"]').tap()
+    mobile.locator('.v5-report-period [data-report-period="30"]').tap()
     assert results_period.input_value() == "30"
     assert days.count() == 30
+    for day in (days.first, days.last):
+        day.tap()
+        assert day.get_attribute("aria-checked") == "true"
+        assert_chart_selection_above_ticks()
     days.nth(22).tap()
     assert days.nth(22).get_attribute("aria-checked") == "true"
+    assert_chart_selection_above_ticks()
     assert mobile.evaluate(
         "document.documentElement.scrollWidth <= innerWidth"
     ), "30-day chart overflows the page"
     mobile.screenshot(path=str(OUT / "66-mobile-results-30-day.png"))
-    mobile.locator('[data-report-period="7"]').tap()
+    mobile.locator('.v5-report-period [data-report-period="7"]').tap()
     assert results_period.input_value() == "7"
     mobile.set_viewport_size({"width": 390, "height": 740})
 
@@ -917,11 +951,12 @@ with sync_playwright() as p:
     mobile.screenshot(path=str(OUT / "68-overview-ru.png"))
     trend.tap()
     mobile.get_by_role("heading", name="Результаты", exact=True).wait_for()
-    mobile.locator('[data-report-period="30"]').tap()
+    mobile.locator('.v5-report-period [data-report-period="30"]').tap()
     days = mobile.locator("#results-chart-bars [role=radio]")
     assert days.count() == 30
     days.nth(1).tap()
     assert days.nth(1).get_attribute("aria-checked") == "true"
+    assert_chart_selection_above_ticks()
     mobile.screenshot(path=str(OUT / "69-results-month-ru.png"))
     mobile.reload()
     mobile.wait_for_function("document.documentElement.lang === 'ru'")
@@ -942,11 +977,212 @@ with sync_playwright() as p:
     mobile.set_viewport_size({"width": 320, "height": 740})
     assert not mobile.locator("[data-v3-publications-trend]").is_visible()
     assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth"), "Empty week overflows"
+
+    # Protect the Russian bottom tabs, the hero date against the artwork, and
+    # the full customer metric label on small touch screens. A page-wide
+    # scrollWidth check alone would miss overlapping text inside adjacent cells.
+    for width in (320, 360):
+        mobile.set_viewport_size({"width": width, "height": 740})
+        labels = nav.evaluate("""nav => {
+            const range = document.createRange();
+            return [...nav.querySelectorAll(':scope > button')]
+                .filter(button => button.getBoundingClientRect().width > 0)
+                .map(button => {
+                    const box = button.getBoundingClientRect();
+                    const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+                    const rects = [];
+                    while (walker.nextNode()) {
+                        const node = walker.currentNode;
+                        if (!node.textContent.trim() || node.parentElement.closest('#task-review-badge')) {
+                            continue;
+                        }
+                        range.selectNodeContents(node);
+                        rects.push(...range.getClientRects());
+                    }
+                    return {text: button.textContent.trim(), height: box.height,
+                            buttonLeft: box.left, buttonRight: box.right,
+                            left: Math.min(...rects.map(rect => rect.left)),
+                            right: Math.max(...rects.map(rect => rect.right)),
+                            inside: rects.length > 0 && rects.every(rect =>
+                                rect.left >= box.left - 1 && rect.right <= box.right + 1 &&
+                                rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1)};
+                });
+        }""")
+        labels.sort(key=lambda label: label['buttonLeft'])
+        assert len(labels) == 4, labels
+        assert any('На согласование' in label['text'] for label in labels), labels
+        assert all(label['inside'] and label['height'] >= 44 for label in labels), (width, labels)
+        adjacent = zip(labels[:-1], labels[1:], strict=True)
+        assert all(right['left'] - left['right'] >= 4 for left, right in adjacent), (width, labels)
+        assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+
+        hero_readability = mobile.locator('#growth-period-label').evaluate("""label => {
+            const style = getComputedStyle(label);
+            const rgb = color => color.match(/[\\d.]+/g).map(Number);
+            const luminance = color => rgb(color).slice(0, 3).map(value => {
+                const s = value / 255;
+                return s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4;
+            }).reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0);
+            const light = luminance(style.color), dark = luminance(style.backgroundColor);
+            const date = label.getBoundingClientRect();
+            const controls = document.getElementById('growth-period-control').getBoundingClientRect();
+            const card = label.closest('.v5-cover').getBoundingClientRect();
+            return {fontSize: parseFloat(style.fontSize), alpha: rgb(style.backgroundColor)[3] ?? 1,
+                    contrast: (Math.max(light, dark) + .05) / (Math.min(light, dark) + .05),
+                    belowControls: date.top >= controls.bottom - 1,
+                    insideCard: date.left >= card.left && date.right <= card.right};
+        }""")
+        assert hero_readability['fontSize'] >= 12, (width, hero_readability)
+        assert hero_readability['alpha'] == 1 and hero_readability['contrast'] >= 4.5, (
+            width, hero_readability
+        )
+        assert hero_readability['belowControls'] and hero_readability['insideCard'], (width, hero_readability)
+
+        customer_label = mobile.locator('#growth-measurement-summary > span')
+        assert customer_label.inner_text() == 'Привлечённые клиенты'
+        customer_text = customer_label.evaluate("""label => {
+            const word = label.firstChild;
+            const range = document.createRange();
+            const box = label.closest('#growth-measurement-summary').getBoundingClientRect();
+            const style = getComputedStyle(label);
+            return {hyphens: style.hyphens, wordsFit: [...word.textContent.matchAll(/\\S+/g)].every(match => {
+                range.setStart(word, match.index);
+                range.setEnd(word, match.index + match[0].length);
+                const rects = [...range.getClientRects()];
+                return rects.length === 1 && rects[0].left >= box.left - 1 && rects[0].right <= box.right + 1;
+            })};
+        }""")
+        assert customer_text['hyphens'] == 'none' and customer_text['wordsFit'], (width, customer_text)
+
+    mobile.set_viewport_size({"width": 320, "height": 740})
     mobile.screenshot(path=str(OUT / "71-overview-quiet-week-ru-320.png"))
     month_shortcut.tap()
     assert mobile.locator("#growth-period-select").input_value() == "30"
     assert mobile.locator("[data-v3-publications-trend]").is_visible()
+
+    # Cover the wider 430px phone through real navigation in the same already
+    # loaded Russian fixture rather than rendering an additional full suite.
+    mobile.set_viewport_size({"width": 430, "height": 740})
+
+    def assert_mobile_section(section, visible_selector=None):
+        mobile.locator(f'#workspace[data-page="{section}"]').wait_for()
+        if visible_selector:
+            mobile.locator(visible_selector).wait_for()
+        assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth"), (
+            f"430px {section} overflow"
+        )
+        assert nav.bounding_box()['height'] >= 44
+
+    def open_more_section(selector):
+        more.tap()
+        panel.locator(selector).tap()
+        assert not panel.is_visible()
+
+    assert_mobile_section('overview', '#growth-dashboard')
+    mobile.evaluate("scrollTo(0, 0)")
+    mobile.screenshot(path=str(OUT / "81-mobile-overview-ru-430.png"))
+    review_tab.tap()
+    assert_mobile_section('review', '#workspace-review-queue')
+    open_more_section('[data-workspace-section="activity"]')
+    assert_mobile_section('activity', '.v5-activity-main')
+    mobile.locator('#design-results-nav [data-design-result="history"]').tap()
+    assert_mobile_section('activity', '#workspace-history-filters')
+    results_tab.tap()
+    assert_mobile_section('results', '#results-chart-bars')
+    assert_chart_selection_above_ticks()
+    chart.scroll_into_view_if_needed()
+    mobile.screenshot(path=str(OUT / "82-mobile-results-ru-430.png"))
+    open_more_section('[data-tab="channels"]')
+    assert_mobile_section('channels', '#channel-snapshot')
+    mobile.locator('#channel-snapshot [data-design-manage="TELEGRAM"]').tap()
+    assert_mobile_section('channels', '.channel-manage-telegram [data-telegram-manage-back]')
+    mobile.locator('.channel-manage-account-row').wait_for()
+    mobile.evaluate("scrollTo(0, 0)")
+    mobile.screenshot(path=str(OUT / "83-mobile-telegram-ru-430.png"))
+    open_more_section('[data-workspace-section="strategy"]')
+    assert_mobile_section('strategy', '#workspace-strategy-summary')
+    open_more_section('#workspace-project-entry')
+    assert_mobile_section('project', '.project-evidence-nav')
+    open_more_section('[data-tab="settings"]')
+    assert_mobile_section('settings', '#settings-llm')
+    mobile.locator('#settings-llm').tap()
+    assert_mobile_section('results', '#results-llm-costs[open]')
+    mobile.wait_for_function("""() => {
+        const summary = document.querySelector('#results-llm-costs summary').getBoundingClientRect();
+        const nav = document.getElementById('workspace-navigation').getBoundingClientRect();
+        return summary.top >= 0 && summary.bottom <= nav.top;
+    }""")
     mobile.close()
+
+    # Post-672 parity: a route switch from a long page must show the next
+    # heading; a short desktop page must not leave legal links mid-screen.
+    page.set_viewport_size({"width": 1365, "height": 950})
+    page.goto("https://partizan.test/workspace?project=project-1#/results?period=30")
+    page.reload()
+    page.locator("#results-chart-bars").wait_for()
+    page.evaluate("scrollTo(0,document.documentElement.scrollHeight)")
+    assert page.evaluate("scrollY") > 0
+    page.locator('[data-workspace-section="review"]').click()
+    page.get_by_text("No drafts need your review", exact=True).wait_for()
+    page.wait_for_function("scrollY === 0")
+    desktop_legal = page.locator('.rd-legal-footer [aria-label="Legal links"]')
+    box = desktop_legal.bounding_box()
+    assert box is not None and 0 <= 950 - box["y"] - box["height"] <= 100, box
+    page.screenshot(path=str(OUT / "75-desktop-empty-review.png"))
+    page.locator('[data-workspace-section="activity"]').click()
+    page.locator(".v5-activity-main").wait_for()
+    assert page.locator(".v5-activity-side").is_visible()
+    page.screenshot(path=str(OUT / "76-desktop-activity-columns.png"), full_page=True)
+    page.set_viewport_size({"width": 390, "height": 844})
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    side_y = page.locator(".v5-activity-side").bounding_box()["y"]
+    main_y = page.locator(".v5-activity-main").bounding_box()["y"]
+    assert side_y < main_y
+    page.screenshot(path=str(OUT / "80-mobile-activity-columns.png"), full_page=True)
+    page.set_viewport_size({"width": 1365, "height": 950})
+    page.locator('[data-tab="settings"]').click()
+    page.locator("#settings-llm").click()
+    page.wait_for_function("""() => {
+        const details = document.getElementById('results-llm-costs');
+        const rect = details.querySelector('summary').getBoundingClientRect();
+        return details.open && rect.top >= 0 && rect.bottom <= innerHeight;
+    }""")
+    page.screenshot(path=str(OUT / "77-settings-llm-anchor.png"))
+
+    # Meta is preparation-only in this fixture. Entering or leaving its
+    # focused settings must not prepare an ad, mutate placements or launch.
+    channels.append(dict(
+        channels[0], platform="INSTAGRAM", label="Instagram & Facebook",
+        mode="OFF", publisher_mode="PARTIZAN_MANAGED", meta_account_mode="PARTIZAN_MANAGED",
+        meta_ad_preview_available=True, meta_ad_preview_enabled=True,
+        meta_delivery={"placement": "BOTH"}, connected=False,
+    ))
+    page.goto("https://partizan.test/workspace?project=project-1#/channels?period=7")
+    page.reload()
+    meta_card = page.locator('#channel-snapshot [data-design-manage="INSTAGRAM"]')
+    meta_card.click()
+    meta_settings = page.locator(".channel-manage-meta")
+    meta_settings.wait_for()
+    assert meta_settings.locator("[data-meta-placement]").input_value() == "BOTH"
+    assert meta_settings.locator('[data-meta-ad-preview="view"]').count() >= 1
+    assert not page.locator('[data-execution-platform="TELEGRAM"]').is_visible()
+    assert meta_settings.locator(".channel-manage-meta-advanced").get_attribute("open") is None
+    page.screenshot(path=str(OUT / "78-meta-focused-desktop.png"))
+    page.locator("#partizan-ui-language").select_option("ru")
+    page.wait_for_function("""() =>
+        document.querySelector('.channel-manage-meta [data-meta-placement]')
+            ?.closest('label').textContent.includes('Размещение')
+    """)
+    selected_placement = meta_settings.locator("[data-meta-placement] option:checked")
+    assert selected_placement.text_content() == "Facebook и Instagram"
+    for width in (320, 390, 430, 768):
+        page.set_viewport_size({"width": width, "height": 844})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.screenshot(path=str(OUT / "79-meta-focused-mobile-ru.png"), full_page=True)
+    meta_settings.locator("[data-meta-manage-back]").click()
+    assert not meta_settings.is_visible()
+    assert meta_card.is_visible()
 
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors

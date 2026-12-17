@@ -489,6 +489,20 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 .results-chart-dense .results-chart-day:first-child .results-chart-tick{align-self:flex-start}
 .results-chart-dense .results-chart-day:last-child .results-chart-tick{align-self:flex-end}
 @media(hover:hover){.results-chart-interactive .results-chart-day:hover:not([aria-checked=true]){background:rgba(37,118,81,.07)}}
+/* Keep mobile interaction feedback above the baseline so dense date labels stay clear. */
+@media(max-width:760px){
+  .results-chart-interactive .results-chart-day{-webkit-tap-highlight-color:transparent}
+  .results-chart-interactive .results-chart-day[aria-checked=true]{background:transparent;box-shadow:none}
+  .results-chart-interactive .results-day-plot{border-radius:4px 4px 0 0}
+  .results-chart-interactive .results-chart-day[aria-checked=true] .results-day-plot{background:rgba(37,118,81,.12);box-shadow:inset 0 0 0 1px rgba(37,118,81,.42)}
+  .results-chart-interactive .results-chart-day:focus-visible{outline:none}
+  .results-chart-interactive .results-chart-day:focus-visible .results-day-plot{outline:2px solid var(--accent);outline-offset:-2px}
+  .results-chart-interactive .results-chart-day:active:not([aria-checked=true]) .results-day-plot{background:rgba(37,118,81,.12)}
+}
+@media(max-width:760px) and (hover:hover){
+  .results-chart-interactive .results-chart-day:hover:not([aria-checked=true]){background:transparent}
+  .results-chart-interactive .results-chart-day:hover:not([aria-checked=true],:active) .results-day-plot{background:rgba(37,118,81,.07)}
+}
 @media(pointer:coarse){.results-period-group select{min-height:44px;font-size:16px}.results-chart-controls button{min-height:44px}}
 @media(max-width:420px){
   .results-chart-interactive:not(.results-chart-dense) .results-chart-day .results-chart-tick{font-size:0}

@@ -16,6 +16,7 @@
   const escapeHtml = (value) => String(value == null ? '' : value).replace(/[&<>'"]/g, (char) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;',
   })[char]);
+  const tr = (en, ru) => document.documentElement.lang === 'ru' ? ru : en;
 
   const currentProjectId = () => {
     const fromUrl = new URLSearchParams(window.location.search).get('project');
@@ -111,7 +112,7 @@
     if (!value) return '';
     const when = new Date(value);
     if (Number.isNaN(when.getTime())) return '';
-    return when.toLocaleString('en-GB', { timeZone: 'Europe/Moscow', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+    return when.toLocaleString(tr('en-GB','ru-RU'), { timeZone: 'Europe/Moscow', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
   };
 
   const statusTime = (value) => {
@@ -227,9 +228,9 @@
     const overview = root.querySelector('.task-latest-search');
     if (overview) {
       const accessSummary = access ? (access.checked
-        ? `${countText(access.checked, 'target')} checked, ${access.ready} with write access`
-        : 'No targets checked for write access') : 'Result details not recorded';
-      setOptionalText(overview, completed ? `Last completed search · ${completed} MSK · ${accessSummary}` : '');
+        ? tr(`${countText(access.checked, 'target')} checked, ${access.ready} with write access`,`Проверено площадок: ${access.checked}, право писать подтверждено: ${access.ready}`)
+        : tr('No targets checked for write access','Право писать ни на одной площадке не проверялось')) : tr('Result details not recorded','Подробности результата не сохранены');
+      setOptionalText(overview, completed ? tr(`Last completed search · ${completed} MSK · ${accessSummary}`,`Последний завершённый поиск · ${completed} МСК · ${accessSummary}`) : '');
     }
     const result = root.querySelector('[data-latest-search-result]');
     if (!result) return;
@@ -237,22 +238,22 @@
     const time = scheduleLabel(prospect?.started_at);
     const sources = Array.isArray(prospect?.stages) ? prospect.stages : [];
     const detail = sources.filter(stage => ['native', 'catalog'].includes(stage.stage))
-      .map(stage => [stage.label, stage.detail, stage.candidate_count > 0 ? `(${countText(stage.candidate_count, 'candidate')})` : ''].filter(Boolean).join(' '));
+      .map(stage => [stage.label, stage.detail, stage.candidate_count > 0 ? tr(`(${countText(stage.candidate_count, 'candidate')})`,`(кандидатов: ${stage.candidate_count})`) : ''].filter(Boolean).join(' '));
     const links = sources.find(stage => stage.stage === 'registry')?.linked_community_count;
-    if (links > 0) detail.unshift(`${countText(links, 'new community reference')} awaiting verification`);
-    const prospectText = time ? `Additional community search · ${time} MSK. ${detail.join('. ')}` : '';
+    if (links > 0) detail.unshift(tr(`${countText(links, 'new community reference')} awaiting verification`,`Новых ссылок на сообщества для проверки: ${links}`));
+    const prospectText = time ? tr(`Additional community search · ${time} MSK. ${detail.join('. ')}`,`Дополнительный поиск сообществ · ${time} МСК. ${detail.join('. ')}`) : '';
     setOptionalText(result.querySelector('[data-additional-community-search]'), prospectText);
     const counts = result.querySelector('[data-latest-search-counts]');
     counts.hidden = !access;
     counts.querySelectorAll('[data-access-count]').forEach(node => setText(node, access ? String(access[node.dataset.accessCount]) : ''));
-    setOptionalText(result.querySelector('[data-latest-search-completed]'), completed ? `${completed} MSK` : '');
+    setOptionalText(result.querySelector('[data-latest-search-completed]'), completed ? `${completed} ${tr('MSK','МСК')}` : '');
     setOptionalText(result.querySelector('[data-latest-search-access-note]'), completed ? accessNote(access)
       : cached ? 'No completed Telegram search is recorded yet.'
       : readState === 'FAILED' ? 'The last search result could not be read.' : 'Reading the last search result…');
     const prepared = recordedCompletion ? record.drafts_prepared : null;
     const drafts = !isCount(prepared) ? "Draft preparation wasn't recorded for this search."
       : prepared === 0 ? 'No drafts were prepared in this search.'
-      : `${countText(prepared, 'draft')} prepared in this search.`;
+      : tr(`${countText(prepared, 'draft')} prepared in this search.`,`В ходе поиска подготовлено черновиков: ${prepared}.`);
     setOptionalText(result.querySelector('[data-latest-search-drafts]'), completed ? drafts : '');
     result.querySelector('.activity-v5-search-details').hidden = !completed && !prospectText;
   };
@@ -329,7 +330,7 @@
       let next = value?.next_at ? scheduleLabel(value.next_at) : 'Not confirmed';
       if (state === 'PAUSED') next = 'Paused · Waiting for resume';
       if (state === 'OFF' || state === 'RESEARCH_ONLY') next = 'Automatic search is not enabled';
-      if (state === 'SEARCHING') next = value.started_at ? `Started ${scheduleLabel(value.started_at)}` : 'Start time not available';
+      if (state === 'SEARCHING') next = value.started_at ? tr(`Started ${scheduleLabel(value.started_at)}`,`Начат ${scheduleLabel(value.started_at)}`) : 'Start time not available';
       put('badge', labels[0]); put('title', labels[1]); put('copy', labels[2]);
       root.querySelector('[data-activity-field="copy"]').hidden =
         prefix === 'discovery-run' && state === 'SCHEDULED';
@@ -340,8 +341,8 @@
       put('next', next);
       put('channel', ({ AUTO: 'Enabled', OFF: 'Off', RESEARCH_ONLY: 'Research only' })[value?.channel_mode] || 'Not available');
       put('connection', ({ CONNECTED: 'Connected', NOT_CONNECTED: 'Not connected' })[value?.connection_state] || 'Not available');
-      const attempt = ({ COMPLETED: 'Completed', FAILED: 'Failed', SEARCHING: 'In progress', UNCONFIRMED: 'Completion not confirmed' })[value?.attempt_state];
-      put('attempt', value?.last_attempt_at ? `${attempt || 'Recorded'} · ${scheduleLabel(value.last_attempt_at)}` : 'Not available');
+      const attempt = ({ COMPLETED: tr('Completed','Завершён'), FAILED: tr('Failed','Не завершился'), SEARCHING: tr('In progress','В процессе'), UNCONFIRMED: tr('Completion not confirmed','Завершение не подтверждено') })[value?.attempt_state];
+      put('attempt', value?.last_attempt_at ? `${attempt || tr('Recorded','Записан')} · ${scheduleLabel(value.last_attempt_at)}` : 'Not available');
       put('permission', ({ ENABLED: 'Permission saved · Normal execution checks still apply', PAUSED: 'Automatic publications paused', REVOKED: 'Permission revoked', NOT_CONFIGURED: 'Automatic publication permission not configured' })[value?.publication_permission] || 'Not available');
       root.querySelector('[data-overdue-row]').hidden = !value?.overdue_at;
       put('overdue', scheduleLabel(value?.overdue_at) || 'Not available');
@@ -371,9 +372,14 @@
         outcome.after(publishing);
       }
       const limits = value?.publishing;
+      const limitMessage = window.PartizanLocale?.copy(limits?.message) ?? limits?.message ?? '';
+      const limitTiming = limits?.state === 'WAITING_LIMIT' ? tr(
+        ' Up to '+limits.max_publishes_per_day+' confirmed publication(s) per rolling 24 hours. Next publication check allowed after '+scheduleLabel(limits.next_allowed_at)+'. This is not a scheduled send.',
+        ' За скользящие 24 часа — не более '+limits.max_publishes_per_day+' подтверждённых публикаций. Следующая проверка возможности отправки — после '+scheduleLabel(limits.next_allowed_at)+' МСК. Это не запланированная отправка.'
+      ) : '';
       const publishingCopy = ['PAUSED','OFF','RESEARCH_ONLY'].includes(state)
         ? (state==='PAUSED'?'Automatic publication is paused.':'Automatic publication is not enabled for this channel.')
-        : limits ? `${limits.message}${limits.state==='WAITING_LIMIT' ? ' Up to '+limits.max_publishes_per_day+' confirmed publication(s) per rolling 24 hours. Next publication check allowed after '+scheduleLabel(limits.next_allowed_at)+'. This is not a scheduled send.' : ''}` : '';
+        : limits ? limitMessage + limitTiming : '';
       setOptionalText(publishing, publishingCopy);
       placeActivityPublication(root, outcome, publishing, value?.execution, limits, state);
     }
@@ -382,6 +388,10 @@
       projectId, completedAt:cached?.latestSearch?.completed_at || value?.last_success_at,
       checked:accessCounts(cached?.latestSearch?.access)?.checked,
       lastPublicationAt:value?.last_publication_at,
+      attemptAt:value?.last_attempt_at,
+      attemptState:value?.attempt_state,
+      executionAt:value?.execution?.recorded_at,
+      additionalStartedAt:cached?.additionalCommunitySearch?.started_at,
     }}));
   };
 
