@@ -1,7 +1,8 @@
 """P5 isolated logical assignments and reservations, never execution authorization.
 
 Only internal reviewed inputs can reach this service. No HTTP writes, provider
-calls, real receipts, spending, profile mutations, activation or release.
+calls, real receipts, spending or real profile mutations. P6 adds a separate
+synthetic lifecycle; these claims still never grant execution authority.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ SCOPES = "profile_assignment_scopes_v1"
 ASSIGN_RECEIPTS = "profile_assignment_receipts_v1"
 DEFICITS = "profile_deficit_requests_v1"
 CLAIMS = "profile_logical_claims_v1"
+LIFECYCLE_GATE = "p6_lifecycle_gate"
 MAX_SESSION_AGE = timedelta(hours=24)
 _ROLES = {"SEARCH", "PUBLISH"}
 _OUTCOMES = {"SIMULATED_CONFIRMED", "PROVEN_NO_EFFECT", "UNKNOWN"}
@@ -49,6 +51,20 @@ _OUTCOMES = {"SIMULATED_CONFIRMED", "PROVEN_NO_EFFECT", "UNKNOWN"}
 
 class AssignmentError(ValueError):
     """Stable code only; never expose a conflicting project's identity."""
+
+
+def scope_open(scope: dict | None) -> bool:
+    """Absent gate is the original P5 simulation; malformed gates fail closed."""
+    if scope is None or LIFECYCLE_GATE not in scope:
+        return True
+    gate = scope[LIFECYCLE_GATE]
+    return (
+        isinstance(gate, dict) and gate.get("disabled") is False
+        and gate.get("deleted") is False and gate.get("reasons") == []
+        and gate.get("pause") is None
+        and type(gate.get("min_allocation_revision")) is int
+        and gate["min_allocation_revision"] >= 0
+    )
 
 
 def _uid(value) -> str:
@@ -256,6 +272,8 @@ class ProfileAssignments:
 
     def available_accounts(self, project_id, role, *, now: datetime) -> tuple[ReadyPoolAccount, ...]:
         project = _uid(project_id)
+        if not scope_open(self.store.get(SCOPES, project)):
+            return ()
         output = []
         for raw in self.store.list_namespace(ACCOUNT_NAMESPACE):
             ready = self.ready_account(raw["id"], role, now=now)
@@ -264,9 +282,13 @@ class ProfileAssignments:
             binding = self.store.get(BINDINGS, ready.identity.key)
             if binding is not None and (
                 binding["project_id"] != project or binding["role"] != role
-                or binding["status"] != "RESERVED"
+                or binding["status"] not in {"RESERVED", "ACTIVE"}
             ):
                 continue
+            if binding is not None and binding["status"] == "ACTIVE":
+                from app.project_profile_lifecycle import active_profile_guards
+                if active_profile_guards(self.store, binding) is None:
+                    continue
             output.append(ReadyPoolAccount(
                 ready.account_id, ready.identity, ready.role, ready.status,
                 ready.session_revision, ready.account_revision,
@@ -292,7 +314,7 @@ class ProfileAssignments:
 
     def _scope(self, project):
         old = self.store.get(SCOPES, project)
-        new = {"project_id": project, "revision": (old or {}).get("revision", 0) + 1}
+        new = {**deepcopy(old or {}), "project_id": project, "revision": (old or {}).get("revision", 0) + 1}
         return SCOPES, project, old, new
 
     def _strategy(self, context, strategy_id, strategy_revision, requirement, now):
@@ -380,7 +402,12 @@ class ProfileAssignments:
                 return None
             if receipt["intent"] != intent:
                 raise AssignmentError("idempotency_conflict")
-            return ProfileBinding.parse(receipt["binding"])
+            historic = receipt["binding"]
+            current = self.store.get(BINDINGS, AccountIdentity(**historic["identity"]).key)
+            if (not current or current["id"] != historic["id"]
+                or current["generation"] != historic["generation"]):
+                raise AssignmentError("binding_generation_closed")
+            return ProfileBinding.parse(historic)
 
         prior = replay()
         if prior is not None:
@@ -397,6 +424,11 @@ class ProfileAssignments:
         ready, pool_guards = ready_guards
         _, _, capacity_guard = self._capacity(context, version, ready, now)
         scope = self._scope(project)
+        if not scope_open(scope[2]):
+            raise AssignmentError("project_scope_stopped")
+        minimum = ((scope[2] or {}).get(LIFECYCLE_GATE) or {}).get("min_allocation_revision", 0)
+        if decision["revision"] < minimum:
+            raise AssignmentError("new_allocation_required")
         old = self.store.get(BINDINGS, ready.identity.key)
         if old is not None and (
             old["project_id"] != project or old["product_id"] != product or old["account_id"] != account_id
@@ -466,6 +498,8 @@ class ProfileAssignments:
         version, guards = self._strategy(context, strategy_id, strategy_revision, requirement, now)
         key = f"{project}:{product}:{role}"
         scope = self._scope(project)
+        if not scope_open(scope[2]):
+            raise AssignmentError("project_scope_stopped")
         old = self.store.get(DEFICITS, key)
         if (old and old["profile_key"] == profile and old["plan_revision"] == context.plan_revision
             and old["priority"] == priority and old["status"] == "OPEN"):
@@ -570,9 +604,15 @@ class ProfileAssignments:
         binding, native_key = self._binding(project, binding_id)
         if (
             binding["generation"] != generation or binding["revision"] != expected_binding_revision
-            or binding["status"] != "RESERVED" or binding["role"] != "PUBLISH"
+            or binding["status"] not in {"RESERVED", "ACTIVE"} or binding["role"] != "PUBLISH"
         ):
             raise AssignmentError("binding_unavailable")
+        profile_guards = []
+        if binding["status"] == "ACTIVE":
+            from app.project_profile_lifecycle import active_profile_guards
+            profile_guards = active_profile_guards(self.store, binding)
+            if profile_guards is None:
+                raise AssignmentError("profile_readback_required")
         try:
             context = resolve_strategy_context(
                 self.store, project, binding["segment_id"], now=now,
@@ -604,6 +644,8 @@ class ProfileAssignments:
         ):
             raise AssignmentError("slot_unavailable")
         scope = self._scope(project)  # take before reading any project claims
+        if not scope_open(scope[2]):
+            raise AssignmentError("project_scope_stopped")
         target = self._candidate_target(context, version, ready, candidate, evidence, now)
         if not any(
             item["account_id"] == ready.account_id and item["native_id"] == ready.identity.native_account_id
@@ -659,7 +701,7 @@ class ProfileAssignments:
             "window_end": target.window_end.isoformat() if target.window_end else None,
         }
         if not self.store.replace_snapshots([
-            *guards, *pool_guards, capacity_guard, *decision_guards, scope,
+            *guards, *pool_guards, *profile_guards, capacity_guard, *decision_guards, scope,
             (BINDINGS, native_key, binding, binding),
             (CLAIMS, key, None, row),
         ]):
@@ -688,7 +730,7 @@ class ProfileAssignments:
         if old["status"] != "RESERVED" or now < _when(datetime.fromisoformat(old["created_at"])):
             raise AssignmentError("claim_closed")
         binding, native_key = self._binding(project, binding_id)
-        if binding["generation"] != generation or binding["status"] != "RESERVED":
+        if binding["generation"] != generation or binding["status"] not in {"RESERVED", "ACTIVE", "PAUSED"}:
             raise AssignmentError("binding_unavailable")
         scope = self._scope(project)
         row = {**old, "status": outcome, "closed_at": now.isoformat()}
