@@ -23,7 +23,7 @@ from app.config import Settings
 from app.profile_allocation_planner import AllocationPlan, ProfileSlot, plan_allocation
 from app.project_growth_plan_store import GrowthPlanVersionStore, fingerprint
 from app.project_growth_planner import PlanningRequest, PlanningSnapshot
-from app.project_profile_assignments import CLAIMS, SCOPES, ProfileAssignments, ReadyPoolAccount
+from app.project_profile_assignments import CLAIMS, SCOPES, ProfileAssignments, ReadyPoolAccount, scope_open
 from app.project_profile_strategy import (
     StrategyContext,
     StrategyRequirement,
@@ -619,7 +619,10 @@ def save_reviewed_allocation(
         "execution_authorized": False,
     }
     scope = projection.assignment_scope
-    next_scope = {"project_id": context.project_id, "revision": (scope or {}).get("revision", 0) + 1}
+    if not scope_open(scope):
+        raise ValueError("PROJECT_SCOPE_STOPPED")
+    next_scope = {**deepcopy(scope or {}), "project_id": context.project_id,
+                  "revision": (scope or {}).get("revision", 0) + 1}
     if not store.replace_snapshots([
         *guards,
         (CAPACITY_NAMESPACE, context.project_id, projection.evidence, projection.evidence),
