@@ -11,6 +11,7 @@ from app.customer_autoresearch_routes import router as customer_autoresearch_rou
 from app.customer_channel_routes import router as customer_channel_router
 from app.customer_channel_selection_routes import router as customer_channel_selection_router
 from app.customer_economics_routes import router as customer_economics_router
+from app.customer_growth_plan_routes import router as customer_growth_plan_router
 from app.customer_learning_routes import router as customer_learning_router
 from app.customer_live_opportunity_routes import router as customer_live_opportunity_router
 from app.customer_marketing_memory_routes import router as customer_marketing_memory_router
@@ -82,6 +83,7 @@ app.include_router(customer_channel_router)
 app.include_router(customer_channel_selection_router)
 app.include_router(customer_execution_request_routes.customer_router)
 app.include_router(customer_economics_router)
+app.include_router(customer_growth_plan_router)
 app.include_router(customer_learning_router)
 app.include_router(customer_managed_distribution_router)
 app.include_router(customer_reddit_router)
