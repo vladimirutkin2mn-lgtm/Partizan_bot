@@ -17,6 +17,7 @@ from itertools import combinations
 from uuid import UUID
 
 from app.community_catalog import CommunityIdentity
+from app.community_evidence_revision import mutate_evidence
 from app.runtime_store import RuntimeStateStore
 
 ACCESS_NAMESPACE = "community_account_access_v1"
@@ -358,7 +359,7 @@ class CommunityTargets:
             "read_state": read_state, "write_state": write_state, "error_code": error_code,
             "checked_at": _when(checked_at), "expires_at": _when(expires_at), "revision": actual + 1,
         }
-        if not self.store.replace_snapshots([(ACCESS_NAMESPACE, key, old, row)]):
+        if not mutate_evidence(self.store, [(ACCESS_NAMESPACE, key, old, row)]):
             raise TargetEvidenceError("stale_revision")
         return deepcopy(row)
 
@@ -380,7 +381,7 @@ class CommunityTargets:
             }
             # If two verified observations conflict concurrently, retain both
             # rather than silently accepting whichever reached the store first.
-            if self.store.replace_snapshots([(ALIAS_NAMESPACE, key, old, row)]):
+            if mutate_evidence(self.store, [(ALIAS_NAMESPACE, key, old, row)]):
                 return deepcopy(row)
         raise TargetEvidenceError("stale_revision")
 
@@ -416,7 +417,7 @@ class CommunityTargets:
             "source": source, "observed_at": _when(observed_at),
             "expires_at": _when(expires_at) if expires_at else None, "status": "ACTIVE", "revision": 1,
         }
-        if not self.store.put_if_absent(RESTRICTION_NAMESPACE, key, row):
+        if not mutate_evidence(self.store, [(RESTRICTION_NAMESPACE, key, None, row)]):
             old = self.store.get(RESTRICTION_NAMESPACE, key)
             # Exact replay of original observation never reactivates/clears it.
             if old and all(old.get(field) == value for field, value in row.items()
@@ -443,7 +444,7 @@ class CommunityTargets:
             **old, "status": "CLEARED", "revision": old["revision"] + 1,
             "reviewed_by": _id(reviewer_id), "reviewed_at": _when(reviewed_at), "review_outcome": outcome,
         }
-        if not self.store.compare_and_swap(RESTRICTION_NAMESPACE, key, old, row):
+        if not mutate_evidence(self.store, [(RESTRICTION_NAMESPACE, key, old, row)]):
             raise TargetEvidenceError("stale_revision")
         return deepcopy(row)
 
@@ -456,7 +457,7 @@ class CommunityTargets:
         project = _id(project_id)
         key = f"{project}:{_id(receipt_id)}"
         row = {"project_id": project, "candidate": _candidate(candidate), "status": status, "key": key}
-        if not self.store.put_if_absent(HISTORY_NAMESPACE, key, row):
+        if not mutate_evidence(self.store, [(HISTORY_NAMESPACE, key, None, row)]):
             old = self.store.get(HISTORY_NAMESPACE, key)
             if old != row:
                 raise TargetEvidenceError("history_conflict")
@@ -484,7 +485,7 @@ class CommunityTargets:
             "reviewed_by": _id(reviewer_id), "reviewed_at": _when(reviewed_at),
             "approved": approved, "revision": actual + 1,
         }
-        if not self.store.replace_snapshots([(THEME_NAMESPACE, key, old, row)]):
+        if not mutate_evidence(self.store, [(THEME_NAMESPACE, key, old, row)]):
             raise TargetEvidenceError("stale_revision")
         return deepcopy(row)
 

@@ -196,14 +196,14 @@ class ProfileLifecycle:
             raise LifecycleError("session_or_account_unverified")
         return ready[1]
 
-    def _current_plan(self, row, now):
+    def _current_plan(self, row, now, *, execution_recheck=False):
         try:
             context = resolve_strategy_context(
                 self.store,
                 row["project_id"],
                 row["segment_id"],
                 now=now,
-                expected_plan_revision=row["plan_revision"],
+                expected_plan_revision=row["plan_revision"], execution_recheck=execution_recheck,
             )
             if context.product_id != row["product_id"]:
                 raise LifecycleError("profile_scope_changed")
@@ -211,7 +211,8 @@ class ProfileLifecycle:
                 **{**row["requirement"], "formats": tuple(row["requirement"]["formats"])}
             )
             version, guards = self.assignments._strategy(
-                context, row["strategy_id"], row["strategy_revision"], requirement, now
+                context, row["strategy_id"], row["strategy_revision"], requirement, now,
+                execution_recheck=execution_recheck,
             )
             self.assignments._plan_period(context, now)
             return context, version, guards
@@ -591,7 +592,7 @@ class ProfileLifecycle:
         changes = []
         for claim in self.store.list_namespace(CLAIMS, match={"project_id": row["project_id"]}):
             if claim["binding_id"] == row["id"] and claim["generation"] == row["generation"]:
-                if claim["status"] == "RESERVED":
+                if claim["status"] == "RESERVED" and not claim.get("p7_managed"):
                     # P5 claims never dispatch. This is only cancellation of a
                     # logical reservation, not proof of a real provider outcome.
                     changes.append(
@@ -614,9 +615,18 @@ class ProfileLifecycle:
         if now < _ts(row["updated_at"]):
             raise LifecycleError("clock_regressed")
         next_row = _new_binding(row, "RELEASING", now) if row["status"] in _ACTIVE_STATES else row
+        from app.project_profile_execution import cancel_reserved_changes, pending_operations
+
+        execution_changes = [
+            change
+            for op in pending_operations(self.store, row)
+            if op["status"] == "RESERVED"
+            for change in cancel_reserved_changes(self.store, op, now)
+        ]
         return [
             (BINDINGS, native, row, next_row),
             *self._cancel_claims(row, now),
+            *execution_changes,
             *self._retire(self._journal(row)),
         ], next_row
 
@@ -674,6 +684,11 @@ class ProfileLifecycle:
             if row["status"] in _ACTIVE_STATES:
                 status = "PAUSED" if row["status"] == "ACTIVE" else row["status"]
                 changes.append((BINDINGS, self._native(row), row, _new_binding(row, status, now)))
+            from app.project_profile_execution import cancel_reserved_changes, pending_operations
+
+            for op in pending_operations(self.store, row):
+                if op["status"] == "RESERVED":
+                    changes.extend(cancel_reserved_changes(self.store, op, now))
         self._commit(changes)
         return self.scope(project)
 
@@ -852,12 +867,17 @@ class ProfileLifecycle:
         return self.scope(project)
 
     def _pending(self, row):
+        from app.project_profile_execution import pending_operations
+
         return [
-            claim
-            for claim in self.store.list_namespace(CLAIMS, match={"project_id": row["project_id"]})
-            if claim["binding_id"] == row["id"]
-            and claim["generation"] == row["generation"]
-            and claim["status"] in {"RESERVED", "UNKNOWN"}
+            *pending_operations(self.store, row),
+            *[
+                claim
+                for claim in self.store.list_namespace(CLAIMS, match={"project_id": row["project_id"]})
+                if claim["binding_id"] == row["id"]
+                and claim["generation"] == row["generation"]
+                and claim["status"] in {"RESERVED", "UNKNOWN"}
+            ],
         ]
 
     def reconcile_unknown(
@@ -875,6 +895,7 @@ class ProfileLifecycle:
         if (
             not claim
             or claim["status"] != "UNKNOWN"
+            or claim.get("p7_managed")
             or claim["binding_id"] != row["id"]
             or claim["generation"] != row["generation"]
             or now < _ts(claim["closed_at"])
