@@ -731,9 +731,18 @@ class ProfileLifecycle:
                 except LifecycleError:
                     self._quarantine(row, native, scope, "resume_session_unverified", now)
                     raise LifecycleError("resume_session_unverified") from None
-                _, _, plan_guards = self._current_plan(row, now)
+                # A resume is not a P7 dispatch. Verify settled history and
+                # the current allocation even with an explicit funds review.
+                context, strategy, plan_guards = self._current_plan(row, now)
                 changes.extend(plan_guards)
                 if row["status"] == "PAUSED":
+                    try:
+                        decision, allocation_guards = self.assignments._approved(context, strategy, now)
+                    except AssignmentError:
+                        raise LifecycleError("allocation_review_required") from None
+                    if decision["revision"] != row["allocation_revision"]:
+                        raise LifecycleError("allocation_revision_changed")
+                    changes.extend(allocation_guards)
                     version = self._journal(row)
                     try:
                         provider = self._provider_row(native)

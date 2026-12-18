@@ -1,9 +1,8 @@
 """P5 non-authorizing integration: trusted pool, strategy, current plan and P4.
 
-The caller must authorize the operator/project first. This module never writes,
-provisions, contacts Telegram/LLM, or creates a binding or action reservation.
-Capacity evidence is an explicit reviewed internal record, not HTTP input;
-there is intentionally no writer or provider adapter in this phase.
+The preview is read-only. A separate, internal reviewer can persist an exact
+decision with version checks and renew a settled synthetic schedule. No HTTP
+write, external action, or new assignment is authorized by a decision.
 """
 from __future__ import annotations
 
@@ -18,12 +17,21 @@ from uuid import UUID
 from app.account_pool_telegram import parse_telegram_applications
 from app.community_catalog import LANGUAGES, MARKETS
 from app.community_catalog_planning import CatalogPlan, CatalogRequest, plan_catalog
+from app.community_evidence_revision import evidence_guard
 from app.community_targets import ACCESS_NAMESPACE, AccountIdentity, CommunityTargets, TargetCandidate
 from app.config import Settings
 from app.profile_allocation_planner import AllocationPlan, ProfileSlot, plan_allocation
 from app.project_growth_plan_store import GrowthPlanVersionStore, fingerprint
 from app.project_growth_planner import PlanningRequest, PlanningSnapshot
-from app.project_profile_assignments import CLAIMS, SCOPES, ProfileAssignments, ReadyPoolAccount, scope_open
+from app.project_growth_progress import isolated_execution
+from app.project_profile_assignments import (
+    BINDINGS,
+    CLAIMS,
+    SCOPES,
+    ProfileAssignments,
+    ReadyPoolAccount,
+    scope_open,
+)
 from app.project_profile_strategy import (
     StrategyContext,
     StrategyRequirement,
@@ -588,6 +596,7 @@ def save_reviewed_allocation(
         if selection.version and reviewed_allocation(store, context, selection.version, now=now) == existing:
             return deepcopy(existing)
         raise ValueError("ALLOCATION_SNAPSHOT_CHANGED")
+    catalog_guard = evidence_guard(store)
     result = calculate_profile_allocation(
         store, settings, project_id=project_id, expected_plan_revision=expected_plan_revision,
         segment_id=segment_id, requirement=requirement, candidates=candidates, now=now,
@@ -616,13 +625,7 @@ def save_reviewed_allocation(
     old = store.get(ALLOCATION_DECISION_NAMESPACE, context.project_id)
     if (old or {}).get("revision", 0) != expected_revision:
         raise ValueError("ALLOCATION_REVISION_CHANGED")
-    # P5 does not model historical budget consumption or replacing bound
-    # schedules. Never reset the approved counters once a binding/claim exists.
-    if old and (
-        store.list_namespace(CLAIMS, match={"project_id": context.project_id})
-        or ProfileAssignments(store, {}).list_project(context.project_id)
-    ):
-        raise ValueError("ALLOCATION_REVIEW_IN_USE")
+    carried_micros = _renewal_guards(store, projection, selected.profiles, old, now, guards)
     applications = parse_telegram_applications(settings.account_pool_telegram_applications)
     service = ProfileAssignments(store, applications)
     for item in projection.profiles:
@@ -640,6 +643,7 @@ def save_reviewed_allocation(
         "capacity_digest": fingerprint(projection.evidence),
         "selected_profiles": len(selected.profiles), "selected_actions": len(selected.schedule),
         "daily_limit": projection.daily_limit, "selected_spend_usd": str(plan.quote.selected.spend_usd),
+        "carried_fee_micros": carried_micros,
         "eligible_account_ids": [account_keys[account] for account in selected.profiles],
         "slots": [
             {
@@ -657,8 +661,14 @@ def save_reviewed_allocation(
         raise ValueError("PROJECT_SCOPE_STOPPED")
     next_scope = {**deepcopy(scope or {}), "project_id": context.project_id,
                   "revision": (scope or {}).get("revision", 0) + 1}
+    unique = {}
+    for change in [*guards, catalog_guard]:
+        key = change[:2]
+        if key in unique and unique[key] != change:
+            raise ValueError("ALLOCATION_SNAPSHOT_CHANGED")
+        unique[key] = change
     if not store.replace_snapshots([
-        *guards,
+        *unique.values(),
         (CAPACITY_NAMESPACE, context.project_id, projection.evidence, projection.evidence),
         (SCOPES, context.project_id, scope, next_scope),
         (ALLOCATION_DECISION_HISTORY, f"{context.project_id}:{row['revision']}", None, row),
@@ -666,3 +676,112 @@ def save_reviewed_allocation(
     ]):
         raise ValueError("ALLOCATION_SNAPSHOT_CHANGED")
     return deepcopy(row)
+
+
+def _retain_profiles(store, projection, selected, old, now, guards):
+    """Move only verified, selected ACTIVE profiles within the very same plan.
+
+    The original generation and attribution survive. A new binding revision
+    invalidates old approvals and work. No profile is implicitly released.
+    """
+    from app.project_profile_lifecycle import active_profile_guards
+
+    context = projection.context
+    rows = store.list_namespace(BINDINGS, match={"project_id": context.project_id})
+    if not rows:
+        return {}
+    if (
+        not isolated_execution(store) or not old or _time(old["verified_until"]) > now
+        or any(old.get(k) != v for k, v in _decision_scope(context, projection.version).items())
+    ):
+        raise ValueError("ALLOCATION_REVIEW_IN_USE")
+
+    accounts = {p.identity: p for p in projection.profiles if p.identity in selected}
+    retained = {}
+    for row in rows:
+        native = AccountIdentity(**row["identity"])
+        ready = accounts.get(native)
+        proof = active_profile_guards(store, row)
+        if (
+            not ready or not ready.binding or not proof or ready.binding.id != row["id"]
+            or ready.binding.generation != row["generation"] or row["role"] != "PUBLISH"
+            or row["account_id"] != ready.account_id or row["account_id"] not in old["eligible_account_ids"]
+            or row["allocation_revision"] != old["revision"] or _time(row["updated_at"]) > now
+            or row["plan_revision"] != context.plan_revision or row["segment_id"] != context.segment_id
+            or row["product_id"] != context.product_id
+            or row["strategy_id"] != old["strategy_id"]
+            or row["strategy_revision"] != old["strategy_revision"]
+        ):
+            raise ValueError("ALLOCATION_REVIEW_IN_USE")
+        updated = {
+            **row, "revision": row["revision"] + 1, "allocation_revision": old["revision"] + 1,
+            "updated_at": now.isoformat(),
+        }
+        guards.extend(proof)
+        guards.append((BINDINGS, native.key, row, updated))
+        retained[(row["id"], row["generation"])] = row
+    return retained
+
+
+def _renewal_guards(store, projection, selected, old, now, guards) -> int:
+    """Keep every old claim, profile generation, decision and fee auditable."""
+    from app.project_profile_execution import settled_publication_fees
+    from app.project_profile_lifecycle import CLOSED
+
+    project = projection.context.project_id
+    claims = store.list_namespace(CLAIMS, match={"project_id": project})
+    retained = _retain_profiles(store, projection, selected, old, now, guards)
+    if claims and (not old or not isolated_execution(store)):
+        raise ValueError("ALLOCATION_RECONCILIATION_REQUIRED")
+    if not old:
+        return 0
+    history_key = f"{project}:{old['revision']}"
+    if store.get(ALLOCATION_DECISION_HISTORY, history_key) != old or _time(old["reviewed_at"]) > now:
+        raise ValueError("ALLOCATION_SNAPSHOT_CHANGED")
+    guards.append((ALLOCATION_DECISION_HISTORY, history_key, old, old))
+    if any(row.get("status") not in {"PROVEN_NO_EFFECT", "SIMULATED_CONFIRMED"} for row in claims):
+        raise ValueError("ALLOCATION_REVIEW_IN_USE")
+    if tuple(row for row in claims if row["status"] == "SIMULATED_CONFIRMED") != projection.claims:
+        raise ValueError("ALLOCATION_SNAPSHOT_CHANGED")
+
+    history = {old["revision"]: old}
+    for claim in claims:
+        revision = claim["allocation_revision"]
+        if revision not in history:
+            key = f"{project}:{revision}"
+            prior = store.get(ALLOCATION_DECISION_HISTORY, key)
+            if not prior or prior["revision"] != revision or revision >= old["revision"]:
+                raise ValueError("ALLOCATION_RECONCILIATION_REQUIRED")
+            history[revision] = prior
+            guards.append((ALLOCATION_DECISION_HISTORY, key, prior, prior))
+        previous = history[revision]
+        key = f"{claim['binding_id']}:{claim['generation']}"
+        binding = retained.get((claim["binding_id"], claim["generation"]))
+        if not binding:
+            closed = store.get(CLOSED, key)
+            binding = (closed or {}).get("binding") or {}
+            if binding.get("status") != "CLOSED" or _time(closed["verified_at"]) > now:
+                raise ValueError("ALLOCATION_RECONCILIATION_REQUIRED")
+            guards.append((CLOSED, key, closed, closed))
+        if (
+            binding.get("project_id") != project or binding.get("product_id") != projection.context.product_id
+            or binding.get("id") != claim["binding_id"] or binding.get("generation") != claim["generation"]
+            or binding.get("allocation_revision", 0) < revision
+            or any(previous.get(k) != claim[k] or binding.get(k) != claim[k] for k in (
+                "project_id", "plan_revision", "strategy_id", "strategy_revision",
+            ))
+            or not any(
+                slot["account_id"] == binding["account_id"] and slot["target_key"] == claim["target_key"]
+                and slot["at"] == claim["slot_at"] for slot in previous["slots"]
+            )
+        ):
+            raise ValueError("ALLOCATION_RECONCILIATION_REQUIRED")
+
+    # Do not silently reprice a fixed fee or carry charges into a different strategy.
+    if projection.claims and (
+        projection.pricing.fixed_cost_usd != 0
+        or any(row["strategy_id"] != projection.version.strategy_id
+               or row["strategy_revision"] != projection.version.revision for row in projection.claims)
+    ):
+        raise ValueError("ALLOCATION_RECONCILIATION_REQUIRED")
+    return settled_publication_fees(store, project, claims, projection.pricing.price_per_action_usd, guards)

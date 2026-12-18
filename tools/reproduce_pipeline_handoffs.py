@@ -133,9 +133,12 @@ async def main():
     findings.append(
         {
             "id": "F01_FOUNDER_BRIEF_DROPPED_WITH_URL",
-            "reproduced": unique not in capture.requests[0],
+            "reproduced": unique not in capture.requests[0] or source.text not in capture.requests[0],
             "expected": "Both fetched source and founder explanation reach Product Intake",
-            "observed": "Only PRODUCT_SOURCE_CONTENT reaches Product Intake when a link is supplied",
+            "observed": {
+                "founder_brief_present": unique in capture.requests[0],
+                "source_text_present": source.text in capture.requests[0],
+            },
             "model_calls": 0,
         }
     )
@@ -194,7 +197,14 @@ async def main():
         known_audience="Sales managers practising commercial negotiations",
     )
     current = store.get("product_intake", str(product_id))["product"]
-    cached = InMemoryICPService(store).get(product_id)
+    # The reviewed product revision should invalidate the earlier audience.
+    # Only that specific domain error is a valid outcome for this probe.
+    try:
+        cached = InMemoryICPService(store).get(product_id)
+    except KeyError as exc:
+        if exc.args != ("PRODUCT_DEPENDENCY_STALE",):
+            raise
+        cached = None
     after = store.get("customer_acquisition_projects", str(project_id))
     findings.extend(
         [
@@ -211,7 +221,8 @@ async def main():
                 "expected": "Old coding ICPs become stale after a product/audience revision",
                 "observed": {
                     "current_audience": current["known_audience"],
-                    "cached_icp_title": cached.icps[0].title,
+                    "prior_revision_rejected": cached is None,
+                    "cached_icp_title": cached.icps[0].title if cached is not None else None,
                 },
             },
             {
