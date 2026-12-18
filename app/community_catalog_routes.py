@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field
@@ -163,10 +163,14 @@ def _scope(store: RuntimeStateStore, project_id: UUID, segment_id: UUID) -> tupl
 
 
 @router.get("/{project_id}/coverage")
-def coverage(project_id: UUID) -> dict:
+def coverage(
+    project_id: UUID, compare_schedule_days: Annotated[int | None, Query(ge=1, le=366)] = None,
+) -> dict:
     store = get_runtime_store()
     product_id = _active_product(store, project_id)
-    result = audit_legacy_coverage(store, project_id=project_id, now=datetime.now(UTC))
+    result = audit_legacy_coverage(
+        store, project_id=project_id, now=datetime.now(UTC), compare_schedule_days=compare_schedule_days,
+    )
     if _active_product(store, project_id) != product_id:
         raise _ScopeError(409, "PROJECT_SCOPE_CHANGED")
     return result

@@ -47,6 +47,7 @@ _DYNAMIC_METADATA_KEYS = {
     "target_age_days",
     "target_published_at",
     "telegram_entity_id",
+    "telegram_peer_type",
 }
 
 _FIT_METADATA_KEYS = {

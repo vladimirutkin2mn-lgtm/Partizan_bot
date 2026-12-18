@@ -93,6 +93,7 @@ class AllocationPlan:
     options: tuple[AllocationOption, ...]
     exclusions: tuple[tuple[str, int], ...]
     execution_authorized: bool = False
+    matched_capacities: tuple[int, ...] | None = None
 
     @property
     def selected(self) -> AllocationOption | None:
@@ -442,6 +443,7 @@ def plan_allocation(
     slots: tuple[ProfileSlot, ...],
     community_limits: dict[str, int],
     existing_profiles: tuple[AccountIdentity, ...] = (),
+    compare_until: dict[TargetCandidate, datetime] | None = None,
 ) -> AllocationPlan:
     """Compare best compatible subsets of size zero to three on one snapshot.
 
@@ -493,6 +495,13 @@ def plan_allocation(
         "quota_groups": quota_groups,
         "quota_limits": quota_limits,
     }
+    # A narrower search result cannot detach a discussion group from its
+    # channels. Freeze the canonical routing and shared quotas before filtering.
+    matched = None if compare_until is None else tuple(
+        link for link in eligible
+        if link.candidate in compare_until and link.slot.at <= _time(compare_until[link.candidate])
+    )
+    matched_capacities = []
     for n in range(len(profiles) + 1):
         portfolios = tuple(
             (subset, _portfolio_flow(subset, eligible, **flow_args)[0])
@@ -500,6 +509,10 @@ def plan_allocation(
         )
         by_size.append(portfolios)
         capacities.append(max(capacity for _, capacity in portfolios))
+        if matched is not None:
+            matched_capacities.append(max(
+                _portfolio_flow(subset, matched, **flow_args)[0] for subset, _ in portfolios
+            ))
 
     quote = plan(request, replace(
         pricing, available_profiles=len(profiles), unique_targets=max_unique,
@@ -522,4 +535,7 @@ def plan_allocation(
             actual, scheduled = _portfolio_flow(subset, eligible, requested=option.actions, **flow_args)
             assert actual == option.actions
         options.append(AllocationOption(subset, capacity, maximum, option.actions, scheduled))
-    return AllocationPlan(quote, tuple(options), exclusions)
+    return AllocationPlan(
+        quote, tuple(options), exclusions,
+        matched_capacities=tuple(matched_capacities) if matched is not None else None,
+    )

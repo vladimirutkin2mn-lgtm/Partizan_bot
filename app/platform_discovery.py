@@ -237,6 +237,9 @@ class TelegramDiscoveryAdapter(PlatformDiscoveryAdapter):
         return {
             "handle": snapshot.username,
             "telegram_entity_id": snapshot.entity_id,
+            # A refresh overlays existing metadata. Explicitly clear an older
+            # type when the new observation supplies no protocol evidence.
+            "telegram_peer_type": getattr(snapshot, "telegram_peer_type", None),
             "surface_kind": snapshot.kind.value,
             "discovery_query": request.discovery_query.query,
             "native_research_status": "VERIFIED",
