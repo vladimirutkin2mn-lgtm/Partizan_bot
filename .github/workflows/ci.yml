@@ -242,7 +242,7 @@ jobs:
           cache: pip
       - name: Install
         run: python -m pip install -e ".[dev]"
-      - name: Lint P5/P6/P7 and P4 internal integration
+      - name: Lint P5/P6/P7/P8 and P4 internal integration
         run: ruff check app/project_profile_*.py app/profile_allocation_planner.py app/community_catalog_planning.py app/community_evidence_revision.py tests/test_project_profile_*.py tests/test_profile_allocation_planner.py tests/test_database_project_profile_assignments.py tests/test_database_project_profile_lifecycle.py tests/test_database_project_profile_execution.py
-      - name: Offline schedule, strategy, reservations, lifecycle, execution and HTTP boundary
+      - name: Offline schedule, strategy, reservations, lifecycle, execution, P8 acceptance and HTTP boundary
         run: pytest -q tests/test_project_profile_*.py tests/test_profile_allocation_planner.py tests/test_community_catalog*.py tests/test_community_targets.py
