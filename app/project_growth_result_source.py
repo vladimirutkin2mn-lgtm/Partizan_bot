@@ -18,6 +18,7 @@ from uuid import UUID
 from sqlalchemy import select, text
 
 from app.db import get_sync_engine
+from app.project_growth_cost_reconciliation import PlacementCostRef, reconcile_placement_costs
 from app.runtime_models import RuntimeSnapshot
 from app.runtime_store import DatabaseRuntimeStateStore, RuntimeStateStore
 
@@ -152,6 +153,7 @@ class _Experiment:
     experiment_id: str
     action_id: str
     platform: str
+    action_type: str
     community: bool
     direct: bool
     published_at: datetime | None
@@ -231,6 +233,7 @@ def _inventory(reader, project_id, product_id, now, reasons):
             eid,
             aid,
             platform,
+            action.get("action_type"),
             platform == "TELEGRAM" and action.get("action_type") in _COMMUNITY,
             exp.get("attribution_level") == action.get("attribution_level") == "ACTION",
             stamp,
@@ -308,6 +311,7 @@ def _empty(window, now, *, ephemeral):
         "action_attributed_candidate_actors": None,
         "confirmed_legacy_placements": None,
         "unresolved_legacy_publications": None,
+        "publication_cost_reconciliation": None,
         "diagnostic_counts": {},
         "blockers": [
             "CLOSED_INVENTORY_WATERMARK_MISSING",
@@ -389,10 +393,18 @@ def _report(reader, project_id, window, now, *, ephemeral):
     }
     reasons["duplicate_native_placement"] = sum(len(group) - 1 for group in publications.values())
     # Ambiguous native duplicate receipts are excluded, not treated as distinct.
-    report["confirmed_legacy_placements"] = sum(
-        len(group) == 1 and window.start <= group[0].published_at < window.end
+    cost_placements = tuple(
+        PlacementCostRef(
+            group[0].experiment_id, group[0].action_id, group[0].action_type, group[0].published_at
+        )
         for group in publications.values()
+        if len(group) == 1 and window.start <= group[0].published_at < window.end
     )
+    report["confirmed_legacy_placements"] = len(cost_placements)
+    costs = reconcile_placement_costs(reader, project_id, cost_placements, now=now)
+    report["publication_cost_reconciliation"] = costs
+    if costs["status"] == "reconciliation_required":
+        report["blockers"].append("PLACEMENT_FEE_RECONCILIATION_REQUIRED")
     report["unresolved_legacy_publications"] = sum(e.unresolved for e in experiments.values())
     earliest = {}
     seen_event_ids = set()
