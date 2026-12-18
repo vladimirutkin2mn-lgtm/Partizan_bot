@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Protocol
+from typing import Literal, Protocol
 
 from app.config import Settings, get_settings
 from app.telegram_public_post_links import referenced_public_posts
@@ -79,6 +79,7 @@ class TelegramCommunitySnapshot:
     linked_discussion_id: int | None = None
     action_target_url: str | None = None
     recent_context: tuple[TelegramRecentContext, ...] = ()
+    telegram_peer_type: Literal["CHANNEL"] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -491,6 +492,8 @@ class TelethonTelegramResearchTransport:
         album_companions: list[object] | None = None,
         public_name: str | None = None,
     ) -> TelegramCommunitySnapshot:
+        from telethon.tl.types import Channel
+
         username = public_name or next(iter(self._public_usernames(entity)), None)
         if not username:
             raise ValueError("Telegram community has no public username")
@@ -595,6 +598,9 @@ class TelethonTelegramResearchTransport:
 
         return TelegramCommunitySnapshot(
             entity_id=int(entity.id),
+            # Broadcast channels and megagroups share the same protocol type.
+            # Surface flags or a numeric ID alone cannot establish it.
+            telegram_peer_type="CHANNEL" if isinstance(entity, Channel) else None,
             username=username,
             title=str(getattr(entity, "title", username) or username)[:300],
             kind=kind,

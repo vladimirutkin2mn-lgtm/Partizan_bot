@@ -127,6 +127,7 @@ def _window(store, project_id, product_id, product_revision, now) -> _Window | N
     segments = [s for s in audience.get("icps", []) if s.get("id") == str(w.segment_id)]
     if (
         len(active) != 1 or active[0].get("id") != project_id
+        or active[0].get("autopilot_pause_reason") == "CUSTOMER"
         or active[0].get("channel_publisher_modes", {}).get("TELEGRAM") != "PARTIZAN_MANAGED"
         or active[0].get("channel_preferences", {}).get("TELEGRAM") not in {"RESEARCH_ONLY", "AUTO"}
         or product.get("status") != "CONFIRMED" or product.get("id") != product_id
@@ -272,7 +273,7 @@ def _availability(store, w, now):
     return claims, recent, times
 
 
-def _forecast(store, w, days, now):
+def _forecast(store, w, days, now, *, compare_posts=None):
     project = str(w.project_id)
     claims, recent, times = _availability(store, w, now)
     taken = {c["target_key"] for c in claims}
@@ -317,8 +318,19 @@ def _forecast(store, w, days, now):
             free_tariff_allowed=w.tariff.free_tariff_allowed,
         ),
         evidence=replace(first, evaluations=rows), profiles=tuple(times), slots=slots,
-        community_limits=limits,
+        community_limits=limits, compare_until=compare_posts,
     )
+    # A profile may have been assigned elsewhere while the catalog was read.
+    # Account/session changes are independent of the P4 evidence revision.
+    if (claims, recent, times) != _availability(store, w, now):
+        return None
+    if compare_posts is not None:
+        return {
+            "fresh_confirmed_posts": len(compare_posts),
+            "catalog_capacity_by_profiles": [o.max_capacity for o in allocation.options],
+            "matched_capacity_by_profiles": list(allocation.matched_capacities),
+            "execution_authorized": False, "evaluated": 0, "paid_searches": 0,
+        }
     revision = fingerprint({
         "window": w.model_dump(mode="json"), "remaining": remaining, "limits": limits,
         "slots": sorted((s.account.key, s.at.isoformat()) for s in slots),
@@ -344,18 +356,37 @@ def _forecast(store, w, days, now):
     }
 
 
-def operational_supply(store, *, project_id, product_id, product_revision, days, now) -> dict | None:
-    """P2 gets aggregate numbers, never raw targets, session data or reviewer IDs."""
+def _reviewed_supply(store, *, project_id, product_id, product_revision, days, now, compare_posts=None):
     try:
         w = _window(store, project_id, product_id, product_revision, now)
         if not w or type(days) is not int or not 1 <= days <= 366:
             return None
         guard = evidence_guard(store)
         before = store.get(SCOPES, project_id)
-        result = _forecast(store, w, days, now)
+        result = _forecast(store, w, days, now, compare_posts=compare_posts)
         if (guard != evidence_guard(store) or before != store.get(SCOPES, project_id)
                 or w != _window(store, project_id, product_id, product_revision, now)):
             return None
         return result
     except _INVALID:
         return None
+
+
+def operational_supply(store, *, project_id, product_id, product_revision, days, now) -> dict | None:
+    """P2 gets aggregate numbers, never raw targets, session data or reviewer IDs."""
+    return _reviewed_supply(
+        store, project_id=project_id, product_id=product_id, product_revision=product_revision,
+        days=days, now=now,
+    )
+
+
+def compare_search_schedule(
+    store, *, project_id, product_id, product_revision, days, now, posts: dict[TargetCandidate, datetime],
+) -> dict | None:
+    """Operator-only overlap. An unavailable calendar is different from zero overlap."""
+    if not isinstance(posts, dict) or any(not isinstance(p, TargetCandidate) for p in posts):
+        return None
+    return _reviewed_supply(
+        store, project_id=project_id, product_id=product_id, product_revision=product_revision,
+        days=days, now=now, compare_posts=posts,
+    )
