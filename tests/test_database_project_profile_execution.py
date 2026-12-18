@@ -9,6 +9,7 @@ from test_database_project_profile_assignments import _safe_ci_database, _Scope,
 from test_project_profile_assignments import NOW
 from test_project_profile_execution import Adapter, approve, dispatch, intent, reserve, setup, wallet
 
+from app.project_growth_version_provenance import VERSION_PROVENANCE
 from app.project_profile_assignments import CLAIMS, ProfileAssignments
 from app.project_profile_execution import CHARGES, HOLDS, OPERATIONS, ProfileExecution, SyntheticReceipt
 
@@ -47,14 +48,17 @@ def test_postgres_parallel_reserves_cannot_exceed_mandate_and_wallet(scope):
         results = list(pool.map(run, (first, second)))
     assert sum(r is not None for r in results) == 1
     assert len(f.store.list_namespace(HOLDS)) == len(f.store.list_namespace(CLAIMS)) == 1
-    assert len(f.store.list_namespace(OPERATIONS)) == 1
+    assert len(f.store.list_namespace(OPERATIONS)) == len(f.store.list_namespace(VERSION_PROVENANCE)) == 1
     assert wallet(f).reserved_usd == 0.001
     winner = first if results[0] else second
     loser = second if results[0] else first
     assert reserve(service, winner)["status"] == "RESERVED"
     with pytest.raises(ValueError, match="mandate_budget_exceeded"):
         reserve(service, loser)
+    pin = f.store.get(VERSION_PROVENANCE, f"{winner.project_id}:{winner.action_id}")
+    assert pin and f.store.get(VERSION_PROVENANCE, f"{loser.project_id}:{loser.action_id}") is None
     assert dispatch(service, winner, Adapter())["status"] == "CONFIRMED"
+    assert f.store.get(VERSION_PROVENANCE, f"{winner.project_id}:{winner.action_id}") == pin
     assert wallet(f).execution_fee_usd == 0.001
     assert not f.store.list_namespace(HOLDS)
 

@@ -312,6 +312,7 @@ def _empty(window, now, *, ephemeral):
         "confirmed_legacy_placements": None,
         "unresolved_legacy_publications": None,
         "publication_cost_reconciliation": None,
+        "strategy_version_attribution": None,
         "diagnostic_counts": {},
         "blockers": [
             "CLOSED_INVENTORY_WATERMARK_MISSING",
@@ -454,6 +455,18 @@ def _report(reader, project_id, window, now, *, ephemeral):
     report["observed_first_goal_actors"] = all_count or None
     report["observed_first_goal_actors_telegram_community"] = community_count or None
     report["action_attributed_candidate_actors"] = candidate_count or None
+    # Legacy receipts don't carry the immutable P7 reservation proof. Do
+    # not allocate them to a current strategy or trust metadata assertions.
+    # The synthetic P7 inventory is not a source of actual legacy facts.
+    report["strategy_version_attribution"] = {
+        "status": "unversioned_legacy_only" if cost_placements else "no_confirmed_legacy_placements",
+        "verified_versioned_placements": 0,
+        "unassigned_confirmed_placements": len(cost_placements),
+        "unassigned_action_candidate_actors": candidate_count or None,
+        "unassigned_reconciled_placement_fee_micros": costs["reconciled_placement_fee_micros"],
+        "versioned_actual_customers_per_action": None,
+        "versioned_actual_cac_usd": None,
+    }
     report["diagnostic_counts"] = {k: v for k, v in sorted(reasons.items()) if v}
     report["status"] = "cohort_incomplete"
     if any(

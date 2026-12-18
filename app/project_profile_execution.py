@@ -23,6 +23,11 @@ from app.growth_balance import GROWTH_BALANCE_FEE_HOLD_NAMESPACE as HOLDS
 from app.growth_balance import GROWTH_BALANCE_SERVICE_CHARGE_NAMESPACE as CHARGES
 from app.growth_balance import GrowthBalanceService
 from app.growth_balance_budget_lock import growth_balance_budget_lock
+from app.project_growth_version_provenance import (
+    VERSION_PROVENANCE,
+    VersionProvenanceError,
+    reservation_provenance,
+)
 from app.project_profile_assignments import (
     BINDINGS,
     CLAIMS,
@@ -654,6 +659,11 @@ class ProfileExecution:
             ]
             if row["kind"] == "PUBLISH":
                 claim = checked["claim"]
+                try:
+                    proof = reservation_provenance(row, checked["guards"])
+                except VersionProvenanceError as exc:
+                    raise ExecutionError(str(exc)) from None
+                guards.append((VERSION_PROVENANCE, key, None, proof))
                 guards.append((CLAIMS, key, None, {**claim, "p7_managed": True}))
             if row["price_micros"]:
                 hold_key = _hold_key(row)
@@ -720,6 +730,15 @@ class ProfileExecution:
                 "dispatched_at": now.isoformat(),
             }
             guards = [*checked["guards"], (OPERATIONS, key, op, next_op)]
+            if op["kind"] == "PUBLISH":
+                proof = self.store.get(VERSION_PROVENANCE, key)
+                try:
+                    expected = reservation_provenance(op, checked["guards"])
+                    if proof is None or proof != expected:
+                        raise VersionProvenanceError("version_provenance_invalid")
+                except VersionProvenanceError as exc:
+                    raise ExecutionError(str(exc)) from None
+                guards.append((VERSION_PROVENANCE, key, proof, proof))
             if hold is not None:
                 guards.append((HOLDS, _hold_key(op), hold, hold))
             if claim is not None:
