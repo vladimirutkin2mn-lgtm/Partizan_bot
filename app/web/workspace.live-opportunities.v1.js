@@ -368,7 +368,8 @@
       root.querySelector('[data-overdue-row]').hidden = !value?.overdue_at;
       put('overdue', scheduleLabel(value?.overdue_at) || 'Not available');
       let action = state === 'ACTION_REQUIRED' ? 'CONNECT' : ['OFF', 'RESEARCH_ONLY', 'NOT_SCHEDULED'].includes(state) ? 'CHANNELS' : '';
-      if (!root.querySelector('#growth-run-controls') && state === 'PAUSED') action = 'RESUME';
+      if (!root.querySelector('#growth-run-controls') && state === 'PAUSED'
+          && document.querySelector('#resume-button:not(.hidden)')) action = 'RESUME';
       const actionLabel = ({ CONNECT: 'Reconnect Telegram', CHANNELS: 'Manage Telegram →', RESUME: 'Resume Partizan', PAUSE: 'Pause Partizan' })[action];
       const markup = action ? `<button type="button" class="telegram-activity-action${['CONNECT', 'RESUME'].includes(action) ? ' is-primary' : ''}" data-activity-action="${action}">${actionLabel}</button>` : '';
       const actions = root.querySelector('[data-activity-actions]'); if (actions.innerHTML !== markup) actions.innerHTML = markup;

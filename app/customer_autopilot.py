@@ -5,8 +5,8 @@ from uuid import UUID
 
 from app.audience_intelligence_service import audience_intelligence_service
 from app.autonomy_overview import autonomy_overview_service
-from app.autonomy_schemas import GrowthMandateStatus, GrowthMandateUpsertRequest
-from app.autonomy_service import growth_mandate_service
+from app.autonomy_schemas import GrowthMandateStatus, GrowthMandateUpsertRequest, GrowthMandateView
+from app.autonomy_service import GROWTH_MANDATE_NAMESPACE, growth_mandate_service
 from app.config import get_settings
 from app.customer_channels import customer_channel_service
 from app.customer_execution_boundary import telegram_group_draft_visible
@@ -62,10 +62,11 @@ class CustomerAutopilotService:
         if not payload.confirm_autonomous_spend:
             raise ValueError("confirm_autonomous_spend=true is required")
 
+        previous = dict(project)
         project["autopilot_target_max_cac"] = round(payload.target_max_cac, 2)
         project["autopilot_spend_confirmed"] = True
         project["autopilot_configured_at"] = datetime.now(UTC).isoformat()
-        self._persist(project)
+        self._persist(project, previous)
 
         product_id_raw = project.get("product_id")
         research_ready = project.get("research_state") == "READY" and bool(product_id_raw)
@@ -144,7 +145,7 @@ class CustomerAutopilotService:
         previous_pause_reason = str(project.get("autopilot_pause_reason") or "") or None
         provider_pause_reason = self._provider_pause_reason(previous_pause_reason)
         self._materialize_staged_meta(project, product_id)
-        self._ensure_mandate_if_ready(project_id, project, product_id)
+        mandate = self._ensure_mandate_if_ready(project_id, project, product_id)
         if status == "ACTIVE":
             if not auto_platforms:
                 raise ValueError("Enable at least one Auto channel before resuming Partizan")
@@ -165,6 +166,9 @@ class CustomerAutopilotService:
             ):
                 raise ValueError("Connect Meta before activating Meta acquisition")
 
+            atomic = project.get("project_type") == "TELEGRAM_COMMUNITY"
+            if atomic and self._load(project_id) != project:
+                raise ValueError("Project changed before resume. Refresh the project first.")
             provider_resume = None
             if paid_auto and provider_pause_reason is not None:
                 try:
@@ -210,19 +214,21 @@ class CustomerAutopilotService:
             try:
                 if paid_auto:
                     self._balance.activate_rail(project_id)
-                growth_mandate_service.set_status(product_id, GrowthMandateStatus.ACTIVE)
-                project["autopilot_pause_reason"] = None
-                self._persist(project)
+                self._activate(project, product_id, mandate)
             except (KeyError, RuntimeError, ValueError) as exc:
                 rollback_requires_reconciliation = False
                 rollback_pause_reason = previous_pause_reason or "CUSTOMER"
                 rollback_provider_reason = (
                     provider_pause_reason or AUTOPILOT_CUSTOMER_PAUSE_REASON
                 )
-                try:
-                    growth_mandate_service.set_status(product_id, GrowthMandateStatus.PAUSED)
-                except (KeyError, RuntimeError, ValueError):
-                    rollback_requires_reconciliation = True
+                # A failed atomic resume leaves a previously paused mandate and
+                # project untouched. Never replay that stale project during rollback.
+                preserve_pause = atomic and (mandate is None or mandate.status != GrowthMandateStatus.ACTIVE)
+                if not preserve_pause:
+                    try:
+                        growth_mandate_service.set_status(product_id, GrowthMandateStatus.PAUSED)
+                    except (KeyError, RuntimeError, ValueError):
+                        rollback_requires_reconciliation = True
                 if paid_auto:
                     try:
                         self._balance.pause_rail(project_id, rollback_pause_reason)
@@ -237,11 +243,13 @@ class CustomerAutopilotService:
                     rollback_requires_reconciliation = (
                         rollback_requires_reconciliation or rollback.requires_reconciliation
                     )
-                project["autopilot_pause_reason"] = rollback_pause_reason
-                try:
-                    self._persist(project)
-                except RuntimeError:
-                    rollback_requires_reconciliation = True
+                if not preserve_pause:
+                    previous = dict(project)
+                    project["autopilot_pause_reason"] = rollback_pause_reason
+                    try:
+                        self._persist(project, previous)
+                    except RuntimeError:
+                        rollback_requires_reconciliation = True
                 if rollback_requires_reconciliation:
                     raise ValueError(
                         "Autopilot resume failed and paid execution rollback requires reconciliation"
@@ -251,6 +259,7 @@ class CustomerAutopilotService:
 
         if status == "PAUSED":
             pause_failed = False
+            previous = dict(project)
             project["autopilot_pause_reason"] = "CUSTOMER"
             try:
                 growth_mandate_service.set_status(product_id, GrowthMandateStatus.PAUSED)
@@ -271,7 +280,7 @@ class CustomerAutopilotService:
             if provider_pause is not None and provider_pause.requires_reconciliation:
                 pause_failed = True
             try:
-                self._persist(project)
+                self._persist(project, previous)
             except RuntimeError:
                 pause_failed = True
             if pause_failed:
@@ -312,9 +321,11 @@ class CustomerAutopilotService:
         )
         if can_activate:
             self._balance.activate_rail(project_id)
-            growth_mandate_service.set_status(product_id, GrowthMandateStatus.ACTIVE)
-            project["autopilot_pause_reason"] = None
-            self._persist(project)
+            try:
+                self._activate(project, product_id, mandate)
+            except (KeyError, RuntimeError, ValueError):
+                self._balance.pause_rail(project_id, "CUSTOMER")
+                raise
         elif (
             DistributionPlatform.INSTAGRAM in auto_platforms
             and mandate is not None
@@ -627,14 +638,11 @@ class CustomerAutopilotService:
             not paid_auto
             and current_pause_reason in AUTOPILOT_AUTOMATIC_PAUSE_REASONS
         ):
-            mandate = growth_mandate_service.set_status(
-                product_id,
-                GrowthMandateStatus.ACTIVE,
-            )
+            return self._activate(project, product_id, mandate)
+        previous = dict(project)
+        if current_pause_reason not in AUTOPILOT_AUTOMATIC_PAUSE_REASONS:
             project["autopilot_pause_reason"] = None
-        elif current_pause_reason not in AUTOPILOT_AUTOMATIC_PAUSE_REASONS:
-            project["autopilot_pause_reason"] = None
-        self._persist(project)
+        self._persist(project, previous)
         return mandate
 
     def _apply_automatic_pause(
@@ -649,6 +657,7 @@ class CustomerAutopilotService:
             raise ValueError("Unsupported automatic Autopilot pause reason")
         paid_mandate = self._mandate_includes_paid(product_id)
         pause_failed = False
+        previous = dict(project)
         project["autopilot_pause_reason"] = reason
         try:
             growth_mandate_service.set_status(product_id, GrowthMandateStatus.PAUSED)
@@ -662,7 +671,7 @@ class CustomerAutopilotService:
                 provider_reason=AUTOPILOT_PROVIDER_PAUSE_REASONS[reason],
             )
         try:
-            self._persist(project)
+            self._persist(project, previous)
         except RuntimeError:
             pause_failed = True
         if pause_failed:
@@ -775,8 +784,9 @@ class CustomerAutopilotService:
                 default_image_url=None,
             ),
         )
+        previous = dict(project)
         project.pop(STAGED_META_CONNECTION_KEY, None)
-        self._persist(project)
+        self._persist(project, previous)
         return connection
 
     @staticmethod
@@ -869,8 +879,45 @@ class CustomerAutopilotService:
     def _load(self, project_id: UUID) -> dict | None:
         return self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
 
-    def _persist(self, project: dict) -> None:
+    def _activate(
+        self, project: dict, product_id: UUID, mandate: GrowthMandateView | None,
+    ) -> GrowthMandateView:
+        """Serialize Telegram activation with the owner’s destination correction."""
+        if project.get("project_type") != "TELEGRAM_COMMUNITY":
+            active = growth_mandate_service.set_status(product_id, GrowthMandateStatus.ACTIVE)
+            previous = dict(project)
+            project["autopilot_pause_reason"] = None
+            self._persist(project, previous)
+            return active
+        current = self._store.get(GROWTH_MANDATE_NAMESPACE, str(product_id))
+        if (
+            self._require_researched_product(project) != product_id
+            or mandate is None or mandate.product_id != product_id
+            or mandate.status == GrowthMandateStatus.REVOKED
+            or current is None or GrowthMandateView.model_validate(current) != mandate
+        ):
+            raise ValueError("Growth mandate changed before activation")
+        now = datetime.now(UTC)
+        active = mandate
+        if mandate.status != GrowthMandateStatus.ACTIVE:
+            active = mandate.model_copy(update={
+                "status": GrowthMandateStatus.ACTIVE, "version": mandate.version + 1, "updated_at": now,
+            })
+        updated = {**project, "autopilot_pause_reason": None, "updated_at": now.isoformat()}
+        if not self._store.replace_snapshots([
+            (CUSTOMER_PROJECT_NAMESPACE, project["id"], project, updated),
+            (GROWTH_MANDATE_NAMESPACE, str(product_id), current, active.model_dump(mode="json")),
+        ]):
+            raise ValueError("Project or mandate changed during activation")
+        project.update(updated)
+        return active
+
+    def _persist(self, project: dict, previous: dict) -> None:
         project["updated_at"] = datetime.now(UTC).isoformat()
+        if previous.get("project_type") == "TELEGRAM_COMMUNITY":
+            if not self._store.compare_and_swap(CUSTOMER_PROJECT_NAMESPACE, project["id"], previous, project):
+                raise RuntimeError("Telegram project changed during Autopilot update")
+            return
         self._store.put(CUSTOMER_PROJECT_NAMESPACE, project["id"], project)
 
 

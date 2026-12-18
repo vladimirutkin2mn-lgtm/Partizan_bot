@@ -104,3 +104,36 @@ def test_length_bounds_and_dedup_keep_the_surface_and_complete_words():
             assert len(topic) <= 96
             assert len(words) == len(set(words))
             assert topic.startswith("Environmental Management Association ")
+
+
+@pytest.mark.asyncio
+async def test_owner_choices_survive_clarification_and_are_separate_from_icp_facts():
+    from app.icp_agent import ICPEngine
+    from app.product_agent import ProductIntakeAgent
+    from app.product_intake import PRODUCT_INTAKE_NAMESPACE, InMemoryProductIntakeService
+    from app.runtime_store import MemoryRuntimeStateStore
+    from app.schemas import ProductCreateRequest
+
+    store = MemoryRuntimeStateStore()
+    intake = InMemoryProductIntakeService(ProductIntakeAgent(None), store)
+    url = "https://t.me/garden_bot"
+    draft = await intake.create_draft(ProductCreateRequest(
+        brief="Product: BrightGarden\nDescription: A Telegram bot for gardeners.",
+        reference_links=[url],
+    ))
+    product_id = draft.product.id
+    saved = store.get(PRODUCT_INTAKE_NAMESPACE, str(product_id))
+    saved["product"].update(telegram_search_languages=["ru", "en"], telegram_bot_url=url)
+    store.put(PRODUCT_INTAKE_NAMESPACE, str(product_id), saved)
+    clarified = await intake.apply_context_answer(
+        product_id, field_name="goal", question="Goal?", answer="Attract more gardeners.",
+    )
+    product = clarified.product
+    assert product.telegram_search_languages == ["ru", "en"]
+    assert product.telegram_bot_url == url
+    engine = ICPEngine(None)
+    profile = product.model_dump(mode="json")
+    prompt = engine._build_messages(profile)[-1].content
+    assert "telegram_search_languages" not in prompt
+    assert prompt == engine._build_messages({**profile, "telegram_search_languages": ["en"]})[-1].content
+    assert url in prompt

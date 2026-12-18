@@ -589,6 +589,10 @@ test('bot correction starts blank and submits only explicit bot facts on the pau
   const previous = { ...project, project_type:'TELEGRAM_COMMUNITY', reference_url:'https://t.me/+PRIVATE_EXAMPLE' };
   let corrected = false;
   const ui = await open('/workspace', {query:'?project=project-1', respond(call) {
+    if (call.url === '/customer/workspace/project-1' && corrected) return {
+      ...fixture, project: { ...previous, reference_url:'https://t.me/codepractice_bot', launch_unlocked:true },
+      autopilot: { ...fixture.autopilot, setup_complete:false },
+    };
     if (call.url === '/customer/account/projects') return [{ ...previous,
       reference_url: corrected ? 'https://t.me/codepractice_bot' : previous.reference_url }];
     if (call.url.endsWith('/product')) return {
@@ -622,6 +626,13 @@ test('bot correction starts blank and submits only explicit bot facts on the pau
   assert.equal(mutations(ui).length, 2);
   assert.equal(field('project-details-type').textContent, 'Telegram bot');
   assert.equal(field('product-change-bot').classList.contains('hidden'),true);
+  assert.equal(ui.calls.filter(call => call.url === '/customer/workspace/project-1').length, 2);
+  assert.equal(field('resume-button').classList.contains('hidden'), true);
+  assert.equal(field('paused-research-button').classList.contains('hidden'), false);
+  field('paused-research-button').click(); await flush();
+  assert.equal(ui.d.querySelector('.research-card').dataset.testScrolled, 'true');
+  assert.equal(field('research-button').classList.contains('hidden'), false);
+  assert.equal(mutations(ui).length, 2, 'opening research must not start it or resume the project');
   assert.deepEqual(ui.errors, []);
 });
 
@@ -1686,6 +1697,42 @@ test('Results stays complete through a delayed or failed refresh of the open pro
   assert.equal(costs.hidden, true);
   assert.equal(ui.d.getElementById('results-llm-costs-content').textContent, '');
   assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('a bot correction discards late research and only offers resume after fresh research', async t => {
+  const data = structuredClone(fixture);
+  Object.assign(data.project, { launch_unlocked: true, research_state: 'READY' });
+  data.autopilot.setup_complete = false;
+  const workspaceUrl = '/customer/workspace/project-1';
+  const report = title => ({ state:'READY', icps:[{ title, score:1, description:title }], opportunities:[] });
+  let restore;
+  const ui = await open('/workspace', { query:'?project=project-1', fixture:data, respond(call) {
+    if (call.url.endsWith('/channels')) return activityChannels();
+    if (call.url.endsWith('/telegram-discovery')) return { activity:activityExample('PAUSED') };
+    if (call.url.endsWith('/deep-research')) {
+      if (!restore) return new Promise(resolve => { restore = resolve; });
+      data.project.research_state = 'READY';
+      return report('Bot audience');
+    }
+  }}); t.after(ui.close);
+  const field = id => ui.d.getElementById(id);
+  const updated = projectId => ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:telegram-bot-updated', { detail:{projectId} }));
+  assert.equal(field('resume-button').classList.contains('hidden'), false);
+  updated('other-project'); await flush();
+  assert.equal(ui.calls.filter(call => call.url === workspaceUrl).length, 1);
+  data.project.research_state = 'NOT_STARTED';
+  updated('project-1'); await flush();
+  restore(report('Old channel audience')); await flush();
+  assert.equal(field('research-results').textContent, '');
+  assert.equal(field('resume-button').classList.contains('hidden'), true);
+  assert.equal(ui.d.querySelector('[data-activity-action="RESUME"]'), null);
+  assert.equal(mutations(ui).length, 1, 'only the original saved report was requested');
+  field('research-button').click(); await flush(); await flush();
+  assert.match(field('research-results').textContent, /Bot audience/);
+  assert.equal(field('resume-button').classList.contains('hidden'), false);
+  assert.equal(field('paused-research-button').classList.contains('hidden'), true);
+  assert.ok(mutations(ui).every(call => call.url.endsWith('/deep-research')));
   assert.deepEqual(ui.errors, []);
 });
 

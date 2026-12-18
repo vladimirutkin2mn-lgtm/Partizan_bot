@@ -1,16 +1,21 @@
 """Owner-only channel-to-bot correction. No live Telegram, model, or payment calls."""
 
+import asyncio
 from copy import deepcopy
-from uuid import uuid4
+from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ValidationError
 from test_product_card_revisions import seed
 
+from app.autonomy_schemas import GrowthMandateStatus, GrowthMandateUpsertRequest
+from app.autonomy_service import GrowthMandateService
 from app.customer_autopilot import CustomerAutopilotService
 from app.customer_product_card import ProductCardService
 from app.customer_product_rescan import HISTORY_NAMESPACE, PROJECT_NAMESPACE, PROPOSAL_NAMESPACE
 from app.customer_project_schemas import CustomerProductCardConfirmRequest
+from app.distribution_types import DistributionActionType, DistributionPlatform
 from app.product_revisions import product_revision, require_current_result
 from app.runtime_store import MemoryRuntimeStateStore
 from app.telegram_community_registry import TelegramCommunityRegistry
@@ -204,3 +209,102 @@ async def test_public_product_route_uses_explicit_facts_and_returns_link_and_his
     assert changed["after"]["telegram_bot_url"] == LINK
     assert OLD not in str(changed)
     assert client.post(f"{path}/confirm", json=payload).status_code == 409
+
+
+@pytest.fixture
+def resumable(setup, monkeypatch):
+    store, card, pid, product_id, draft, intake = setup
+    store.delete("growth_mandate", product_id)
+    mandates = GrowthMandateService(store)
+    mandates.upsert(UUID(product_id), GrowthMandateUpsertRequest(
+        total_budget_cap=10, max_autonomous_spend_per_experiment=1, max_autonomous_spend_per_day=1,
+        allowed_platforms=[DistributionPlatform.TELEGRAM], allowed_actions=[DistributionActionType.COMMENT],
+    ))
+    paused = mandates.set_status(UUID(product_id), GrowthMandateStatus.PAUSED)
+    monkeypatch.setattr("app.customer_autopilot.growth_mandate_service", mandates)
+    monkeypatch.setattr("app.customer_autopilot.product_intake_service", intake)
+    monkeypatch.setattr("app.customer_autopilot.customer_funnel_service.get_project_payload",
+                        lambda *_: store.get(PROJECT_NAMESPACE, str(pid)))
+    monkeypatch.setattr("app.customer_autopilot.customer_channel_service.autonomous_platforms",
+                        lambda _: [DistributionPlatform.TELEGRAM])
+    monkeypatch.setattr("app.customer_autopilot.distribution_analytics_service.product_analytics",
+                        lambda _: SimpleNamespace(total_spend=0))
+    autopilot = CustomerAutopilotService(store)
+    monkeypatch.setattr(autopilot, "overview", lambda *_: None)
+    monkeypatch.setattr(autopilot, "_materialize_staged_meta", lambda *_: None)
+
+    def correct():
+        asyncio.run(card.save(pid, "owner", confirmation(draft)))
+
+    return autopilot, mandates, paused, correct
+
+
+@pytest.mark.parametrize("at_commit", [False, True])
+def test_correction_wins_against_stale_resume(setup, resumable, monkeypatch, at_commit):
+    store, _, pid, product_id, _, _ = setup
+    autopilot, mandates, paused, correct = resumable
+    if at_commit:
+        replace = store.replace_snapshots
+
+        def race(changes):
+            monkeypatch.setattr(store, "replace_snapshots", replace)
+            correct()
+            return replace(changes)
+
+        monkeypatch.setattr(store, "replace_snapshots", race)
+    else:
+        summary = autopilot._balance.summary
+
+        def race(*args):
+            correct()
+            return summary(*args)
+
+        monkeypatch.setattr(autopilot._balance, "summary", race)
+    with pytest.raises(ValueError, match="resume"):
+        autopilot.set_status(pid, "test", "ACTIVE")
+    project = store.get(PROJECT_NAMESPACE, str(pid))
+    assert project["research_state"] == "NOT_STARTED" and project["autopilot_pause_reason"] == "CUSTOMER"
+    assert project["product_link"] == project["reference_url"] == LINK
+    assert project["product_revision_id"] == store.get("product_intake", product_id)["product"]["revision_id"]
+    assert mandates.get(UUID(product_id)) == paused
+    assert len(store.list_namespace(HISTORY_NAMESPACE)) == 1
+
+
+def test_resume_wins_before_correction(setup, resumable):
+    store, _, pid, product_id, _, _ = setup
+    autopilot, mandates, paused, correct = resumable
+    autopilot.set_status(pid, "test", "ACTIVE")
+    with pytest.raises(ValueError, match="PROJECT_CHANGED_SINCE_REVIEW"):
+        correct()
+    active = mandates.get(UUID(product_id))
+    assert active.status == "ACTIVE" and active.version == paused.version + 1
+    project = store.get(PROJECT_NAMESPACE, str(pid))
+    assert project["reference_url"] == OLD and project["autopilot_pause_reason"] is None
+    assert not store.list_namespace(HISTORY_NAMESPACE)
+
+
+def test_late_pause_cannot_restore_ready_channel(setup, resumable):
+    store, _, pid, _, _, _ = setup
+    autopilot, _, _, correct = resumable
+    previous = store.get(PROJECT_NAMESPACE, str(pid))
+    correct()
+    with pytest.raises(RuntimeError, match="project changed"):
+        autopilot._persist({**previous, "autopilot_pause_reason": "FUNDING"}, previous)
+    assert store.get(PROJECT_NAMESPACE, str(pid))["product_link"] == LINK
+
+
+def test_concurrent_revocation_wins_even_when_project_row_is_unchanged(setup, resumable, monkeypatch):
+    store, _, pid, product_id, _, _ = setup
+    autopilot, mandates, _, _ = resumable
+    original = store.get(PROJECT_NAMESPACE, str(pid))
+    replace = store.replace_snapshots
+
+    def revoke(changes):
+        mandates.set_status(UUID(product_id), GrowthMandateStatus.REVOKED)
+        return replace(changes)
+
+    monkeypatch.setattr(store, "replace_snapshots", revoke)
+    with pytest.raises(ValueError, match="resume failed safely"):
+        autopilot.set_status(pid, "test", "ACTIVE")
+    assert store.get(PROJECT_NAMESPACE, str(pid)) == original
+    assert mandates.get(UUID(product_id)).status == "REVOKED"

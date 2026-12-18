@@ -67,6 +67,11 @@ class ProductProfileView(BaseModel):
     status: ProductProfileStatus
 
 
+def product_prompt_facts(profile: dict) -> dict:
+    """Discovery preferences do not describe the product or the audience."""
+    return {key: value for key, value in profile.items() if key != "telegram_search_languages"}
+
+
 class ProductIntakeResponse(BaseModel):
     product: ProductProfileView
     clarifications: list[ClarificationQuestionView]

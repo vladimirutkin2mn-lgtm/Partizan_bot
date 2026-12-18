@@ -139,7 +139,23 @@ class ProductCardService(ProductRescanService):
         row, product = self._source_product(project)
         if payload.telegram_bot_url is not None:
             return self._confirm_telegram_bot(project_id, project, row, product, pending, payload)
+        if _digest(row) != pending["product_baseline_hash"]:
+            raise ValueError("PRODUCT_CHANGED_SINCE_RESCAN")
+        supplied = payload.model_dump(
+            exclude_unset=True,
+            exclude={"scan_id", "name", "description", "change_reason", "telegram_bot_url"},
+        )
         facts = dict(pending.get("analysis") or pending["proposed"])
+        if (
+            supplied.keys() == {"telegram_search_languages"}
+            and product and product.get("status") == ProductProfileStatus.CONFIRMED
+            and pending.get("source_status") == "SAVED_PRODUCT"
+            and payload.name == str(product.get("name") or "").strip()
+            and payload.description == str(product.get("description") or "").strip()
+            # A prepared analysis may suggest new facts even with the same name and description.
+            and {**product, "telegram_search_languages": []} == {**facts, "telegram_search_languages": []}
+        ):
+            return self._save_search_languages(project_id, project, row, pending, payload)
         # Editing the description triggers the same analyzer as first intake.
         # The previous product is never an implicit source of the new facts.
         if payload.description.strip() != str(pending["proposed"].get("description") or "").strip():
@@ -151,10 +167,6 @@ class ProductCardService(ProductRescanService):
                 reference_links=[],
             )
             facts = analysis.model_dump(mode="json")
-        supplied = payload.model_dump(
-            exclude_unset=True,
-            exclude={"scan_id", "name", "description", "change_reason", "telegram_bot_url"},
-        )
         facts.update(supplied)
         if facts.get("contradictions"):
             raise ValueError("PRODUCT_FACTS_NEED_CLARIFICATION")
@@ -178,6 +190,45 @@ class ProductCardService(ProductRescanService):
             product_facts=facts,
             change_reason=payload.change_reason,
         )
+
+    def _save_search_languages(self, project_id, project, row, pending, payload) -> dict:
+        """Preserve even unversioned evidence and incomplete legacy facts exactly as stored."""
+        product_id = project["product_id"]
+        product = row["product"]
+        if (
+            pending.get("project_id") != str(project_id) or pending.get("product_id") != product_id
+            or product.get("id") != product_id
+        ):
+            raise ValueError("PRODUCT_DRAFT_NOT_CURRENT")
+        updated = dict(product)
+        languages = list(payload.telegram_search_languages)
+        previous = updated.pop("telegram_search_languages", [])
+        if languages:
+            updated["telegram_search_languages"] = languages
+        now = datetime.now(UTC).isoformat()
+        scan_id = str(payload.scan_id)
+        history = {
+            "project_id": str(project_id), "product_id": product_id, "scan_id": scan_id,
+            "old_product": product, "old_intake": row, "new_product": updated,
+            "source_status": pending["source_status"], "source_url": pending.get("source_url"),
+            "confirmed_at": now, "changed_by": pending["account_id"],
+            "reason": (payload.change_reason or "").strip() or None,
+            "changed_fields": ["telegram_search_languages"] if previous != languages else [],
+        }
+        confirmed = {**pending, "status": "CONFIRMED", "confirmed_at": now}
+        if not self.store.replace_snapshots([
+            (PROJECT_NAMESPACE, str(project_id), project, project),
+            (PRODUCT_INTAKE_NAMESPACE, product_id, row, {**row, "product": updated}),
+            (PROPOSAL_NAMESPACE, str(project_id), pending, confirmed),
+            (HISTORY_NAMESPACE, f"{project_id}:{scan_id}", None, history),
+        ]):
+            raise ValueError("PRODUCT_CHANGED_SINCE_REVIEW")
+        product_intake_service._states.pop(UUID(product_id), None)
+        return {
+            "status": "CONFIRMED", "project_id": str(project_id), "product_id": product_id,
+            "scan_id": scan_id, "voice_refresh_status": project.get("voice_refresh_status"),
+            "product_revision_id": product.get("revision_id"), "facts_changed": False,
+        }
 
     def _confirm_telegram_bot(self, project_id, project, row, product, pending, payload) -> dict:
         """Replace a legacy channel destination with owner-supplied bot facts in one transaction."""

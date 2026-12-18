@@ -11,6 +11,7 @@
   });
   let metaOptions = null;
   let lastResearchResult = null;
+  let researchGeneration = 0;
   let activeTab = 'overview';
   let activationAction = null;
   let activationOpportunityUrl = null;
@@ -111,11 +112,17 @@
   };
 
 
-  const openResearchControls = () => {
-    setActiveTab('activity');
+  const revealResearch = () => {
+    const tab = document.querySelector('#design-results-nav [data-design-result="research"]');
+    if (tab) tab.click();
+    else setActiveTab('activity');
     window.dispatchEvent(new CustomEvent('partizan:reveal-control', { detail: { selector: '.research-card' } }));
     const card = document.querySelector('.research-card');
     if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const openResearchControls = () => {
+    revealResearch();
     const button = $('research-button');
     if (button && !button.classList.contains('hidden') && !button.disabled) button.click();
   };
@@ -681,8 +688,22 @@
     renderActivation(project, overview, data);
 
     const paused = overview.autopilot_status === 'PAUSED';
+    // Legacy snapshots without an explicit setup flag still support normal resume.
+    const needsResearch = paused && overview.setup_complete === false
+      && ['NOT_STARTED', 'NEEDS_INPUT'].includes(project.research_state);
     $('pause-button').classList.toggle('hidden', paused || overview.autopilot_status === 'NOT_CONFIGURED' || overview.autopilot_status === 'RESEARCHING');
-    $('resume-button').classList.toggle('hidden', !paused);
+    $('resume-button').classList.toggle('hidden', !paused || needsResearch);
+    if (needsResearch && !$('paused-research-button')) {
+      const button = document.createElement('button');
+      button.id = 'paused-research-button';
+      button.type = 'button';
+      button.className = 'button button-primary';
+      button.textContent = 'Open research →';
+      button.dataset.i18n = 'Открыть исследование →';
+      button.addEventListener('click', revealResearch);
+      $('resume-button').after(button);
+    }
+    $('paused-research-button')?.classList.toggle('hidden', !needsResearch);
 
     renderResearchStatus(project, overview, data);
     if (
@@ -790,6 +811,21 @@
     refreshWorkspaceWithoutResearch().catch((error) => showNotice(error.message, true));
   });
 
+  window.addEventListener('partizan:telegram-bot-updated', (event) => {
+    if (!account || !projectId || event.detail?.projectId !== projectId) return;
+    // A saved report or a late response may still refer to the old destination.
+    ++researchGeneration;
+    lastResearchResult = null;
+    for (const id of ['research-results', 'clarification']) {
+      $(id).replaceChildren();
+      $(id).classList.add('hidden');
+    }
+    $('research-progress').classList.add('hidden');
+    $('research-button').disabled = false;
+    $('resume-button').classList.add('hidden');
+    refreshWorkspaceWithoutResearch().catch((error) => showNotice(error.message, true));
+  });
+
   const surfaceLabels = {
     EXECUTION_PLATFORM: 'Execution platform',
     CREATOR: 'Creator / influencer',
@@ -837,6 +873,7 @@
 
   const renderClarification = (question) => {
     if (!question) return false;
+    const generation = researchGeneration;
     const box = $('clarification');
     box.innerHTML = `<span class="eyebrow">One useful clarification</span><h3>${escapeHtml(question.question)}</h3><p>${escapeHtml(question.rationale)}</p><form id="clarification-form"><input id="clarification-answer" required placeholder="Your answer"><button class="button button-primary" type="submit">Continue →</button></form>`;
     box.classList.remove('hidden');
@@ -852,9 +889,11 @@
           method: 'POST',
           body: JSON.stringify({ question_id: question.question_id, answer }),
         });
+        if (generation !== researchGeneration) return;
         renderResearch(next);
         await refreshWorkspaceWithoutResearch();
       } catch (error) {
+        if (generation !== researchGeneration) return;
         showNotice(error.message, true);
         if (error.status === 503) {
           box.classList.add('hidden');
@@ -891,22 +930,26 @@
 
   const loadResearch = async (showProgress = true, { restore = false } = {}) => {
     const requestedProject = projectId;
+    const generation = researchGeneration;
     if (showProgress) $('research-progress').classList.remove('hidden');
     $('research-button').disabled = true;
     try {
       const result = await api(`/customer/workspace/${requestedProject}/deep-research`, { method: 'POST' });
-      if (!account || projectId !== requestedProject) return result;
+      if (!account || projectId !== requestedProject || generation !== researchGeneration) return result;
       renderResearch(result);
       // Restoring a ready research view on startup returns the saved report.
       // Reloading the workspace after that read needlessly refreshes Results.
       if (!restore || result.state !== 'READY') await refreshWorkspaceWithoutResearch();
       return result;
     } catch (error) {
+      if (generation !== researchGeneration) return;
       showNotice(error.message, true);
       throw error;
     } finally {
-      $('research-progress').classList.add('hidden');
-      $('research-button').disabled = false;
+      if (generation === researchGeneration) {
+        $('research-progress').classList.add('hidden');
+        $('research-button').disabled = false;
+      }
     }
   };
 
@@ -1163,6 +1206,7 @@
     const change = statusChange;
     if (!change || change.pending) return;
     if (!account || workspace?.project?.project_id !== change.projectId
+        || (change.status === 'ACTIVE' && $('resume-button').classList.contains('hidden'))
         || workspace?.autopilot?.autopilot_status !== change.previousStatus) {
       change.error = () => financeText('The project status changed. Close this window and review its current status.',
         'Статус проекта изменился. Закройте окно и проверьте текущее состояние.');
