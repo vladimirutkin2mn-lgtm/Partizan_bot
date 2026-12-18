@@ -18,6 +18,7 @@ from app.customer_account import (
 from app.customer_funnel import CustomerProjectAccessError, CustomerProjectNotFoundError
 from app.project_growth_plan_store import GrowthPlanConflictError, GrowthPlanVersionStore, fingerprint
 from app.project_growth_planner import PlanningRequest, plan
+from app.project_growth_progress import normalize_settled_progress
 from app.project_growth_snapshot import ProjectGrowthSnapshot, ProjectGrowthSnapshotService
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 
@@ -167,6 +168,7 @@ def _calculate(snapshot: ProjectGrowthSnapshot, request: GrowthPlanInput) -> tup
     if missing:
         return None, list(dict.fromkeys(diagnostics + missing))
 
+    planning = snapshot.planning
     if snapshot.prior_placements and scenario.budget_usd is not None:
         # Same conservative estimate as P5. Settlement still requires original receipts.
         price = snapshot.planning.price_per_action_usd
@@ -175,7 +177,13 @@ def _calculate(snapshot: ProjectGrowthSnapshot, request: GrowthPlanInput) -> tup
         remaining = max(Decimal(0), Decimal(scenario.budget_usd) - Decimal(price) * snapshot.prior_placements)
         scenario = replace(scenario, budget_usd=remaining)
         diagnostics.append("prior_placements_reserved")
-    quote = plan(scenario, snapshot.planning)
+        if "managed_forecast_only" not in diagnostics and planning.profile_capacities is not None:
+            # A fixed customer calendar is gross. The managed pool has already
+            # removed occupied slots and targets when building its curves.
+            planning = replace(planning, profile_capacities=tuple(
+                max(0, count - snapshot.prior_placements) for count in planning.profile_capacities
+            ))
+    quote = plan(scenario, planning)
     if quote.selected is not None and quote.selected.spend_usd is not None:
         proposed = quote.selected.spend_usd
         if snapshot.wallet.spendable_usd is not None and proposed > snapshot.wallet.spendable_usd:
@@ -203,11 +211,13 @@ def _current_view(
     old_period_snapshot = (
         snapshot if request.days == saved_request.days else _capture(store, project, saved_request.days, now)
     )
+    inputs = _input_fields(old_period_snapshot, saved_request)
+    normalize_settled_progress(store, version, old_period_snapshot, inputs["snapshot"], [])
     return {
         "id": version["id"], "revision": version["revision"],
         "saved_at": version["created_at"], "snapshot_hash": payload["snapshot_hash"],
         "goal_event": payload["goal_event"], "request": payload["request"], "quote": payload["quote"],
-        "stale": payload["input_digest"] != _input_digest(old_period_snapshot, saved_request),
+        "stale": payload["input_digest"] != fingerprint(inputs),
     }
 
 

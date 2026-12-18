@@ -59,6 +59,7 @@ class _ReadOnlyStore:
     def __init__(self, store: _ReadableStore) -> None:
         self._store = store
         self.ephemeral = store.ephemeral
+        self.synthetic_execution_isolated = getattr(store, "synthetic_execution_isolated", False) is True
 
     def get(self, namespace: str, entity_key: str) -> dict | None:
         return deepcopy(self._store.get(namespace, entity_key))
@@ -648,9 +649,22 @@ class ProjectGrowthSnapshotService:
             "observed_at": observed_at, "horizon_start": horizon_start, "horizon_end": horizon_end,
             "valid_until": valid_until, "cohort": cohort,
         })
+        # In a reviewed customer schedule the original capacity is gross.
+        # A quote must account for work already committed, just like P5.
+        # The managed source supplies its own deduplicated claim count.
+        prior = 0
+        if managed:
+            prior = row["prior_placements"]
+        elif not measured and (self._store.ephemeral or self._store.synthetic_execution_isolated):
+            from app.project_profile_assignments import CLAIMS
+
+            prior = sum(
+                claim.get("status") != "PROVEN_NO_EFFECT"
+                for claim in self._store.list_namespace(CLAIMS, match={"project_id": scope["project_id"]})
+            )
         return _ApprovedPlanningEvidence(
             planning, evidence_revision, horizon_start, horizon_end, valid_until, placements, customers,
-            row["prior_placements"] if managed else 0, row["next_slot_at"] if managed else None,
+            prior, row["next_slot_at"] if managed else None,
         )
 
     def _product_belongs_to_project(self, project_id: str, product_id: str) -> bool:

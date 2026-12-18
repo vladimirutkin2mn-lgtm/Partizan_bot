@@ -414,7 +414,11 @@ class ProfileExecution:
         cap = _amount(policy["cost_caps"][intent["kind"]])
         if context.budget_usd is None:
             raise ExecutionError("plan_budget_required")
-        plan_cap = min(micros(context.budget_usd), micros(decision["selected_spend_usd"]))
+        allocation_cap = micros(decision["selected_spend_usd"])
+        # A renewed schedule prices only new slots. Reconciled historical
+        # fees still count against the project, mandate and strategy.
+        carried = _amount(decision.get("carried_fee_micros", 0))
+        plan_cap = min(micros(context.budget_usd), allocation_cap + carried)
         return {
             "binding": binding,
             "native": native,
@@ -426,6 +430,7 @@ class ProfileExecution:
             "price": price,
             "cap": cap,
             "plan_cap": plan_cap,
+            "allocation_cap": allocation_cap,
             "guards": guards,
             "profile_digest": _sha(profile_guards[0][2]),
         }
@@ -550,7 +555,13 @@ class ProfileExecution:
         # profile. Until period-rollover reconciliation is implemented, keep
         # all historical project obligations in the conservative plan cap.
         plan = others
-        if sum(revenue(r) for r in plan) + price + other_wallet_commitments > checked["plan_cap"]:
+        allocation_total = sum(
+            revenue(r) for r in plan if r["allocation_revision"] == approval["allocation_revision"]
+        )
+        if (
+            sum(revenue(r) for r in plan) + price + other_wallet_commitments > checked["plan_cap"]
+            or allocation_total + price > checked["allocation_cap"]
+        ):
             raise ExecutionError("plan_budget_exceeded")
         # Product-scoped existing mandate, with all synthetic projects sharing
         # the same product counted. No cent-rounding in this gate.
@@ -969,3 +980,90 @@ def cancel_reserved_changes(store, op, now):
             raise ExecutionError("fee_hold_unverified")
         changes.append((HOLDS, hold_key, hold, None))
     return changes
+
+
+def settled_publication_fees(store, project, claims, price, guards) -> int:
+    """Prove a P7 carry from terminal operations, receipts and the original ledger.
+
+    P5-only confirmations have no charge proof. Counting those in a preview
+    is conservative, but they cannot be converted into a paid allowance.
+    """
+    reason = "ALLOCATION_RECONCILIATION_REQUIRED"
+    match = {"project_id": project}
+    if any(
+        row.get("p7_synthetic") or str(row.get("storage_key", "")).startswith(f"{project}:profile-p7:")
+        for row in store.list_namespace(HOLDS, match=match)
+    ):
+        raise ExecutionError(reason)
+    managed = [row for row in claims if row.get("p7_managed")]
+    by_action = {row["action_id"]: row for row in managed}
+    if len(by_action) != len(managed):
+        raise ExecutionError(reason)
+    charge_count = 0
+    if any(row["status"] == "SIMULATED_CONFIRMED" and not row.get("p7_managed") for row in claims):
+        raise ExecutionError(reason)
+    carried = 0
+    for op in store.list_namespace(OPERATIONS, match=match):
+        if op.get("status") not in {"CONFIRMED", "PROVEN_NO_EFFECT", "CANCELLED"}:
+            raise ExecutionError(reason)
+        if op["kind"] != "PUBLISH":
+            continue
+        action = op["action_id"]
+        claim = by_action.pop(action, None)
+        confirmed = op["status"] == "CONFIRMED"
+        if (
+            not claim or op.get("synthetic") is not True
+            or any(claim[k] != op[k] for k in (
+                "binding_id", "generation", "allocation_revision", "target_key", "slot_at",
+                "strategy_id", "strategy_revision", "plan_revision", "native_key", "project_id",
+            ))
+            or confirmed != (claim["status"] == "SIMULATED_CONFIRMED")
+        ):
+            raise ExecutionError(reason)
+        key = _key(project, action)
+        guards.extend([(OPERATIONS, key, op, op), (CLAIMS, key, claim, claim)])
+        if op["status"] != "CANCELLED":
+            receipt_id = op.get("last_receipt_id")
+            record = store.get(RECEIPTS, receipt_id) if receipt_id else None
+            receipt = (record or {}).get("receipt") or {}
+            if (
+                receipt.get("outcome") != op["status"] or receipt.get("receipt_id") != receipt_id
+                or any(receipt.get(k) != op[k] for k in ("project_id", "action_id", "generation"))
+                or receipt.get("internal_cost_micros") != op["actual_internal_micros"]
+                or record.get("received_at") != op["updated_at"] or claim.get("closed_at") != op["updated_at"]
+            ):
+                raise ExecutionError(reason)
+            guards.append((RECEIPTS, receipt_id, record, record))
+
+        charge_key = _hold_key(op)
+        charge = store.get(CHARGES, charge_key)
+        amount = _amount(op["price_micros"])
+        if confirmed and amount != micros(price):
+            raise ExecutionError(reason)
+        if not confirmed or not amount:
+            if charge is not None:
+                raise ExecutionError(reason)
+            continue
+        if (
+            not charge or charge.get("project_id") != project or charge.get("amount_micros") != amount
+            or charge.get("category") != _FEE_CATEGORY or charge.get("charge_key") != _charge_key(action)
+            or (charge.get("metadata") or {}).get("p7_synthetic") is not True
+            or charge["metadata"].get("generation") != op["generation"]
+            or charge["metadata"].get("action_id") != action
+            or charge["metadata"].get("platform") != "TELEGRAM"
+            or charge.get("created_at") != op["updated_at"]
+        ):
+            raise ExecutionError(reason)
+        guards.append((CHARGES, charge_key, charge, charge))
+        carried += amount
+        charge_count += 1
+    # Each expected charge was read at its canonical storage key. Count
+    # the entire scoped inventory as well to reject orphans and duplicates.
+    observed = sum(
+        (row.get("metadata") or {}).get("p7_synthetic") is True
+        or str(row.get("charge_key", "")).startswith("profile-p7:")
+        for row in store.list_namespace(CHARGES, match=match)
+    )
+    if by_action or observed != charge_count:
+        raise ExecutionError(reason)
+    return carried

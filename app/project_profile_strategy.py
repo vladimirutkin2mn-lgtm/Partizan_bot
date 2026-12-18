@@ -19,6 +19,7 @@ from app.community_catalog import LANGUAGES, MARKETS, FactAttributes
 from app.product_revisions import product_revision
 from app.project_growth_plan_store import HEAD_NAMESPACE, VERSION_NAMESPACE, fingerprint
 from app.project_growth_planner import ALGORITHM_VERSION, MeasurementStatus
+from app.project_growth_progress import normalize_settled_progress, pin_obligations
 from app.project_growth_snapshot import ProjectGrowthSnapshot, ProjectGrowthSnapshotService
 from app.runtime_store import RuntimeStateStore, SnapshotChange
 from app.telegram_audience_decisions import audience_fingerprint
@@ -344,6 +345,7 @@ def _read_strategy_plan(
     ):
         raise StrategyConflict("GROWTH_PLAN_STALE")
     serialized = _json_value(fresh.version_input())
+    progress_guards = []
     if execution_recheck:
         # A reviewed schedule remains an upper bound when its own holds and
         # settled fees change the wallet. P7 separately checks live spendable,
@@ -351,10 +353,11 @@ def _read_strategy_plan(
         # inputs (including price, goal, source and rights) still match.
         if fresh.wallet.spendable_usd is None or fresh.wallet.reconciliation_required is not False:
             raise StrategyConflict("WALLET_RECHECK_REQUIRED")
-        serialized["wallet"] = persisted["wallet"]
-        serialized["facts"]["observed_telegram_execution_fees_usd"] = persisted["facts"][
-            "observed_telegram_execution_fees_usd"
-        ]
+        # The reviewed cap stays fixed. P5 deducts current claims and P7
+        # verifies remaining obligations independently at reserve/dispatch.
+        pin_obligations(serialized, persisted)
+    else:
+        normalize_settled_progress(store, plan, fresh, serialized, progress_guards)
     if (
         fingerprint({"snapshot": serialized, "request": request}) != payload["input_digest"]
         or fresh.product_id != product_id or fresh.product_revision != product_rev
@@ -372,6 +375,7 @@ def _read_strategy_plan(
         fresh.allowed_channels, _amount(budget) if budget is not None else None,
     )
     guards = [
+        *progress_guards,
         _guard("customer_acquisition_projects", project_id, project),
         _guard("product_intake", product_id, intake),
         _guard("icp_generation", product_id, audience),
