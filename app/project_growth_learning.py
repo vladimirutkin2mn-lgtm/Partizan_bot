@@ -15,8 +15,13 @@ from uuid import UUID
 
 from app.product_revisions import product_revision
 from app.project_growth_plan_store import HEAD_NAMESPACE, VERSION_NAMESPACE, fingerprint
+from app.project_growth_version_provenance import (
+    VERSION_PROVENANCE,
+    VersionProvenanceError,
+    verify_version_provenance,
+)
 from app.project_profile_assignments import LIFECYCLE_GATE, SCOPES
-from app.project_profile_execution import OPERATIONS, RECEIPTS
+from app.project_profile_execution import ACTION_IDS, APPROVALS, CHARGES, HOLDS, OPERATIONS, RECEIPTS
 from app.project_profile_lifecycle import ATTRIBUTION
 from app.project_profile_strategy import STRATEGY_HEADS, STRATEGY_VERSIONS, audience_fingerprint
 from app.runtime_store import RuntimeStateStore
@@ -301,19 +306,30 @@ class ProjectGrowthLearning:
 
     def _inventory(self, scope, start, end, now):
         project, product = scope["project_id"], scope["product_id"]
-        operations = self.store.list_namespace(
-            OPERATIONS,
-            match={
-                "project_id": project,
-                "product_id": product,
-                "plan_id": scope["plan_id"],
-                "plan_revision": scope["plan_revision"],
-                "strategy_id": scope["strategy_id"],
-                "strategy_revision": scope["strategy_revision"],
-                "goal_revision": scope["goal_revision"],
-                "kind": "PUBLISH",
-            },
-        )
+        match = {
+            "project_id": project,
+            "product_id": product,
+            "plan_id": scope["plan_id"],
+            "plan_revision": scope["plan_revision"],
+            "strategy_id": scope["strategy_id"],
+            "strategy_revision": scope["strategy_revision"],
+            "goal_revision": scope["goal_revision"],
+            "kind": "PUBLISH",
+        }
+        operations = self.store.list_namespace(OPERATIONS, match=match)
+        proofs = self.store.list_namespace(VERSION_PROVENANCE, match=match)
+        if len(operations) > _MAX_ACTIONS or len(proofs) > _MAX_ACTIONS:
+            raise LearningError("cohort_too_large")
+        # The independently pinned reservation inventory catches a mutable
+        # operation moved to another revision or removed after dispatch.
+        try:
+            proof_ids = [
+                _uuid(row["action_id"]) for row in proofs if start <= _time(row["slot_at"]) < end
+            ]
+        except (KeyError, ValueError, TypeError):
+            raise LearningError("version_provenance_invalid") from None
+        if len(proof_ids) != len(set(proof_ids)):
+            raise LearningError("version_provenance_invalid")
         confirmed, pending, guards = {}, 0, []
         fees = internal = 0
         targets, seen = set(), set()
@@ -333,6 +349,14 @@ class ProjectGrowthLearning:
                 raise LearningError("operation_evidence_invalid")
             seen.add(aid)
             guards.append(_guard(OPERATIONS, op_key, deepcopy(op)))
+            try:
+                guards.extend(verify_version_provenance(self.store, op, approval_namespace=APPROVALS))
+            except VersionProvenanceError as exc:
+                raise LearningError(str(exc)) from None
+            action_index = self._get(ACTION_IDS, aid)
+            if action_index != {"operation_key": op_key}:
+                raise LearningError("operation_evidence_invalid")
+            guards.append(_guard(ACTION_IDS, aid, action_index))
             status = op["status"]
             if status in {"RESERVED", "DISPATCHING", "UNKNOWN"}:
                 pending += 1
@@ -351,11 +375,42 @@ class ProjectGrowthLearning:
                 or receipt.get("action_id") != aid
                 or receipt.get("generation") != generation
                 or receipt.get("outcome") != status
+                or receipt.get("receipt_id") != receipt_id
+                or type(receipt.get("internal_cost_micros")) is not int
+                or receipt.get("internal_cost_micros") != op["actual_internal_micros"]
                 or not stamp <= _time(wrapper["received_at"]) <= now
             ):
                 raise LearningError("receipt_evidence_invalid")
             guards.append(_guard(RECEIPTS, receipt_id, wrapper))
             internal += _count(op["actual_internal_micros"])
+            # Terminal customer booking is independent of the operation price.
+            # Confirm the exact P7 synthetic booking; no double-count from
+            # receipt, operation, or hold. No-effect must have no booking.
+            price = _count(op["price_micros"])
+            fee_key = f"{project}:profile-p7:{aid}"
+            booking = self._get(CHARGES, fee_key)
+            hold = self._get(HOLDS, fee_key)
+            expected_booking = {
+                "project_id": project,
+                "charge_key": f"profile-p7:{aid}",
+                "amount_micros": price,
+                "category": "TELEGRAM_EXECUTION_FEE",
+                "metadata": {
+                    "p7_synthetic": True, "action_id": aid,
+                    "generation": generation, "platform": "TELEGRAM",
+                },
+                "created_at": wrapper["received_at"],
+            } if status == "CONFIRMED" and price else None
+            if (
+                booking != expected_booking
+                or (booking is not None and type(booking.get("amount_micros")) is not int)
+                or hold is not None
+            ):
+                raise LearningError("publication_fee_evidence_invalid")
+            # Memory store supports read-guards for absent rows; do not create
+            # a booking or hold during proposal persistence.
+            guards.append(_guard(CHARGES, fee_key, booking))
+            guards.append(_guard(HOLDS, fee_key, hold))
             if status == "PROVEN_NO_EFFECT":
                 continue
             # A profile tag can only corroborate the original generation.
@@ -378,8 +433,10 @@ class ProjectGrowthLearning:
             if not target or target in targets:
                 raise LearningError("duplicate_confirmed_target")
             targets.add(target)
-            fees += _count(op["price_micros"])
+            fees += price
             confirmed[aid] = (generation, stamp)
+        if seen != set(proof_ids):
+            raise LearningError("version_provenance_inventory_mismatch")
         if len(seen) > _MAX_ACTIONS:
             raise LearningError("cohort_too_large")
         return confirmed, pending, fees, internal, guards
@@ -535,6 +592,10 @@ class ProjectGrowthLearning:
             "source_complete_through": _time(coverage.complete_through).isoformat() if coverage else None,
             "attribution_level": coverage.attribution_level if coverage else None,
             "source_trust": "SYNTHETIC_FIXTURE_ONLY",
+            "version_provenance": "PINNED_SYNTHETIC_RESERVATION",
+            "versioned_publication_operations": len({
+                key for ns, key, _, _ in rows if ns == VERSION_PROVENANCE
+            }),
             "observation_digest": evidence_digest,
             "execution_authorized": False,
             "planning_evidence_approved": False,
