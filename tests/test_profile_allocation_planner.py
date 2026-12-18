@@ -117,6 +117,36 @@ def test_sparse_access_cannot_be_added_as_interchangeable_slots():
     assert len({item.target_key for item in result.selected.schedule}) == 2
 
 
+def test_budget_without_tracking_schedules_only_permitted_unique_work():
+    targets = tuple(post(i) for i in range(1, 41))
+    rows = tuple(row(author, pair) for author in (A, B, C) for pair in targets)
+    slots = tuple(
+        slot(author, targets, day=day)
+        for author in (A, B, C) for day in range(30)
+    )
+    pricing = replace(price(), measurement_status=MeasurementStatus.DISCONNECTED, customers_per_action=None)
+    request = PlanningRequest(30, None, budget_usd="120")
+    result = allocation((A, B, C), rows, slots, request=request, pricing=pricing, existing=(C,))
+    assert result.quote.status == "tracking_required"
+    assert [len(option.schedule) for option in result.options] == [0, 30, 40, 40]
+    assert result.selected.profiles == (A, C)
+    assert len({item.target_key for item in result.selected.schedule}) == 40
+    assert result.quote.selected.spend_usd == Decimal("80")
+    assert result.quote.selected.unspent_usd == Decimal("40")
+    assert result.quote.selected.expected_customers is None
+    assert result.quote.selected.cac_usd is None
+    assert result.summary()["schedule_is_hypothetical"] is True
+    assert result.execution_authorized is result.quote.execution_authorized is False
+
+    # The same snapshot with a hard CAC constraint has no feasible schedule.
+    blocked = allocation(
+        (A, B, C), rows, slots, pricing=pricing,
+        request=replace(request, goal_event="BOT_START", max_cac_usd="100"),
+    )
+    assert blocked.selected is None
+    assert not any(item.schedule for item in blocked.options)
+
+
 def test_augmenting_assignment_frees_the_scarce_target():
     p1, p2 = post(1), post(2)
     rows = (row(A, p1), row(A, p2), row(B, p1))

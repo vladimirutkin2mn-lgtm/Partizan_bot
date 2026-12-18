@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 from app.community_catalog import LANGUAGES, MARKETS, FactAttributes
 from app.product_revisions import product_revision
 from app.project_growth_plan_store import HEAD_NAMESPACE, VERSION_NAMESPACE, fingerprint
+from app.project_growth_planner import ALGORITHM_VERSION, MeasurementStatus
 from app.project_growth_snapshot import ProjectGrowthSnapshot, ProjectGrowthSnapshotService
 from app.runtime_store import RuntimeStateStore, SnapshotChange
 from app.telegram_audience_decisions import audience_fingerprint
@@ -126,8 +127,8 @@ class StrategyContext:
     product_revision: str
     segment_id: str
     segment_revision: str
-    goal_event: str
-    goal_revision: str
+    goal_event: str | None
+    goal_revision: str | None
     plan_id: str
     plan_revision: int
     input_digest: str
@@ -317,11 +318,32 @@ def _read_strategy_plan(
     if not created_at <= now < created_at + timedelta(days=request["days"]):
         raise StrategyConflict("GROWTH_PLAN_PERIOD_EXPIRED")
     goal = deepcopy(store.get("customer_results_connection", product_id))
-    if not goal:
-        raise StrategyConflict("GROWTH_PLAN_STALE")
     fresh = ProjectGrowthSnapshotService(store).capture(project, days=request["days"], now=now)
-    serialized = _json_value(asdict(fresh))
-    serialized.pop("as_of")
+    ceiling = fresh.configured_max_cac_usd
+    if ceiling is not None and (
+        request["max_cac_usd"] is None or _amount(request["max_cac_usd"]) > ceiling
+    ):
+        raise StrategyConflict("GROWTH_PLAN_STALE")
+    if goal is None:
+        # A real saved work quote, never a missing/stale results record on a
+        # conversion plan. No placeholder result or conversion revision.
+        quote = payload.get("quote") or {}
+        if (
+            fresh.goal_event is not None or fresh.goal_revision is not None
+            or request["budget_usd"] is None or request["target_customers"] is not None
+            or request["max_cac_usd"] is not None or ceiling is not None
+            or fresh.planning.measurement_status != MeasurementStatus.DISCONNECTED
+            or quote.get("algorithm_version") != ALGORITHM_VERSION
+            or not (quote.get("selected") or {}).get("actions")
+            or (quote.get("selected") or {}).get("feasible") is not True
+        ):
+            raise StrategyConflict("GROWTH_PLAN_STALE")
+    elif (
+        not fresh.goal_revision or not fresh.goal_event
+        or goal.get("revision") != fresh.goal_revision or goal.get("event_type") != fresh.goal_event
+    ):
+        raise StrategyConflict("GROWTH_PLAN_STALE")
+    serialized = _json_value(fresh.version_input())
     if execution_recheck:
         # A reviewed schedule remains an upper bound when its own holds and
         # settled fees change the wallet. P7 separately checks live spendable,
@@ -336,8 +358,6 @@ def _read_strategy_plan(
     if (
         fingerprint({"snapshot": serialized, "request": request}) != payload["input_digest"]
         or fresh.product_id != product_id or fresh.product_revision != product_rev
-        or not fresh.goal_revision or not fresh.goal_event
-        or goal.get("revision") != fresh.goal_revision or goal.get("event_type") != fresh.goal_event
         or "TELEGRAM" not in fresh.allowed_channels or not fresh.mechanism_supported
     ):
         raise StrategyConflict("GROWTH_PLAN_STALE")
@@ -347,17 +367,23 @@ def _read_strategy_plan(
         budget = selected.get("spend_usd")
     context = StrategyContext(
         project_id, product_id, product_rev, segment_id, segment_rev, fresh.goal_event,
-        _token(fresh.goal_revision), _uuid(plan["id"]), plan_rev, payload["input_digest"],
+        _token(fresh.goal_revision) if goal is not None else None,
+        _uuid(plan["id"]), plan_rev, payload["input_digest"],
         fresh.allowed_channels, _amount(budget) if budget is not None else None,
     )
     guards = [
         _guard("customer_acquisition_projects", project_id, project),
         _guard("product_intake", product_id, intake),
         _guard("icp_generation", product_id, audience),
-        _guard("customer_results_connection", product_id, goal),
         _guard(HEAD_NAMESPACE, plan_scope, head),
         _guard(VERSION_NAMESPACE, version_key, plan),
     ]
+    # No synthetic results record is inserted for a placement plan. A newly
+    # configured event invalidates the old plan on every subsequent read.
+    if goal is not None:
+        guards.append(_guard("customer_results_connection", product_id, goal))
+    elif store.get("customer_results_connection", product_id) is not None:
+        raise StrategyConflict("STRATEGY_CONTEXT_CHANGED")
     if any(store.get(namespace, key) != expected for namespace, key, expected, _ in guards):
         raise StrategyConflict("STRATEGY_CONTEXT_CHANGED")
     return context, fresh, deepcopy(request), guards

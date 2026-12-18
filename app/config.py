@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     community_catalog_preview_enabled: bool = False
     # P5 aggregate operator preview; this never enables allocation or execution.
     profile_allocation_preview_enabled: bool = False
+    # One reviewed, short-lived managed Telegram forecast. Never an execution grant.
+    project_growth_supply_json: SecretStr | None = Field(default=None, repr=False, exclude=True)
     # P9b: read-only diagnostic for one separately reviewed customer project.
     growth_result_source_preview_enabled: bool = False
     growth_result_source_project_id: UUID | None = None

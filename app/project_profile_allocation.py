@@ -215,7 +215,22 @@ def _read_projection(
         return _empty_result("STRATEGY_REVIEW_REQUIRED", plan_revision=context.plan_revision)
     if not settings.account_pool_enabled:
         return _empty_result("POOL_DISABLED", plan_revision=context.plan_revision)
-    evidence = capacity_evidence(store, context, version, now=now)
+    managed_preview = "managed_forecast_only" in snapshot.diagnostics
+    if managed_preview:
+        from app.project_growth_supply import operational_candidates, operational_capacity
+
+        # A managed forecast has no grant to use the customer's session or
+        # replace the approved capacity record. Scope both inputs to P2.
+        evidence = operational_capacity(store, context, version, now=now)
+        permitted = tuple(
+            c for c in operational_candidates(store, context, version, now=now)
+            if c.format in requirement.formats
+        )
+        if candidates and not set(candidates).issubset(permitted):
+            raise ValueError("INVALID_CAPACITY_TARGET")
+        candidates = candidates or permitted
+    else:
+        evidence = capacity_evidence(store, context, version, now=now)
     if evidence is None:
         return _empty_result("CAPACITY_EVIDENCE_REQUIRED", plan_revision=context.plan_revision)
     # No arbitrary native IDs or permission claims accepted from callers.
@@ -238,18 +253,15 @@ def _read_projection(
     )
     occupied_slots = {(row["native_key"], _time(row["slot_at"])) for row in active_claims}
     claimed_keys = {row["target_key"] for row in active_claims}
-    recent = tuple(
-        row for row in active_claims
-        if row["status"] == "UNKNOWN"
-        or now - _MAX_EVIDENCE_AGE <= _time(row["slot_at"]) < _time(evidence["valid_until"])
-    )
     authorization = store.get("customer_telegram_automation_authorization", context.project_id) or {}
-    daily_limit = authorization.get("max_publishes_per_day")
+    daily_limit = evidence["daily_limit"] if managed_preview else authorization.get("max_publishes_per_day")
     pricing = snapshot.planning
     if (
-        pricing.project_limit is None or not _positive(daily_limit)
-        or daily_limit > 10 or authorization.get("project_id") != context.project_id
-        or authorization.get("status") != "ENABLED" or not snapshot.telegram_authorization_revision
+        pricing.project_limit is None or not _positive(daily_limit) or daily_limit > 10
+        or (not managed_preview and (
+            authorization.get("project_id") != context.project_id
+            or authorization.get("status") != "ENABLED" or not snapshot.telegram_authorization_revision
+        ))
     ):
         return _empty_result("PLAN_ECONOMICS_OR_LIMITS_REQUIRED", plan_revision=context.plan_revision)
     profile_daily_limit = (
@@ -265,6 +277,8 @@ def _read_projection(
     compatible = []
     schedule_times: dict[AccountIdentity, tuple[datetime, ...]] = {}
     for account in ready:
+        if managed_preview and account.binding is not None:
+            continue
         slots = capacity_account(evidence, account, version.spec, now=now)
         if slots:
             slots = tuple(
@@ -272,11 +286,21 @@ def _read_projection(
                 if (account.identity.key, slot) not in occupied_slots and slot < review_valid_until
                 and assignment_service.ready_account(account.account_id, "PUBLISH", now=slot) is not None
             )
-            used = sum(row["native_key"] == account.identity.key for row in recent)
-            slots = slots[:max(0, profile_daily_limit - used)]
         if slots and _compatible_binding(account, context, version):
             compatible.append(account)
             schedule_times[account.identity] = slots
+    # Use the earliest usable slot, consistently with the P2 supply window.
+    # An old reservation is still charged to the quota until it ages out.
+    earliest = min((at for times in schedule_times.values() for at in times), default=now)
+    recent = tuple(
+        row for row in active_claims
+        if row["status"] == "UNKNOWN"
+        or earliest - _MAX_EVIDENCE_AGE <= _time(row["slot_at"]) < _time(evidence["valid_until"])
+    )
+    for identity, times in schedule_times.items():
+        used = sum(row["native_key"] == identity.key for row in recent)
+        schedule_times[identity] = times[:max(0, profile_daily_limit - used)]
+    compatible = [account for account in compatible if schedule_times[account.identity]]
     # Evidence is capped to three unique account IDs, with existing compatible
     # bindings listed first. No unrelated account data leaves the operator API.
     profiles = tuple(sorted(compatible, key=lambda item: (item.binding is None, item.account_id)))
@@ -337,19 +361,23 @@ def _read_projection(
     )
     # The reviewed 24h horizon cannot multiply the project-wide daily bound.
     # P5 claims (including UNKNOWN) are deducted before comparing leftovers.
-    same_plan = sum(row["plan_revision"] == context.plan_revision for row in active_claims)
-    same_strategy = sum(
-        row["strategy_id"] == version.strategy_id and row["strategy_revision"] == version.revision
-        for row in active_claims
-    )
+    # Re-saving a forecast (for example, after funding) is not a fresh quota.
+    # Keep the project's full usage until a period rollover is reconciled.
+    used = len(active_claims)
     remaining = max(0, min(
-        pricing.project_limit - same_plan, version.spec.max_placements - same_strategy,
+        pricing.project_limit - used, version.spec.max_placements - used,
         daily_limit - len(recent),
     ))
+    if used and scenario["target_customers"] and pricing.customers_per_action:
+        from fractions import Fraction
+        from math import ceil
+
+        required = ceil(Fraction(scenario["target_customers"]) / Fraction(pricing.customers_per_action))
+        remaining = min(remaining, max(0, required - used))
     community_limits = {
         peer: max(0, cap - sum(
             peer in (row["community_key"], row.get("surface_community_key"),
-                     row.get("actual_community_key")) for row in recent
+                     row.get("actual_community_key")) for row in active_claims
         ))
         for peer, cap in evidence["community_limits"].items()
     }
@@ -407,6 +435,11 @@ def calculate_profile_allocation(
     cap = version.spec.max_test_spend_usd
     if cap is not None:
         budget = min(Decimal(str(budget)), Decimal(str(cap))) if budget is not None else cap
+    price = projection.pricing.price_per_action_usd
+    if budget is not None and price is not None and projection.claims:
+        # A quote values existing obligations at the current rate. A new
+        # decision requires proof of that exact rate and terminal outcomes.
+        budget = max(Decimal(0), Decimal(budget) - Decimal(price) * len(projection.claims))
     request = PlanningRequest(
         days=scenario["days"], goal_event=context.goal_event, budget_usd=budget,
         target_customers=scenario["target_customers"], max_cac_usd=scenario["max_cac_usd"],
@@ -566,7 +599,8 @@ def save_reviewed_allocation(
         raise ValueError("ALLOCATION_SNAPSHOT_CHANGED")
     selected = plan.selected
     if (
-        selected is None or not selected.profiles or not selected.schedule
+        projection.evidence.get("preview_only") is True or plan.quote.status == "pilot_required"
+        or selected is None or not selected.profiles or not selected.schedule
         or plan.quote.selected is None or plan.quote.selected.feasible is not True
         or plan.quote.selected.spend_usd is None
         or len(selected.schedule) != selected.planned_actions

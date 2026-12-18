@@ -1,15 +1,15 @@
 """Read-only inputs for P2's project growth quote.
 
 The caller must authorize the project first. Only persisted product facts,
-result evidence, legacy Telegram state and wallet records are read. This
-adapter never requests Telegram, Stripe, Meta, LLMs or provider credentials.
+result evidence, Telegram state, reviewed supply and wallet records are read.
+This adapter never requests Telegram, Stripe, Meta, LLMs or provider credentials.
 """
 
 import hashlib
 import json
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Context, Decimal, InvalidOperation, localcontext
 from typing import Protocol
@@ -161,6 +161,18 @@ class ProjectGrowthSnapshot:
     planning_evidence_valid_until: str | None = None
     planning_evidence_horizon_start: str | None = None
     planning_evidence_horizon_end: str | None = None
+    prior_placements: int = 0
+    next_slot_at: str | None = None
+
+    def version_input(self):
+        values = asdict(self)
+        values.pop("as_of")
+        # Only used for the UI refresh deadline. The supply digest binds all slots.
+        values.pop("next_slot_at")
+        # Preserve digests for existing forecasts without pooled obligations.
+        if not self.prior_placements:
+            values.pop("prior_placements")
+        return values
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,8 +182,10 @@ class _ApprovedPlanningEvidence:
     horizon_start: datetime
     horizon_end: datetime
     valid_until: datetime
-    sample_placements: int
-    sample_customers: int
+    sample_placements: int | None
+    sample_customers: int | None
+    prior_placements: int = 0
+    next_slot_at: str | None = None
 
 
 def _at(value: object) -> datetime | None:
@@ -285,10 +299,15 @@ class ProjectGrowthSnapshotService:
         if not telegram_supported:
             diagnostics.append("telegram_not_selected")
 
-        selection = _object(self._store.get(_RESULTS, product_id)) if owned else {}
+        if project.get("autopilot_pause_reason") == "CUSTOMER":
+            diagnostics.append("project_paused")
+        raw_goal = self._store.get(_RESULTS, product_id) if owned else None
+        selection = _object(raw_goal)
         event, goal_revision, selected_at = self._selection(selection, project_id, current)
         if event is None:
             diagnostics.append("goal_selection_required")
+            if raw_goal is not None:
+                diagnostics.append("goal_selection_invalid")
         key = _object(self._store.get(_EVENT_KEY, product_id)) if event else {}
         key_at = _at(key.get("created_at"))
         issued_at = str(key.get("created_at")) if key_at and key_at <= current else None
@@ -348,10 +367,15 @@ class ProjectGrowthSnapshotService:
             ))
             if authorized_at and authorized_at <= current else None
         )
-        auto_selected = _object(project.get("channel_preferences")).get("TELEGRAM") == "AUTO"
-        client_owned = _object(project.get("channel_publisher_modes")).get("TELEGRAM") == "CLIENT_OWNED"
+        preference = _object(project.get("channel_preferences")).get("TELEGRAM")
+        publisher = _object(project.get("channel_publisher_modes")).get("TELEGRAM")
+        managed = (
+            telegram_supported and publisher == "PARTIZAN_MANAGED"
+            and preference in ("AUTO", "RESEARCH_ONLY")
+        )
         legacy_available = int(
-            telegram_supported and connected and authorized and auto_selected and client_owned
+            telegram_supported and connected and authorized
+            and preference == "AUTO" and publisher == "CLIENT_OWNED"
         )
         # The daily authorization bounds the project's work, not actual
         # supply. P3/P5 must verify sessions and create compatible bindings.
@@ -390,16 +414,20 @@ class ProjectGrowthSnapshotService:
             now=current,
             days=days,
             legacy=planning,
+            managed=managed,
         )
         if evidence:
             planning = evidence.planning
-            diagnostics = [
-                code for code in diagnostics
-                if code not in (
-                    "goal_cohort_unavailable", "telegram_capacity_unverified", "telegram_tariff_incomplete",
-                )
-            ]
-        elif self._store.get(PLANNING_EVIDENCE_NAMESPACE, project_id) is not None:
+            resolved = {"telegram_capacity_unverified", "telegram_tariff_incomplete"}
+            if evidence.sample_placements is not None:
+                resolved.add("goal_cohort_unavailable")
+            if managed:
+                # Pool forecasts do not depend on the customer's own session.
+                # No execution rights are inferred from an operator estimate.
+                resolved.update(("telegram_connection_unavailable", "telegram_authorization_missing"))
+                diagnostics.append("managed_forecast_only")
+            diagnostics = [code for code in diagnostics if code not in resolved]
+        elif not managed and self._store.get(PLANNING_EVIDENCE_NAMESPACE, project_id) is not None:
             diagnostics.append("planning_evidence_invalid")
 
         wallet = self._wallet(
@@ -418,11 +446,32 @@ class ProjectGrowthSnapshotService:
                 "verified_customer_tariff" if evidence
                 else "configured_telegram_execution_fee_only" if fee is not None else None
             ),
-            conversion_source="verified_mature_unique_cohort" if evidence else None,
+            conversion_source=(
+                "verified_mature_unique_cohort"
+                if evidence and evidence.sample_placements is not None else None
+            ),
             observed_telegram_execution_fees_usd=self._observed_charges(project_id, start, current),
             sample_placements=evidence.sample_placements if evidence else None,
             sample_customers=evidence.sample_customers if evidence else None,
         )
+        # A stricter confirmed limit remains binding even if the owner clears
+        # the scenario field. Never borrow a mandate from another product.
+        limits = []
+        if revision:
+            mandate = _object(self._store.get("growth_mandate", product_id))
+            for value in (
+                product.get("max_cac"),
+                project.get("autopilot_target_max_cac")
+                if project.get("autopilot_spend_confirmed") is True else None,
+                mandate.get("target_max_cac")
+                if mandate.get("product_id") == product_id and mandate.get("status") == "ACTIVE" else None,
+            ):
+                if value is not None:
+                    cap = _amount(value)
+                    if cap is None:
+                        diagnostics.append("configured_max_cac_invalid")
+                    else:
+                        limits.append(cap)
         return ProjectGrowthSnapshot(
             project_id=project_id,
             product_id=product_id if owned else None,
@@ -435,37 +484,69 @@ class ProjectGrowthSnapshotService:
             allowed_channels=allowed,
             mechanism_supported=telegram_supported,
             configured_budget_usd=_amount(project.get("budget_usd")),
-            configured_max_cac_usd=_amount(product.get("max_cac")) if revision else None,
+            configured_max_cac_usd=min(limits, default=None),
+            next_slot_at=evidence.next_slot_at if evidence else None,
             planning=planning,
             wallet=wallet,
             facts=facts,
             diagnostics=tuple(diagnostics),
             telegram_connection_revision=connection_revision,
             telegram_authorization_revision=authorization_revision,
+            prior_placements=evidence.prior_placements if evidence else 0,
             planning_evidence_revision=evidence.revision if evidence else None,
             planning_evidence_valid_until=evidence.valid_until.isoformat() if evidence else None,
             planning_evidence_horizon_start=evidence.horizon_start.isoformat() if evidence else None,
             planning_evidence_horizon_end=evidence.horizon_end.isoformat() if evidence else None,
         )
 
-    def _approved_evidence(self, *, selected_at, key_at, now, days, legacy, **scope):
-        """Validate a future server-produced, immutable evidence snapshot.
+    def _approved_evidence(
+        self, *, selected_at, key_at, goal_event, goal_revision, goal_key_issued_at,
+        telegram_connection_revision, telegram_authorization_revision,
+        now, days, legacy, managed, **scope,
+    ):
+        """Accept independently reviewed work inputs without requiring a cohort.
 
-        P2 intentionally has no writer for this namespace. A verified tariff,
-        mature cohort and compatible schedule are all required, with an exact
-        binding to the active goal, product and legacy account generations.
-        Existing observed fees, registry size and unverified conversion data
-        do not meet that contract.
+        A bundled conversion approval must still pass its entire original
+        contract. Never downgrade an invalid combined approval to work-only.
         """
-        if (
-            any(value is None for value in scope.values())
-            or selected_at is None or key_at is None
-            or legacy.measurement_status != MeasurementStatus.INSUFFICIENT
-            or legacy.available_profiles != 1
-            or legacy.project_limit is None
-        ):
+        if any(value is None for value in scope.values()):
             return None
-        row = _object(self._store.get(PLANNING_EVIDENCE_NAMESPACE, scope["project_id"]))
+        if managed:
+            from app.project_growth_supply import operational_supply
+
+            row = _object(operational_supply(self._store, **scope, days=days, now=now))
+            operational_revision = row.get("operational_revision")
+            if (
+                not isinstance(operational_revision, str) or not operational_revision
+                or "conversion" in row
+            ):
+                return None
+        else:
+            if (
+                legacy.available_profiles != 1 or legacy.project_limit is None
+                or not telegram_connection_revision or not telegram_authorization_revision
+            ):
+                return None
+            scope.update(
+                telegram_connection_revision=telegram_connection_revision,
+                telegram_authorization_revision=telegram_authorization_revision,
+            )
+            row = _object(self._store.get(PLANNING_EVIDENCE_NAMESPACE, scope["project_id"]))
+        goal = {
+            "goal_event": goal_event, "goal_revision": goal_revision,
+            "goal_key_issued_at": goal_key_issued_at,
+        }
+        measured = "conversion" in row
+        if measured:
+            if (
+                any(value is None for value in goal.values()) or selected_at is None or key_at is None
+                or legacy.measurement_status != MeasurementStatus.INSUFFICIENT
+            ):
+                return None
+            scope.update(goal)
+        elif any(row.get(key) is not None for key in goal):
+            # An approval explicitly scoped to a goal cannot outlive that scope.
+            scope.update(goal)
         if (
             row.get("approved") is not True or row.get("mechanism") != "TELEGRAM_COMMUNITY"
             or type(row.get("days")) is not int or row["days"] != days
@@ -480,7 +561,7 @@ class ProjectGrowthSnapshotService:
             None in (observed_at, horizon_start, horizon_end, valid_until)
             or not observed_at <= horizon_start <= now < valid_until <= horizon_end
             or horizon_end - horizon_start != timedelta(days=days)
-            or observed_at < max(selected_at, key_at)
+            or (measured and observed_at < max(selected_at, key_at))
         ):
             return None
 
@@ -492,24 +573,17 @@ class ProjectGrowthSnapshotService:
             or tariff.get("all_in_confirmed") is not True
             or type(tariff.get("free_tariff_allowed")) is not bool
             or capacity.get("source") != "verified_compatible_schedule"
-            or conversion.get("source") != "verified_mature_unique_cohort"
-            or conversion.get("coverage_complete") is not True
-            or conversion.get("attribution_level") != "ACTION"
             or any(not isinstance(item.get("revision"), str) or not item["revision"] for item in (
-                tariff, capacity, conversion,
+                tariff, capacity,
             ))
         ):
             return None
 
-        cohort_start, cohort_end, matured_at = (
-            _at(conversion.get(key)) for key in ("cohort_start", "cohort_end", "matured_at")
-        )
-        if (
-            None in (cohort_start, cohort_end, matured_at)
-            or not max(selected_at, key_at) <= cohort_start < cohort_end < matured_at <= observed_at
-        ):
-            return None
-
+        placements = customers = rate = None
+        cohort = None
+        revisions = [tariff["revision"], capacity["revision"]]
+        if managed:
+            revisions.append(operational_revision)
         try:
             fixed = _explicit_amount(tariff.get("fixed_cost_usd"))
             price = _explicit_amount(tariff.get("price_per_action_usd"))
@@ -521,8 +595,10 @@ class ProjectGrowthSnapshotService:
             unique = _count(capacity.get("unique_targets"))
             schedule = capacity.get("profile_capacities")
             if (
-                profiles > legacy.available_profiles or daily > legacy.actions_per_profile_day
-                or project_limit > legacy.project_limit or not isinstance(schedule, list)
+                (not managed and profiles > legacy.available_profiles)
+                or (not managed and daily > legacy.actions_per_profile_day)
+                or (legacy.project_limit is not None and project_limit > legacy.project_limit)
+                or not isinstance(schedule, list)
                 or len(schedule) != profiles + 1
                 or any(type(value) is not int or value < 0 for value in schedule)
                 or schedule[0] != 0
@@ -531,15 +607,25 @@ class ProjectGrowthSnapshotService:
                        for n, value in enumerate(schedule))
             ):
                 return None
-            placements = _count(conversion.get("confirmed_placements"), positive=True)
-            customers = _count(conversion.get("unique_customers"))
-            # An empirical ratio can recur as a decimal. Retain the exact
-            # observed counts and round C down at 34 significant digits so
-            # representation cannot inflate an expected result or lower CAC.
-            with localcontext(Context(prec=34, rounding=ROUND_DOWN)):
-                rate = Decimal(customers) / Decimal(placements)
-            if rate == 0 and customers != 0:
-                return None
+            if measured:
+                cohort = [_at(conversion.get(key)) for key in ("cohort_start", "cohort_end", "matured_at")]
+                if (
+                    conversion.get("source") != "verified_mature_unique_cohort"
+                    or conversion.get("coverage_complete") is not True
+                    or conversion.get("attribution_level") != "ACTION"
+                    or not isinstance(conversion.get("revision"), str) or not conversion["revision"]
+                    or None in cohort
+                    or not max(selected_at, key_at) <= cohort[0] < cohort[1] < cohort[2] <= observed_at
+                ):
+                    return None
+                revisions.append(conversion["revision"])
+                placements = _count(conversion.get("confirmed_placements"), positive=True)
+                customers = _count(conversion.get("unique_customers"))
+                # Round down so representation cannot inflate a forecast or lower CAC.
+                with localcontext(Context(prec=34, rounding=ROUND_DOWN)):
+                    rate = Decimal(customers) / Decimal(placements)
+                if rate == 0 and customers != 0:
+                    return None
         except (ValueError, ArithmeticError):
             return None
 
@@ -551,19 +637,20 @@ class ProjectGrowthSnapshotService:
             fixed_cost_usd=fixed,
             price_per_action_usd=price,
             customers_per_action=rate,
-            measurement_status=MeasurementStatus.RELIABLE,
+            measurement_status=MeasurementStatus.RELIABLE if measured else legacy.measurement_status,
             profile_capacities=tuple(schedule),
             free_tariff_allowed=tariff["free_tariff_allowed"],
         )
         # Only a digest of source revision labels leaves the server. The
         # request/response digest also includes every numeric planning input.
         evidence_revision = _fingerprint({
-            "source_revisions": [tariff["revision"], capacity["revision"], conversion["revision"]],
+            "source_revisions": revisions,
             "observed_at": observed_at, "horizon_start": horizon_start, "horizon_end": horizon_end,
-            "valid_until": valid_until, "cohort": [cohort_start, cohort_end, matured_at],
+            "valid_until": valid_until, "cohort": cohort,
         })
         return _ApprovedPlanningEvidence(
             planning, evidence_revision, horizon_start, horizon_end, valid_until, placements, customers,
+            row["prior_placements"] if managed else 0, row["next_slot_at"] if managed else None,
         )
 
     def _product_belongs_to_project(self, project_id: str, product_id: str) -> bool:

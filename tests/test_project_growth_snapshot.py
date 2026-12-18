@@ -434,6 +434,47 @@ class TestProjectGrowthSnapshot(unittest.TestCase):
         self.assertIsNone(snapshot.planning_evidence_revision)
         self.assertIn("planning_evidence_invalid", snapshot.diagnostics)
 
+    def test_work_only_evidence_keeps_pilot_status_and_checks_current_authorization(self):
+        row = self.approved_evidence()
+        for key in ("conversion", "goal_revision", "goal_key_issued_at", "goal_event"):
+            del row[key]
+        self.save(PLANNING_EVIDENCE_NAMESPACE, self.project_id, row)
+        snapshot = self.capture()
+        self.assertEqual(snapshot.planning.price_per_action_usd, Decimal("2"))
+        self.assertEqual(snapshot.planning.profile_capacities, (0, 40))
+        self.assertEqual(snapshot.planning.measurement_status, MeasurementStatus.INSUFFICIENT)
+        self.assertIsNone(snapshot.planning.customers_per_action)
+        self.assertIsNone(snapshot.facts.conversion_source)
+        self.assertIn("goal_cohort_unavailable", snapshot.diagnostics)
+        self.assertNotIn("telegram_tariff_incomplete", snapshot.diagnostics)
+        auth = self.store.get("customer_telegram_automation_authorization", self.project_id)
+        self.save("customer_telegram_automation_authorization", self.project_id, {
+            **auth, "status": "PAUSED",
+        })
+        self.assertIsNone(self.capture().planning_evidence_revision)
+
+    def test_incomplete_or_stale_work_inputs_are_not_used_without_tracking(self):
+        row = self.approved_evidence()
+        self.store.delete("customer_results_connection", self.product_id)
+        for key in ("conversion", "goal_revision", "goal_key_issued_at", "goal_event"):
+            del row[key]
+        for changes in (
+            {"goal_revision": "stale"},
+            {"telegram_authorization_revision": "stale"},
+            {"product_id": str(uuid4())},
+            {"valid_until": NOW.isoformat()},
+            {"tariff": {**row["tariff"], "all_in_confirmed": False}},
+            {"capacity": {**row["capacity"], "profile_capacities": [0, 41]}},
+            {"conversion": {}},
+        ):
+            with self.subTest(changes=changes):
+                self.save(PLANNING_EVIDENCE_NAMESPACE, self.project_id, {**row, **changes})
+                snapshot = self.capture()
+                self.assertIsNone(snapshot.planning_evidence_revision)
+                self.assertIsNone(snapshot.planning.price_per_action_usd)
+                self.assertIsNone(snapshot.planning.profile_capacities)
+                self.assertIn("planning_evidence_invalid", snapshot.diagnostics)
+
     def test_ambiguous_assignment_and_analytics_cost_cannot_double_debit_wallet(self):
         experiment, action = self.experiment()
         self.save("distribution_experiment_spend", "provider", {
