@@ -226,8 +226,8 @@ class DistributionLearningEntryView(BaseModel):
     action_type: DistributionActionType | None = None
     action: Literal["SCALE", "CONTINUE", "MODIFY", "STOP"]
     observed_cac: float | None = Field(default=None, ge=0)
-    paid_users: int = Field(ge=0)
-    revenue: float = Field(ge=0)
+    paid_users: int | None = Field(ge=0)
+    revenue: float | None = Field(ge=0)
     replies: int = Field(default=0, ge=0)
     removals: int = Field(default=0, ge=0)
     summary: str

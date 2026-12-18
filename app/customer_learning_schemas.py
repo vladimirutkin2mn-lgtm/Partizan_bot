@@ -16,8 +16,8 @@ class CustomerDistributionLearningEntryView(BaseModel):
     action_type: str | None = None
     decision: Literal["SCALE", "CONTINUE", "MODIFY", "STOP"]
     observed_cac: float | None = Field(default=None, ge=0)
-    paid_users: int = Field(default=0, ge=0)
-    revenue: float = Field(default=0, ge=0)
+    paid_users: int | None = Field(default=0, ge=0)
+    revenue: float | None = Field(default=0, ge=0)
     replies: int = Field(default=0, ge=0)
     removals: int = Field(default=0, ge=0)
     observed_basis: list[str] = Field(default_factory=list)

@@ -551,6 +551,11 @@ class AutonomousOpportunityRefreshService:
             paid_users = int(row.get("paid_users") or 0)
             replies = int(row.get("replies") or 0)
             removals = int(row.get("removals") or 0)
+            # A budget stop or old unverified conversion decision says nothing
+            # about audience fit. Only direct community feedback is useful here.
+            if row.get("action_type") not in {"PAID_CAMPAIGN", "OUTREACH_EMAIL"}:
+                action, paid_users = "", 0
+                row = {**row, "paid_users": None}
             if action == "STOP" or removals > 0:
                 if opportunity_id:
                     negative_opportunity_ids.add(opportunity_id)
