@@ -490,6 +490,15 @@
   });
 
   window.addEventListener('partizan:languagechange', presentScope);
+  window.addEventListener('partizan:telegram-bot-updated', event => {
+    const id = event.detail?.projectId;
+    if (!id || id !== getProject() || id !== project?.project_id) return;
+    // Invalidate stale destination reads without editing the separate tracking goal.
+    const previous = project;
+    reset();
+    project = previous;
+    load();
+  });
   $('rc-check').addEventListener('click', load);
   $('rc-retry').addEventListener('click', load);
   $('project-switcher')?.addEventListener('change', reset, true);

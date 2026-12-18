@@ -546,7 +546,93 @@ test('changing the product description does not silently submit old audience and
   assert.equal(save.body.value_proposition, undefined);
   assert.equal(save.body.known_audience, undefined);
   assert.equal(save.body.product_type, undefined);
+  assert.equal(save.body.telegram_search_languages, undefined);
+  assert.equal(save.body.telegram_bot_url, undefined);
   assert.equal(mutations(ui).length, 2);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('the product card saves both Telegram discovery languages and can restore the previous search behavior', async t => {
+  let languages = ['en'];
+  const ui = await open('/workspace', {
+    beforeScripts: w => w.localStorage.setItem('partizan-workspace-ui-language', 'ru'),
+    respond(call) {
+      if (call.url.endsWith('/product')) return { product: { ...productCard, telegram_search_languages: languages } };
+      if (call.url.endsWith('/product/draft')) return {
+        ...productDraft, proposed: { ...productDraft.proposed, telegram_search_languages: languages },
+      };
+      if (call.url.endsWith('/product/confirm')) {
+        languages = call.body.telegram_search_languages;
+        return { facts_changed: false };
+      }
+    },
+  }); t.after(ui.close);
+  const picker = ui.d.getElementById('product-search-languages');
+  assert.equal(ui.d.getElementById('product-change-bot').classList.contains('hidden'), true);
+  ui.d.getElementById('product-rescan-start').click(); await flush();
+  assert.equal(picker.value, 'en');
+  assert.equal(picker.options[3].textContent, 'Русский и английский');
+  picker.value = 'ru,en';
+  submit(ui, 'product-rescan-form'); await flush(); await flush();
+  assert.deepEqual(languages, ['ru', 'en']);
+  assert.match(ui.d.getElementById('product-card-summary').textContent, /RU \+ EN/);
+  ui.d.getElementById('product-rescan-start').click(); await flush();
+  assert.equal(picker.value, 'ru,en');
+  picker.value = '';
+  submit(ui, 'product-rescan-form'); await flush(); await flush();
+  assert.deepEqual(languages, []);
+  assert.ok(mutations(ui).every(c => !c.body.telegram_bot_url && /\/product\/(draft|confirm)$/.test(c.url)));
+  assert.deepEqual(ui.errors, []);
+});
+
+test('bot correction starts blank and submits only explicit bot facts on the paused project', async t => {
+  const previous = { ...project, project_type:'TELEGRAM_COMMUNITY', reference_url:'https://t.me/+PRIVATE_EXAMPLE' };
+  let corrected = false;
+  const ui = await open('/workspace', {query:'?project=project-1', respond(call) {
+    if (call.url === '/customer/workspace/project-1' && corrected) return {
+      ...fixture, project: { ...previous, reference_url:'https://t.me/codepractice_bot', launch_unlocked:true },
+      autopilot: { ...fixture.autopilot, setup_complete:false },
+    };
+    if (call.url === '/customer/account/projects') return [{ ...previous,
+      reference_url: corrected ? 'https://t.me/codepractice_bot' : previous.reference_url }];
+    if (call.url.endsWith('/product')) return {
+      product: productCard, can_correct_telegram_bot: !corrected, pending_review_current: false,
+      pending: corrected ? null : { ...productDraft, scan_id:'stale' },
+    };
+    if (call.url.endsWith('/product/draft')) return productDraft;
+    if (call.url.endsWith('/product/confirm')) { corrected = true; return {facts_changed:true}; }
+  }}); t.after(ui.close);
+  const field = id => ui.d.getElementById(id);
+  assert.doesNotMatch(field('project-details-link').innerHTML,/PRIVATE_EXAMPLE/);
+  field('product-change-bot').click(); await flush();
+  assert.equal(field('product-current-fields').disabled, true);
+  assert.equal(field('product-bot-fields').disabled, false);
+  assert.equal(field('product-bot-url').value, '');
+  assert.equal(field('product-bot-description').value, '');
+  assert.equal(field('product-bot-audience').value, '');
+  assert.equal(field('product-rescan-form').checkValidity(), false);
+  assert.deepEqual(mutations(ui).map(c => c.body), [{refresh_source:false}]);
+  field('product-bot-url').value = '@CodePractice_bot';
+  field('product-bot-name').value = 'CodePractice';
+  field('product-bot-description').value = 'An interactive bot for coding exercises.';
+  field('product-bot-value').value = 'Practice for interviews';
+  field('product-bot-audience').value = 'Coding students';
+  field('product-search-languages').value = 'ru,en';
+  assert.equal(field('product-rescan-form').checkValidity(), true);
+  submit(ui, 'product-rescan-form'); await flush(); await flush();
+  assert.deepEqual(mutations(ui)[1].body, {scan_id:'draft-1', name:'CodePractice',
+    telegram_bot_url:'@CodePractice_bot', description:'An interactive bot for coding exercises.',
+    known_audience:'Coding students', value_proposition:'Practice for interviews', telegram_search_languages:['ru','en']});
+  assert.equal(mutations(ui).length, 2);
+  assert.equal(field('project-details-type').textContent, 'Telegram bot');
+  assert.equal(field('product-change-bot').classList.contains('hidden'),true);
+  assert.equal(ui.calls.filter(call => call.url === '/customer/workspace/project-1').length, 2);
+  assert.equal(field('resume-button').classList.contains('hidden'), true);
+  assert.equal(field('paused-research-button').classList.contains('hidden'), false);
+  field('paused-research-button').click(); await flush();
+  assert.equal(ui.d.querySelector('.research-card').dataset.testScrolled, 'true');
+  assert.equal(field('research-button').classList.contains('hidden'), false);
+  assert.equal(mutations(ui).length, 2, 'opening research must not start it or resume the project');
   assert.deepEqual(ui.errors, []);
 });
 
@@ -1203,6 +1289,35 @@ const activityWorkspace = () => {
 const activityChannels = () => [{ ...channels[0], mode: 'AUTO', publisher_mode: 'CLIENT_OWNED',
   publisher_modes: [{ mode: 'CLIENT_OWNED', available: true }], connected: true }];
 
+test('Telegram search languages distinguish query intent from saved text evidence in both locales', async t => {
+  const activity = activityExample();
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture(), respond:call => {
+    if (call.url.endsWith('/telegram-discovery')) return {
+      activity, last_run_complete:true, stages:[
+        {stage:'registry', label:'Saved communities', status:'COMPLETED', candidate_count:3},
+        {stage:'native', label:'Telegram search', status:'NO_FIT', search_query:'book club',
+          query_language:'en', language_coverage:{ru:3, en:0}, candidate_count:0},
+        {stage:'paid', label:'Web', status:'BLOCKED', candidate_count:0},
+      ],
+      additional_community_search:{started_at:activity.last_attempt_at, complete:true, stages:[
+        {stage:'native', label:'Telegram search', status:'COMPLETED', search_query:'клуб',
+         query_language:'ru', candidate_count:1},
+      ]},
+    };
+  }}); t.after(ui.close);
+  const {d, w} = ui;
+  const labels = d.querySelectorAll('[data-stage-languages]');
+  assert.equal(labels.length, 1);
+  assert.match(labels[0].textContent, /Query language · EN.*Saved communities by text language · RU 3 · EN 0/);
+  assert.match(d.querySelector('[data-additional-community-search]').textContent, /Query language · RU/);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change', {bubbles:true})); await flush();
+  assert.match(d.querySelector('[data-stage-languages]').textContent,
+    /Язык запроса · EN.*Сохранённые сообщества по языку текста · RU 3 · EN 0.*Право писать проверяется отдельно/);
+  assert.match(d.querySelector('[data-additional-community-search]').textContent, /Язык запроса · RU/);
+  assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
+});
+
 test('latest Telegram search separates access checks, source coverage and the current review queue', async t => {
   const data = acquisitionFixture(); data.autopilot.autopilot_status = 'ACTIVE';
   const activity = activityExample();
@@ -1582,6 +1697,42 @@ test('Results stays complete through a delayed or failed refresh of the open pro
   assert.equal(costs.hidden, true);
   assert.equal(ui.d.getElementById('results-llm-costs-content').textContent, '');
   assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('a bot correction discards late research and only offers resume after fresh research', async t => {
+  const data = structuredClone(fixture);
+  Object.assign(data.project, { launch_unlocked: true, research_state: 'READY' });
+  data.autopilot.setup_complete = false;
+  const workspaceUrl = '/customer/workspace/project-1';
+  const report = title => ({ state:'READY', icps:[{ title, score:1, description:title }], opportunities:[] });
+  let restore;
+  const ui = await open('/workspace', { query:'?project=project-1', fixture:data, respond(call) {
+    if (call.url.endsWith('/channels')) return activityChannels();
+    if (call.url.endsWith('/telegram-discovery')) return { activity:activityExample('PAUSED') };
+    if (call.url.endsWith('/deep-research')) {
+      if (!restore) return new Promise(resolve => { restore = resolve; });
+      data.project.research_state = 'READY';
+      return report('Bot audience');
+    }
+  }}); t.after(ui.close);
+  const field = id => ui.d.getElementById(id);
+  const updated = projectId => ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:telegram-bot-updated', { detail:{projectId} }));
+  assert.equal(field('resume-button').classList.contains('hidden'), false);
+  updated('other-project'); await flush();
+  assert.equal(ui.calls.filter(call => call.url === workspaceUrl).length, 1);
+  data.project.research_state = 'NOT_STARTED';
+  updated('project-1'); await flush();
+  restore(report('Old channel audience')); await flush();
+  assert.equal(field('research-results').textContent, '');
+  assert.equal(field('resume-button').classList.contains('hidden'), true);
+  assert.equal(ui.d.querySelector('[data-activity-action="RESUME"]'), null);
+  assert.equal(mutations(ui).length, 1, 'only the original saved report was requested');
+  field('research-button').click(); await flush(); await flush();
+  assert.match(field('research-results').textContent, /Bot audience/);
+  assert.equal(field('resume-button').classList.contains('hidden'), false);
+  assert.equal(field('paused-research-button').classList.contains('hidden'), true);
+  assert.ok(mutations(ui).every(call => call.url.endsWith('/deep-research')));
   assert.deepEqual(ui.errors, []);
 });
 

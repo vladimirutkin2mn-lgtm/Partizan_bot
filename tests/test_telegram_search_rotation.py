@@ -1,0 +1,209 @@
+"""Opt-in multilingual discovery on the live engine with a local, read-only transport."""
+
+import re
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from app.community_first_audience_engine import CommunityFirstAudienceIntelligenceEngine
+from app.community_first_telegram_adapter import (
+    TELEGRAM_NATIVE_REPLENISH_NAMESPACE,
+    CommunityFirstTelegramDiscoveryAdapter,
+)
+from app.runtime_store import MemoryRuntimeStateStore
+from app.search import OpenAIWebSearchProvider
+from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
+from app.telegram_research import TelegramFloodWaitError, TelegramResearchConnector
+from app.telegram_search_rotation import saved_language_coverage, text_language
+
+NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
+RU = "Это сообщение для участников нашего сообщества о встрече в субботу"
+EN = "Where can we find the schedule for this weekend?"
+
+
+def example(*codes):
+    product = SimpleNamespace(
+        id=uuid4(), name="Promoted asset: FemDom", language="Russian", market="any",
+        known_audience=["Старая аудитория"], problem_or_desire="Старые данные на русском",
+        telegram_search_languages=list(codes),
+    )
+    icps = [
+        SimpleNamespace(id=uuid4(), title=title, pain="", trigger="", alternatives=[])
+        for title in ("Срочная замена: недоступен прежний канал", "Желающие обсуждать BDSM")
+    ]
+    return MemoryRuntimeStateStore(), product, icps
+
+
+class Native:
+    def __init__(self):
+        self.queries = []
+        self.error = None
+
+    async def discover_public(self, query, handles, **_):
+        assert not handles
+        self.queries.append(query)
+        if self.error:
+            raise self.error
+        return []
+
+
+def adapter(store, native, **kwargs):
+    return CommunityFirstTelegramDiscoveryAdapter(
+        research_connector=TelegramResearchConnector(native), store=store, **kwargs
+    )
+
+
+def observed(peer, text, *, check=NOW, published=NOW, now_id=8):
+    return SimpleNamespace(metadata={
+        "telegram_entity_id": peer, "source_checked_at": check.isoformat(),
+        "native_research_status": "VERIFIED", "publisher_target_eligible": True,
+        "community_fit_pass": True, "access_state": "PUBLIC",
+        "recent_context": [{"message_id": now_id, "text": text, "published_at": published.isoformat()}],
+    })
+
+
+@pytest.mark.parametrize(("sample", "expected"), [
+    (EN, "en"), (RU, "ru"), (RU + " " + EN, None), ("English", None),
+    ("https://t.me/here_is_a_long_english_handle @the_handle #what", None),
+    ("Dove sono le informazioni per questa settimana?", None),
+    ("Please", None), ("English only", None),
+])
+def test_language_is_a_text_signal_and_can_be_unknown(sample, expected):
+    assert text_language(sample) == expected
+
+
+def test_counts_unique_recent_peers_not_the_query_language():
+    mixed = observed(44, EN)
+    mixed.metadata["recent_context"].extend(observed(44, RU, now_id=9).metadata["recent_context"])
+    rows = [
+        observed(1, EN), observed(1, EN), observed(2, RU), observed(3, RU, check=NOW-timedelta(hours=1)),
+        observed(4, EN, published=NOW-timedelta(days=15)), observed(5, "OK"), mixed,
+        observed(6, RU), observed(6, EN), observed(7, RU, check=NOW+timedelta(hours=1)),
+    ]
+    assert saved_language_coverage(("ru", "en"), rows, now=NOW) == {"ru": 2, "en": 1}
+
+
+@pytest.mark.asyncio
+async def test_languages_rotate_by_product_across_restarts_and_share_limits():
+    store, product, icps = example("ru", "en")
+    native = Native()
+    for day in range(6):
+        now = NOW + timedelta(days=day)
+        for duplicate in (False, True):
+            queue = TelegramDiscoveryStageQueue(store, product.id)
+            await adapter(store, native).replenish_native(
+                product, icps, confirmed_count=0, now=now, queue=queue,
+            )
+            stage = next(row for row in queue.snapshot()["stages"] if row["stage"] == "native")
+            if duplicate:
+                assert stage["status"] == "DEFERRED_COOLDOWN" and stage["query_language"] is None
+            else:
+                assert stage["query_language"] == ("ru", "en")[day % 2]
+    assert len(set(native.queries)) == len(native.queries) == 6
+    assert native.queries[:2] == ["FemDom чат", "FemDom chat"]
+    assert all(not re.search("[а-яё]", topic, re.I) for topic in native.queries[1::2])
+    assert all(len(topic) <= 96 for topic in native.queries)
+    assert not store.list_namespace("customer_telegram_connection")
+
+
+@pytest.mark.asyncio
+async def test_registered_russian_coverage_does_not_hide_english_gap():
+    store, product, icps = example("ru", "en")
+    native = Native()
+    for day, coverage in enumerate([{"ru": 4, "en": 0}, {"ru": 4, "en": 2}, {"ru": 3, "en": 3}]):
+        queue = TelegramDiscoveryStageQueue(store, product.id)
+        await adapter(store, native).replenish_native(
+            product, icps, confirmed_count=sum(coverage.values()), language_coverage=coverage,
+            now=NOW+timedelta(days=day), queue=queue,
+        )
+        stage = next(row for row in queue.snapshot()["stages"] if row["stage"] == "native")
+        assert stage["language_coverage"] == coverage
+        assert stage["query_language"] == ("en" if day < 2 else None)
+    assert stage["reason"] == "VERIFIED_REGISTRY_COVERAGE"
+    assert len(native.queries) == 2
+    assert not any(re.search("[а-яё]", q, re.I) for q in native.queries)
+
+
+@pytest.mark.asyncio
+async def test_english_only_with_supplemental_search_and_no_stale_settings():
+    store, product, icps = example("en")
+    native = Native()
+    ad = adapter(store, native)
+    web = ad.build_requests(product, icps[0])
+    assert [q.query_language for q in web] == ["en"] * 3
+    assert [q.discovery_query.query for q in web] == [
+        f'site:t.me "FemDom" {term} English -inurl:joinchat -inurl:%2B'
+        for term in ("chat", "Telegram channel", "community")
+    ]
+    await ad.replenish_native(product, icps, confirmed_count=None, prospect_only=True, now=NOW)
+    assert native.queries == ["FemDom chat"]
+    store.put("product_intake", str(product.id), {
+        "product": {**vars(product), "telegram_search_languages": ["ru"]},
+    })
+    with pytest.raises(ValueError, match="PRODUCT_CHANGED"):
+        await ad.replenish_native(product, icps, confirmed_count=0, now=NOW+timedelta(days=1))
+    assert len(native.queries) == 1
+
+
+@pytest.mark.asyncio
+async def test_incompatible_hint_does_not_cross_languages_or_claim_a_query():
+    store, product, icps = example("en")
+    native = Native()
+    ad = adapter(store, native, adaptive_hints=["книжный клуб"])
+    await ad.replenish_native(product, icps, confirmed_count=None, now=NOW)
+    assert native.queries == []
+    await adapter(store, native).replenish_native(product, icps, confirmed_count=0, now=NOW)
+    assert native.queries == ["FemDom chat"]
+
+
+@pytest.mark.asyncio
+async def test_switching_language_cannot_bypass_rate_limit():
+    store, product, icps = example("ru")
+    native = Native()
+    native.error = TelegramFloodWaitError(3600)
+    await adapter(store, native).replenish_native(product, icps, confirmed_count=0, now=NOW)
+    product.telegram_search_languages = ["en"]
+    for hours in [0.1, 4]:
+        await adapter(store, native).replenish_native(
+            product, icps, confirmed_count=0, now=NOW+timedelta(hours=hours),
+        )
+    assert native.queries == ["FemDom чат"]
+    saved = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+    assert saved["last_status"] == "RETRYABLE_FAILED"
+
+
+class SpyWeb(OpenAIWebSearchProvider):
+    def __init__(self):
+        self.queries = []
+
+    async def search(self, discovery_query, limit=5):
+        self.queries.append(discovery_query.query)
+        return []
+
+
+@pytest.mark.asyncio
+async def test_paired_web_fallback_is_bounded_scoped_and_disabled_during_pause(monkeypatch):
+    store, product, icps = example("ru", "en")
+    monkeypatch.setattr(
+        "app.community_first_audience_engine.get_settings",
+        lambda: SimpleNamespace(
+            telegram_paid_discovery_enabled=True, telegram_paid_discovery_monthly_budget_usd="1",
+            telegram_paid_discovery_query_reservation_usd="0.1",
+        ),
+    )
+    native, web = Native(), SpyWeb()
+    engine = CommunityFirstAudienceIntelligenceEngine(web, store=store, telegram_only=True)
+    engine._all_adapters = [adapter(store, native)]
+    for state in ["PAUSED", "ACTIVE", "ACTIVE"]:
+        store.put("growth_mandate", str(product.id), {"status": state, "allowed_platforms": ["TELEGRAM"]})
+        await engine.discover(product, icps)
+        if state == "PAUSED":
+            assert native.queries == web.queries == []
+    assert len(native.queries) == len(web.queries) == 1
+    assert native.queries == ["FemDom чат"]
+    assert web.queries == ['site:t.me "FemDom" чат русский -inurl:joinchat -inurl:%2B']
+    assert engine._native_no_fit_confirmed(product, icps)
+    product.telegram_search_languages = ["en"]
+    assert not engine._native_no_fit_confirmed(product, icps)

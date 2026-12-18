@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from app.llm import LLMMessage, LLMProvider
 from app.marketing_intelligence import MarketingTask, render_marketing_guidance
 from app.openai_usage import openai_usage_context
+from app.schemas import product_prompt_facts
 
 
 class ICPDimensionScores(BaseModel):
@@ -171,7 +172,7 @@ class ICPEngine:
     def _build_messages(self, product_profile: dict[str, Any]) -> list[LLMMessage]:
         facts = "\n".join(
             f"{key}: {value}"
-            for key, value in product_profile.items()
+            for key, value in product_prompt_facts(product_profile).items()
             if value not in (None, "", [], {}) and key not in {"id", "status"}
         )
         marketing_guidance = render_marketing_guidance(MarketingTask.ICP_GENERATION)

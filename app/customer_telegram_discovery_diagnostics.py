@@ -18,7 +18,7 @@ from app.autonomous_opportunity_refresh import (
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
 from app.customer_telegram_activity import CustomerTelegramActivityService, CustomerTelegramActivityView
 from app.runtime_store import RuntimeStateStore, get_runtime_store
-from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
+from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue, language_diagnostics
 
 _STAGE_LABELS = {
     "registry": "Saved communities",
@@ -85,6 +85,8 @@ class CustomerTelegramDiscoveryStageView(BaseModel):
     detail: str
     source: str | None = None
     search_query: str | None = None
+    query_language: str | None = None
+    language_coverage: dict[str, int] | None = None
     candidate_count: int = Field(ge=0)
     next_attempt_at: datetime | None = None
     linked_community_count: int | None = Field(default=None, ge=0)
@@ -207,6 +209,9 @@ class CustomerTelegramDiscoveryService:
                     detail=detail,
                     source=_PUBLIC_SOURCES.get(source_code),
                     search_query=query[:180] if query else None,
+                    **language_diagnostics(
+                        stage, stage_status, query, row.get("query_language"), row.get("language_coverage"),
+                    ),
                     candidate_count=max(0, int(row.get("candidate_count") or 0)),
                     next_attempt_at=self._timestamp(row.get("next_attempt_at")),
                     linked_community_count=row.get("linked_community_count"),

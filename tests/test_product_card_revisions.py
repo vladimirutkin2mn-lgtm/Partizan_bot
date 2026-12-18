@@ -6,13 +6,18 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.customer_product_card import ProductCardService
-from app.customer_product_rescan import ProductRescanService
+from app.customer_product_rescan import (
+    HISTORY_NAMESPACE,
+    PROJECT_NAMESPACE,
+    PROPOSAL_NAMESPACE,
+    ProductRescanService,
+)
 from app.customer_project_schemas import CustomerProductCardConfirmRequest
 from app.icp_agent import ICPEngine
 from app.icp_service import InMemoryICPService
 from app.product_agent import ProductAnalysis, ProductIntakeAgent
 from app.product_intake import InMemoryProductIntakeService
-from app.product_revisions import REVISION_NAMESPACE, product_revision
+from app.product_revisions import REVISION_NAMESPACE, product_revision, require_current_result
 from app.product_source import ProductSourceContext, ProductSourceType
 from app.runtime_store import MemoryRuntimeStateStore
 from app.schemas import ProductCreateRequest
@@ -225,6 +230,155 @@ def test_revision_ignores_budget_timestamps_and_whitespace_but_tracks_meaning():
     }
     assert product_revision(product) == product_revision(changed)
     assert product_revision(product) != product_revision(facts("SalesCoach").model_dump())
+
+
+@pytest.mark.parametrize("languages", [["fr"], ["ru", "ru"], ["ru", "en", "en"], "en", None])
+def test_search_languages_only_accept_distinct_supported_codes(languages):
+    with pytest.raises(ValueError, match="telegram_search_languages"):
+        CustomerProductCardConfirmRequest(
+            scan_id=uuid4(), name="CodeCoach", description=facts().description,
+            telegram_search_languages=languages,
+        )
+
+
+async def test_telegram_search_languages_are_owner_preferences_not_changes_to_audience(monkeypatch):
+    store = MemoryRuntimeStateStore()
+    intake, pid, product = await seed(store)
+    service = ProductCardService(store)
+    icps = InMemoryICPService(store)
+    original = await icps.generate(product)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Editing search preferences must not call providers")
+
+    monkeypatch.setattr("app.customer_product_card.get_llm_provider", forbidden)
+    monkeypatch.setattr("app.customer_product_card.read_public_product_source", forbidden)
+    for update, expected in (
+        ({"telegram_search_languages": ["en", "ru"]}, ["ru", "en"]),
+        ({}, ["ru", "en"]),  # Older clients have no search preference field.
+        ({"telegram_search_languages": ["en"]}, ["en"]),
+        ({"telegram_search_languages": ["ru"]}, ["ru"]),
+        ({"telegram_search_languages": []}, []),
+    ):
+        draft = await service.draft(pid, "owner")
+        payload = CustomerProductCardConfirmRequest(
+            scan_id=draft["scan_id"], name=product.name, description=product.description, **update,
+        )
+        result = await service.save(pid, "owner", payload)
+        assert result["facts_changed"] is False
+        assert result["product_revision_id"] == product.revision_id
+        current = service.current(pid, "owner")
+        assert current["product"].get("telegram_search_languages", []) == expected
+        assert current["product"]["language"] == product.language
+        assert intake.get_product(product.id).telegram_search_languages == expected
+        assert icps.get(product.id) == original
+        assert store.get("customer_acquisition_projects", str(pid))["research_state"] == "READY"
+        assert len(store.list_namespace(REVISION_NAMESPACE)) == 1
+    assert current["history"]["changes"][-1]["changed_fields"] == ["telegram_search_languages"]
+    assert "telegram_search_languages" not in current["product"]
+
+
+@pytest.mark.parametrize("case", ["hypothesis_only", "missing_facts", "unversioned"])
+async def test_language_only_edit_keeps_saved_facts_and_research_exactly_as_submitted(case):
+    store = MemoryRuntimeStateStore()
+    intake, pid, product = await seed(store)
+    product_id = str(product.id)
+    row = deepcopy(store.get("product_intake", product_id))
+    project = store.get(PROJECT_NAMESPACE, str(pid))
+    saved = row["product"]
+    if case == "unversioned":
+        saved.pop("revision_id")
+        project.pop("research_product_revision_id")
+    else:
+        saved["known_audience"] = []
+        if case == "missing_facts":
+            saved.update(customer_hypotheses=[], value_proposition=None)
+        saved["revision_id"] = project["research_product_revision_id"] = product_revision(saved)
+    store.clear_namespace(REVISION_NAMESPACE)
+    store.put("product_intake", product_id, deepcopy(row))
+    store.put(PROJECT_NAMESPACE, str(pid), deepcopy(project))
+    require_current_result(store, product_id, project.get("research_product_revision_id"))
+    service = ProductCardService(store)
+    for languages in (["en"], []):
+        draft = await service.draft(pid, "owner")
+        payload = confirmation(draft).model_copy(update={
+            "telegram_search_languages": languages, "change_reason": "Search scope only",
+        })
+        result = await service.save(pid, "owner", payload)
+        assert not result["facts_changed"] and result["product_revision_id"] == saved.get("revision_id")
+        expected = {**saved, "telegram_search_languages": languages} if languages else saved
+        assert store.get("product_intake", product_id) == {**row, "product": expected}
+        assert store.get(PROJECT_NAMESPACE, str(pid)) == project
+        assert intake.get_product(product.id).telegram_search_languages == languages
+        require_current_result(store, product_id, project.get("research_product_revision_id"))
+        assert not store.list_namespace(REVISION_NAMESPACE)
+        current = service.current(pid, "owner")
+        assert current["pending"] is None
+        change = current["history"]["changes"][-1]
+        assert change["changed_fields"] == ["telegram_search_languages"]
+        assert change["reason"] == "Search scope only"
+
+
+async def test_language_edit_cannot_commit_over_a_replaced_draft(monkeypatch):
+    store = MemoryRuntimeStateStore()
+    _, pid, product = await seed(store)
+    service = ProductCardService(store)
+    draft = await service.draft(pid, "owner")
+    row = deepcopy(store.get("product_intake", str(product.id)))
+    newer = {**draft, "scan_id": str(uuid4())}
+    replace = store.replace_snapshots
+
+    def race(changes):
+        store.put(PROPOSAL_NAMESPACE, str(pid), newer)
+        return replace(changes)
+
+    monkeypatch.setattr(store, "replace_snapshots", race)
+    with pytest.raises(ValueError, match="PRODUCT_CHANGED_SINCE_REVIEW"):
+        await service.save(pid, "owner", confirmation(draft).model_copy(update={
+            "telegram_search_languages": ["en"],
+        }))
+    assert store.get(PROPOSAL_NAMESPACE, str(pid)) == newer
+    assert store.get("product_intake", str(product.id)) == row
+    assert not store.list_namespace(HISTORY_NAMESPACE)
+
+
+async def test_setting_a_search_language_keeps_explicit_product_edits():
+    store = MemoryRuntimeStateStore()
+    _, pid, product = await seed(store)
+    service = ProductCardService(store)
+    draft = await service.draft(pid, "owner")
+    result = await service.save(pid, "owner", confirmation(draft).model_copy(update={
+        "value_proposition": "New private practice sessions for coding learners",
+        "telegram_search_languages": ["ru", "en"],
+    }))
+    assert result["facts_changed"] and result["product_revision_id"] != product.revision_id
+    updated = service.current(pid, "owner")["product"]
+    assert updated["value_proposition"] == "New private practice sessions for coding learners"
+    assert updated["telegram_search_languages"] == ["ru", "en"]
+    assert store.get(PROJECT_NAMESPACE, str(pid))["research_state"] == "NOT_STARTED"
+
+
+async def test_language_preference_survives_analysis_and_rejects_a_stale_draft(monkeypatch):
+    store = MemoryRuntimeStateStore()
+    _, pid, product = await seed(store)
+    service = ProductCardService(store)
+    draft = await service.draft(pid, "owner")
+    await service.save(pid, "owner", confirmation(draft).model_copy(update={
+        "telegram_search_languages": ["en"],
+    }))
+    provider = Provider(facts("SalesCoach"))
+    monkeypatch.setattr("app.customer_product_card.get_llm_provider", lambda: provider)
+    edited = await service.draft(pid, "owner", analyze=True)
+    assert edited["proposed"]["telegram_search_languages"] == ["en"]
+    await service.save(pid, "owner", confirmation(edited))
+    assert service.current(pid, "owner")["product"]["telegram_search_languages"] == ["en"]
+    stale = await service.draft(pid, "owner")
+    record = store.get("product_intake", str(product.id))
+    record["product"]["telegram_search_languages"] = ["ru"]
+    store.put("product_intake", str(product.id), record)
+    with pytest.raises(ValueError, match="PRODUCT_CHANGED_SINCE_RESCAN"):
+        await service.save(pid, "owner", confirmation(stale))
+    assert service.current(pid, "owner")["product"]["telegram_search_languages"] == ["ru"]
 
 
 async def test_failed_project_cas_rolls_back_product_without_new_confirmed_revision():

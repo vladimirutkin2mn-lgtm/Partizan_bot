@@ -1,9 +1,20 @@
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import AfterValidator, BaseModel, Field, HttpUrl
 
 from app.models import ProductProfileStatus
+
+
+def _ordered_search_languages(values: list[str]) -> list[str]:
+    if len(set(values)) != len(values):
+        raise ValueError("Choose each Telegram search language only once")
+    return [code for code in ("ru", "en") if code in values]
+
+
+TelegramSearchLanguages = Annotated[
+    list[Literal["ru", "en"]], Field(max_length=2), AfterValidator(_ordered_search_languages),
+]
 
 
 class ProductCreateRequest(BaseModel):
@@ -31,6 +42,10 @@ class ProductProfileView(BaseModel):
     use_cases: list[str]
     market: str | None
     language: str | None
+    # A search preference, distinct from product facts and the writer's language.
+    telegram_search_languages: TelegramSearchLanguages = Field(
+        default_factory=list, exclude_if=lambda value: not value,
+    )
     price: float | None
     pricing_model: str | None
     goal: str | None
@@ -48,7 +63,13 @@ class ProductProfileView(BaseModel):
     customer_hypotheses: list[str] = Field(default_factory=list)
     confidence: float | None = Field(default=None, ge=0, le=1)
     missing_information: list[str] = Field(default_factory=list)
+    telegram_bot_url: str | None = Field(default=None, exclude_if=lambda value: value is None)
     status: ProductProfileStatus
+
+
+def product_prompt_facts(profile: dict) -> dict:
+    """Discovery preferences do not describe the product or the audience."""
+    return {key: value for key, value in profile.items() if key != "telegram_search_languages"}
 
 
 class ProductIntakeResponse(BaseModel):

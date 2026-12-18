@@ -23,7 +23,7 @@ from app.openai_usage import openai_usage_context, workspace_llm_cost_context
 from app.product_intake import product_intake_service
 from app.product_revisions import assert_source_current, product_revision, starting_move_result_current
 from app.runtime_store import RuntimeStateStore, get_runtime_store
-from app.schemas import ProductProfileView
+from app.schemas import ProductProfileView, product_prompt_facts
 
 CUSTOMER_STARTING_MOVE_DRAFT_NAMESPACE = "customer_starting_move_draft"
 
@@ -57,7 +57,7 @@ class CustomerStartingMoveDraftComposer:
                     LLMMessage(
                         role="user",
                         content=(
-                            f"Product: {product.model_dump(mode='json')}\n"
+                            f"Product: {product_prompt_facts(product.model_dump(mode='json'))}\n"
                             f"Selected starting move: {move.model_dump(mode='json')}\n"
                             f"Evidence target: {target}\n"
                             "Prepare one concise first-test draft for review. Keep claims factual and "

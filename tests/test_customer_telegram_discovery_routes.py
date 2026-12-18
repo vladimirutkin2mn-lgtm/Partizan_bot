@@ -86,6 +86,7 @@ def test_owner_only_read_and_no_cross_account_stage_data():
     queue.mark(
         "native", "NO_FIT", reason="NO_FIT_MATCH",
         source="TELETHON_NATIVE", query="FemDom discussion groups",
+        query_language="en", language_coverage={"ru": 3, "en": 0},
         candidate_count=2,
     )
     queue.mark(
@@ -127,6 +128,8 @@ def test_owner_only_read_and_no_cross_account_stage_data():
     by_stage = {item["stage"]: item for item in data["stages"]}
     assert by_stage["native"]["source"] == "Telegram"
     assert by_stage["native"]["search_query"] == "FemDom discussion groups"
+    assert by_stage["native"]["query_language"] == "en"
+    assert by_stage["native"]["language_coverage"] == {"ru": 3, "en": 0}
     assert by_stage["native"]["candidate_count"] == 2
     assert by_stage["paid"]["status"] == "BLOCKED"
     assert data["latest_search"]["access"] == {
@@ -143,6 +146,20 @@ def test_owner_only_read_and_no_cross_account_stage_data():
     assert intruder.get(url).status_code == 403
     own = intruder.get(f"/customer/workspace/{other.project_id}/telegram-discovery")
     assert own.json()["latest_search"] is None
+
+
+def test_search_languages_redact_invalid_saved_data_and_keep_old_results_unknown():
+    service = CustomerTelegramDiscoveryService(MemoryRuntimeStateStore())
+    stages = service._public_stages({"stages": [
+        {"stage": "native", "status": "COMPLETED", "query": "book club"},
+        {"stage": "native", "status": "COMPLETED", "query_language": "en",
+         "language_coverage": {"en": -1, "ru": False, "raw": "unknown"}},
+        {"stage": "paid", "status": "BLOCKED", "query_language": "ru", "query": "книги"},
+        {"stage": "native", "status": "NO_FIT", "query": "book club",
+         "query_language": ["en"], "language_coverage": {"ru": "4", "en": 0}},
+    ]})
+    assert all(item.query_language is None for item in stages)
+    assert [item.language_coverage for item in stages] == [None, None, None, {"en": 0}]
 
 
 def test_no_run_and_unmapped_project_are_graceful_not_fake_success():

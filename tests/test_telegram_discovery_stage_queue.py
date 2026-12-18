@@ -71,3 +71,24 @@ def test_stage_rows_contain_only_bounded_diagnostic_metadata_and_next_retry():
         queue.mark("unknown", "COMPLETED", reason="NOT_ALLOWED")
     with pytest.raises(ValueError):
         queue.mark("native", "MADE_UP_STATUS", reason="NOT_ALLOWED")
+
+
+def test_query_attempt_and_saved_language_evidence_are_independent():
+    store, product = MemoryRuntimeStateStore(), uuid4()
+    queue = TelegramDiscoveryStageQueue(store, product)
+    coverage = {"ru": 3, "en": 0, "extra": "untrusted"}
+    queue.mark("native", "NO_FIT", reason="NO_FIT_MATCH", query="book club",
+               query_language="en", language_coverage=coverage)
+    queue.mark("paid", "COMPLETED", reason="COMPLETED_BILLING_UNKNOWN",
+               query="site:t.me клуб", query_language="ru", language_coverage=coverage)
+    rows = TelegramDiscoveryStageQueue.latest(store, product)["stages"]
+    assert rows[1]["query_language"] == "en"
+    assert rows[1]["language_coverage"] == {"ru": 3, "en": 0}
+    assert rows[3]["query_language"] == "ru"
+    assert rows[3]["language_coverage"] is None
+    assert "untrusted" not in str(rows)
+    row = queue.mark("native", "DEFERRED_COOLDOWN", reason="NATIVE_QUERY_HISTORY",
+                     query_language="ru", language_coverage={"ru": True, "en": 0})
+    assert row["query_language"] is None and row["language_coverage"] == {"en": 0}
+    row = queue.mark("native", "COMPLETED", reason="OK", query="book club", query_language="untrusted")
+    assert row["query_language"] is None and row["language_coverage"] is None

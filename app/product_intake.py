@@ -281,6 +281,16 @@ class InMemoryProductIntakeService:
         return state
 
     def _persist_state(self, state: ProductIntakeState) -> None:
+        # A clarification rebuilds the profile. Keep owner choices out of model inference.
+        previous_product = (state.baseline or {}).get("product", {})
+        owner_fields = {}
+        if preferences := previous_product.get("telegram_search_languages"):
+            owner_fields["telegram_search_languages"] = list(preferences)
+        bot_url = previous_product.get("telegram_bot_url")
+        if bot_url and bot_url in state.product.reference_links:
+            owner_fields["telegram_bot_url"] = bot_url
+        if owner_fields:
+            state.product = state.product.model_copy(update=owner_fields)
         if state.product.status == ProductProfileStatus.CONFIRMED:
             state.product = state.product.model_copy(
                 update={

@@ -54,7 +54,7 @@ from app.project_marketing_memory import (
 )
 from app.publication_ratings import rating_examples
 from app.reddit_research import action_target_is_fresh
-from app.schemas import ProductProfileView
+from app.schemas import ProductProfileView, product_prompt_facts
 from app.telegram_group_draft_history import TelegramGroupReviewChanged, pending_group_review_opportunities
 from app.telegram_group_draft_scope import TelegramGroupDraftScope, current_group_draft_opportunity
 from app.telegram_message_precheck import precheck_telegram_target
@@ -623,7 +623,7 @@ class DistributionActionComposer:
             )
         else:
             user_context = (
-                f"Product: {product.model_dump(mode='json')}\n"
+                f"Product: {product_prompt_facts(product.model_dump(mode='json'))}\n"
                 f"Project marketing memory: {memory.rendered or None}\n"
                 f"Distribution play: {play.model_dump(mode='json')}\n"
                 f"Opportunity: {opportunity.model_dump(mode='json')}\n"
