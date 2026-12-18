@@ -383,3 +383,22 @@ def test_draftable_count_reserves_pending_group_reviews_across_regenerated_ids(
         _product(product_id), mandate, distribution, SimpleNamespace(current=ready),
         {"identities": [identity]},
     ) == expected
+
+
+@pytest.mark.parametrize(("action", "paid"), [("CONTINUE", None), ("SCALE", 5), ("STOP", None)])
+def test_placement_decisions_alone_do_not_bias_discovery(action, paid):
+    store = MemoryRuntimeStateStore()
+    product_id, opportunity_id = uuid4(), str(uuid4())
+    audience = AdaptiveAudienceService()
+    audience.opportunities[opportunity_id] = SimpleNamespace(title="Independent discussion", metadata={})
+    row = {
+        "product_id": str(product_id), "platform": "TELEGRAM", "opportunity_id": opportunity_id,
+        "action_type": "COMMENT", "action": action, "paid_users": paid,
+    }
+    store.put(DISTRIBUTION_LEARNING_NAMESPACE, "prior", row)
+    service = AutonomousOpportunityRefreshService(store=store, audience_service=audience)
+    assert service._learning_hints(product_id) == []
+    store.put(DISTRIBUTION_LEARNING_NAMESPACE, "reply", dict(row, action="CONTINUE", replies=1))
+    assert service._learning_hints(product_id) == ["Independent discussion"]
+    store.put(DISTRIBUTION_LEARNING_NAMESPACE, "removed", dict(row, removals=1))
+    assert service._learning_hints(product_id) == []

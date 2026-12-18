@@ -39,14 +39,16 @@ def _observed_basis(entry) -> list[str]:
         )
     if entry.replies > 0:
         basis.append(f"{entry.replies} community reply/replies observed.")
-    if entry.paid_users > 0:
+    if entry.paid_users is None:
+        basis.append("Customer outcomes cannot be attributed to this placement.")
+    elif entry.paid_users > 0:
         if entry.observed_cac is not None:
             basis.append(
                 f"{entry.paid_users} paid customer(s) observed at CAC ${entry.observed_cac:.2f}."
             )
         else:
             basis.append(f"{entry.paid_users} paid customer(s) observed.")
-    elif entry.revenue > 0:
+    elif entry.revenue is not None and entry.revenue > 0:
         basis.append(f"Observed attributed revenue ${entry.revenue:.2f}.")
     if not basis:
         basis.append("No paid conversion or community response has been observed yet.")

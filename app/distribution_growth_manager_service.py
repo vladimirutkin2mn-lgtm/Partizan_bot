@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 
 from app.audience_intelligence_service import audience_intelligence_service
 from app.distribution_analytics_schemas import (
+    DistributionExperimentAnalyticsView,
     DistributionGrowthDecisionView,
     DistributionLearningEntryView,
     DistributionLearningMemoryView,
@@ -17,7 +18,7 @@ from app.distribution_execution_schemas import DistributionExperimentStatus
 from app.distribution_execution_service import distribution_execution_service
 from app.distribution_play_schemas import DistributionPlayStatus, DistributionPlayView
 from app.distribution_play_service import distribution_play_service
-from app.distribution_types import DistributionActionType, DistributionPlatform
+from app.distribution_types import DistributionActionStatus, DistributionActionType, DistributionPlatform
 from app.growth_planning import growth_planning_engine
 from app.product_intake import product_intake_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
@@ -31,6 +32,28 @@ MIN_SCALE_PAID_USERS = 3
 DISTRIBUTION_DECISION_NAMESPACE = "distribution_growth_decision"
 DISTRIBUTION_DECISION_STATE_NAMESPACE = "distribution_growth_decision_state"
 DISTRIBUTION_LEARNING_NAMESPACE = "distribution_learning_entry"
+
+
+def _placement_only(play: DistributionPlayView) -> bool:
+    # Experiment totals do not establish a mature, complete cohort for a
+    # particular placement. Even ACTION is only an attribution candidate.
+    # Keep the separate paid campaign and outreach policies intact.
+    return play.action_type in {
+        DistributionActionType.COMMENT,
+        DistributionActionType.REPLY,
+        DistributionActionType.STANDALONE_POST,
+        DistributionActionType.ORGANIC_VIDEO,
+    }
+
+
+def _executed(item: DistributionExperimentAnalyticsView) -> bool:
+    return (
+        item.experiment.status in {
+            DistributionExperimentStatus.RUNNING, DistributionExperimentStatus.FINISHED,
+        }
+        and item.action.status == DistributionActionStatus.EXECUTED
+        and item.experiment.action_id == item.action.id
+    )
 
 
 class InMemoryDistributionGrowthManagerService:
@@ -53,12 +76,16 @@ class InMemoryDistributionGrowthManagerService:
         analytics = distribution_analytics_service.experiment_analytics(experiment_id)
         product_analytics = distribution_analytics_service.product_analytics(product.id)
         play = analytics.play
+        placement_only = _placement_only(play)
         fingerprint = self._fingerprint(
             analytics.model_dump(mode="json"),
             product_analytics.model_dump(mode="json"),
             product.budget,
             product.max_cac,
         )
+        if placement_only:
+            # Invalidate pre-change STOP/SCALE entries without modifying the audit log.
+            fingerprint = self._fingerprint("placement-feedback-v2", fingerprint)
         self._hydrate_decision_state(experiment_id)
         if self._latest_fingerprint.get(experiment_id) == fingerprint:
             decision_id = self._latest_decision[experiment_id]
@@ -76,13 +103,16 @@ class InMemoryDistributionGrowthManagerService:
             product.budget,
             product_analytics.total_spend,
         )
-        if budget_remaining is not None and budget_remaining <= 0 and analytics.metrics.spend > 0:
+        if budget_remaining is not None and budget_remaining <= 0 and (
+            placement_only or analytics.metrics.spend > 0
+        ):
             action = "STOP"
             rationale = [
                 "Product marketing budget is exhausted; no additional spend is allowed.",
-                self._metric_summary(analytics.metrics, product.max_cac),
+                f"Recorded spend={analytics.metrics.spend:.2f}." if placement_only
+                else self._metric_summary(analytics.metrics, product.max_cac),
             ]
-        increment = self._recommended_increment(
+        increment = 0.0 if placement_only else self._recommended_increment(
             action,
             play,
             analytics.metrics.spend,
@@ -122,12 +152,16 @@ class InMemoryDistributionGrowthManagerService:
             publisher_mode=analytics.publisher_mode,
             action_type=analytics.action.action_type,
             action=action,
-            observed_cac=analytics.metrics.cac,
-            paid_users=analytics.metrics.paid_users,
-            revenue=analytics.metrics.revenue,
+            observed_cac=None if placement_only else analytics.metrics.cac,
+            paid_users=None if placement_only else analytics.metrics.paid_users,
+            revenue=None if placement_only else analytics.metrics.revenue,
             replies=analytics.replies,
             removals=analytics.removals,
             summary=(
+                f"{play.platform.value}/{play.tactic_id}: action={action}, "
+                f"spend={analytics.metrics.spend:.2f}, replies={analytics.replies}, "
+                f"removals={analytics.removals}. Customer outcomes are unattributed."
+            ) if placement_only else (
                 f"{play.platform.value}/{play.tactic_id}/{analytics.publisher_mode.value}/"
                 f"{analytics.action.action_type.value}: action={action}; "
                 f"spend={analytics.metrics.spend:.2f}; "
@@ -173,6 +207,9 @@ class InMemoryDistributionGrowthManagerService:
             product.budget,
             product_analytics.total_spend,
         )
+        # Costs still count against the budget above, including costs of a
+        # cancelled attempt. Only completed actions can inform ranking.
+        executed = [item for item in product_analytics.experiments if _executed(item)]
         ready = [
             play
             for play in play_result.plays
@@ -214,7 +251,7 @@ class InMemoryDistributionGrowthManagerService:
             learning_adjustment, learning_reason = self._learning_adjustment(
                 play,
                 product.max_cac,
-                product_analytics.experiments,
+                executed,
             )
             planning = growth_planning_engine.assess(
                 play,
@@ -239,7 +276,7 @@ class InMemoryDistributionGrowthManagerService:
         scored.sort(key=self._portfolio_sort_key)
         scored = self._retain_observed_tactics(
             scored,
-            product_analytics.experiments,
+            executed,
             max_items,
         )
 
@@ -311,6 +348,7 @@ class InMemoryDistributionGrowthManagerService:
         observed_keys = {
             (item.play.platform, item.play.tactic_id)
             for item in experiments
+            if not _placement_only(item.play)
         }
         if not observed_keys:
             return selected
@@ -434,6 +472,8 @@ class InMemoryDistributionGrowthManagerService:
             return -35.0, (
                 "Community/action penalty: a prior execution was removed on this exact opportunity."
             )
+        if _placement_only(play):
+            return 0.0, "Placement history has no verified action-level conversion cohort."
         community_replies = sum(item.replies for item in community_peers)
         if community_replies > 0:
             community_bonus = min(10.0, 3.0 + community_replies)
@@ -499,6 +539,12 @@ class InMemoryDistributionGrowthManagerService:
             return "STOP", [
                 "The published action was removed; stop this exact community/action execution pattern.",
                 "Future research should re-check community policy and choose a different tactic or target.",
+            ]
+
+        if _placement_only(play):
+            return "CONTINUE", [
+                "Placement costs count against the budget. Customer outcomes cannot be "
+                "assigned to this placement. No additional budget is recommended."
             ]
 
         if target_cac is not None:

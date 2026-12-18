@@ -68,6 +68,7 @@
     list.innerHTML = entries.map((entry) => {
       const action = entry.action_type ? ` · ${escapeHtml(entry.action_type)}` : '';
       const metrics = [];
+      if (entry.paid_users === null) metrics.push('Conversion data unavailable');
       if (Number(entry.paid_users || 0) > 0) metrics.push(`${Number(entry.paid_users)} paid customer(s)`);
       if (entry.observed_cac != null) metrics.push(`CAC ${money(entry.observed_cac)}`);
       if (Number(entry.replies || 0) > 0) metrics.push(`${Number(entry.replies)} replies`);
