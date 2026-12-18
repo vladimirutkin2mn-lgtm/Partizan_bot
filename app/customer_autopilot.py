@@ -356,13 +356,15 @@ class CustomerAutopilotService:
                 blockers.append("Growth Balance is not funded")
             if paid_auto and not balance.settlement_ready:
                 blockers.append("Paid execution payment path is not ready yet")
+            paused = project.get("autopilot_pause_reason") == "CUSTOMER"
             blockers.append(
-                "Partizan is researching acquisition opportunities before execution"
+                "The owner paused this project. Refresh research before resuming."
+                if paused else "Partizan is researching acquisition opportunities before execution"
             )
             return CustomerAutopilotOverview(
                 project_id=project_id,
                 product_id=None,
-                autopilot_status="RESEARCHING",
+                autopilot_status="PAUSED" if paused else "RESEARCHING",
                 setup_complete=False,
                 blockers=blockers,
                 growth_balance=self._growth_view(balance),

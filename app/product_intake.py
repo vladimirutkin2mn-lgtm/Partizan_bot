@@ -281,6 +281,10 @@ class InMemoryProductIntakeService:
         return state
 
     def _persist_state(self, state: ProductIntakeState) -> None:
+        # Re-analysis may rebuild the profile, but only the owner can edit search preferences.
+        preferences = (state.baseline or {}).get("product", {}).get("telegram_search_languages")
+        if preferences:
+            state.product = state.product.model_copy(update={"telegram_search_languages": list(preferences)})
         if state.product.status == ProductProfileStatus.CONFIRMED:
             state.product = state.product.model_copy(
                 update={

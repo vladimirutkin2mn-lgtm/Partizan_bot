@@ -12,6 +12,10 @@
     BUSINESS_SERVICE: 'Business / service',
     OTHER: 'Other',
   };
+  const projectTypeLabel = project => project.project_type === 'TELEGRAM_COMMUNITY'
+    && /^https:\/\/t\.me\/[a-z][a-z0-9_]{1,28}bot\/?$/i.test(project.reference_url || '')
+      ? 'Telegram bot' : projectTypeLabels[project.project_type] || 'Project';
+  const telegramInvite = url => /^https?:\/\/(?:www\.)?(?:t\.me|telegram\.me)\/(?:\+|joinchat\/)/i.test(url || '');
 
   const api = async (path, options = {}) => {
     const headers = new Headers(options.headers || {});
@@ -397,32 +401,55 @@
         <div class="product-rescan-head">
           <div><strong>Product card</strong><p>Review what Partizan understands about your product. Edit it whenever your offer changes.</p></div>
           <button id="product-rescan-start" class="button button-secondary" type="button">Edit product</button>
+          <button id="product-change-bot" class="button button-secondary hidden" type="button">Change destination to a Telegram bot</button>
           <button id="product-card-refresh-source" class="button button-secondary" type="button">Update from link</button>
         </div>
         <div id="product-card-summary" class="product-rescan-inference"></div>
         <p id="product-rescan-status" class="product-rescan-status" aria-live="polite"></p>
         <form id="product-rescan-form" class="product-rescan-form hidden">
           <input type="hidden" id="product-rescan-scan-id">
-          <p id="product-rescan-source" class="product-rescan-source"></p>
-          <p id="product-rescan-evidence" class="product-rescan-evidence hidden"></p>
-          <label class="product-rescan-main-field"><span>What are you promoting?</span><textarea id="product-rescan-description" minlength="20" maxlength="2000" rows="3" required placeholder="Describe what your product helps people do"></textarea><small>Partizan prepares the details. Correct anything it misunderstood.</small></label>
-          <div class="product-rescan-inference">
-            <span class="product-rescan-overline">What Partizan understood</span>
-            <div><b>For whom</b><p id="product-rescan-inferred-audience"></p></div>
-            <div><b>What they get</b><p id="product-rescan-inferred-value"></p></div>
-            <p id="product-rescan-inference-notice" class="product-rescan-inference-notice"></p>
-          </div>
-          <details id="product-rescan-advanced" class="product-rescan-advanced">
-            <summary>Adjust additional details (optional)</summary>
-            <div class="product-rescan-advanced-fields">
-              <label><span>Product name</span><input id="product-rescan-name" minlength="2" maxlength="120" required></label>
-              <label><span>What people get</span><textarea id="product-rescan-value" maxlength="1600" rows="2"></textarea></label>
-              <label><span>Who it is for</span><input id="product-rescan-audience" maxlength="500"></label>
-              <label><span>Product type</span><input id="product-card-type" maxlength="160"></label>
-              <label><span>Need it addresses</span><textarea id="product-card-problem" maxlength="1600" rows="2"></textarea></label>
-              <label><span>Ways to use it (one per line)</span><textarea id="product-card-use-cases" rows="3"></textarea></label>
+          <fieldset id="product-bot-fields" class="product-rescan-group product-rescan-advanced-fields hidden" disabled>
+            <legend data-ui-copy>New Telegram bot</legend>
+            <p class="product-rescan-disclaimer">Saving replaces the product link and description. New research will be needed. The project stays paused. Tracking and publishing settings stay the same. Enter the bot details manually.</p>
+            <label><span data-ui-copy>Public bot link or username</span><input id="product-bot-url" required autocomplete="off" pattern="(?:@|https://t\\.me/)[A-Za-z][A-Za-z0-9_]{1,28}[bB][oO][tT]" maxlength="45" placeholder="@example_bot" aria-describedby="product-bot-format"></label>
+            <small id="product-bot-format" data-ui-copy>Use @example_bot or https://t.me/example_bot without extra parameters.</small>
+            <label><span data-ui-copy>Product name</span><input id="product-bot-name" required minlength="2" maxlength="120"></label>
+            <label><span data-ui-copy>What the bot does</span><textarea id="product-bot-description" required minlength="20" maxlength="2000" rows="3"></textarea></label>
+            <label><span data-ui-copy>Who it is for</span><input id="product-bot-audience" required minlength="8" maxlength="500"></label>
+            <label><span data-ui-copy>What people get</span><textarea id="product-bot-value" required minlength="12" maxlength="1600" rows="2"></textarea></label>
+          </fieldset>
+          <fieldset id="product-current-fields" class="product-rescan-group">
+            <p id="product-rescan-source" class="product-rescan-source"></p>
+            <p id="product-rescan-evidence" class="product-rescan-evidence hidden"></p>
+            <label class="product-rescan-main-field"><span>What are you promoting?</span><textarea id="product-rescan-description" minlength="20" maxlength="2000" rows="3" required placeholder="Describe what your product helps people do"></textarea><small>Partizan prepares the details. Correct anything it misunderstood.</small></label>
+            <div class="product-rescan-inference">
+              <span class="product-rescan-overline">What Partizan understood</span>
+              <div><b>For whom</b><p id="product-rescan-inferred-audience"></p></div>
+              <div><b>What they get</b><p id="product-rescan-inferred-value"></p></div>
+              <p id="product-rescan-inference-notice" class="product-rescan-inference-notice"></p>
             </div>
-          </details>
+            <details id="product-rescan-advanced" class="product-rescan-advanced">
+              <summary>Adjust additional details (optional)</summary>
+              <div class="product-rescan-advanced-fields">
+                <label><span>Product name</span><input id="product-rescan-name" minlength="2" maxlength="120" required></label>
+                <label><span>What people get</span><textarea id="product-rescan-value" maxlength="1600" rows="2"></textarea></label>
+                <label><span>Who it is for</span><input id="product-rescan-audience" maxlength="500"></label>
+                <label><span>Product type</span><input id="product-card-type" maxlength="160"></label>
+                <label><span>Need it addresses</span><textarea id="product-card-problem" maxlength="1600" rows="2"></textarea></label>
+                <label><span>Ways to use it (one per line)</span><textarea id="product-card-use-cases" rows="3"></textarea></label>
+              </div>
+            </details>
+          </fieldset>
+          <label class="product-rescan-main-field">
+            <span data-ui-copy>Telegram search languages</span>
+            <select id="product-search-languages" aria-describedby="product-search-note">
+              <option value="" data-ui-copy>Use product defaults</option>
+              <option value="ru" data-ui-copy>Russian</option>
+              <option value="en" data-ui-copy>English</option>
+              <option value="ru,en" data-ui-copy>Russian and English</option>
+            </select>
+            <small id="product-search-note">Choose which languages to use for new community searches. This does not start promotion or change your account.</small>
+          </label>
           <label class="product-change-reason"><span>Why this correction? Optional</span><input id="product-change-reason" maxlength="1000" placeholder="What changed or needed correcting"></label>
           <p class="product-rescan-disclaimer">Review and save your product details. Your updates guide future audience research and writing.</p>
           <div id="product-rescan-error" class="project-form-error hidden" role="alert"></div>
@@ -497,7 +524,9 @@
     };
     card.renderProjectEvidence = (data) => {
       card.savedProductEvidence = data;
-      card.savedPending = data?.pending?.status === 'PENDING' ? data.pending : null;
+      card.savedPending = data?.pending?.status === 'PENDING' && data.pending_review_current !== false
+        ? data.pending : null;
+      document.getElementById('product-change-bot').classList.toggle('hidden', data?.can_correct_telegram_bot !== true);
       window.dispatchEvent(new CustomEvent('partizan:product-evidence-ready',{detail:{projectId:card.dataset.projectId,data}}));
       sources.replaceChildren(); history.replaceChildren();
       let impact = card.querySelector('.product-impact-status');
@@ -510,8 +539,8 @@
         message(sources, `Preserved · ${evidenceDate(original.recorded_at)} · Project creator`);
         if (original.description) message(sources, original.description, true);
         else message(sources, 'No description supplied.');
-        if (original.product_link) labeledMessage(sources, 'Submitted product link:', original.product_link);
-        if (original.website_url && original.website_url !== original.product_link) labeledMessage(sources, 'Submitted website:', original.website_url);
+        if (original.product_link) labeledMessage(sources, 'Submitted product link:', telegramInvite(original.product_link) ? 'Telegram' : original.product_link);
+        if (original.website_url && !telegramInvite(original.website_url) && original.website_url !== original.product_link) labeledMessage(sources, 'Submitted website:', original.website_url);
       } else {
         message(sources, 'Original submission was not separately captured. The current project description is not an immutable original.');
         message(sources, 'You can review the current product on the Product tab. Future confirmations will retain versions; an old original cannot be reconstructed automatically.');
@@ -665,6 +694,8 @@
         ['Ways to use it', (product.use_cases || []).join('; ')],
         ['Audience hypotheses · not verified', (product.customer_hypotheses || []).join('; ')],
         ['Distinctive value', product.usp], ['Language', product.language],
+        ...(product.telegram_search_languages?.length
+          ? [['Telegram search languages', product.telegram_search_languages.join(' + ').toUpperCase()]] : []),
         ['Pricing context', product.pricing_model || product.price]].forEach(([label, value]) => {
         if (!value) {missing.push(label);return;}
         const field = document.createElement('div');
@@ -679,11 +710,32 @@
       if(missing.length){const note=document.createElement('p');note.className='v3-meta';note.textContent='Not established yet: '+missing.join(', ')+'. Review the prepared clarification or edit the product.';summary.append(note);}
     };
     card.renderProductSummary = renderProductSummary;
-    const showRescan = (draft) => {
+    const searchLanguages = document.getElementById('product-search-languages');
+    const currentFields = document.getElementById('product-current-fields');
+    const botFields = document.getElementById('product-bot-fields');
+    const changeBot = document.getElementById('product-change-bot');
+    const showRescan = (draft, changeDestination = false) => {
       if (!draft || draft.status !== 'PENDING') return;
+      if (changeDestination && card.savedProductEvidence?.can_correct_telegram_bot !== true) return;
+      currentFields.disabled = changeDestination;
+      currentFields.classList.toggle('hidden', changeDestination);
+      botFields.disabled = !changeDestination;
+      botFields.classList.toggle('hidden', !changeDestination);
+      botFields.querySelectorAll('input, textarea').forEach(field => { field.value = ''; });
+      searchLanguages.value = (draft.proposed.telegram_search_languages
+        ?? card.savedProductEvidence?.product?.telegram_search_languages ?? []).join(',');
+      document.getElementById('product-rescan-confirm').textContent = changeDestination
+        ? 'Save bot and replace link' : 'Confirm product details';
       rescanInitial = { ...draft.proposed };
       document.getElementById('product-change-reason').value = '';
       document.getElementById('product-rescan-scan-id').value = draft.scan_id;
+      rescanForm.classList.remove('hidden');
+      rescanStatus.textContent = changeDestination ? '' : 'Review the short description and confirm when ready.';
+      rescanError.classList.add('hidden');
+      if (changeDestination) {
+        document.getElementById('product-bot-url').focus();
+        return;
+      }
       document.getElementById('product-rescan-name').value = draft.proposed.name || '';
       document.getElementById('product-rescan-description').value = draft.proposed.description || '';
       document.getElementById('product-rescan-value').value = draft.proposed.value_proposition || '';
@@ -723,16 +775,14 @@
           ? 'Audience suggestions are hypotheses for you to review.'
           : 'Missing facts are shown as not established yet.');
       document.getElementById('product-rescan-advanced').open = !draft.can_confirm;
-      rescanForm.classList.remove('hidden');
-      rescanStatus.textContent = 'Review the short description and confirm when ready.';
-      rescanError.classList.add('hidden');
     };
     card.showProductRescan = showRescan;
 
-    const openProductDraft = async (refreshSource = false) => {
+    const openProductDraft = async (refreshSource = false, changeDestination = false) => {
       const projectId = document.getElementById('project-details-card').dataset.projectId;
       if (!projectId) return;
       rescanStart.disabled = true;
+      changeBot.disabled = true;
       rescanStart.textContent = refreshSource ? 'Updating…' : 'Opening…';
       rescanError.classList.add('hidden');
       try {
@@ -740,59 +790,88 @@
           `/customer/account/projects/${encodeURIComponent(projectId)}/product/draft`,
           { method: 'POST', body: JSON.stringify({ refresh_source: refreshSource }) },
         );
-        if (card.dataset.projectId === String(projectId)) showRescan(draft);
+        if (card.dataset.projectId === String(projectId)) showRescan(draft, changeDestination);
       } catch (error) {
         rescanStatus.textContent = error.message;
       } finally {
         rescanStart.disabled = false;
+        changeBot.disabled = false;
         rescanStart.textContent = 'Edit product';
       }
     };
     rescanStart.addEventListener('click', () => card.savedPending ? showRescan(card.savedPending) : openProductDraft(false));
+    changeBot.addEventListener('click', () => {
+      if (card.savedProductEvidence?.can_correct_telegram_bot !== true) return;
+      if (card.savedPending) showRescan(card.savedPending, true);
+      else openProductDraft(false, true);
+    });
     document.getElementById('product-card-refresh-source').addEventListener('click', () => openProductDraft(true));
     document.getElementById('product-rescan-cancel').addEventListener('click', () => {
       rescanForm.classList.add('hidden');
       rescanStatus.textContent = 'No product changes applied.';
     });
+    const collectProductEdits = () => {
+      const languages = searchLanguages.value ? searchLanguages.value.split(',') : [];
+      if (!botFields.disabled) return {
+        scan_id: document.getElementById('product-rescan-scan-id').value,
+        telegram_bot_url: document.getElementById('product-bot-url').value.trim(),
+        name: document.getElementById('product-bot-name').value.trim(),
+        description: document.getElementById('product-bot-description').value.trim(),
+        known_audience: document.getElementById('product-bot-audience').value.trim(),
+        value_proposition: document.getElementById('product-bot-value').value.trim(),
+        telegram_search_languages: languages,
+      };
+      const payload = {
+        scan_id: document.getElementById('product-rescan-scan-id').value,
+        name: document.getElementById('product-rescan-name').value.trim(),
+        description: document.getElementById('product-rescan-description').value.trim(),
+      };
+      if (searchLanguages.value !== (rescanInitial.telegram_search_languages || []).join(',')) {
+        payload.telegram_search_languages = languages;
+      }
+      const customValue = document.getElementById('product-rescan-value').value.trim();
+      const customAudience = document.getElementById('product-rescan-audience').value.trim();
+      // If the short brief was updated, let the server infer again from it
+      // rather than sending stale automatic suggestions.
+      if (customValue !== (rescanInitial.value_proposition || '')) {
+        payload.value_proposition = customValue;
+      }
+      if (customAudience !== (rescanInitial.known_audience || '')) {
+        payload.known_audience = customAudience;
+      }
+      [['product_type', 'product-card-type'], ['problem_or_desire', 'product-card-problem']]
+        .forEach(([field, id]) => {
+          const value = document.getElementById(id).value.trim();
+          if (value !== (rescanInitial[field] || '')) payload[field] = value || null;
+        });
+      const uses = document.getElementById('product-card-use-cases').value
+        .split('\n').map((value) => value.trim()).filter(Boolean);
+      if (JSON.stringify(uses) !== JSON.stringify(rescanInitial.use_cases || [])) payload.use_cases = uses;
+      return payload;
+    };
     rescanForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const projectId = document.getElementById('project-details-card').dataset.projectId;
       const confirm = document.getElementById('product-rescan-confirm');
       if (!projectId || confirm.disabled) return;
+      if (!botFields.disabled && card.savedProductEvidence?.can_correct_telegram_bot !== true) return;
       confirm.disabled = true;
       confirm.textContent = 'Saving…';
       rescanError.classList.add('hidden');
       try {
-        const payload = {
-          scan_id: document.getElementById('product-rescan-scan-id').value,
-          name: document.getElementById('product-rescan-name').value.trim(),
-          description: document.getElementById('product-rescan-description').value.trim(),
-        };
-        const customValue = document.getElementById('product-rescan-value').value.trim();
-        const customAudience = document.getElementById('product-rescan-audience').value.trim();
-        // If the short brief was updated, let the server infer again from it
-        // rather than sending stale automatic suggestions.
-        if (customValue !== (rescanInitial.value_proposition || '')) {
-          payload.value_proposition = customValue;
-        }
-        if (customAudience !== (rescanInitial.known_audience || '')) {
-          payload.known_audience = customAudience;
-        }
-        [['product_type', 'product-card-type'], ['problem_or_desire', 'product-card-problem']]
-          .forEach(([field, id]) => {
-            const value = document.getElementById(id).value.trim();
-            if (value !== (rescanInitial[field] || '')) payload[field] = value || null;
-          });
-        const uses = document.getElementById('product-card-use-cases').value
-          .split('\n').map((value) => value.trim()).filter(Boolean);
-        if (JSON.stringify(uses) !== JSON.stringify(rescanInitial.use_cases || [])) payload.use_cases = uses;
+        const payload = collectProductEdits();
         const reason = document.getElementById('product-change-reason').value.trim();
         if (reason) payload.change_reason = reason;
         await api(
           `/customer/account/projects/${encodeURIComponent(projectId)}/product/confirm`,
           { method: 'POST', body: JSON.stringify(payload) },
         );
+        if (card.dataset.projectId !== projectId) return;
         rescanForm.classList.add('hidden');
+        if (payload.telegram_bot_url) {
+          changeBot.classList.add('hidden');
+          window.dispatchEvent(new CustomEvent('partizan:telegram-bot-updated', {detail: { projectId }}));
+        }
         rescanStatus.textContent = 'Saved. Partizan will use the updated product for future research.';
         const current = await api(`/customer/account/projects/${encodeURIComponent(projectId)}/product`);
         if (card.dataset.projectId === String(projectId)) {
@@ -803,6 +882,17 @@
         await refreshSavedVoices(projectId);
         window.dispatchEvent(new CustomEvent('partizan:workspace-ready'));
       } catch (error) {
+        if (!botFields.disabled) {
+          const message = String(error.message);
+          const copy = message.includes('TELEGRAM_BOT_EXPLICIT_FACTS_REQUIRED')
+            ? 'Check the bot description, audience and value. Fill in all four product details.'
+            : /PROJECT_|PRODUCT_CHANGED|RESCAN_|PRODUCT_DRAFT/.test(message)
+              ? 'The project changed. Reopen the product card to check the paused project and its destination.'
+              : 'Check the bot link and the product details.';
+          rescanError.textContent = window.PartizanLocale?.copy(copy) || copy;
+          rescanError.classList.remove('hidden');
+          return;
+        }
         const needsFact = String(error.message).includes('PRODUCT_FACTS_NOT_INFERABLE');
         rescanError.textContent = needsFact
           ? 'Please add one sentence about your product or who it helps. You can also open optional details.'
@@ -811,7 +901,7 @@
         rescanError.classList.remove('hidden');
       } finally {
         confirm.disabled = false;
-        confirm.textContent = 'Confirm product details';
+        confirm.textContent = botFields.disabled ? 'Confirm product details' : 'Save bot and replace link';
       }
     });
 
@@ -856,10 +946,12 @@
     if (!card || !project) return;
     card.dataset.projectId = String(project.project_id);
     document.getElementById('project-details-name').textContent = project.name || 'Project details';
-    document.getElementById('project-details-type').textContent = projectTypeLabels[project.project_type] || 'Project';
+    document.getElementById('project-details-type').textContent = projectTypeLabel(project);
     document.getElementById('product-card-refresh-source').classList.toggle('hidden', !project.reference_url);
     const link = document.getElementById('project-details-link');
-    if (project.reference_url) {
+    if (telegramInvite(project.reference_url)) {
+      link.textContent = 'Telegram invite link';
+    } else if (project.reference_url) {
       link.innerHTML = `<a href="${escapeHtml(project.reference_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(project.reference_url)}</a>`;
     } else {
       link.textContent = 'No link added';
@@ -880,7 +972,7 @@
           card.renderSavedVoices(result.voice);
           card.renderProductSummary(result.product);
           card.renderProjectEvidence(result);
-          if (result.pending && result.pending.status === 'PENDING') {
+          if (card.savedPending) {
             document.getElementById('product-rescan-status').textContent='A prepared clarification is waiting for your review. It has not replaced the saved product.';
             document.getElementById('product-rescan-start').textContent='Review prepared clarification';
           } else document.getElementById('product-rescan-start').textContent='Edit product';
@@ -904,7 +996,7 @@
         if (!project) return;
         const label = project.name || `${project.market} · ${project.goal}`;
         option.textContent = label.length > 46 ? `${label.slice(0, 46)}…` : label;
-        option.title = `${label} · ${projectTypeLabels[project.project_type] || 'Project'}`;
+        option.title = `${label} · ${projectTypeLabel(project)}`;
       });
       const selected = byId.get(currentProjectId() || switcher.value);
       if (selected) renderProjectDetails(selected);

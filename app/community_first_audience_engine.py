@@ -28,6 +28,8 @@ from app.telegram_paid_discovery_budget import (
     TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE as TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE,
 )
 from app.telegram_paid_discovery_budget import _PaidTelegramDiscoveryBudgetProvider
+from app.telegram_search_languages import search_languages
+from app.telegram_search_rotation import localized_requests, saved_language_coverage
 from app.telegram_tgstat_catalog import (
     TGSTAT_CATALOG_RUN_NAMESPACE,
     TGStatCatalogExpansion,
@@ -91,10 +93,24 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             return jobs
         other_jobs = []
         telegram_by_icp = {}
+        # A single native miss must never unlock paid research in another
+        # language. Keep all three angles for the eligible language only.
+        languages = search_languages(product)
+        attempted_language = None
+        if languages and any(job[2].platform == DistributionPlatform.TELEGRAM for job in jobs):
+            native = self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id)) or {}
+            if self._native_no_fit_confirmed(product, self.native_search_icps or icps, state=native):
+                attempted_language = native.get("last_query_language")
         for job in jobs:
-            icp, _, request = job
+            icp, adapter, request = job
             if request.platform == DistributionPlatform.TELEGRAM:
-                telegram_by_icp.setdefault(icp.id, []).append(job)
+                if not languages:
+                    telegram_by_icp.setdefault(icp.id, []).append(job)
+                elif attempted_language in languages and icp.id not in telegram_by_icp:
+                    telegram_by_icp[icp.id] = [
+                        (icp, adapter, item)
+                        for item, _ in localized_requests(product, icp, attempted_language)
+                    ]
             else:
                 other_jobs.append(job)
         query_jobs = {}
@@ -103,6 +119,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 if job is not None:
                     query_jobs.setdefault(job[2].discovery_query.query, job)
         query = self._provider.select_query(list(query_jobs))
+        self._paid_query_language = attempted_language if query and languages else None
         return [query_jobs[query], *other_jobs] if query is not None else other_jobs
 
     async def _enrich_job(self, adapter, request, candidates):
@@ -140,6 +157,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         self.last_catalog_status = "NOT_APPLICABLE"
         self.last_paid_fallback_gate = "NOT_APPLICABLE"
         self.last_telegram_stage_queue = None
+        self._paid_query_language = None
         self.last_legacy_reuse: dict | None = None
         queue = (
             TelegramDiscoveryStageQueue(self._store, product.id)
@@ -159,19 +177,23 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             registered = await telegram_adapter.refresh_registered(product, icps)
             if queue is not None:
                 self._record_registry_stage(queue, registered)
-            confirmed_count = sum(
-                candidate.metadata.get("community_fit_pass") is True
+            confirmed = [
+                candidate for candidate in registered
+                if candidate.metadata.get("community_fit_pass") is True
                 and candidate.metadata.get("native_research_status") == "VERIFIED"
                 and candidate.metadata.get("access_state") != "JOIN_REQUIRED"
                 and candidate.metadata.get("publisher_target_eligible") is not False
-                for candidate in registered
-            )
+            ]
+            confirmed_count = len(confirmed)
+            languages = search_languages(product)
+            coverage = saved_language_coverage(languages, confirmed) if languages else None
             # A hinted worker pass follows an observed shortfall in writable targets.
             # Verified audience size alone cannot satisfy that request.
             registry_coverage = None if self._writable_deficit else confirmed_count
             new_communities, catalog_result = await self._free_telegram_sources(
                 telegram_adapter, product, icps, queue, confirmed_count=registry_coverage,
                 staged_legacy=bool(legacy_reuse["staged_research_only"]), linked_count=linked_count,
+                language_coverage=coverage,
             )
             registry_raw = [
                 self._candidate_to_seed(icp, candidate)
@@ -360,7 +382,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
 
     async def _free_telegram_sources(
         self, adapter, product, icps, queue, *, confirmed_count, staged_legacy=False,
-        prospect_only=False, linked_count=None,
+        prospect_only=False, linked_count=None, language_coverage=None,
     ):
         if linked_count is None:
             linked_count = stage_linked_community_leads(self._store, product.id)
@@ -374,7 +396,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         else:
             candidates = await adapter.replenish_native(
                 product, self.native_search_icps or icps, confirmed_count=confirmed_count,
-                queue=queue, prospect_only=prospect_only,
+                queue=queue, prospect_only=prospect_only, language_coverage=language_coverage,
             )
         enough = confirmed_count is not None and confirmed_count >= TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES
         if linked_count:
@@ -465,11 +487,16 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             "paid", status, reason=result, source="OPENAI_WEB",
             query=paid_day.get("query") if status in {"COMPLETED", "FAILED_RETRYABLE"} else None,
             gate="OPERATOR_OPT_IN_AND_MONTHLY_ENVELOPE",
+            query_language=self._paid_query_language,
         )
 
-    def _native_no_fit_confirmed(self, product, icps) -> bool:
-        state = self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id)) or {}
+    def _native_no_fit_confirmed(self, product, icps, *, state=None) -> bool:
+        if state is None:
+            state = self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id)) or {}
         if state.get("last_status") != "NO_FIT_MATCH" or state.get("conclusive_no_fit") is not True:
+            return False
+        languages = search_languages(product)
+        if languages and state.get("last_query_language") not in languages:
             return False
         if state.get("audience_scope") != native_audience_scope(self._store, product, icps):
             return False

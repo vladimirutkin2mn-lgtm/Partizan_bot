@@ -22,12 +22,33 @@ TELEGRAM_DISCOVERY_RETENTION_NAMESPACE = "telegram_discovery_retention"
 TELEGRAM_DISCOVERY_MAX_HISTORY_RUNS = 64
 TELEGRAM_DISCOVERY_MAX_HISTORY_DAYS = 30
 TELEGRAM_DISCOVERY_STAGES = ("registry", "native", "catalog", "paid")
+_QUERY_ATTEMPTS = {"COMPLETED", "NO_FIT", "STAGED_UNVERIFIED", "FAILED_RETRYABLE", "DEFERRED_RATE_LIMIT"}
+_SEARCH_LANGUAGES = ("ru", "en")
 TERMINAL_STATUSES = {
     "COMPLETED", "NO_FIT", "STAGED_UNVERIFIED", "FAILED_RETRYABLE",
     "SKIPPED_DISABLED", "SKIPPED_SUFFICIENT", "SKIPPED_NO_CANDIDATES",
     "SKIPPED_OTHER_SOURCE", "DEFERRED_COOLDOWN", "DEFERRED_RATE_LIMIT",
     "BLOCKED", "BUDGET_EXHAUSTED", "NOT_APPLICABLE",
 }
+
+
+def language_diagnostics(
+    stage: str, status: str, query: object, query_language: object, language_coverage: object,
+) -> dict:
+    """Keep the requested language separate from evidence in recently checked saved texts."""
+    language = None
+    if (
+        stage in ("native", "paid") and status in _QUERY_ATTEMPTS
+        and isinstance(query, str) and query.strip() and query_language in _SEARCH_LANGUAGES
+    ):
+        language = query_language
+    counts = {}
+    if stage == "native" and isinstance(language_coverage, dict):
+        for key in _SEARCH_LANGUAGES:
+            value = language_coverage.get(key)
+            if type(value) is int and 0 <= value < 2**53:
+                counts[key] = value
+    return {"query_language": language, "language_coverage": counts or None}
 
 
 class TelegramDiscoveryStageQueue:
@@ -193,6 +214,8 @@ class TelegramDiscoveryStageQueue:
         error_type: str | None = None,
         source: str | None = None,
         query: str | None = None,
+        query_language: str | None = None,
+        language_coverage: dict[str, int] | None = None,
         hypothesis: str | None = None,
         gate: str | None = None,
     ) -> dict:
@@ -212,6 +235,7 @@ class TelegramDiscoveryStageQueue:
                 "error_type": error_type,
                 "source": str(source or "")[:60] or None,
                 "query": str(query or "")[:220] or None,
+                **language_diagnostics(stage, status, query, query_language, language_coverage),
                 "hypothesis": hypothesis if query else None,
                 "gate": str(gate or "")[:100] or None,
             }
@@ -233,9 +257,7 @@ class TelegramDiscoveryStageQueue:
         stages = self.snapshot()["stages"]
         attempted = any(
             stage.get("linked_community_count") or
-            (stage.get("query") and stage["status"] in {
-                "COMPLETED", "NO_FIT", "STAGED_UNVERIFIED", "FAILED_RETRYABLE", "DEFERRED_RATE_LIMIT",
-            }) for stage in stages
+            (stage.get("query") and stage["status"] in _QUERY_ATTEMPTS) for stage in stages
         )
         pointer = {"product_id": self.product_id, "run_id": self.run_id,
                    "started_at": self.started_at.isoformat(), "source_attempted": attempted}

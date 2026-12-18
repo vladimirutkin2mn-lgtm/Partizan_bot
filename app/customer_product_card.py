@@ -4,15 +4,32 @@ from copy import deepcopy
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from app.customer_product_rescan import PROPOSAL_NAMESPACE, ProductRescanService, _digest
+from app.customer_product_rescan import (
+    HISTORY_NAMESPACE,
+    PROJECT_NAMESPACE,
+    PROPOSAL_NAMESPACE,
+    ProductRescanService,
+    _card_history,
+    _digest,
+)
 from app.llm import get_llm_provider
+from app.models import ProductProfileStatus
 from app.product_agent import ProductIntakeAgent
+from app.product_intake import PRODUCT_INTAKE_NAMESPACE, product_intake_service
+from app.product_revisions import (
+    REVISION_NAMESPACE,
+    carry_forward_product_change,
+    cleared_research_preview,
+    product_revision,
+    semantic_facts,
+)
 from app.product_source import (
     ProductSourceReadError,
     description_source_context,
     product_analysis_brief,
     read_public_product_source,
 )
+from app.schemas import ProductProfileView
 
 
 class ProductCardService(ProductRescanService):
@@ -63,6 +80,8 @@ class ProductCardService(ProductRescanService):
             # An inaccessible URL must not replace the founder's own description.
             if source_status in {"FOUNDER_DESCRIPTION", "INSUFFICIENT_PUBLIC_EVIDENCE", "SOURCE_UNAVAILABLE"}:
                 proposed["description"] = brief
+        # Only an explicit card edit may change the search preference.
+        proposed["telegram_search_languages"] = list(current.get("telegram_search_languages") or [])
         analysis_snapshot = deepcopy(proposed)
         audiences = proposed.get("known_audience") or proposed.get("customer_hypotheses") or []
         proposed["known_audience"] = (
@@ -117,7 +136,9 @@ class ProductCardService(ProductRescanService):
             raise PermissionError("PROJECT_ACCOUNT_MISMATCH")
         if _digest(project) != pending["project_baseline_hash"]:
             raise ValueError("PROJECT_CHANGED_SINCE_REVIEW")
-        self._source_product(project)
+        row, product = self._source_product(project)
+        if payload.telegram_bot_url is not None:
+            return self._confirm_telegram_bot(project_id, project, row, product, pending, payload)
         facts = dict(pending.get("analysis") or pending["proposed"])
         # Editing the description triggers the same analyzer as first intake.
         # The previous product is never an implicit source of the new facts.
@@ -131,7 +152,8 @@ class ProductCardService(ProductRescanService):
             )
             facts = analysis.model_dump(mode="json")
         supplied = payload.model_dump(
-            exclude_unset=True, exclude={"scan_id", "name", "description", "change_reason"},
+            exclude_unset=True,
+            exclude={"scan_id", "name", "description", "change_reason", "telegram_bot_url"},
         )
         facts.update(supplied)
         if facts.get("contradictions"):
@@ -156,3 +178,101 @@ class ProductCardService(ProductRescanService):
             product_facts=facts,
             change_reason=payload.change_reason,
         )
+
+    def _confirm_telegram_bot(self, project_id, project, row, product, pending, payload) -> dict:
+        """Replace a legacy channel destination with owner-supplied bot facts in one transaction."""
+        from app.customer_funnel import CustomerFunnelService
+
+        mandate = self._bot_correction_guard(project_id, project, product)
+        if (
+            not mandate or pending.get("project_id") != str(project_id)
+            or pending.get("product_id") != project.get("product_id")
+        ):
+            raise ValueError("TELEGRAM_BOT_PROJECT_NOT_ELIGIBLE")
+        if _digest(row) != pending["product_baseline_hash"]:
+            raise ValueError("PRODUCT_CHANGED_SINCE_RESCAN")
+        if (
+            len(payload.name) < 2 or len(payload.description) < 20
+            or len(payload.value_proposition or "") < 12 or len(payload.known_audience or "") < 8
+        ):
+            raise ValueError("TELEGRAM_BOT_EXPLICIT_FACTS_REQUIRED")
+
+        # Only operational limits carry over. Never infer any bot features,
+        # supported languages or prices from the previous channel or its draft.
+        product_id = project["product_id"]
+        url = payload.telegram_bot_url
+        profile = ProductProfileView(
+            id=product_id, name=payload.name, input_brief=payload.description,
+            description=payload.description, product_type="Telegram bot",
+            value_proposition=payload.value_proposition, known_audience=[payload.known_audience],
+            problem_or_desire=payload.problem_or_desire, usp=payload.usp, use_cases=payload.use_cases,
+            price=None, pricing_model=None, known_competitors=[], assumptions=[], contradictions=[],
+            market=project.get("market"), language=None, goal=project.get("goal"),
+            budget=project.get("budget_usd"), max_cac=product.get("max_cac"),
+            allowed_channels=product.get("allowed_channels", []), constraints=product.get("constraints", []),
+            reference_links=[url], telegram_bot_url=url, status=ProductProfileStatus.CONFIRMED,
+            telegram_search_languages=(
+                payload.telegram_search_languages if "telegram_search_languages" in payload.model_fields_set
+                else product.get("telegram_search_languages", [])
+            ),
+        )
+        profile.revision_id = product_revision(profile.model_dump(mode="json"))
+        updated = profile.model_dump(mode="json")
+        intake = {
+            "product": updated, "brief": profile.description, "reference_links": [url],
+            "questions": [], "answers": [], "answered_fields": [],
+        }
+        carry_forward_product_change(row, intake)
+        now = datetime.now(UTC).isoformat()
+        scan_id = str(payload.scan_id)
+        revised = {
+            **project, "reference_url": url, "product_link": url, "website_url": None,
+            "source_type": "TELEGRAM", "source_label": "Telegram bot",
+            "source_needs_founder_context": False, "source_clarification_question": None,
+            "project_name": profile.name, "brief": profile.description, "customer_brief": profile.description,
+            "product_revision_scan_id": scan_id, "product_updated_at": now,
+            "product_revision_id": profile.revision_id, "understanding_confirmed": True,
+            "research_state": "NOT_STARTED", "research_requires_refresh": True,
+            "voice_refresh_status": "REVIEW_REQUIRED",
+            "preview": cleared_research_preview({
+                "understanding": CustomerFunnelService._understanding(profile).model_dump(mode="json"),
+                "product_clarification": None,
+            }),
+        }
+        revised.pop("research", None)
+        revised.pop("research_product_revision_id", None)
+        if revised.get("status") == "RESEARCH_READY":
+            revised["status"] = "UNLOCKED" if revised.get("launch_unlocked") else "PREVIEW"
+        previous_card, updated_card = _card_history(product), _card_history(updated)
+        revision = {
+            "product_id": product_id, "revision_id": profile.revision_id, "facts": semantic_facts(updated),
+            "confirmed_at": now, "changed_by": pending["account_id"], "reason": payload.change_reason,
+        }
+        history = {
+            **revision, "project_id": str(project_id), "scan_id": scan_id,
+            "old_product": product, "old_intake": row, "new_product": updated,
+            "source_status": "OWNER_SUPPLIED_BOT", "source_url": url,
+            "changed_fields": [key for key in dict.fromkeys((*updated_card, *previous_card))
+                               if updated_card.get(key) != previous_card.get(key)],
+        }
+        confirmed = {
+            "status": "CONFIRMED", "confirmed_at": now, "project_id": str(project_id),
+            "product_id": product_id, "scan_id": scan_id, "account_id": pending["account_id"],
+            "source_status": history["source_status"], "source_url": url,
+        }
+        if not self.store.replace_snapshots([
+            (PROJECT_NAMESPACE, str(project_id), project, revised),
+            (PRODUCT_INTAKE_NAMESPACE, product_id, row, intake),
+            (PROPOSAL_NAMESPACE, str(project_id), pending, confirmed),
+            (HISTORY_NAMESPACE, f"{project_id}:{scan_id}", None, history),
+            (REVISION_NAMESPACE, f"{product_id}:{profile.revision_id}", None, revision),
+            # A concurrent resume invalidates the entire correction.
+            ("growth_mandate", product_id, mandate, mandate),
+        ]):
+            raise ValueError("PRODUCT_CHANGED_SINCE_REVIEW")
+        product_intake_service._states.pop(profile.id, None)
+        return {
+            "status": "CONFIRMED", "project_id": str(project_id), "product_id": product_id,
+            "scan_id": scan_id, "voice_refresh_status": revised["voice_refresh_status"],
+            "product_revision_id": profile.revision_id, "facts_changed": True,
+        }

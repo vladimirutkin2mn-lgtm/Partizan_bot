@@ -194,6 +194,22 @@
   };
 
   const isCount = value => Number.isSafeInteger(value) && value >= 0;
+  const searchLanguages = stage => {
+    const parts = [];
+    if (stage.search_query && ['ru', 'en'].includes(stage.query_language)) {
+      parts.push(tr('Query language', 'Язык запроса') + ' · ' + stage.query_language.toUpperCase());
+    }
+    const counts = ['ru', 'en'].filter(lang => isCount(stage.language_coverage?.[lang]))
+      .map(lang => lang.toUpperCase() + ' ' + stage.language_coverage[lang]);
+    if (counts.length) {
+      parts.push(tr('Saved communities by text language', 'Сохранённые сообщества по языку текста')
+        + ' · ' + counts.join(' · ') + '. ' + tr(
+          'Only recent checks count. Posting access is checked separately.',
+          'Учтены только недавние проверки. Право писать проверяется отдельно.'
+        ));
+    }
+    return parts.join('. ');
+  };
   const countText = (value, label) => `${value} ${label}${value === 1 ? '' : 's'}`;
   const accessCounts = access => access && ['checked', 'ready', 'join_required', 'excluded'].every(key => isCount(access[key]))
     && access.ready + access.join_required + access.excluded === access.checked ? access : null;
@@ -238,7 +254,12 @@
     const time = scheduleLabel(prospect?.started_at);
     const sources = Array.isArray(prospect?.stages) ? prospect.stages : [];
     const detail = sources.filter(stage => ['native', 'catalog'].includes(stage.stage))
-      .map(stage => [stage.label, stage.detail, stage.candidate_count > 0 ? tr(`(${countText(stage.candidate_count, 'candidate')})`,`(кандидатов: ${stage.candidate_count})`) : ''].filter(Boolean).join(' '));
+      .map(stage => {
+        const count = stage.candidate_count > 0
+          ? tr(`(${countText(stage.candidate_count, 'candidate')})`, `(кандидатов: ${stage.candidate_count})`) : '';
+        const summary = [stage.label, stage.detail, count].filter(Boolean).join(' ');
+        return [summary, searchLanguages(stage)].filter(Boolean).join(' · ').replace(/\.$/, '');
+      });
     const links = sources.find(stage => stage.stage === 'registry')?.linked_community_count;
     if (links > 0) detail.unshift(tr(`${countText(links, 'new community reference')} awaiting verification`,`Новых ссылок на сообщества для проверки: ${links}`));
     const prospectText = time ? tr(`Additional community search · ${time} MSK. ${detail.join('. ')}`,`Дополнительный поиск сообществ · ${time} МСК. ${detail.join('. ')}`) : '';
@@ -432,7 +453,7 @@
     const list = panel.querySelector('.tg-discovery-list');
     const meta = panel.querySelector('.tg-discovery-meta');
     const stages = data && Array.isArray(data.stages) ? data.stages : [];
-    activitySnapshot = { projectId: currentProjectId(), data: data?.activity || null, latestSearch: data?.latest_search || null, additionalCommunitySearch: data?.additional_community_search || null, receivedAt: Date.now() };
+    activitySnapshot = { projectId: currentProjectId(), stages, data: data?.activity || null, latestSearch: data?.latest_search || null, additionalCommunitySearch: data?.additional_community_search || null, receivedAt: Date.now() };
     renderActivityStatus();
     panel.classList.remove('hidden');
     if (!stages.length) {
@@ -442,9 +463,11 @@
         : '<div class="live-opportunities-empty">No Telegram discovery run recorded for this project yet. Partizan will show each source as research proceeds.</div>';
     } else {
       count.textContent = data.last_run_complete ? 'Saved run completed' : 'Saved run incomplete';
-      list.innerHTML = stages.map((stage) => {
+      list.innerHTML = stages.map((stage, index) => {
         const isWarning = ['FAILED_RETRYABLE', 'DEFERRED_RATE_LIMIT', 'BLOCKED', 'BUDGET_EXHAUSTED'].includes(stage.status);
         const query = stage.search_query ? `<small>Search: ${escapeHtml(stage.search_query)}</small>` : '';
+        const languages = searchLanguages(stage);
+        const evidence = languages ? `<small data-stage-languages="${index}" data-i18n-ignore>${escapeHtml(languages)}</small>` : '';
         const source = stage.source ? `<small>Source: ${escapeHtml(stage.source)}</small>` : '';
         const checked = Number.isFinite(Number(stage.candidate_count)) && Number(stage.candidate_count) > 0
           ? `<small>${Math.max(0, Number(stage.candidate_count))} community records observed · not necessarily publishable</small>` : '';
@@ -452,7 +475,7 @@
           ? `<small>${countText(stage.linked_community_count, 'new community reference')} awaiting verification</small>` : '';
         const next = scheduleLabel(stage.next_attempt_at);
         const timing = stage.next_attempt_at && new Date(stage.next_attempt_at).getTime() <= Date.now() ? 'Saved source cooldown ended' : 'Source may be checked after';
-        return `<div class="tg-discovery-row"><div class="tg-discovery-row-head"><b>${escapeHtml(stage.label)}</b><span class="${isWarning ? 'tg-discovery-warn' : ''}">${escapeHtml(discoveryStatus(stage.status))}</span></div><p>${escapeHtml(stage.detail || 'No additional details')}</p>${source}${query}${checked}${linked}${next ? `<small>${timing} ${escapeHtml(next)}</small>` : ''}</div>`;
+        return `<div class="tg-discovery-row"><div class="tg-discovery-row-head"><b>${escapeHtml(stage.label)}</b><span class="${isWarning ? 'tg-discovery-warn' : ''}">${escapeHtml(discoveryStatus(stage.status))}</span></div><p>${escapeHtml(stage.detail || 'No additional details')}</p>${source}${query}${evidence}${checked}${linked}${next ? `<small>${timing} ${escapeHtml(next)}</small>` : ''}</div>`;
       }).join('');
     }
     const lastRun = scheduleLabel(data && data.last_run_at);
@@ -839,7 +862,14 @@
     loadDiscovery(projectId).catch(() => {});
   });
 
-  window.addEventListener('partizan:languagechange', renderActivityStatus);
+  window.addEventListener('partizan:languagechange', () => {
+    renderActivityStatus();
+    if (!activitySnapshot || activitySnapshot.projectId !== currentProjectId()) return;
+    document.querySelectorAll('.tg-discovery-row [data-stage-languages]').forEach(node => {
+      const stage = activitySnapshot.stages[node.dataset.stageLanguages];
+      if (stage) node.textContent = searchLanguages(stage);
+    });
+  });
   window.addEventListener('partizan:launch-state-request', event => {
     const id = event.detail?.projectId;
     if (id && id === currentProjectId() && discoveryReadState?.projectId === id) {

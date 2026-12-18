@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import UTC, datetime
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
@@ -54,6 +55,14 @@ def _trim(value: str | None, limit: int) -> str:
     return (value or "").strip()[:limit]
 
 
+def _card_history(product: dict) -> dict:
+    # Keep owner edits auditable without making a search preference invalidate audience evidence.
+    facts = semantic_facts(product)
+    if languages := product.get("telegram_search_languages"):
+        facts["telegram_search_languages"] = languages
+    return facts
+
+
 class ProductRescanService:
     def __init__(self, store: RuntimeStateStore):
         self.store = store
@@ -74,6 +83,38 @@ class ProductRescanService:
         if row is None:
             raise RuntimeError("PROJECT_PRODUCT_RECORD_MISSING")
         return row, row.get("product") or None
+
+    def _bot_correction_guard(self, project_id: UUID, project: dict, product: dict | None) -> dict | None:
+        """Only an owner-paused Telegram project with one unambiguous channel can be corrected."""
+        product_id = project.get("product_id")
+        if (
+            project.get("id") != str(project_id) or not product_id or not product
+            or project.get("project_type") != "TELEGRAM_COMMUNITY"
+            or project.get("autopilot_pause_reason") != "CUSTOMER"
+            or project.get("archived_at") or project.get("status") in {"ARCHIVED", "DELETED"}
+            or product.get("id") != product_id or product.get("telegram_bot_url")
+        ):
+            return None
+        addresses = {
+            str(project[field]).strip().rstrip("/")
+            for field in ("reference_url", "product_link", "website_url") if project.get(field)
+        }
+        if len(addresses) != 1:
+            return None
+        channel = re.fullmatch(
+            r"https?://(?:www\.)?(?:t\.me|telegram\.me)/(?:"
+            r"(?:\+|joinchat/)[a-z0-9_-]+|([a-z][a-z0-9_]{4,31}))",
+            addresses.pop(), re.IGNORECASE | re.ASCII,
+        )
+        if not channel or (channel[1] or "").lower().endswith("bot"):
+            return None
+        owners = self.store.list_namespace(PROJECT_NAMESPACE, match={"product_id": product_id})
+        if owners != [project]:
+            return None
+        mandate = self.store.get("growth_mandate", product_id) or {}
+        if mandate.get("product_id") != product_id or mandate.get("status") != "PAUSED":
+            return None
+        return mandate
 
     def _generated_voice(self, project_id: UUID, project: dict, product: dict | None) -> dict:
         """Read-only, owner-scoped view of every stored author-voice version.
@@ -187,6 +228,7 @@ class ProductRescanService:
             "product_revision_id": (product or {}).get("revision_id"),
             "pending": pending,
             "pending_review_current": pending_review_current,
+            "can_correct_telegram_bot": bool(self._bot_correction_guard(project_id, project, product)),
             "voice": self._generated_voice(project_id, project, product),
             "dependent_research_status": "REFRESH_REQUIRED"
             if project.get("research_requires_refresh") and not (
@@ -200,8 +242,8 @@ class ProductRescanService:
                 "original_submission": original,
                 "changes": [{
                     "confirmed_at": item.get("confirmed_at"),
-                    "before": semantic_facts(item["old_product"]) if item.get("old_product") else None,
-                    "after": semantic_facts(item["new_product"]) if item.get("new_product") else None,
+                    "before": _card_history(item["old_product"]) if item.get("old_product") else None,
+                    "after": _card_history(item["new_product"]) if item.get("new_product") else None,
                     "changed_by": item.get("changed_by"), "reason": item.get("reason"),
                     "changed_fields": item.get("changed_fields", []),
                 } for item in history],
@@ -399,6 +441,7 @@ class ProductRescanService:
                 "contradictions",
                 "known_competitors",
                 "language",
+                "telegram_search_languages",
                 "market",
                 "price",
                 "pricing_model",
@@ -432,6 +475,8 @@ class ProductRescanService:
         new_row["product"] = profile.model_dump(mode="json")
         carry_forward_product_change(old_row, new_row)
         history_key = f"{project_id}:{scan_id}"
+        previous_card = _card_history(old_product or {})
+        updated_card = _card_history(new_row["product"])
         history = {
             "project_id": str(project_id), "product_id": str(product_id),
             "scan_id": str(scan_id), "old_product": old_product, "old_intake": old_row,
@@ -442,8 +487,8 @@ class ProductRescanService:
             "inference_notice": pending.get("inference_notice"),
             "confirmed_at": datetime.now(UTC).isoformat(),
             "changed_by": str(account_id), "reason": (change_reason or "").strip() or None,
-            "changed_fields": [key for key, value in semantic_facts(new_row["product"]).items()
-                               if value != semantic_facts(old_product or {}).get(key)],
+            "changed_fields": [key for key in dict.fromkeys((*updated_card, *previous_card))
+                               if updated_card.get(key) != previous_card.get(key)],
         }
         if not self.store.put_if_absent(HISTORY_NAMESPACE, history_key, history):
             raise ValueError("RESCAN_ALREADY_CONFIRMED")

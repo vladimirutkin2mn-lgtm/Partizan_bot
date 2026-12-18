@@ -38,6 +38,9 @@ def semantic_facts(product: dict) -> dict:
         return re.sub(r"\s+", " ", value).strip() if isinstance(value, str) else value
 
     return {
+        # Include only the explicit public bot correction. Legacy revisions and
+        # private invite links must not change or appear in the facts history.
+        **({"telegram_bot_url": product["telegram_bot_url"]} if product.get("telegram_bot_url") else {}),
         **{key: normalize(product.get(key)) for key in SCALAR_FACTS},
         **{
             key: sorted({normalize(str(v)) for v in product.get(key, []) or [] if str(v).strip()})

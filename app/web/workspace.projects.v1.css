@@ -9,6 +9,11 @@
 .product-rescan-status{margin:10px 0 0;color:var(--soft);font-size:12px;line-height:1.5}
 .product-rescan-status:empty{display:none}
 .product-rescan-form{display:grid;gap:12px;margin-top:14px;min-width:0}
+.product-rescan-form .product-rescan-group{display:grid;gap:12px;min-width:0;padding:0;margin:0;border:0}
+.product-rescan-group legend{font-size:16px;font-weight:700;margin-bottom:6px}
+.product-rescan-group small{color:var(--muted);line-height:1.4;overflow-wrap:anywhere}
+#product-search-languages{width:100%;max-width:100%;min-width:0;box-sizing:border-box}
+#product-change-bot.hidden{display:none!important}
 .product-rescan-form.hidden,.product-rescan-evidence.hidden,.product-rescan-form .hidden{display:none!important}
 .product-rescan-source{margin:0;color:var(--muted);font-size:11px;line-height:1.5}
 .product-rescan-evidence{margin:0;padding:9px 11px;border-left:2px solid var(--line-strong);color:var(--muted);font-size:11px;line-height:1.5;overflow-wrap:anywhere}
