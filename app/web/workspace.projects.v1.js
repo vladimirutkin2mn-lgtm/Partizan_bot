@@ -880,7 +880,9 @@
         }
         await refreshProjectLabels();
         await refreshSavedVoices(projectId);
-        window.dispatchEvent(new CustomEvent('partizan:workspace-ready'));
+        // The bot update already reloads the workspace and emits a populated
+        // ready event. A second empty event discards the fresh project snapshot.
+        if (!payload.telegram_bot_url) window.dispatchEvent(new CustomEvent('partizan:workspace-ready'));
       } catch (error) {
         if (!botFields.disabled) {
           const message = String(error.message);
