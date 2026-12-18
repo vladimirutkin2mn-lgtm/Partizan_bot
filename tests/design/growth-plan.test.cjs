@@ -106,6 +106,85 @@ test('unknown data is not a zero customer count and saving an intent does not re
   assert.doesNotMatch(ui.panel.textContent,/0 customers/);
 });
 
+function placementResponse({status = 'tracking_required', revision = 0} = {}) {
+  const request = {days:30,budget_usd:'120',target_customers:null,max_cac_usd:null};
+  const payload = response({revision,request});
+  if (status === 'tracking_required') {
+    payload.goal_event = payload.goal_revision = null;
+  }
+  const options = payload.quote.options.map(option => ({
+    ...option,expected_customers:null,cac_usd:null,goal_gap:null
+  }));
+  payload.quote = {status,selected:options[2],options,reasons:[status,'supply_limited']};
+  payload.diagnostics.push(status === 'tracking_required' ? 'goal_measurement_required' : 'goal_cohort_unavailable');
+  if (revision) payload.current_version.quote = payload.quote;
+  return payload;
+}
+
+test('the empty form offers budget planning without blocking on a missing measurement goal', async t => {
+  const ui = setup(t,() => ({
+    ...placementResponse(),request:{days:30,budget_usd:null,target_customers:null,max_cac_usd:null},
+    quote:null,can_save:false,diagnostics:['goal_selection_required','goal_measurement_required',
+      'goal_required','target_or_budget_required','product_required']
+  }));
+  ui.receive('one'); ui.openStrategy(); await tick();
+  assert.equal(ui.$('growth-plan-save').disabled,true);
+  assert.match(ui.panel.textContent,/Enter a budget, a target, or both/);
+  assert.match(ui.panel.textContent,/Review the current product/);
+  assert.doesNotMatch(ui.panel.textContent,/Select which result to measure|selected goal is not yet verified/);
+  assert.equal(ui.panel.querySelector('.growth-plan-metrics'),null);
+});
+
+test('a budget alone shows work, costs and required profiles without manufacturing customers or requiring a goal', async t => {
+  const ui = setup(t,call => placementResponse({revision:call.url.endsWith('/growth-plans') ? 1 : 0}));
+  ui.receive('one'); ui.openStrategy(); await tick();
+  const metrics = () => [...ui.panel.querySelectorAll('.growth-plan-metrics strong')].map(n=>n.textContent);
+  assert.deepEqual(metrics(),['40','$80.00','2']);
+  assert.match(ui.panel.textContent,/Planned placements/);
+  assert.match(ui.panel.textContent,/Budget left: \$40\.00/);
+  assert.match(ui.panel.textContent,/To estimate customers and cost per result/);
+  assert.match(ui.panel.textContent,/currently available balance is below the proposed spend/);
+  assert.doesNotMatch(ui.panel.textContent,/Expected results|Estimated cost per result:|selected goal is not yet verified/);
+  assert.deepEqual([...ui.panel.querySelectorAll('tr[data-selected] td')].map(cell=>cell.textContent),['2','40','$80.00']);
+  assert.equal(ui.panel.querySelector('.growth-plan-facts dd').textContent,'—');
+  ui.calculate(); await tick();
+  assert.deepEqual(ui.calls[1].body,{days:30,budget_usd:'120',target_customers:null,max_cac_usd:null});
+  ui.save(); await tick();
+  assert.deepEqual(ui.calls.map(c=>c.url),['/customer/workspace/one/growth-plan',
+    '/customer/workspace/one/growth-plan/preview','/customer/workspace/one/growth-plans']);
+  assert.match(ui.panel.textContent,/Placements in saved plan · 40 · \$80\.00/);
+  assert.equal(ui.$('growth-plan-save').disabled,true);
+  ui.d.documentElement.lang='ru'; ui.emit('languagechange',{language:'ru'});
+  assert.match(ui.panel.textContent,/Размещений в сохранённом плане · 40/);
+  assert.match(ui.panel.textContent,/Требуется профилей/);
+  assert.doesNotMatch(ui.panel.textContent,/Ожидаемые результаты|— результатов/);
+});
+
+test('a small sample can support a placement estimate while outcome forecasts remain unavailable', async t => {
+  const ui = setup(t,()=>placementResponse({status:'pilot_required'}));
+  ui.receive('one'); ui.openStrategy(); await tick();
+  assert.match(ui.panel.textContent,/First recorded bot starts/);
+  assert.match(ui.panel.textContent,/Tracking is connected/);
+  assert.match(ui.panel.textContent,/Planned placements/);
+  assert.doesNotMatch(ui.panel.textContent,/Expected results|Comparable acquisition and placement observations/);
+});
+
+test('pricing and availability gaps stay unknown and the configured cost ceiling cannot be ignored', async t => {
+  const data = placementResponse();
+  data.quote = {...data.quote,selected:null,options:[],reasons:['price_required','capacity_required']};
+  const ui = setup(t,call => call.method==='GET' ? data : {
+    ...data,diagnostics:['configured_max_cac_required','goal_required'],quote:null,can_save:false
+  });
+  ui.receive('one'); ui.openStrategy(); await tick();
+  assert.match(ui.panel.textContent,/A complete price for the planned work is not established/);
+  assert.match(ui.panel.textContent,/The number of permitted future placements is not established/);
+  assert.deepEqual([...ui.panel.querySelectorAll('.growth-plan-metrics strong')].map(node=>node.textContent),['—','—','—']);
+  ui.calculate(); await tick();
+  assert.match(ui.panel.textContent,/within the project’s limit/);
+  assert.equal(ui.$('growth-plan-save').disabled,true);
+  assert.doesNotMatch(ui.panel.textContent,/Planned placements/);
+});
+
 test('a JOIN measurement goal is shown for a group or channel', async t => {
   const ui = setup(t,() => ({...response(),goal_event:'JOIN'}));
   ui.receive('one'); ui.openStrategy(); await tick();
@@ -185,4 +264,15 @@ test('expiry and lost project access prevent saving stale data, and localization
   ui.emit('workspace-refresh-failed',{projectId:'one',accessLost:true});
   assert.equal(ui.panel.hidden,true);
   assert.equal(ui.panel.querySelector('.growth-plan-metrics'),null);
+});
+
+
+test('managed supply only counts the reviewed window even for a monthly request', async t => {
+  const data = placementResponse();
+  data.diagnostics = ['managed_forecast_only', 'prior_placements_reserved'];
+  const ui = setup(t,() => data);
+  ui.receive('one'); ui.openStrategy(); await tick();
+  assert.match(ui.panel.textContent,/Telegram · up to 24 hours/);
+  assert.match(ui.panel.textContent,/Prior placements and reservations/);
+  assert.doesNotMatch(ui.panel.textContent,/Telegram · 30 days/);
 });

@@ -1,6 +1,6 @@
 """Owner-scoped, non-authorizing planning preview and explicit version save."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import Enum
@@ -122,8 +122,7 @@ def _default_request(snapshot: ProjectGrowthSnapshot, days: int) -> GrowthPlanIn
 
 
 def _input_fields(snapshot: ProjectGrowthSnapshot, request: GrowthPlanInput) -> dict:
-    values = _json_value(asdict(snapshot))
-    values.pop("as_of")
+    values = _json_value(snapshot.version_input())
     # The fingerprint binds product, goal/key, channels, all sanitized evidence,
     # capacity, wallet and the owner's scenario. No raw record or token is stored.
     return {"snapshot": values, "request": request.model_dump(mode="json")}
@@ -139,28 +138,42 @@ def _issued_digest(inputs: str, as_of: datetime) -> str:
 
 def _calculate(snapshot: ProjectGrowthSnapshot, request: GrowthPlanInput) -> tuple[dict | None, list[str]]:
     diagnostics = list(snapshot.diagnostics)
-    if not snapshot.product_id or not snapshot.product_revision:
-        diagnostics.append("product_required")
-    if not snapshot.goal_event or not snapshot.goal_revision:
-        diagnostics.append("goal_required")
-    if not snapshot.mechanism_supported:
-        diagnostics.append("mechanism_unsupported")
-    if request.budget_usd is None and request.target_customers is None:
-        diagnostics.append("target_or_budget_required")
-    if (
-        not snapshot.product_id or not snapshot.product_revision or not snapshot.goal_event
-        or not snapshot.goal_revision or not snapshot.mechanism_supported
-        or (request.budget_usd is None and request.target_customers is None)
-    ):
-        return None, list(dict.fromkeys(diagnostics))
-
-    quote = plan(
-        PlanningRequest(
-            days=request.days, goal_event=snapshot.goal_event, budget_usd=request.budget_usd,
-            target_customers=request.target_customers, max_cac_usd=request.max_cac_usd,
-        ),
-        snapshot.planning,
+    scenario = PlanningRequest(
+        days=request.days, goal_event=snapshot.goal_event, budget_usd=request.budget_usd,
+        target_customers=request.target_customers, max_cac_usd=request.max_cac_usd,
     )
+    missing = []
+    if not snapshot.product_id or not snapshot.product_revision:
+        missing.append("product_required")
+    # A confirmed product's explicit CAC ceiling still binds when the caller
+    # clears the field in the form or bypasses the form entirely.
+    ceiling = snapshot.configured_max_cac_usd
+    if ceiling is not None and (request.max_cac_usd is None or Decimal(request.max_cac_usd) > ceiling):
+        missing.append("configured_max_cac_required")
+    if not snapshot.goal_event or not snapshot.goal_revision:
+        if (
+            scenario.budget_only and ceiling is None
+            and snapshot.goal_event is None and snapshot.goal_revision is None
+        ):
+            diagnostics = [code for code in diagnostics if code != "goal_selection_required"]
+        else:
+            missing.append("goal_required")
+    if not snapshot.mechanism_supported:
+        missing.append("mechanism_unsupported")
+    if request.budget_usd is None and request.target_customers is None:
+        missing.append("target_or_budget_required")
+    if missing:
+        return None, list(dict.fromkeys(diagnostics + missing))
+
+    if snapshot.prior_placements and scenario.budget_usd is not None:
+        # Same conservative estimate as P5. Settlement still requires original receipts.
+        price = snapshot.planning.price_per_action_usd
+        if price is None:
+            return None, [*diagnostics, "price_required"]
+        remaining = max(Decimal(0), Decimal(scenario.budget_usd) - Decimal(price) * snapshot.prior_placements)
+        scenario = replace(scenario, budget_usd=remaining)
+        diagnostics.append("prior_placements_reserved")
+    quote = plan(scenario, snapshot.planning)
     if quote.selected is not None and quote.selected.spend_usd is not None:
         proposed = quote.selected.spend_usd
         if snapshot.wallet.spendable_usd is not None and proposed > snapshot.wallet.spendable_usd:

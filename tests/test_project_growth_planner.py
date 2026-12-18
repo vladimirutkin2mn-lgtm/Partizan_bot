@@ -270,6 +270,84 @@ class TestProjectGrowthPlanner(unittest.TestCase):
         self.assertIsNone(quote.selected.unspent_usd)
         self.assertFalse(quote.execution_authorized)
 
+    def test_budget_selects_work_without_inventing_outcomes(self):
+        for goal, measurement, status in (
+            (None, MeasurementStatus.DISCONNECTED, "tracking_required"),
+            ("BOT_START", MeasurementStatus.DISCONNECTED, "tracking_required"),
+            ("BOT_START", MeasurementStatus.INSUFFICIENT, "pilot_required"),
+        ):
+            with self.subTest(goal=goal, status=status):
+                # A cached rate must not leak through disconnected or weak measurement.
+                quote = plan(*inputs_for(
+                    {"Y": None}, request_changes={"goal_event": goal},
+                    snapshot_changes={"measurement_status": measurement},
+                ))
+                self.assertEqual(quote.status, status)
+                self.assertEqual(quote.goal_event, goal)
+                self.assertIn(status, quote.reasons)
+                self.assertIn("supply_limited", quote.reasons)
+                self.assertEqual(metrics(quote.selected), (2, 40, D(80), None, D(40), None))
+                self.assertEqual(quote.selected.incremental_spend_usd, D(20))
+                self.assertEqual(quote.options[3].incremental_spend_usd, D(0))
+                self.assertFalse(quote.execution_authorized)
+                self.assertIsNone(quote.required_actions)
+                self.assertIsNone(quote.required_budget_usd)
+                self.assertIsNone(quote.minimum_profiles)
+                for option in quote.options:
+                    self.assertIsNone(option.expected_customers)
+                    self.assertIsNone(option.cac_usd)
+                    self.assertIsNone(option.incremental_customers)
+                    self.assertIsNone(option.incremental_cac_usd)
+
+    def test_placement_quote_respects_price_and_quota_evidence(self):
+        request, snapshot = inputs_for(
+            {"Y": None, "C": None, "F": "3", "B": "10"},
+            request_changes={"goal_event": None},
+            snapshot_changes={"measurement_status": MeasurementStatus.DISCONNECTED},
+        )
+        quote = plan(request, snapshot)
+        self.assertEqual(metrics(quote.selected), (1, 3, D(9), None, D(1), None))
+        zero = plan(replace(request, budget_usd=0), snapshot)
+        self.assertEqual(metrics(zero.selected), (0, 0, D(0), None, D(0), None))
+        self.assertFalse(zero.execution_authorized)
+        for changes, reason in (
+            ({"price_per_action_usd": None}, "price_required"),
+            ({"fixed_cost_usd": None}, "price_required"),
+            ({"price_per_action_usd": "0"}, "free_tariff_confirmation_required"),
+            ({"unique_targets": None}, "capacity_required"),
+            ({"project_limit": None}, "capacity_required"),
+        ):
+            with self.subTest(changes=changes):
+                quote = plan(request, replace(snapshot, **changes))
+                self.assertIsNone(quote.selected)
+                self.assertIn(reason, quote.reasons)
+                self.assertFalse(any(o.feasible for o in quote.options))
+
+    def test_placement_quote_never_overrides_customer_constraints_or_measured_zero(self):
+        request, snapshot = inputs_for(
+            {"Y": None, "C": None}, snapshot_changes={"measurement_status": MeasurementStatus.DISCONNECTED},
+        )
+        for measurement in (MeasurementStatus.DISCONNECTED, MeasurementStatus.INSUFFICIENT):
+            for changes in (
+                {"target_customers": 1}, {"max_cac_usd": "0"}, {"max_cac_usd": "100"},
+                {"target_customers": 1, "budget_usd": None},
+            ):
+                with self.subTest(measurement=measurement, changes=changes):
+                    constrained = replace(request, **changes)
+                    evidence = replace(snapshot, measurement_status=measurement)
+                    self.assertIsNone(plan(constrained, evidence).selected)
+                    with self.assertRaisesRegex(ValueError, "goal_event"):
+                        plan(replace(constrained, goal_event=None), evidence)
+        for measurement in (MeasurementStatus.INSUFFICIENT, MeasurementStatus.RELIABLE):
+            with self.assertRaisesRegex(ValueError, "goal_event"):
+                plan(replace(request, goal_event=None), replace(snapshot, measurement_status=measurement))
+        for invalid in ("", "   "):
+            with self.assertRaisesRegex(ValueError, "goal_event"):
+                plan(replace(request, goal_event=invalid), snapshot)
+        zero = plan(*inputs_for({"Y": None, "C": "0"}))
+        self.assertEqual(zero.status, "review_required")
+        self.assertIsNone(zero.selected)
+
     def test_measurement_states_do_not_fabricate_conversion(self):
         cases = (
             ("tracking_required", "0.2", MeasurementStatus.DISCONNECTED),

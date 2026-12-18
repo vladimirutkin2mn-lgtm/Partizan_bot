@@ -12,7 +12,7 @@ from itertools import pairwise
 from math import ceil
 
 type DecimalInput = Decimal | str | int
-ALGORITHM_VERSION = "community-volume-v1"
+ALGORITHM_VERSION = "community-volume-v2"
 
 
 class MeasurementStatus(StrEnum):
@@ -24,11 +24,19 @@ class MeasurementStatus(StrEnum):
 @dataclass(frozen=True, slots=True)
 class PlanningRequest:
     days: int
-    goal_event: str
+    goal_event: str | None
     budget_usd: DecimalInput | None = None
     target_customers: int | None = None
     max_cac_usd: DecimalInput | None = None
     currency: str = "USD"
+
+    @property
+    def budget_only(self) -> bool:
+        return (
+            self.budget_usd is not None
+            and self.target_customers is None
+            and self.max_cac_usd is None
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +82,7 @@ class PlanQuote:
     required_budget_usd: Decimal | None
     minimum_profiles: int | None
     budget_action_limit: int | None
-    goal_event: str
+    goal_event: str | None
     currency: str
     days: int
     algorithm_version: str = ALGORITHM_VERSION
@@ -174,7 +182,12 @@ def _capacity(
 
 def _validate(request: PlanningRequest, snapshot: PlanningSnapshot) -> None:
     _count(request.days, "days", positive=True)
-    if not isinstance(request.goal_event, str) or not request.goal_event.strip():
+    no_goal = (
+        request.goal_event is None
+        and request.budget_only
+        and snapshot.measurement_status == MeasurementStatus.DISCONNECTED
+    )
+    if not no_goal and (not isinstance(request.goal_event, str) or not request.goal_event.strip()):
         raise ValueError("goal_event must identify the selected outcome")
     if request.currency != "USD":
         raise ValueError("only USD is supported")
@@ -206,9 +219,9 @@ def plan(request: PlanningRequest, snapshot: PlanningSnapshot) -> PlanQuote:
     """Return a deterministic, non-authorizing quote for the supplied scenario.
 
     Options are ordered from zero to all available compatible profiles.
-    With missing evidence they contain only known work/price ceilings.
+    With a budget alone, disconnected or insufficient measurement allows
+    selection by work volume. Pilot limits and approvals are separate.
     Rejected CAC options retain their hypothetical economics for explanation.
-    The selected option is absent until there is a reliable forecast.
     """
     _validate(request, snapshot)
     budget = _amount(request.budget_usd, "budget_usd")
@@ -233,6 +246,13 @@ def plan(request: PlanningRequest, snapshot: PlanningSnapshot) -> PlanQuote:
     capacity_reasons = ("capacity_required",) if missing_capacity else ()
     data_reasons = _unique(measurement_reasons, price_reasons, capacity_reasons)
     status = data_reasons[0] if data_reasons else "ready"
+    # Measurement still blocks customer forecasts. It need not block a
+    # placement quote with verified supply and price. A mature zero always
+    # needs review and a customer goal or CAC ceiling must never be ignored.
+    volume_only = request.budget_only and snapshot.measurement_status in (
+        MeasurementStatus.DISCONNECTED, MeasurementStatus.INSUFFICIENT,
+    )
+    can_select = priced and not missing_capacity and (not measurement_reasons or volume_only)
 
     target = request.target_customers
     required = ceil(Fraction(target) / conversion) if target is not None and conversion else None
@@ -253,7 +273,7 @@ def plan(request: PlanningRequest, snapshot: PlanningSnapshot) -> PlanQuote:
     previous_result: Fraction | None = None
     previous_spend: Fraction | None = None
     selected: PlanOption | None = None
-    selected_rank: tuple[Fraction, Fraction, int] | None = None
+    selected_rank: tuple[int, Fraction, int] | None = None
     for n in range(snapshot.available_profiles + 1):
         capacity, limits = _capacity(snapshot, n, request.days)
         if required is not None:
@@ -275,7 +295,7 @@ def plan(request: PlanningRequest, snapshot: PlanningSnapshot) -> PlanQuote:
         if rejected:
             reasons = _unique(reasons, ("max_cac_exceeded",))
         if (
-            not data_reasons
+            can_select
             and n == snapshot.available_profiles
             and per_profile > 0
             and actions == limits["profile_capacity"]
@@ -302,13 +322,15 @@ def plan(request: PlanningRequest, snapshot: PlanningSnapshot) -> PlanQuote:
             incremental_customers=_decimal(additional_result),
             incremental_spend_usd=_decimal(additional_spend),
             incremental_cac_usd=_decimal(additional_cac),
-            feasible=not data_reasons and not rejected,
+            feasible=can_select and not rejected,
             reasons=reasons,
         )
         options.append(option)
         if option.feasible:
-            assert result is not None and spend is not None
-            rank = (-result, spend, n)
+            # For a measured quote all options share one positive rate, so
+            # maximizing actions also maximizes expected customers exactly.
+            assert actions is not None and spend is not None
+            rank = (-actions, spend, n)
             if selected_rank is None or rank < selected_rank:
                 selected, selected_rank = option, rank
         previous_result, previous_spend = result, spend

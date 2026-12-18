@@ -43,13 +43,23 @@
     return value && labels[value] ? tr(...labels[value]) : tr('Goal not selected','Цель не выбрана');
   };
   const labels = {
-    tracking_required: ['Connect measurement for the selected goal.','Подключите измерение выбранной цели.'],
-    pilot_required: ['More comparable observations are needed to estimate conversion.','Для оценки конверсии нужны сопоставимые наблюдения.'],
-    review_required: ['The available sample has no measured results; review the approach.','В доступной выборке нет измеренных результатов. Нужно проверить подход.'],
+    tracking_required: ['To estimate customers and cost per result, connect goal tracking and collect results.',
+      'Для прогноза числа клиентов и стоимости результата подключите отслеживание цели и накопите данные.'],
+    pilot_required: ['Tracking is connected. More comparable placements are needed to estimate results and cost per result.',
+      'Отслеживание подключено. Для прогноза результатов и их стоимости нужны данные по сопоставимым размещениям.'],
+    review_required: ['No conversions were recorded in the measured sample. Review the funnel and tracking before expanding.',
+      'В измеренной выборке нет конверсий. Проверьте воронку и отслеживание перед увеличением объёма.'],
+    configured_max_cac_required: ['Enter a maximum cost per result within the project’s limit.',
+      'Укажите максимальную стоимость результата в пределах лимита проекта.'],
+    prior_placements_reserved: ['Prior placements and reservations reduce the budget estimate at the current rate.',
+      'Из бюджета вычтена оценка прошлых публикаций и броней по текущему тарифу.'],
+    managed_forecast_only: ['Only verified availability within the next 24 hours is included. No profiles are reserved or posts authorized.',
+      'Учтены только подтверждённые возможности на ближайшие сутки. Расчёт не резервирует профили и не разрешает публикации.'],
     price_required: ['A complete price for the planned work is not established.','Полная стоимость планируемой работы пока не определена.'],
     capacity_required: ['The number of permitted future placements is not established.','Количество доступных размещений с подтверждёнными правами пока не определено.'],
     free_tariff_confirmation_required: ['A free tariff has not been confirmed.','Бесплатный тариф не подтверждён.'],
-    supply_limited: ['The unique available opportunities limit growth.','Рост ограничен числом уникальных доступных возможностей.'],
+    supply_limited: ['The plan is limited by the number of distinct eligible placements.',
+      'План ограничен числом доступных размещений без повторов.'],
     project_limit: ['The project limit restricts the number of placements.','Объём размещений ограничен правилами проекта.'],
     profile_capacity: ['Available profile slots limit placements.','Объём размещений ограничен доступными слотами профилей.'],
     schedule_limited: ['The available schedule limits placements.','Объём размещений ограничен доступным расписанием.'],
@@ -122,8 +132,8 @@
   function translate() {
     const copy = {
       title:['Growth plan','План привлечения'],
-      intro:['Estimate Telegram community promotion within your budget and available opportunities.',
-        'Оцените продвижение в сообществах Telegram с учётом бюджета и доступных возможностей.'],
+      intro:['Enter a budget and a period to estimate Telegram placements. Tracking is optional for this estimate.',
+        'Укажите бюджет и срок, чтобы оценить число размещений в Telegram без подключения целей.'],
       'event-label':['Measurement goal','Целевое событие'], tracking:['Goal and tracking →','Цель и отслеживание →'],
       'days-label':['Days','Дни'], 'budget-label':['Budget, USD','Бюджет, USD'],
       'target-label':['Target results','Целевое число результатов'],
@@ -133,6 +143,7 @@
       retry:['Retry loading plan','Повторить загрузку плана'],
     };
     for (const [key, pair] of Object.entries(copy)) $('growth-plan-' + key).textContent = tr(...pair);
+    target.placeholder = cac.placeholder = tr('Optional','По желанию');
     $('growth-plan-event').textContent = eventLabel(envelope?.goal_event);
     render();
     updateControls();
@@ -158,18 +169,20 @@
     const details = el('details',null,'growth-plan-options');
     details.append(el('summary',tr('Compare profile counts','Сравнить число профилей')));
     const scroll = el('div'), table = el('table'), head = el('thead'), header = el('tr'), body = el('tbody');
-    for (const label of [
-      tr('Profiles','Профили'),tr('Placements','Размещения'),
-      tr('Expected results','Ожидаемые результаты'),tr('Estimated cost','Расчётные расходы')
-    ]) {
+    const columns = [
+      [tr('Profiles','Профили'), option => number(option.profiles)],
+      [tr('Placements','Размещения'), option => number(option.actions)],
+    ];
+    if (quote.status === 'ready') columns.push([tr('Expected results','Ожидаемые результаты'), option => number(option.expected_customers)]);
+    columns.push([tr('Estimated cost','Расчётные расходы'), option => money(option.spend_usd)]);
+    for (const [label] of columns) {
       const th = el('th',label); th.scope = 'col'; header.append(th);
     }
     head.append(header);
     for (const option of rows) {
       const row = el('tr');
       row.toggleAttribute('data-selected', selected === option.profiles);
-      row.append(el('td',number(option.profiles)),el('td',number(option.actions)),
-        el('td',number(option.expected_customers)),el('td',money(option.spend_usd)));
+      for (const [,format] of columns) row.append(el('td',format(option)));
       body.append(row);
     }
     table.append(head,body); scroll.append(table); details.append(scroll);
@@ -188,13 +201,23 @@
     const {quote, wallet = {}, facts = {}, current_version: version} = envelope;
     const usableQuote = !dirty && unexpired() ? quote : null;
     const selected = usableQuote?.selected;
+    const awaitingInputs = !quote && envelope.request.budget_usd == null &&
+      envelope.request.target_customers == null && envelope.request.max_cac_usd == null &&
+      envelope.diagnostics?.includes('target_or_budget_required') &&
+      !envelope.diagnostics.includes('configured_max_cac_required');
+    const volumeOnly = ['tracking_required','pilot_required'].includes(usableQuote?.status) &&
+      envelope.request.budget_usd != null && envelope.request.target_customers == null &&
+      envelope.request.max_cac_usd == null;
     if (version) {
       const savedText = tr('Saved version','Сохранённая версия') + ' ' + number(version.revision) + ' · ' + timestamp(version.saved_at);
       output.append(el('p',savedText + (version.stale ? tr(' · current inputs need review',' · актуальность данных нужно проверить') : ''),'growth-plan-meta'));
       const savedOption = version.quote?.selected;
-      if (savedOption) output.append(el('p',tr('Forecast at save: ','Прогноз при сохранении: ') +
-        number(savedOption.expected_customers) + tr(' results · ',' результатов · ') + money(savedOption.spend_usd),
-        'growth-plan-meta'));
+      if (savedOption) {
+        const summary = savedOption.expected_customers == null
+          ? tr('Placements in saved plan · ','Размещений в сохранённом плане · ') + number(savedOption.actions)
+          : tr('Expected results at save · ','Ожидаемые результаты при сохранении · ') + number(savedOption.expected_customers);
+        output.append(el('p',summary + ' · ' + money(savedOption.spend_usd),'growth-plan-meta'));
+      }
     }
     if (!dirty && !unexpired()) {
       output.append(el('p',tr('This estimate has expired. Recalculate before using it.','Срок прогноза истёк. Пересчитайте его перед использованием.'),'growth-plan-meta'));
@@ -202,13 +225,19 @@
       const metrics = el('div',null,'growth-plan-metrics');
       const missing = tr('Not established','Не определено');
       metrics.append(
-        metric(tr('Expected results','Ожидаемые результаты'),selected ? number(selected.expected_customers) : '—',
-          usableQuote?.status === 'ready' && selected ? tr('Estimate, not a guarantee','Расчётная оценка') : missing),
+        volumeOnly
+          ? metric(tr('Planned placements','Размещений по плану'),number(selected?.actions),
+            envelope.diagnostics?.includes('managed_forecast_only')
+              ? tr('Telegram · up to 24 hours','Telegram · до 24 ч')
+              : 'Telegram · ' + number(envelope.request.days) + tr(envelope.request.days === 1 ? ' day' : ' days',' дн.'))
+          : metric(tr('Expected results','Ожидаемые результаты'),number(selected?.expected_customers),
+            usableQuote?.status === 'ready' && selected ? tr('Estimate, not a guarantee','Расчётная оценка') : missing),
         metric(tr('Estimated spend','Расчётные расходы'),money(selected?.spend_usd),
           selected?.unspent_usd == null ? missing : tr('Budget left: ','Остаток бюджета: ') + money(selected.unspent_usd)),
-        metric(tr('Selected profiles','Выбранные профили'),number(selected?.profiles),
-          selected?.actions == null ? missing : tr('Placements: ','Размещений: ') + number(selected.actions)));
-      output.append(metrics);
+        metric(volumeOnly ? tr('Profiles needed','Требуется профилей') : tr('Selected profiles','Выбранные профили'),
+          number(selected?.profiles),volumeOnly ? null
+            : selected?.actions == null ? missing : tr('Placements: ','Размещений: ') + number(selected.actions)));
+      if (!awaitingInputs) output.append(metrics);
       if (selected?.cac_usd != null) output.append(el('p',
         tr('Estimated cost per result: ','Расчётная стоимость результата: ') + money(selected.cac_usd),'growth-plan-meta'));
       if (usableQuote?.required_actions != null) {
@@ -223,6 +252,15 @@
       ]);
       if (envelope.mechanism_supported === false) reasons.add('mechanism_unsupported');
       reasons.delete('goal_limit'); // Reaching the target is not a growth blocker.
+      // On first load the server has no scenario yet. A budget can be entered without a goal.
+      if (awaitingInputs && !envelope.goal_event) {
+        reasons.delete('goal_required');
+        reasons.delete('goal_selection_required');
+      }
+      if (reasons.has('tracking_required') || !envelope.goal_event) reasons.delete('goal_measurement_required');
+      if (reasons.has('pilot_required')) reasons.delete('goal_cohort_unavailable');
+      if (reasons.has('telegram_tariff_incomplete')) reasons.delete('price_required');
+      if (reasons.has('capacity_required')) reasons.delete('telegram_capacity_unverified');
       const readable = [...new Set([...reasons].map(code => labels[code] && tr(...labels[code])).filter(Boolean))];
       if (!selected && !readable.length) readable.push(tr('A reliable forecast is not yet available.','Достоверный прогноз пока недоступен.'));
       if (readable.length) {
@@ -248,7 +286,7 @@
       fact(tr('Remaining launch limit','Остаток лимита запуска'),money(wallet.launch_limit_remaining_usd)));
     output.append(past);
     if (wallet.reconciliation_required) output.append(el('p',tr(...labels.wallet_reconciliation_required),'growth-plan-meta'));
-    if (facts.goal_count == null) output.append(el('p',tr('Missing measurement data is unavailable, not a recorded zero.',
+    if (!volumeOnly && !awaitingInputs && facts.goal_count == null) output.append(el('p',tr('Missing measurement data is unavailable, not a recorded zero.',
       'При отсутствии данных результат не определён. Это не подтверждённый ноль.'),'growth-plan-meta'));
   }
   function clearExpiry() {
