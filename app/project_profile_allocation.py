@@ -253,11 +253,6 @@ def _read_projection(
     )
     occupied_slots = {(row["native_key"], _time(row["slot_at"])) for row in active_claims}
     claimed_keys = {row["target_key"] for row in active_claims}
-    recent = tuple(
-        row for row in active_claims
-        if row["status"] == "UNKNOWN"
-        or now - _MAX_EVIDENCE_AGE <= _time(row["slot_at"]) < _time(evidence["valid_until"])
-    )
     authorization = store.get("customer_telegram_automation_authorization", context.project_id) or {}
     daily_limit = evidence["daily_limit"] if managed_preview else authorization.get("max_publishes_per_day")
     pricing = snapshot.planning
@@ -291,11 +286,21 @@ def _read_projection(
                 if (account.identity.key, slot) not in occupied_slots and slot < review_valid_until
                 and assignment_service.ready_account(account.account_id, "PUBLISH", now=slot) is not None
             )
-            used = sum(row["native_key"] == account.identity.key for row in recent)
-            slots = slots[:max(0, profile_daily_limit - used)]
         if slots and _compatible_binding(account, context, version):
             compatible.append(account)
             schedule_times[account.identity] = slots
+    # Use the earliest usable slot, consistently with the P2 supply window.
+    # An old reservation is still charged to the quota until it ages out.
+    earliest = min((at for times in schedule_times.values() for at in times), default=now)
+    recent = tuple(
+        row for row in active_claims
+        if row["status"] == "UNKNOWN"
+        or earliest - _MAX_EVIDENCE_AGE <= _time(row["slot_at"]) < _time(evidence["valid_until"])
+    )
+    for identity, times in schedule_times.items():
+        used = sum(row["native_key"] == identity.key for row in recent)
+        schedule_times[identity] = times[:max(0, profile_daily_limit - used)]
+    compatible = [account for account in compatible if schedule_times[account.identity]]
     # Evidence is capped to three unique account IDs, with existing compatible
     # bindings listed first. No unrelated account data leaves the operator API.
     profiles = tuple(sorted(compatible, key=lambda item: (item.binding is None, item.account_id)))

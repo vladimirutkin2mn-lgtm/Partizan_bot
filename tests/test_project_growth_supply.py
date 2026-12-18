@@ -107,6 +107,7 @@ def test_managed_budget_http_no_connection_goal_strategy_or_authorization(manage
         preview = owner.preview(REQUEST)
     assert preview["goal_event"] is preview["facts"]["conversion_source"] is None
     assert "managed_forecast_only" in preview["diagnostics"]
+    assert preview["expires_at"] == config["accounts"][0]["slots"][0]
     assert preview["execution_authorized"] is False
     quote = preview["quote"]
     assert quote["status"] == "tracking_required"
@@ -225,3 +226,48 @@ def test_previous_window_usage_reduces_budget_and_community_quota(managed, budge
     assert selected["actions"] == 1
     assert selected["spend_usd"] == "2"
     assert selected["unspent_usd"] == str(int(budget) - 4)
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ("pause", "project_paused"),
+    ("goal", "goal_selection_invalid"),
+    ("project_cap", "configured_max_cac_required"),
+    ("mandate", "configured_max_cac_required"),
+    ("invalid_cap", "configured_max_cac_invalid"),
+])
+def test_old_budget_quote_cannot_bypass_owner_controls(managed, change, reason):
+    owner, _, _, _ = managed
+    original = owner.preview(REQUEST)
+    assert original["quote"]["selected"]["actions"] == 2
+    if change == "pause":
+        owner.change_project(autopilot_pause_reason="CUSTOMER")
+    elif change == "goal":
+        owner.store.put("customer_results_connection", owner.product_id, {"revision": "bad"})
+    elif change == "mandate":
+        owner.store.put("growth_mandate", owner.product_id, {
+            "product_id": owner.product_id, "status": "ACTIVE", "target_max_cac": 5,
+        })
+    else:
+        owner.change_project(
+            autopilot_spend_confirmed=True, autopilot_target_max_cac=5 if change == "project_cap" else "bad",
+        )
+    assert owner.save(_save_body(original, request=REQUEST)).status_code == 409
+    fresh = owner.preview(REQUEST)
+    assert reason in fresh["diagnostics"]
+    assert fresh["quote"] is None and not fresh["can_save"]
+    assert owner.save(_save_body(fresh, request=REQUEST)).status_code == 409
+    if change in {"project_cap", "mandate"}:
+        assert reason in owner.preview({**REQUEST, "max_cac_usd": "6"})["diagnostics"]
+
+
+@pytest.mark.parametrize(("age", "expected"), [(23 * 60 + 56, 1), (23 * 60 + 54, 0)])
+def test_quota_uses_time_of_earliest_compatible_slot(managed, age, expected):
+    owner, config, settings, now = managed
+    config["daily_limit"] = 1
+    settings.project_growth_supply_json = SecretStr(json.dumps(config))
+    owner.store.put(CLAIMS, str(uuid4()), {
+        "project_id": owner.project_id, "status": "SIMULATED_CONFIRMED", "native_key": "TELEGRAM:520001",
+        "slot_at": (now - timedelta(minutes=age)).isoformat(), "target_key": "earlier-post",
+        "community_key": COMMUNITY.key,
+    })
+    assert owner.preview(REQUEST)["quote"]["selected"]["actions"] == expected

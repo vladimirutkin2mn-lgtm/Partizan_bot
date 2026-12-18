@@ -276,3 +276,43 @@ test('managed supply only counts the reviewed window even for a monthly request'
   assert.match(ui.panel.textContent,/Prior placements and reservations/);
   assert.doesNotMatch(ui.panel.textContent,/Telegram · 30 days/);
 });
+
+test('charged Telegram fees use the observed amount for the period and keep missing fees distinct from zero', async t => {
+  const data = placementResponse();
+  data.facts.period_days = 7;
+  data.facts.telegram_execution_fee_usd = '9.99';
+  data.facts.observed_telegram_execution_fees_usd = '0.001234';
+  const ui = setup(t,() => data);
+  ui.receive('one'); ui.openStrategy(); await tick();
+  const fee = () => ui.panel.querySelector('.growth-plan-fees dd').textContent;
+  assert.match(ui.panel.textContent,/Telegram placement fees charged · previous 7 days/);
+  assert.equal(fee(),'$0.001234');
+  assert.doesNotMatch(ui.panel.textContent,/\$9\.99/);
+  data.facts.observed_telegram_execution_fees_usd = null;
+  ui.calculate(); await tick();
+  assert.equal(fee(),'—');
+  data.facts.observed_telegram_execution_fees_usd = '0';
+  ui.calculate(); await tick();
+  assert.equal(fee(),'$0.00');
+  ui.d.documentElement.lang='ru'; ui.emit('languagechange',{language:'ru'});
+  assert.match(ui.panel.textContent,/Списанные комиссии за размещения в Telegram · за 7 дн\./);
+});
+
+test('an owner pause and invalid goal or cost settings have distinct localized explanations', async t => {
+  const ui = setup(t,()=>({
+    ...placementResponse(),quote:null,can_save:false,
+    diagnostics:['project_paused','goal_selection_invalid','goal_required','goal_selection_required',
+      'configured_max_cac_invalid','configured_max_cac_required'],
+  }));
+  ui.receive('one'); ui.openStrategy(); await tick();
+  assert.equal(ui.$('growth-plan-save').disabled,true);
+  assert.equal(ui.$('growth-plan-event').textContent,'Goal needs review');
+  assert.match(ui.panel.textContent,/The owner paused this project/);
+  assert.match(ui.panel.textContent,/Review the saved goal/);
+  assert.match(ui.panel.textContent,/Check the maximum cost per result in the project settings/);
+  assert.doesNotMatch(ui.panel.textContent,/Select which result to measure|within the project’s limit/);
+  ui.d.documentElement.lang='ru'; ui.emit('languagechange',{language:'ru'});
+  assert.match(ui.panel.textContent,/Владелец приостановил проект/);
+  assert.match(ui.panel.textContent,/проверьте сохранённую цель/);
+  assert.match(ui.panel.textContent,/проверьте лимит стоимости результата/);
+});

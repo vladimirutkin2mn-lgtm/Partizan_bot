@@ -31,8 +31,16 @@ from app.project_profile_strategy import (
 
 
 @pytest.fixture
-def reviewed(make_owner, monkeypatch):
-    owner, config, settings, _ = make_managed_owner(make_owner, monkeypatch)
+def reviewed(make_owner, monkeypatch, request):
+    owner, config, settings, start = make_managed_owner(make_owner, monkeypatch)
+    if getattr(request, "param", None) == "stale_late":
+        # This profile cannot publish. Its distant slot must not extend the
+        # permission horizon required for the two verified profiles.
+        config["valid_until"] = (start + timedelta(minutes=40)).isoformat()
+        config["accounts"][-1].update(
+            session_revision=42, slots=[(start + timedelta(minutes=30)).isoformat()],
+        )
+        settings.project_growth_supply_json = SecretStr(json.dumps(config))
     quote = owner.preview(REQUEST)
     assert quote["goal_event"] is None
     assert quote["quote"]["selected"]["profiles"] == 2
@@ -69,6 +77,7 @@ def _scope(owner, config):
     )
 
 
+@pytest.mark.parametrize("reviewed", ["normal", "stale_late"], indirect=True)
 def test_budget_to_operator_preview_without_manual_capacity_or_tracking(reviewed, monkeypatch):
     owner, config, settings = reviewed
     before = deepcopy(owner.store._payloads)
@@ -90,7 +99,8 @@ def test_budget_to_operator_preview_without_manual_capacity_or_tracking(reviewed
     assert summary["allocation_authorized"] is summary["execution_authorized"] is False
     assert summary["schedule_is_hypothetical"] is True
     assert summary["paid_searches"] == summary["evaluated"] == 0
-    assert [v["scheduled_actions"] for v in summary["options"]] == [0, 1, 2, 2]
+    expected = [0, 1, 2] if config["accounts"][-1]["session_revision"] else [0, 1, 2, 2]
+    assert [v["scheduled_actions"] for v in summary["options"]] == expected
     assert summary["options"][2]["spend_usd"] == "4"
     assert summary["options"][2]["expected_customers"] is None
     for hidden in (config["accounts"][0]["account_id"], config["reviewed_by"],

@@ -51,6 +51,12 @@
       'В измеренной выборке нет конверсий. Проверьте воронку и отслеживание перед увеличением объёма.'],
     configured_max_cac_required: ['Enter a maximum cost per result within the project’s limit.',
       'Укажите максимальную стоимость результата в пределах лимита проекта.'],
+    configured_max_cac_invalid: ['Check the maximum cost per result in the project settings before calculating.',
+      'Перед расчётом проверьте лимит стоимости результата в настройках проекта.'],
+    project_paused: ['The owner paused this project. New placements are on hold.',
+      'Владелец приостановил проект. Новые публикации пока недоступны.'],
+    goal_selection_invalid: ['Review the saved goal under Goal and tracking before calculating.',
+      'Перед расчётом проверьте сохранённую цель в разделе «Цель и отслеживание».'],
     prior_placements_reserved: ['Prior placements and reservations reduce the budget estimate at the current rate.',
       'Из бюджета вычтена оценка прошлых публикаций и броней по текущему тарифу.'],
     managed_forecast_only: ['Only verified availability within the next 24 hours is included. No profiles are reserved or posts authorized.',
@@ -144,7 +150,6 @@
     };
     for (const [key, pair] of Object.entries(copy)) $('growth-plan-' + key).textContent = tr(...pair);
     target.placeholder = cac.placeholder = tr('Optional','По желанию');
-    $('growth-plan-event').textContent = eventLabel(envelope?.goal_event);
     render();
     updateControls();
   }
@@ -154,8 +159,8 @@
     if (note) node.append(el('small',note));
     return node;
   }
-  function fact(label, value) {
-    const node = el('div');
+  function fact(label, value, name) {
+    const node = el('div',null,name);
     node.append(el('dt',label),el('dd',value));
     return node;
   }
@@ -174,7 +179,7 @@
       [tr('Placements','Размещения'), option => number(option.actions)],
     ];
     if (quote.status === 'ready') columns.push([tr('Expected results','Ожидаемые результаты'), option => number(option.expected_customers)]);
-    columns.push([tr('Estimated cost','Расчётные расходы'), option => money(option.spend_usd)]);
+    columns.push([tr('Estimated cost','Расходы'), option => money(option.spend_usd)]);
     for (const [label] of columns) {
       const th = el('th',label); th.scope = 'col'; header.append(th);
     }
@@ -195,7 +200,8 @@
   }
   function render() {
     output.replaceChildren();
-    $('growth-plan-event').textContent = eventLabel(envelope?.goal_event);
+    $('growth-plan-event').textContent = envelope?.diagnostics?.includes('goal_selection_invalid')
+      ? tr('Goal needs review','Проверьте цель') : eventLabel(envelope?.goal_event);
     output.hidden = !envelope;
     if (!envelope) return;
     const {quote, wallet = {}, facts = {}, current_version: version} = envelope;
@@ -257,6 +263,12 @@
         reasons.delete('goal_required');
         reasons.delete('goal_selection_required');
       }
+      if (reasons.has('goal_selection_invalid')) {
+        reasons.delete('goal_required');
+        reasons.delete('goal_selection_required');
+        reasons.delete('goal_measurement_required');
+      }
+      if (reasons.has('configured_max_cac_invalid')) reasons.delete('configured_max_cac_required');
       if (reasons.has('tracking_required') || !envelope.goal_event) reasons.delete('goal_measurement_required');
       if (reasons.has('pilot_required')) reasons.delete('goal_cohort_unavailable');
       if (reasons.has('telegram_tariff_incomplete')) reasons.delete('price_required');
@@ -282,6 +294,8 @@
         number(facts.goal_count)),
       fact(tr('Confirmed Telegram placements · previous ','Подтверждённые размещения Telegram · за ') + previousDays + tr(' days',' дн.'),
         number(facts.confirmed_telegram_publications)),
+      fact(tr('Telegram placement fees charged · previous ','Списанные комиссии за размещения в Telegram · за ') + previousDays + tr(' days',' дн.'),
+        money(facts.observed_telegram_execution_fees_usd),'growth-plan-fees'),
       fact(tr('Available for new spend now','Доступно для новых расходов сейчас'), money(wallet.spendable_usd)),
       fact(tr('Remaining launch limit','Остаток лимита запуска'),money(wallet.launch_limit_remaining_usd)));
     output.append(past);

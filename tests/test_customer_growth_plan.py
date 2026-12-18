@@ -569,3 +569,23 @@ def test_synthetic_complete_fact_quote_is_separate_from_wallet_and_never_authori
         assert secret not in response.text
         assert secret not in saved_response.text
         assert all(secret not in str(owner.store.list_namespace(ns)) for ns in PLAN_NAMESPACES)
+
+
+def test_strictest_confirmed_cap_wins_across_product_project_and_mandate(owner):
+    record = owner.store.get("product_intake", owner.product_id)
+    record["product"]["max_cac"] = "7"
+    owner.store.put("product_intake", owner.product_id, record)
+    owner.change_project(autopilot_spend_confirmed=False, autopilot_target_max_cac=4)
+
+    def default_cap():
+        return _assert_no_effect(owner.client.get(f"{owner.path}/growth-plan"))["request"]["max_cac_usd"]
+
+    assert default_cap() == "7"
+    owner.change_project(autopilot_spend_confirmed=True)
+    assert default_cap() == "4"
+    owner.store.put("growth_mandate", owner.product_id, {
+        "product_id": owner.product_id, "status": "ACTIVE", "target_max_cac": 3,
+    })
+    assert default_cap() == "3"
+    owner.change_project(autopilot_pause_reason="CUSTOMER")
+    assert "project_paused" in owner.preview({"days": 30, "budget_usd": "5"})["diagnostics"]

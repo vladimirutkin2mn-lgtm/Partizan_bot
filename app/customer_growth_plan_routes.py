@@ -142,7 +142,9 @@ def _calculate(snapshot: ProjectGrowthSnapshot, request: GrowthPlanInput) -> tup
         days=request.days, goal_event=snapshot.goal_event, budget_usd=request.budget_usd,
         target_customers=request.target_customers, max_cac_usd=request.max_cac_usd,
     )
-    missing = []
+    missing = [code for code in diagnostics if code in {
+        "project_paused", "goal_selection_invalid", "configured_max_cac_invalid",
+    }]
     if not snapshot.product_id or not snapshot.product_revision:
         missing.append("product_required")
     # A confirmed product's explicit CAC ceiling still binds when the caller
@@ -220,6 +222,8 @@ def _preview(
 ) -> dict:
     quote, diagnostics = _calculate(snapshot, request)
     expires_at = now + PREVIEW_TTL
+    if snapshot.next_slot_at:
+        expires_at = min(expires_at, datetime.fromisoformat(snapshot.next_slot_at))
     if snapshot.planning_evidence_valid_until is not None:
         expires_at = min(expires_at, datetime.fromisoformat(snapshot.planning_evidence_valid_until))
     return {

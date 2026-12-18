@@ -185,9 +185,10 @@ def operational_candidates(store, context, version, *, now):
         w = _strategy_window(store, context, version, now)
         if not w:
             return ()
-        last = max(slot for account in w.accounts for slot in account.slots)
-        if last < now:
+        _, _, times = _availability(store, w, now)
+        if not times:
             return ()
+        last = max(slot for slots in times.values() for slot in slots)
         permissions = _permitted(store, context.project_id, now) & _permitted(store, context.project_id, last)
         targets = CommunityTargets(store)
         return tuple(
@@ -258,19 +259,28 @@ def _permitted(store, project_id, at):
     return allowed
 
 
-def _forecast(store, w, days, now):
+def _availability(store, w, now):
     project = str(w.project_id)
     claims = [c for c in store.list_namespace(CLAIMS, match={"project_id": project})
               if c["status"] != "PROVEN_NO_EFFECT"]
+    times = _slots(store, w, now, claims)
+    # A 24h quota applies when the action can occur. Count all obligations
+    # that overlap the earliest usable slot, including unknown outcomes.
+    first = min((slot for slots in times.values() for slot in slots), default=now)
     recent = [c for c in claims if c["status"] == "UNKNOWN"
-              or now - timedelta(days=1) <= datetime.fromisoformat(c["slot_at"]) < w.valid_until]
+              or first - timedelta(days=1) <= datetime.fromisoformat(c["slot_at"]) < w.valid_until]
+    return claims, recent, times
+
+
+def _forecast(store, w, days, now):
+    project = str(w.project_id)
+    claims, recent, times = _availability(store, w, now)
     taken = {c["target_key"] for c in claims}
     remaining = max(0, min(w.daily_limit - len(recent), w.daily_limit * days - len(claims)))
     limits = {peer: max(0, limit - sum(
         peer in (c["community_key"], c.get("actual_community_key"), c.get("surface_community_key"))
         for c in claims
     )) for peer, limit in w.community_limits.items()}
-    times = _slots(store, w, now, recent)
     request = CatalogRequest(
         project, str(w.product_id), w.product_revision, str(w.segment_id), w.segment_revision, w.method,
         w.filters, tuple(AccountIdentity(a.native_id) for a in w.accounts), _candidates(store, w, now),
@@ -315,11 +325,13 @@ def _forecast(store, w, days, now):
         "paths": sorted((a.key, c.key, key) for a, c, key in keys),
     })
     start = w.observed_at.astimezone(UTC)
+    next_slot = min((slot.at for slot in slots), default=None)
     return {
         "project_id": project, "product_id": str(w.product_id), "product_revision": w.product_revision,
         "approved": True, "mechanism": "TELEGRAM_COMMUNITY", "days": days,
         "observed_at": start.isoformat(), "horizon_start": start.isoformat(),
         "horizon_end": (start + timedelta(days=days)).isoformat(), "valid_until": w.valid_until.isoformat(),
+        "next_slot_at": next_slot.isoformat() if next_slot else None,
         "prior_placements": len(claims), "operational_revision": revision, "tariff": w.tariff.model_dump(),
         "capacity": {
             "source": "verified_compatible_schedule", "revision": revision,

@@ -31,6 +31,7 @@
 #workspace .growth-plan-metrics strong { display:block; margin:4px 0; font-size:clamp(18px,2vw,24px); font-variant-numeric:tabular-nums; }
 #workspace .growth-plan-facts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 20px; margin:0; }
 #workspace .growth-plan-facts > div { min-width:0; }
+#workspace .growth-plan-facts .growth-plan-fees { grid-column:1/-1; }
 #workspace .growth-plan-facts dt { color:var(--rd-muted,#626c66); font-size:12px; }
 #workspace .growth-plan-facts dd { margin:4px 0 0; font-size:14px; font-weight:600; }
 #workspace .growth-plan-limits { margin:0; padding-left:20px; font-size:14px; line-height:1.55; }
@@ -54,4 +55,8 @@
   #workspace .growth-plan-options th { white-space:normal; overflow-wrap:normal; }
   #workspace .growth-plan-goal button { margin-left:0; }
   #workspace #growth-plan-save-note { flex-basis:100%; }
+}
+@media (max-width:375px) {
+  #workspace .growth-plan-fields input { padding-inline:8px; }
+  #workspace .growth-plan-options :is(th,td) { font-size:12px; padding-inline:2px; }
 }

@@ -162,10 +162,13 @@ class ProjectGrowthSnapshot:
     planning_evidence_horizon_start: str | None = None
     planning_evidence_horizon_end: str | None = None
     prior_placements: int = 0
+    next_slot_at: str | None = None
 
     def version_input(self):
         values = asdict(self)
         values.pop("as_of")
+        # Only used for the UI refresh deadline. The supply digest binds all slots.
+        values.pop("next_slot_at")
         # Preserve digests for existing forecasts without pooled obligations.
         if not self.prior_placements:
             values.pop("prior_placements")
@@ -182,6 +185,7 @@ class _ApprovedPlanningEvidence:
     sample_placements: int | None
     sample_customers: int | None
     prior_placements: int = 0
+    next_slot_at: str | None = None
 
 
 def _at(value: object) -> datetime | None:
@@ -295,10 +299,15 @@ class ProjectGrowthSnapshotService:
         if not telegram_supported:
             diagnostics.append("telegram_not_selected")
 
-        selection = _object(self._store.get(_RESULTS, product_id)) if owned else {}
+        if project.get("autopilot_pause_reason") == "CUSTOMER":
+            diagnostics.append("project_paused")
+        raw_goal = self._store.get(_RESULTS, product_id) if owned else None
+        selection = _object(raw_goal)
         event, goal_revision, selected_at = self._selection(selection, project_id, current)
         if event is None:
             diagnostics.append("goal_selection_required")
+            if raw_goal is not None:
+                diagnostics.append("goal_selection_invalid")
         key = _object(self._store.get(_EVENT_KEY, product_id)) if event else {}
         key_at = _at(key.get("created_at"))
         issued_at = str(key.get("created_at")) if key_at and key_at <= current else None
@@ -445,6 +454,24 @@ class ProjectGrowthSnapshotService:
             sample_placements=evidence.sample_placements if evidence else None,
             sample_customers=evidence.sample_customers if evidence else None,
         )
+        # A stricter confirmed limit remains binding even if the owner clears
+        # the scenario field. Never borrow a mandate from another product.
+        limits = []
+        if revision:
+            mandate = _object(self._store.get("growth_mandate", product_id))
+            for value in (
+                product.get("max_cac"),
+                project.get("autopilot_target_max_cac")
+                if project.get("autopilot_spend_confirmed") is True else None,
+                mandate.get("target_max_cac")
+                if mandate.get("product_id") == product_id and mandate.get("status") == "ACTIVE" else None,
+            ):
+                if value is not None:
+                    cap = _amount(value)
+                    if cap is None:
+                        diagnostics.append("configured_max_cac_invalid")
+                    else:
+                        limits.append(cap)
         return ProjectGrowthSnapshot(
             project_id=project_id,
             product_id=product_id if owned else None,
@@ -457,7 +484,8 @@ class ProjectGrowthSnapshotService:
             allowed_channels=allowed,
             mechanism_supported=telegram_supported,
             configured_budget_usd=_amount(project.get("budget_usd")),
-            configured_max_cac_usd=_amount(product.get("max_cac")) if revision else None,
+            configured_max_cac_usd=min(limits, default=None),
+            next_slot_at=evidence.next_slot_at if evidence else None,
             planning=planning,
             wallet=wallet,
             facts=facts,
@@ -622,7 +650,7 @@ class ProjectGrowthSnapshotService:
         })
         return _ApprovedPlanningEvidence(
             planning, evidence_revision, horizon_start, horizon_end, valid_until, placements, customers,
-            row["prior_placements"] if managed else 0,
+            row["prior_placements"] if managed else 0, row["next_slot_at"] if managed else None,
         )
 
     def _product_belongs_to_project(self, project_id: str, product_id: str) -> bool:
