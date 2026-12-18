@@ -82,13 +82,24 @@ class InMemoryDistributionAnalyticsService:
             self._assert_same_event(cached, payload, experiment.id)
             return self._event_receipt(cached, duplicate=True)
 
+        # The authenticated ingress stamps receipt time before calling this
+        # service. When the sender omitted occurred_at, use that same server
+        # time; a second clock read made valid events appear to occur after
+        # they were received. Keep payload.occurred_at unmodified so a retry
+        # without an explicit timestamp remains idempotent.
+        occurred_at = payload.occurred_at
+        if occurred_at is None:
+            received_at = (results_delivery or {}).get("results_received_at")
+            occurred_at = (
+                datetime.fromisoformat(received_at) if isinstance(received_at, str) else datetime.now(UTC)
+            )
         event = DistributionAttributedEvent(
             event_id=payload.event_id,
             experiment_id=experiment.id,
             event_type=payload.event_type,
             actor_id=payload.actor_id,
             revenue=payload.revenue,
-            occurred_at=self._utc(payload.occurred_at or datetime.now(UTC)),
+            occurred_at=self._utc(occurred_at),
             properties=payload.properties,
             attributed_by=attributed_by,
         )
