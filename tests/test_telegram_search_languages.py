@@ -137,3 +137,28 @@ async def test_owner_choices_survive_clarification_and_are_separate_from_icp_fac
     assert "telegram_search_languages" not in prompt
     assert prompt == engine._build_messages({**profile, "telegram_search_languages": ["en"]})[-1].content
     assert url in prompt
+
+
+@pytest.mark.parametrize("codes", [[], ["en"], ["en", "ru"]])
+def test_brand_only_keeps_short_terms_shared_by_the_product_and_audience(codes):
+    product = _product("Oracle")
+    product.language = "English"
+    product.telegram_search_languages = codes
+    product.problem_or_desire = "People want clarity when relationships feel uncertain."
+    segment = {"title": "Urgent problem solvers", "pain": product.problem_or_desire}
+    assert localized_topics(product, segment, "en")[0] == "Oracle clarity relationships chat"
+    segment["pain"] = "Other private details"
+    assert localized_topics(product, segment, "en")[0] == "Oracle chat"
+    for unsafe in ["confidential account", "street address", "support https://example.org", "contact us"]:
+        product.problem_or_desire = segment["pain"] = unsafe
+        assert localized_topics(product, segment, "en")[0] == "Oracle chat"
+
+
+@pytest.mark.parametrize("codes", [[], ["ru"], ["ru", "en"]])
+def test_single_international_topic_can_anchor_a_generic_russian_product(codes):
+    product = _product("Product")
+    product.telegram_search_languages = codes
+    assert localized_topics(product, {"title": "FemDom"}, "ru")[0] == "FemDom чат"
+    assert localized_topics(product, {"title": "BrightGarden"}, "ru")[1] == "BrightGarden канал"
+    for title in ["Private URL", "Power users", "BrightGarden private discussions", "BrightGarden 19к2"]:
+        assert localized_topics(product, {"title": title}, "ru") == ()

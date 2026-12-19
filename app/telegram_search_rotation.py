@@ -10,7 +10,7 @@ from itertools import zip_longest
 from app.distribution_types import DistributionPlatform, OpportunityKind
 from app.platform_discovery import PlatformDiscoveryRequest
 from app.search import DiscoveryQuery, SourceClass
-from app.telegram_search_languages import localized_topics, search_languages
+from app.telegram_search_languages import default_topic_language, localized_topics, search_languages
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +103,7 @@ def _web_query(topic, language, kind):
 
 
 def localized_requests(product, icp, language, *, hints=()):
+    language = language or default_topic_language(product, icp)
     topics = localized_topics(product, icp, language)
     if not topics:
         return []
@@ -126,7 +127,7 @@ def localized_requests(product, icp, language, *, hints=()):
 
 
 def web_requests(product, icp, languages, budget):
-    batches = [localized_requests(product, icp, code) for code in languages]
+    batches = [localized_requests(product, icp, code) for code in (languages or (None,))]
     return [
         pair[0] for row in zip_longest(*batches) for pair in row if pair is not None
     ][:budget]
