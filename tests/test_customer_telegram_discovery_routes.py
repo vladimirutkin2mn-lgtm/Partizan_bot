@@ -315,7 +315,7 @@ def test_saved_community_endpoint_uses_registry_and_checks_owner_before_reading(
     assert store.get(TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE, str(product)) is None
 
 
-def test_activity_projection_is_owner_scoped_read_only_and_pause_overrides_an_old_schedule():
+def test_activity_projection_is_owner_scoped_read_only_and_pause_overrides_an_old_schedule(request):
     owner, intruder = TestClient(app), TestClient(app)
     preview = _register(owner, "activity-owner@example.com")
     _register(intruder, "activity-intruder@example.com")
@@ -326,6 +326,8 @@ def test_activity_projection_is_owner_scoped_read_only_and_pause_overrides_an_ol
                    channel_publisher_modes={"TELEGRAM": "CLIENT_OWNED"})
     store.put(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id), project)
     store.put("growth_mandate", str(product), {"status": "PAUSED", "allowed_platforms": ["TELEGRAM"]})
+    # This projection-only stub is not a runnable mandate for subsequent sweep tests.
+    request.addfinalizer(lambda: store.delete("growth_mandate", str(product)))
     store.put("customer_telegram_connection", str(preview.project_id), {
         "status": "ACTIVE", "secret_reference": "PRIVATE_SESSION",
     })
@@ -350,3 +352,25 @@ def test_activity_projection_is_owner_scoped_read_only_and_pause_overrides_an_ol
     assert "PRIVATE" not in response.text
     assert {key: store.list_namespace(key) for key in namespaces} == before
     assert store.get(TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE, str(product)) is None
+
+
+def test_remove_join_permission_is_owner_only_and_cannot_grant_other_scopes(request):
+    owner, other = TestClient(app), TestClient(app)
+    preview = _register(owner, 'joins-owner@example.com')
+    _register(other, 'joins-other@example.com')
+    store = get_runtime_store()
+    key = 'customer_telegram_automation_authorization', str(preview.project_id)
+    grant = {
+        'project_id': str(preview.project_id), 'status': 'PAUSED',
+        'max_publishes_per_day': 2, 'allow_community_joins': True,
+    }
+    store.put(*key, grant)
+    request.addfinalizer(lambda: store.delete(*key))
+    url = f'/customer/workspace/{preview.project_id}/telegram/automation/joins'
+    assert TestClient(app).delete(url).status_code == 401
+    assert other.delete(url).status_code == 403
+    assert store.get(*key) == grant
+    result = owner.delete(url)
+    assert result.status_code == 200
+    assert not result.json()['allow_community_joins']
+    assert store.get(*key) == {**grant, 'allow_community_joins': False}

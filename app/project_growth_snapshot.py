@@ -297,8 +297,20 @@ class ProjectGrowthSnapshotService:
 
         allowed = self._allowed_channels(project, product) if product_confirmed else ()
         telegram_supported = "TELEGRAM" in allowed
+        preference = _object(project.get("channel_preferences")).get("TELEGRAM")
         if not telegram_supported:
-            diagnostics.append("telegram_not_selected")
+            # The product list bounds the *forecast*. A legacy or incomplete
+            # list says nothing about the channel switch or approval policy.
+            channels = product.get("allowed_channels")
+            if str(preference).strip().upper() == "OFF":
+                diagnostics.append("telegram_channel_off")
+            elif product_confirmed:
+                if not isinstance(channels, (list, tuple)) or not any(
+                    isinstance(value, str) and value.strip() for value in channels
+                ):
+                    diagnostics.append("forecast_channels_missing")
+                else:
+                    diagnostics.append("telegram_excluded_from_forecast")
 
         if project.get("autopilot_pause_reason") == "CUSTOMER":
             diagnostics.append("project_paused")
@@ -368,7 +380,6 @@ class ProjectGrowthSnapshotService:
             ))
             if authorized_at and authorized_at <= current else None
         )
-        preference = _object(project.get("channel_preferences")).get("TELEGRAM")
         publisher = _object(project.get("channel_publisher_modes")).get("TELEGRAM")
         managed = (
             telegram_supported and publisher == "PARTIZAN_MANAGED"
@@ -682,7 +693,7 @@ class ProjectGrowthSnapshotService:
         preferences = _object(project.get("channel_preferences"))
         return tuple(sorted(
             platform for platform in selected & _PLATFORMS
-            if str(preferences.get(platform, "")).upper() != "OFF"
+            if str(preferences.get(platform, "")).strip().upper() != "OFF"
         ))
 
     @staticmethod

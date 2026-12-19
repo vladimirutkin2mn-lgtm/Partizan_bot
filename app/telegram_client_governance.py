@@ -304,6 +304,24 @@ class CustomerTelegramGovernanceService:
         self._store.put(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id), record)
         return self._automation_view(project_id, project)
 
+    def disable_community_joins(
+        self,
+        project_id: UUID,
+        customer_token: str,
+    ) -> TelegramAutomationView:
+        """Remove a scope without granting execution or restoring an older authorization."""
+        project = customer_funnel_service.get_project_payload(project_id, customer_token)
+        namespace, key = CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id)
+        record = self._store.get(namespace, key)
+        if record and record.get("allow_community_joins") is True:
+            if not self._store.compare_and_swap(
+                namespace, key, record, {**record, "allow_community_joins": False}
+            ):
+                raise CustomerTelegramClientPublishError(
+                    "Telegram permissions changed. Reopen Telegram and check the current settings."
+                )
+        return self._automation_view(project_id, project)
+
     def pause_automation(
         self,
         project_id: UUID,

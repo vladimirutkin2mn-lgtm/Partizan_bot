@@ -38,7 +38,7 @@ from app.telegram_client_governance import (
 )
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
-from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
+from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue, capture_telegram_rounds
 from app.telegram_discovery_strategy import (
     MAX_ADAPTIVE_DISCOVERY_ROUNDS,
     TARGET_READY_TELEGRAM_OPPORTUNITIES,
@@ -86,6 +86,8 @@ _COMPLETED_SEARCH_FIELDS = (
     "adaptive_hypothesis_count",
     "adaptive_proposed_hypothesis_count",
     "telegram_draftable_target_count",
+    "telegram_round_ids",
+    "telegram_play_ids",
     "telegram_preflight_current_ready",
     "telegram_preflight_project_id",
     "telegram_preflight_checked",
@@ -208,6 +210,7 @@ class AutonomousOpportunityRefreshService:
             adaptive_stop_reason = "NO_PUBLISHER_PROJECT"
             proposed_hints: set[str] = set()
             attempted_hints: set[str] = set()
+            telegram_rounds: list[str] = []
             draftable_count = 0
             membership: dict[str, int] | None = None
             try:
@@ -226,7 +229,10 @@ class AutonomousOpportunityRefreshService:
                     membership = await self._prepare_saved_memberships_for_review(
                         project_id, candidate.product_id, candidate.allowed_actions,
                     )
-                with scheduled_workspace_llm_cost_context(self._store, product.id):
+                with (
+                    scheduled_workspace_llm_cost_context(self._store, product.id),
+                    capture_telegram_rounds(product.id, telegram_rounds),
+                ):
                     distribution = await self._audience_service.discover(product, icps)
 
                 if attempted := self._attempted_hypothesis(distribution):
@@ -291,7 +297,10 @@ class AutonomousOpportunityRefreshService:
                         proposed_hints.update(
                             self._normalized_hint(hint) for hint in selected_hints
                         )
-                        with scheduled_workspace_llm_cost_context(self._store, product.id):
+                        with (
+                            scheduled_workspace_llm_cost_context(self._store, product.id),
+                            capture_telegram_rounds(product.id, telegram_rounds),
+                        ):
                             distribution = await discover_with_hints(
                                 product,
                                 icps,
@@ -405,6 +414,20 @@ class AutonomousOpportunityRefreshService:
             }
             if membership is not None:
                 record["telegram_group_membership"] = membership
+            # Store only references to the exact source rounds and this generation's
+            # Telegram plans. A later sweep can reuse a target or rebind an old draft.
+            # Neither matching URLs nor nearby timestamps prove draft provenance.
+            if project_id is not None:
+                record["telegram_round_ids"] = telegram_rounds
+                record["telegram_play_ids"] = [
+                    str(play.id) for play in getattr(plays, "plays", ())
+                    if play.platform == DistributionPlatform.TELEGRAM
+                    and play.product_id == candidate.product_id
+                    and play.action_type in {
+                        DistributionActionType.COMMENT, DistributionActionType.REPLY,
+                        DistributionActionType.STANDALONE_POST,
+                    }
+                ]
             self._store.put(
                 AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
                 str(candidate.product_id),

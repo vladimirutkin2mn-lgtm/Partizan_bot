@@ -784,6 +784,43 @@ async def test_daily_initial_search_alternates_with_hints_deferred_by_earlier_da
 
 
 @pytest.mark.asyncio
+async def test_native_diagnostics_count_inspected_peers_before_qualification_without_recounting_known_ids():
+    from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
+    from app.telegram_research import PartialTelegramSnapshots
+
+    store, product = MemoryRuntimeStateStore(), _product()
+    _registered(store, product, "saved_group", 42)
+    store.put(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, "pending", {
+        "product_id": str(product.id), "metadata": {"handle": "pending_group", "telegram_entity_id": 43},
+    })
+    calls = []
+
+    class Transport:
+        async def discover_public(self, query, *args, **kwargs):
+            calls.append(query)
+            return PartialTelegramSnapshots([
+                _snapshot("saved_group", 42), _snapshot("pending_group", 43),
+                _snapshot("example_new_group", 44), _snapshot("example_new_group", 44),
+            ])
+
+    adapter = CommunityFirstTelegramDiscoveryAdapter(
+        research_connector=TelegramResearchConnector(Transport()), store=store,
+    )
+    queue = TelegramDiscoveryStageQueue(store, product.id)
+    await adapter.replenish_native(product, [_icp()], confirmed_count=None, queue=queue)
+    row = queue.snapshot()["stages"][1]
+    assert row["inspected_count"] == 2
+    assert row["unseen_count"] == 1
+    assert row["inspection_partial"] is True
+    assert "example_new_group" not in str(row)
+    later = TelegramDiscoveryStageQueue(store, product.id)
+    await adapter.replenish_native(product, [_icp()], confirmed_count=None, queue=later)
+    assert later.snapshot()["stages"][1]["status"] == "DEFERRED_COOLDOWN"
+    assert "inspected_count" not in later.snapshot()["stages"][1]
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_partial_native_search_with_no_usable_returned_peer_never_qualifies_for_paid_search():
     from app.telegram_research import PartialTelegramSnapshots, TelegramResearchConnector
 

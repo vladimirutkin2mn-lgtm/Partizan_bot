@@ -648,6 +648,10 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 #workspace-status-confirmation{width:min(460px,calc(100% - 24px))}
 #workspace-status-confirmation h2{margin:0 0 12px;font-size:23px}
 #workspace-status-confirmation p{line-height:1.55}
+#resume-permissions:not([hidden]){display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:10px 14px;margin:16px 0;padding:14px 0;border-block:1px solid var(--line);font-size:14px;line-height:1.4;overflow-wrap:anywhere}
+#resume-permissions dt{color:var(--muted)}
+#resume-permissions dd{margin:0;font-weight:600}
+@media(max-width:400px){#resume-permissions:not([hidden]){grid-template-columns:1fr;gap:2px}#resume-permissions dd+dt{margin-top:8px}}
 #workspace-status-confirmation [role="alert"]{margin-top:12px;color:#8f2f24;overflow-wrap:anywhere}
 #workspace-status-confirmation .v3-actions{justify-content:flex-end;margin-top:24px}
 

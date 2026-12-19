@@ -10,6 +10,7 @@
   let refreshTimer = null;
   let discoveryGeneration = 0;
   let activitySnapshot = null;
+  let targetsSnapshot = null;
   let workspaceSnapshot = null;
   let discoveryReadState = null;
 
@@ -17,6 +18,8 @@
     '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;',
   })[char]);
   const tr = (en, ru) => document.documentElement.lang === 'ru' ? ru : en;
+
+  const serviceCopy = value => window.PartizanLocale?.copy(value) ?? value;
 
   const currentProjectId = () => {
     const fromUrl = new URLSearchParams(window.location.search).get('project');
@@ -101,7 +104,7 @@
     panel = document.createElement('section');
     panel.id = DISCOVERY_PANEL_ID;
     panel.className = 'live-opportunities-panel';
-    panel.innerHTML = '<section class="telegram-activity-card" id="discovery-activity-status"></section><details class="discovery-source-details"><summary>Search source details</summary><div class="live-opportunities-head"><div><span class="eyebrow">Telegram discovery</span><h2>How Partizan is finding opportunities</h2><p>Saved source checks. These details describe the recorded run, not current permission to publish.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="tg-discovery-list live-opportunities-list"><div class="live-opportunities-empty">Reading the latest search checks…</div></div><p class="tg-discovery-meta"></p></details>';
+    panel.innerHTML = '<section class="telegram-activity-card" id="discovery-activity-status"></section><details class="discovery-source-details"><summary>Search source details</summary><div class="live-opportunities-head"><div><span class="eyebrow" data-ui-copy>Telegram discovery</span><h2 data-ui-copy>How Partizan is finding opportunities</h2><p data-i18n="Здесь видны проверки источников на момент поиска. Перед отправкой Партизан проверит доступ ещё раз.">Saved source checks. These details describe the recorded run, not current permission to publish.</p></div><span class="live-opportunities-count">Loading…</span></div><div class="tg-discovery-list live-opportunities-list"><div class="live-opportunities-empty">Reading the latest search checks…</div></div><p class="tg-discovery-meta"></p></details>';
     const livePanel = ensurePanel();
     if (livePanel) activity.insertBefore(panel, livePanel);
     else activity.insertBefore(panel, activity.firstChild);
@@ -155,7 +158,7 @@
       result.className = 'telegram-search-result'; result.dataset.latestSearchResult = '';
       result.innerHTML = `<div class="telegram-search-result-title"><h3 data-latest-search-heading>Last completed search</h3><span data-latest-search-completed hidden></span></div>
         <dl class="telegram-search-counts" data-latest-search-counts hidden>
-          <div><dt>Targets checked</dt><dd data-access-count="checked"></dd></div>
+          <div><dt data-i18n="Проверок доступа">Access checks</dt><dd data-access-count="checked"></dd></div>
           <div><dt data-i18n="Право писать подтверждено">Write access confirmed</dt><dd data-access-count="ready"></dd></div>
           <div><dt>Join needed</dt><dd data-access-count="join_required"></dd></div>
           <div><dt data-i18n="Нет подтверждения доступа">Not ready after access check</dt><dd data-access-count="excluded"></dd></div>
@@ -163,6 +166,7 @@
         <p data-latest-search-access-note hidden></p>
         <details class="activity-v5-search-details" hidden>
           <summary data-i18n="Подробности поиска">Search details</summary>
+          <p data-latest-search-targets hidden></p>
           <p data-latest-search-drafts hidden></p>
           <p data-additional-community-search hidden></p>
         </details>`;
@@ -244,7 +248,7 @@
     const overview = root.querySelector('.task-latest-search');
     if (overview) {
       const accessSummary = access ? (access.checked
-        ? tr(`${countText(access.checked, 'target')} checked, ${access.ready} with write access`,`Проверено площадок: ${access.checked}, право писать подтверждено: ${access.ready}`)
+        ? tr(`${countText(access.checked, 'access check')}, ${access.ready} confirmed`,`Проверок доступа · ${access.checked}, право писать подтверждено · ${access.ready}`)
         : tr('No targets checked for write access','Право писать ни на одной площадке не проверялось')) : tr('Result details not recorded','Подробности результата не сохранены');
       setOptionalText(overview, completed ? tr(`Last completed search · ${completed} MSK · ${accessSummary}`,`Последний завершённый поиск · ${completed} МСК · ${accessSummary}`) : '');
     }
@@ -257,7 +261,7 @@
       .map(stage => {
         const count = stage.candidate_count > 0
           ? tr(`(${countText(stage.candidate_count, 'candidate')})`, `(кандидатов: ${stage.candidate_count})`) : '';
-        const summary = [stage.label, stage.detail, count].filter(Boolean).join(' ');
+        const summary = [serviceCopy(stage.label), serviceCopy(stage.detail), count].filter(Boolean).join(' ');
         return [summary, searchLanguages(stage)].filter(Boolean).join(' · ').replace(/\.$/, '');
       });
     const links = sources.find(stage => stage.stage === 'registry')?.linked_community_count;
@@ -272,9 +276,15 @@
       : cached ? 'No completed Telegram search is recorded yet.'
       : readState === 'FAILED' ? 'The last search result could not be read.' : 'Reading the last search result…');
     const prepared = recordedCompletion ? record.drafts_prepared : null;
-    const drafts = !isCount(prepared) ? "Draft preparation wasn't recorded for this search."
+    const targets = recordedCompletion ? record.draftable_targets : null;
+    setOptionalText(result.querySelector('[data-latest-search-targets]'), isCount(targets)
+      ? tr(`Distinct targets eligible for drafting at the end of this search · ${targets}`,
+          `Отдельных площадок или постов для подготовки текста по итогам поиска · ${targets}`) : '');
+    const drafts = !isCount(prepared)
+      ? tr('Drafts are prepared separately. Open the Review queue to see current drafts.',
+          'Партизан готовит тексты отдельно. Актуальные черновики видны в очереди согласования.')
       : prepared === 0 ? 'No drafts were prepared in this search.'
-      : tr(`${countText(prepared, 'draft')} prepared in this search.`,`В ходе поиска подготовлено черновиков: ${prepared}.`);
+      : tr(`${countText(prepared, 'draft')} prepared from this search.`,`По результатам поиска подготовлено черновиков · ${prepared}.`);
     setOptionalText(result.querySelector('[data-latest-search-drafts]'), completed ? drafts : '');
     result.querySelector('.activity-v5-search-details').hidden = !completed && !prospectText;
   };
@@ -364,7 +374,9 @@
       put('connection', ({ CONNECTED: 'Connected', NOT_CONNECTED: 'Not connected' })[value?.connection_state] || 'Not available');
       const attempt = ({ COMPLETED: tr('Completed','Завершён'), FAILED: tr('Failed','Не завершился'), SEARCHING: tr('In progress','В процессе'), UNCONFIRMED: tr('Completion not confirmed','Завершение не подтверждено') })[value?.attempt_state];
       put('attempt', value?.last_attempt_at ? `${attempt || tr('Recorded','Записан')} · ${scheduleLabel(value.last_attempt_at)}` : 'Not available');
-      put('permission', ({ ENABLED: 'Permission saved · Normal execution checks still apply', PAUSED: 'Automatic publications paused', REVOKED: 'Permission revoked', NOT_CONFIGURED: 'Automatic publication permission not configured' })[value?.publication_permission] || 'Not available');
+      put('permission', value?.publishing?.state === 'REVIEW_REQUIRED'
+        ? tr('Every message needs your approval', 'Каждое сообщение требует вашего согласования')
+        : ({ ENABLED: 'Permission saved · Normal execution checks still apply', PAUSED: 'Automatic publications paused', REVOKED: 'Permission revoked', NOT_CONFIGURED: 'Automatic publication permission not configured' })[value?.publication_permission] || 'Not available');
       root.querySelector('[data-overdue-row]').hidden = !value?.overdue_at;
       put('overdue', scheduleLabel(value?.overdue_at) || 'Not available');
       let action = state === 'ACTION_REQUIRED' ? 'CONNECT' : ['OFF', 'RESEARCH_ONLY', 'NOT_SCHEDULED'].includes(state) ? 'CHANNELS' : '';
@@ -381,7 +393,7 @@
       }
       const executionLabel = ru ? 'Проверка отправки' : 'Publishing check';
       const executionTime = statusTime(value?.execution?.recorded_at);
-      const executionMessage = window.PartizanLocale?.copy(value?.execution?.message) ?? value?.execution?.message;
+      const executionMessage = serviceCopy(value?.execution?.message);
       const executionOutcome = executionMessage
         ? `${[executionLabel, executionTime].filter(Boolean).join(' · ')}: ${executionMessage}`
         : '';
@@ -394,9 +406,9 @@
         outcome.after(publishing);
       }
       const limits = value?.publishing;
-      const limitMessage = window.PartizanLocale?.copy(limits?.message) ?? limits?.message ?? '';
+      const limitMessage = serviceCopy(limits?.message) ?? '';
       const limitTiming = limits?.state === 'WAITING_LIMIT' ? tr(
-        ' Up to '+limits.max_publishes_per_day+' confirmed publication(s) per rolling 24 hours. Next publication check allowed after '+scheduleLabel(limits.next_allowed_at)+'. This is not a scheduled send.',
+        ' Up to '+limits.max_publishes_per_day+' confirmed publication(s) per rolling 24 hours. Next publication check allowed after '+statusTime(limits.next_allowed_at)+'. This is not a scheduled send.',
         ' За скользящие 24 часа — не более '+limits.max_publishes_per_day+' подтверждённых публикаций. Следующая проверка возможности отправки — после '+scheduleLabel(limits.next_allowed_at)+' МСК. Это не запланированная отправка.'
       ) : '';
       const publishingCopy = ['PAUSED','OFF','RESEARCH_ONLY'].includes(state)
@@ -412,7 +424,10 @@
       lastPublicationAt:value?.last_publication_at,
       attemptAt:value?.last_attempt_at,
       attemptState:value?.attempt_state,
+      asOf:value?.as_of,
       executionAt:value?.execution?.recorded_at,
+      executionState:value?.execution?.state,
+      executionReason:value?.execution?.reason_code,
       additionalStartedAt:cached?.additionalCommunitySearch?.started_at,
     }}));
   };
@@ -430,59 +445,118 @@
     }
   });
 
-  const discoveryStatus = (status) => ({
-    PENDING: 'Not checked',
-    COMPLETED: 'Checked',
-    NO_FIT: 'No match',
-    STAGED_UNVERIFIED: 'Needs verification',
-    FAILED_RETRYABLE: 'Retry needed',
-    DEFERRED_COOLDOWN: 'Waiting',
-    DEFERRED_RATE_LIMIT: 'Paused',
-    SKIPPED_DISABLED: 'Off',
-    SKIPPED_SUFFICIENT: 'Covered',
-    SKIPPED_NO_CANDIDATES: 'No candidates',
-    SKIPPED_OTHER_SOURCE: 'Skipped',
-    BLOCKED: 'Unavailable',
-    BUDGET_EXHAUSTED: 'Budget limit',
-    NOT_APPLICABLE: 'Not needed',
-  })[status] || 'Not checked';
+  const discoveryStatus = status => ({
+    COMPLETED: tr('Checked','Проверено'),
+    NO_FIT: tr('No match','Нет совпадений'),
+    STAGED_UNVERIFIED: tr('Needs verification','Нужна проверка'),
+    FAILED_RETRYABLE: tr('Retry needed','Нужна повторная проверка'),
+    DEFERRED_COOLDOWN: tr('Deferred','Запрос отложен'),
+    DEFERRED_RATE_LIMIT: tr('Paused','На паузе'),
+    SKIPPED_DISABLED: tr('Off','Выключено'),
+    SKIPPED_SUFFICIENT: tr('Covered','Достаточно результатов'),
+    SKIPPED_NO_CANDIDATES: tr('No candidates','Нет кандидатов'),
+    SKIPPED_OTHER_SOURCE: tr('Skipped','Пропущено'),
+    BLOCKED: tr('Unavailable','Недоступно'),
+    BUDGET_EXHAUSTED: tr('Budget limit','Лимит бюджета'),
+    NOT_APPLICABLE: tr('Not needed','Не требовалось'),
+  })[status] || tr('Not checked','Не проверено');
 
-  const renderDiscovery = (data) => {
+  const renderDiscovery = data => {
     const panel = ensureDiscoveryPanel();
     if (!panel) return;
+    activitySnapshot = {
+      projectId: currentProjectId(), discovery: data, data: data?.activity || null,
+      latestSearch: data?.latest_search || null, additionalCommunitySearch: data?.additional_community_search || null,
+      receivedAt: Date.now(),
+    };
+    renderActivityStatus();
+    panel.classList.remove('hidden');
+    renderSources(panel, data);
+  };
+
+  const stageCounts = stage => {
+    const parts = [];
+    if (isCount(stage.inspected_count)) {
+      parts.push(tr('Communities inspected', 'Проверено сообществ') + ' · ' + stage.inspected_count);
+      if (isCount(stage.unseen_count) && stage.unseen_count <= stage.inspected_count)
+        parts.push(tr('Previously unknown', 'Из них ранее не было в базе') + ' · ' + stage.unseen_count);
+    }
+    if (stage.inspection_partial === true)
+      parts.push(tr('Some communities could not be checked.', 'Часть сообществ проверить не удалось.'));
+    if (stage.candidate_count > 0 || (isCount(stage.inspected_count) && stage.candidate_count === 0)) {
+      const label = stage.stage === 'registry'
+        ? tr('Saved records', 'Записей в базе') : tr('Candidates after filtering', 'Кандидатов после отбора');
+      parts.push(label + ' · ' + stage.candidate_count);
+    }
+    if (stage.linked_community_count > 0)
+      parts.push(tr('New community links awaiting checks', 'Новых ссылок на проверке') + ' · ' + stage.linked_community_count);
+    return parts.map(part => `<small>${escapeHtml(part)}</small>`).join('');
+  };
+
+  const renderSources = (panel, data) => {
     const count = panel.querySelector('.live-opportunities-count');
     const list = panel.querySelector('.tg-discovery-list');
     const meta = panel.querySelector('.tg-discovery-meta');
-    const stages = data && Array.isArray(data.stages) ? data.stages : [];
-    activitySnapshot = { projectId: currentProjectId(), stages, data: data?.activity || null, latestSearch: data?.latest_search || null, additionalCommunitySearch: data?.additional_community_search || null, receivedAt: Date.now() };
-    renderActivityStatus();
-    panel.classList.remove('hidden');
-    if (!stages.length) {
-      count.textContent = data?.additional_community_search ? 'No target check yet' : 'Not started';
-      list.innerHTML = data?.additional_community_search
-        ? '<div class="live-opportunities-empty">The additional community search is shown above. No target check has been recorded.</div>'
-        : '<div class="live-opportunities-empty">No Telegram discovery run recorded for this project yet. Partizan will show each source as research proceeds.</div>';
+    const rounds = Array.isArray(data?.latest_search?.rounds) ? data.latest_search.rounds : [];
+    const latest = Array.isArray(data?.stages) ? data.stages : [];
+    const server = Date.parse(data?.activity?.as_of);
+    const now = Number.isFinite(server) ? server + Date.now() - activitySnapshot.receivedAt : Date.now();
+    const rows = stages => stages.map((entry, index) => {
+      const stage = {
+        ...entry, label:serviceCopy(entry.label), source:serviceCopy(entry.source), detail:serviceCopy(entry.detail),
+      };
+      const isWarning = ['FAILED_RETRYABLE', 'DEFERRED_RATE_LIMIT', 'BLOCKED', 'BUDGET_EXHAUSTED'].includes(stage.status);
+      const query = stage.search_query ? `<small data-i18n-ignore>${tr('Search','Запрос')} · ${escapeHtml(stage.search_query)}</small>` : '';
+      const languages = searchLanguages(stage);
+      const evidence = languages ? `<small data-stage-languages="${index}" data-i18n-ignore>${escapeHtml(languages)}</small>` : '';
+      const source = stage.source ? `<small>${tr('Source','Источник')} · ${escapeHtml(stage.source)}</small>` : '';
+      const next = statusTime(stage.next_attempt_at);
+      const elapsed = Date.parse(stage.next_attempt_at) <= now;
+      const timing = elapsed ? tr('Recorded wait ended','Указанный срок ожидания истёк')
+        : tr('Source may be checked after','Источник можно проверить после');
+      return `<div class="tg-discovery-row"><div class="tg-discovery-row-head"><b>${escapeHtml(stage.label)}</b><span class="${isWarning ? 'tg-discovery-warn' : ''}">${escapeHtml(discoveryStatus(stage.status))}</span></div><p>${escapeHtml(stage.detail || tr('No additional details','Других сведений нет'))}</p>${source}${query}${evidence}${stageCounts(stage)}${next ? `<small>${timing} ${escapeHtml(next)}</small>` : ''}</div>`;
+    }).join('');
+    // The last checkpoint can be a cooldown after a real query earlier in
+    // the same search. Keep each pass separate, without summing duplicates.
+    const passes = rounds.filter(round => Array.isArray(round?.stages) && round.stages.length);
+    const samePass = latest.length && passes.some(round => round.started_at === data.last_run_at);
+    const batches = passes.map((round, index) => ({
+      title:tr('Completed search · Pass ', 'Завершённый поиск · Проход ') + (index + 1),
+      started:round.started_at, stages:round.stages,
+    }));
+    if (latest.length && !samePass)
+      batches.push({title:tr('Latest source check', 'Последняя проверка источников'), started:data.last_run_at, stages:latest});
+    const lastQuery = data?.last_telegram_query;
+    const queryStage = lastQuery?.stages?.find(stage => stage.stage === 'native' && stage.search_query);
+    const supplemental = queryStage && lastQuery.started_at === data?.additional_community_search?.started_at;
+    if (queryStage && !batches.some(batch => batch.started === lastQuery.started_at
+        && batch.stages.some(stage => stage.stage === 'native' && stage.search_query === queryStage.search_query))) {
+      batches.push({
+        title:tr('Last recorded Telegram query attempt', 'Последняя сохранённая попытка запроса в Telegram')
+          + (supplemental ? tr(' · Additional search',' · Дополнительный поиск') : ''),
+        started:lastQuery.started_at, stages:[queryStage], queryOnly:true,
+      });
+    }
+    if (!batches.length) {
+      count.textContent = data?.additional_community_search ? tr('No target check yet','Проверок пока нет') : tr('Not started','Не запущено');
+      const empty = data?.additional_community_search
+        ? tr('The additional community search is shown above. No target check has been recorded.',
+            'Дополнительный поиск сообществ показан выше. Сведений о проверке площадок пока нет.')
+        : tr('No Telegram discovery run recorded for this project yet. Partizan will show each source as research proceeds.',
+            'Поиска в Telegram по этому проекту ещё не было. Источники появятся по мере проверки.');
+      list.innerHTML = `<div class="live-opportunities-empty">${empty}</div>`;
     } else {
-      count.textContent = data.last_run_complete ? 'Saved run completed' : 'Saved run incomplete';
-      list.innerHTML = stages.map((stage, index) => {
-        const isWarning = ['FAILED_RETRYABLE', 'DEFERRED_RATE_LIMIT', 'BLOCKED', 'BUDGET_EXHAUSTED'].includes(stage.status);
-        const query = stage.search_query ? `<small>Search: ${escapeHtml(stage.search_query)}</small>` : '';
-        const languages = searchLanguages(stage);
-        const evidence = languages ? `<small data-stage-languages="${index}" data-i18n-ignore>${escapeHtml(languages)}</small>` : '';
-        const source = stage.source ? `<small>Source: ${escapeHtml(stage.source)}</small>` : '';
-        const checked = Number.isFinite(Number(stage.candidate_count)) && Number(stage.candidate_count) > 0
-          ? `<small>${Math.max(0, Number(stage.candidate_count))} community records observed · not necessarily publishable</small>` : '';
-        const linked = stage.linked_community_count > 0
-          ? `<small>${countText(stage.linked_community_count, 'new community reference')} awaiting verification</small>` : '';
-        const next = scheduleLabel(stage.next_attempt_at);
-        const timing = stage.next_attempt_at && new Date(stage.next_attempt_at).getTime() <= Date.now() ? 'Saved source cooldown ended' : 'Source may be checked after';
-        return `<div class="tg-discovery-row"><div class="tg-discovery-row-head"><b>${escapeHtml(stage.label)}</b><span class="${isWarning ? 'tg-discovery-warn' : ''}">${escapeHtml(discoveryStatus(stage.status))}</span></div><p>${escapeHtml(stage.detail || 'No additional details')}</p>${source}${query}${evidence}${checked}${linked}${next ? `<small>${timing} ${escapeHtml(next)}</small>` : ''}</div>`;
+      count.textContent = batches[0].queryOnly ? tr('Saved query','Сохранённый запрос')
+        : data?.last_run_complete || !latest.length
+          ? tr('Saved run completed','Проход завершён') : tr('Saved run incomplete','Проход не завершён');
+      list.innerHTML = batches.map(batch => {
+        const stamp = statusTime(batch.started);
+        const heading = batches.length > 1 || batch.queryOnly ? `<strong>${batch.title} · ${escapeHtml(stamp)}</strong>` : '';
+        return heading + rows(batch.stages);
       }).join('');
     }
-    const lastRun = scheduleLabel(data && data.last_run_at);
-    meta.innerHTML = [
-      lastRun ? `Saved run started: <b>${escapeHtml(lastRun)}</b>` : '',
-    ].filter(Boolean).join(' · ');
+    const lastRun = batches.length === 1 && !batches[0].queryOnly ? statusTime(batches[0].started) : '';
+    meta.textContent = lastRun ? tr('Saved run started · ','Начало прохода · ') + lastRun : '';
   };
 
   const freshnessLabel = (value) => ({
@@ -511,7 +585,7 @@
     if (!value) return '';
     const parsed = new Date(value);
     if (Number.isNaN(parsed.getTime())) return '';
-    return parsed.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    return parsed.toLocaleDateString(tr('en-GB','ru-RU'), { timeZone:'Europe/Moscow', month:'short', day:'numeric' });
   };
 
   const scorePill = (label, value) => {
@@ -540,29 +614,52 @@
   const publicRationale = value => /observed audience evidence|confidence=|fit=|intent_hits=/i.test(value || '')
     ? 'A readable audience-fit explanation is not available in this saved record. Review the saved community assessment before choosing a publication target.' : value;
   const card = (item, stale = false) => {
-    const expires = formatDate(item.expires_at);
-    const checked = formatDate(item.last_checked_at);
-    const groupMessage = item.platform === 'TELEGRAM' && item.kind === 'STANDALONE_POST';
+    const expires = statusTime(item.expires_at);
+    const checked = statusTime(item.last_checked_at);
+    const telegram = item.platform === 'TELEGRAM';
+    const groupMessage = telegram && item.kind === 'STANDALONE_POST';
+    const kind = telegram ? ({
+      STANDALONE_POST:tr('Group message','Сообщение в группу'),
+      COMMENT:tr('Channel comment','Комментарий к посту канала'),
+      REPLY:tr('Group reply','Ответ в группе'),
+    })[item.kind] || item.kind : item.kind;
+    const meta = [telegram ? 'Telegram' : item.platform, kind,
+      expires && tr('Useful until ', 'Срок актуальности до ') + expires,
+      checked && tr('Checked ', 'Проверено ') + checked,
+    ].filter(Boolean).join(' · ');
+    const key = escapeHtml(item.opportunity_id || JSON.stringify([item.platform, item.kind, item.url]));
     const savedAccess = item.platform === 'TELEGRAM' && item.publishability === 'READY';
     const accessLabel = savedAccess ? 'Write access was confirmed' : publishabilityLabel(item.publishability);
     const skipAccessBoilerplate = savedAccess && /^Preflight this (?:Telegram community before drafting a standalone post|latest unblocked Telegram surface before drafting content)\.$/i.test(item.recommended_action ?? '');
     const recommendation = skipAccessBoilerplate ? '' : item.recommended_action;
     const accessDetail = savedAccess && /^Telegram publisher preflight: READY(?:\s*\([^)]*\))?$/i.test(item.publishability_detail ?? '')
       ? 'This saved check confirms neither a draft nor permission to send.' : item.publishability_detail;
-    const title = groupMessage ? String(item.title ?? '').replace(/ — community post surface$/, '') : item.title;
+    const title = telegram ? String(item.title ?? '').replace(/ — (?:community post surface|latest participation surface|fresh Telegram thread)$/, '') : item.title;
     const rationale = publicRationale(item.rationale);
     const details = [
       rationale ? `<p>${escapeHtml(rationale)}</p>` : '',
-      recommendation ? `<div class="live-opportunity-action"><b>Partizan recommends</b><p>${escapeHtml(recommendation)}</p></div>` : '',
-      accessDetail ? `<p>${escapeHtml(accessDetail)}</p>` : '',
+      recommendation ? `<div class="live-opportunity-action"><b data-ui-copy>Partizan recommends</b><p>${escapeHtml(serviceCopy(recommendation))}</p></div>` : '',
+      accessDetail ? `<p>${escapeHtml(serviceCopy(accessDetail))}</p>` : '',
     ].join('');
-    return `<article class="live-opportunity${stale ? ' live-opportunity-stale' : ''}">
+    return `<article class="live-opportunity${stale ? ' live-opportunity-stale' : ''}" data-saved-target="${key}">
       <div class="live-opportunity-top"><strong>${escapeHtml(title)}</strong><div class="live-opportunity-badges"><span class="live-opportunity-badge">${escapeHtml(freshnessLabel(item.freshness))}</span><span class="live-opportunity-badge ${badgeClass(item.publishability)}">${escapeHtml(accessLabel)}</span>${item.status === 'PUBLISHED' ? '<span class="live-opportunity-badge ready">Published</span>' : ''}</div></div>
-      <div class="live-opportunity-meta">${escapeHtml(item.platform)} · ${groupMessage ? 'Group message' : escapeHtml(item.kind)}${expires ? ` · useful until ${escapeHtml(expires)}` : ''}${checked ? ` · checked ${escapeHtml(checked)}` : ''}</div>
+      <div class="live-opportunity-meta">${escapeHtml(meta)}</div>
       <div class="live-opportunity-links"><a href="${escapeHtml(item.url)}" target="_blank" rel="noopener noreferrer">${groupMessage ? 'Open group' : 'Open target'} ↗</a></div>
-      ${details ? `<details><summary data-i18n="Подробности проверки">Check details</summary>${details}</details>` : ''}
-      ${item.suggested_content ? `<details><summary>Draft Partizan would review before publishing</summary><pre>${escapeHtml(item.suggested_content)}</pre></details>` : ''}
+      ${details ? `<details data-saved-detail="check"><summary data-i18n="Подробности проверки">Check details</summary>${details}</details>` : ''}
+      ${item.suggested_content ? `<details data-saved-detail="draft"><summary>Draft Partizan would review before publishing</summary><pre>${escapeHtml(item.suggested_content)}</pre></details>` : ''}
     </article>`;
+  };
+
+  // The server matches Telegram cards to the current confirmed registry snapshot
+  // and applies account restrictions. This list shows checks, never send permissions.
+  const activeTarget = item => {
+    if (item.platform !== 'TELEGRAM')
+      return item.freshness !== 'STALE' && !['DISMISSED', 'STALE'].includes(item.status);
+    if (item.status !== 'ACTIVE' || item.publishability !== 'READY'
+        || !['NEW','FRESH','EXPIRING_SOON'].includes(item.freshness)) return false;
+    if (item.kind === 'STANDALONE_POST') return /^https:\/\/(?:t\.me|telegram\.me)\/[A-Za-z0-9_]{5,32}\/?$/i.test(item.url);
+    return ['COMMENT','REPLY'].includes(item.kind)
+      && /^https:\/\/(?:t\.me|telegram\.me)\/[A-Za-z0-9_]{5,32}\/[1-9]\d*\/?$/i.test(item.url);
   };
 
   const researchCard = (item) => {
@@ -589,23 +686,31 @@
     </article>`;
   };
 
-  const render = (items) => {
+  const render = items => {
     const panel = ensurePanel();
     if (!panel) return;
     const list = panel.querySelector('.live-opportunities-list');
     const count = panel.querySelector('.live-opportunities-count');
-    const isActive = item => item.freshness !== 'STALE' && (item.platform === 'TELEGRAM'
-      ? item.kind === 'STANDALONE_POST' && item.status === 'ACTIVE' && item.publishability === 'READY'
-      : !['DISMISSED', 'STALE'].includes(item.status));
-    const active = items.filter(isActive);
-    const history = items.filter(item => !isActive(item));
+    const active = items.filter(activeTarget);
+    const history = items.filter(item => !activeTarget(item));
+    const projectId = currentProjectId();
+    const sameProject = targetsSnapshot?.projectId === projectId;
+    const markup = !items.length
+      ? '<div class="live-opportunities-empty" data-ui-copy>No live opportunities yet. New operational discoveries will appear here automatically.</div>'
+      : active.map(item => card(item)).join('')
+        + (history.length ? `<details class="live-opportunities-history" data-saved-detail="history"><summary>Historical snapshots · ${history.length}</summary><div class="live-opportunities-list">${history.map(item => card(item, true)).join('')}</div></details>` : '');
+    if (sameProject && targetsSnapshot.markup === markup) return;
+    const key = node => JSON.stringify([node.closest('[data-saved-target]')?.dataset.savedTarget, node.dataset.savedDetail]);
+    const expanded = new Set(sameProject ? Array.from(list.querySelectorAll('details[open]'), key) : []);
+    const focused = sameProject && list.contains(document.activeElement) ? document.activeElement : null;
+    const focusKey = focused?.matches('summary') ? key(focused.parentElement) : null;
     count.textContent = active.length ? `${active.length} active` : 'No active';
-    if (!active.length && !history.length) {
-      list.innerHTML = '<div class="live-opportunities-empty">No live opportunities yet. New operational discoveries will appear here automatically.</div>';
-      return;
+    list.innerHTML = markup;
+    targetsSnapshot = {projectId, items, markup};
+    for (const node of list.querySelectorAll('details[data-saved-detail]')) {
+      if (expanded.has(key(node))) node.open = true;
+      if (focusKey === key(node)) node.querySelector('summary')?.focus({preventScroll:true});
     }
-    list.innerHTML = active.slice(0, 8).map((item) => card(item)).join('')
-      + (history.length ? `<details class="live-opportunities-history"><summary>Historical snapshots · ${history.length}</summary><div class="live-opportunities-list">${history.slice(0, 12).map((item) => card(item, true)).join('')}</div></details>` : '');
   };
 
   const renderResearch = (items) => {
@@ -729,7 +834,7 @@
     list.innerHTML = `<div class="live-opportunities-error">${escapeHtml(message)}</div>`;
   };
 
-  const loadLive = async (projectId) => {
+  const loadLive = async (projectId, generation) => {
     const panel = ensurePanel();
     if (!panel) return;
     try {
@@ -737,18 +842,20 @@
         credentials: 'same-origin',
         headers: { Accept: 'application/json' },
       });
-      if (currentProjectId() !== projectId) return;
+      if (generation !== loadGeneration || currentProjectId() !== projectId) return;
       if (response.status === 401 || response.status === 403) {
+        targetsSnapshot = null;
         panel.classList.add('hidden');
         return;
       }
       if (!response.ok) throw new Error(`Live opportunities unavailable (${response.status})`);
       const payload = await response.json();
-      if (currentProjectId() !== projectId) return;
+      if (generation !== loadGeneration || currentProjectId() !== projectId) return;
       panel.classList.remove('hidden');
       render(Array.isArray(payload) ? payload : []);
     } catch (error) {
-      if (currentProjectId() !== projectId) return;
+      if (generation !== loadGeneration || currentProjectId() !== projectId) return;
+      targetsSnapshot = null;
       renderError(panel, error && error.message ? error.message : 'Live opportunities are temporarily unavailable.');
     }
   };
@@ -802,7 +909,7 @@
       if (generation !== discoveryGeneration) return;
       discoveryReadState = { projectId, status: 'READY' };
       hasNoSearchHistory = payload?.status === 'NOT_RUN' && !payload.latest_search && !payload.last_run_at
-        && !payload.additional_community_search && !['SEARCHING','SCHEDULED','RETRY_SCHEDULED'].includes(payload.activity?.state);
+        && !payload.additional_community_search && !payload.last_telegram_query && !['SEARCHING','SCHEDULED','RETRY_SCHEDULED'].includes(payload.activity?.state);
       renderDiscovery(payload);
     } catch (error) {
       if (currentProjectId() !== projectId) return;
@@ -823,12 +930,13 @@
     if (!projectId) return;
     if (projectId !== lastProjectId) {
       communitiesTab = 'saved';
+      targetsSnapshot = null;
       activitySnapshot = null; workspaceSnapshot = null; renderActivityStatus();
       [PANEL_ID, RESEARCH_PANEL_ID, DISCOVERY_PANEL_ID, COMMUNITIES_PANEL_ID].forEach(id => document.getElementById(id)?.classList.add('hidden'));
     }
     lastProjectId = projectId;
     const generation = ++loadGeneration;
-    await Promise.allSettled([loadLive(projectId), loadResearch(projectId), loadDiscovery(projectId), loadCommunities(projectId, generation)]);
+    await Promise.allSettled([loadLive(projectId, generation), loadResearch(projectId), loadDiscovery(projectId), loadCommunities(projectId, generation)]);
   };
 
   const refreshIfProjectChanged = () => {
@@ -865,11 +973,10 @@
 
   window.addEventListener('partizan:languagechange', () => {
     renderActivityStatus();
-    if (!activitySnapshot || activitySnapshot.projectId !== currentProjectId()) return;
-    document.querySelectorAll('.tg-discovery-row [data-stage-languages]').forEach(node => {
-      const stage = activitySnapshot.stages[node.dataset.stageLanguages];
-      if (stage) node.textContent = searchLanguages(stage);
-    });
+    if (targetsSnapshot?.projectId === currentProjectId()) render(targetsSnapshot.items);
+    const panel = document.getElementById(DISCOVERY_PANEL_ID);
+    if (panel && activitySnapshot?.projectId === currentProjectId())
+      renderSources(panel, activitySnapshot.discovery);
   });
   window.addEventListener('partizan:launch-state-request', event => {
     const id = event.detail?.projectId;

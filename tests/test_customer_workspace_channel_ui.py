@@ -60,7 +60,11 @@ def test_channels_expose_bounded_telegram_automation_controls() -> None:
     assert "data-telegram-automation-enable" in javascript
     assert "data-telegram-automation-pause" in javascript
     assert "data-telegram-automation-revoke" in javascript
-    assert "maximum of" in javascript
+    assert "/telegram/automation/joins" in javascript
+    assert "data-telegram-joins-disable" in javascript
+    assert "Each text needs your approval before sending." in javascript
+    assert "Automatic joins off." in javascript
+    assert "Maximum confirmed publishes per rolling 24 hours" in javascript
     assert "per 24 hours" in javascript
     assert "I explicitly authorize Partizan" in javascript
     assert "Re-enabling requires explicit authorization again" in javascript

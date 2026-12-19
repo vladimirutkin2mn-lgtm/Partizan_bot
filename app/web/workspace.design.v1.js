@@ -42,8 +42,14 @@
     if (e.key === 'Escape' && nav.classList.contains('task-menu-open')) { toggleMore(false); more.focus(); }
   });
   const queue = $('workspace-review-queue'), homeReview = $('workspace-next-review');
+  const archivedDrafts = document.createElement('details');
+  archivedDrafts.id = 'review-previous-drafts';
+  archivedDrafts.className = 'design-disclosure';
+  archivedDrafts.dataset.designGroup = 'review';
+  archivedDrafts.hidden = true;
+  queue.after(archivedDrafts);
   let actionRead = {state:'loading', items:[]}, actionProject = null;
-  let reviewQueueMarkup = '';
+  let reviewQueueMarkup = '', reviewArchiveMarkup = '';
   const mobileBalance = document.createElement('button');
   mobileBalance.type = 'button'; mobileBalance.className = 'ws-section-button task-mobile-balance';
   mobileBalance.dataset.v3Balance = ''; mobileBalance.textContent = 'Growth balance';
@@ -110,6 +116,7 @@
   projectEntry.textContent = 'Product brief';
   const primary = document.createElement('span'); primary.className = 'task-nav-label task-nav-primary'; primary.textContent = 'Workspace';
   const homeTab = nav.querySelector('[data-tab="overview"]'), resultsTab = nav.querySelector('[data-tab="activity"]');
+  homeTab.addEventListener('click', () => window.PartizanChannels?.refreshDrafts());
   const channelsTab = nav.querySelector('[data-tab="channels"]');
   const mobileNav = window.matchMedia?.('(max-width:760px)');
   const arrangeNavigation = () => {
@@ -275,13 +282,14 @@
     $('workspace-status').hidden = true;
     document.querySelector('.hero-actions').hidden = !signedIn;
     $('design-page-subtitle').hidden = false;
-    setText($('design-page-subtitle'), projectMode ? 'Your product, sources and saved versions.' : onResults ? ({results:'Recorded outcomes, work and spending.',activity:'Searches, decisions and confirmed deliveries.',review:'Messages waiting for your decision.',strategy:'Who we are looking for, how we write, and the evidence behind the approach.'})[workspaceSection] : ({ overview: '', channels: 'Choose what Partizan can do on each platform.', settings: 'Your budget, accounts and project.' })[tab] || '');
+    setText($('design-page-subtitle'), projectMode ? 'Your product, sources and saved versions.' : onResults ? ({results:'Recorded outcomes, work and spending.',activity:'Searches, decisions and confirmed deliveries.',review:reviewText('Only drafts marked Ready can be confirmed.', 'Согласовать можно только готовые черновики.'),strategy:'Who we are looking for, how we write, and the evidence behind the approach.'})[workspaceSection] : ({ overview: '', channels: 'Choose what Partizan can do on each platform.', settings: 'Your budget, accounts and project.' })[tab] || '');
     if (tab === 'experiments') resultSection = 'tests';
     else if (tab === 'activity' && resultSection === 'tests') resultSection = 'performance';
     filterResults();
     if (tab !== 'overview' || !signedIn) closeReview();
   };
   const showResult = (name, scroll = true) => {
+    if (['review','progress','history'].includes(name)) window.PartizanChannels?.refreshDrafts();
     workspaceSection = name === 'review' ? 'review' : ['progress', 'history'].includes(name) ? 'activity' : ['research', 'tests'].includes(name) ? 'strategy' : 'results';
     resultSection = name;
     const button = name === 'tests' ? tests : document.querySelector('.tab-button[data-tab="activity"]');
@@ -514,11 +522,11 @@
       ? drafts.length ? [
         ready ? reviewText(
           `${ready} Telegram ${ready === 1 ? 'draft needs' : 'drafts need'} review now.`,
-          `Можно согласовать черновиков Telegram: ${ready}.`,
+          `Готовы к согласованию в Telegram: ${ready}.`,
         ) : '',
         waiting ? reviewText(
-          `${waiting} Telegram ${waiting === 1 ? 'draft is waiting' : 'drafts are waiting'} for access or setup.`,
-          `Ждут проверки доступа или настройки: ${waiting}.`,
+          `${waiting} Telegram ${waiting === 1 ? 'draft cannot' : 'drafts cannot'} be sent. See the reason in the queue.`,
+          `Пока нельзя отправить: ${waiting}. Причины указаны в очереди.`,
         ) : '',
       ].filter(Boolean).join(' ') : 'No Telegram drafts need review right now.'
       : current && actionRead.state === 'unavailable' ? 'The current Review queue could not be read.' : '';
@@ -537,13 +545,9 @@
     || reviewText('Saved draft', 'Сохранённый черновик');
   const queueState = action => {
     if (canReviewNow(action)) return ['Ready for your confirmation', 'Можно подтвердить отправку'];
-    if (action.review_blocker_code === 'TELEGRAM_ACCOUNT_CHANGED') {
-      return ['Telegram account changed', 'Аккаунт Telegram изменился'];
-    }
-    if (action.review_blocker_code === 'TELEGRAM_ACCOUNT_REQUIRED') {
-      return ['Telegram account needed', 'Нужен аккаунт Telegram'];
-    }
-    if (action.review_blocker_code === 'WAITING_FOR_GROUP_ACCESS' || action.review_only === true) {
+    const blocker = window.PartizanChannels?.reviewBlocker(action.review_blocker_code);
+    if (blocker) return blocker.title;
+    if (!action.review_blocker_code && !action.review_publish_blocker && action.review_only === true) {
       return ['Waiting for group access check', 'Ожидает проверки доступа к группе'];
     }
     return ['Setup required before sending', 'Перед отправкой нужна настройка'];
@@ -573,23 +577,24 @@
   $('review-footer').querySelector('button').addEventListener('click', () => {
     resultsNav.querySelector('[data-design-result="history"]').click();
   });
+  const draftStamp = action => {
+    const prepared = action.prepared_at && new Date(action.prepared_at);
+    return prepared && Number.isFinite(prepared.getTime()) ? prepared.toLocaleString(reviewText('en-GB','ru-RU'),
+      {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit', timeZone:'Europe/Moscow'}) + reviewText(' MSK',' МСК') : '';
+  };
   const draftCard = action => {
     const ready = canReviewNow(action);
     const [state, translated] = queueState(action);
-    const sender = ['TELEGRAM_ACCOUNT_CHANGED','TELEGRAM_ACCOUNT_REQUIRED'].includes(action.review_blocker_code)
-      ? '' : action.review_sender_label;
-    const prepared = action.prepared_at && new Date(action.prepared_at);
-    const stamp = prepared && Number.isFinite(prepared.getTime()) ? prepared.toLocaleString(reviewText('en-GB','ru-RU'),
-      {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit', timeZone:'Europe/Moscow'}) + reviewText(' MSK',' МСК') : '';
+    const blocker = window.PartizanChannels?.reviewBlocker(action.review_blocker_code);
+    const sender = blocker?.account ? '' : action.review_sender_label;
+    const stamp = draftStamp(action);
     const type = action.action_type === 'STANDALONE_POST' ? reviewText('Group message','Сообщение в группу')
       : action.action_type === 'REPLY' ? reviewText('Reply','Ответ') : reviewText('Comment','Комментарий');
-    const reason = action.review_blocker_code === 'WAITING_FOR_GROUP_ACCESS'
-      ? reviewText('Access must be verified for this group and sender.', 'Нужно проверить доступ к этой группе для выбранного отправителя.')
-      : reviewText(state, translated);
+    const reason = blocker ? reviewText(...blocker.help) : reviewText(state, translated);
     return `<article class="task-queue-row" data-draft-state="${ready ? 'ready' : 'waiting'}">
       <div class="v5-draft-meta"><span data-i18n="${escapeHtml(translated)}">${escapeHtml(state)}</span><small>${escapeHtml(stamp)}</small></div>
       <div><strong data-i18n-ignore>${escapeHtml(queueTitle(action))}</strong><small>${action.platform === 'TELEGRAM' ? 'Telegram' : 'Reddit'} · ${type}</small></div>
-      <blockquote>${escapeHtml(action.content_text || reviewText('Text unavailable','Текст недоступен'))}</blockquote>
+      <blockquote data-i18n-ignore>${escapeHtml(action.content_text || reviewText('Text unavailable','Текст недоступен'))}</blockquote>
       <small>${reviewText('Sender','Отправитель')} · <b data-i18n-ignore>${escapeHtml(sender || reviewText('Not confirmed','Не подтверждён'))}</b></small>
       ${!ready && reason !== reviewText(state,translated) ? `<p>${escapeHtml(reason)}</p>` : ''}
       <button class="button ${ready ? 'button-primary' : 'button-secondary'}" type="button" data-review-community-action="${escapeHtml(action.action_id)}">${ready ? reviewText('Review draft','Проверить текст') : reviewText('What blocks sending?','Что мешает отправке')}</button>
@@ -615,7 +620,9 @@
     ) : '';
     homeReview.hidden = !rows.length;
     const first = rows[0], context = action => (action.platform === 'TELEGRAM' ? 'Telegram' : 'Reddit')
-      + ' · ' + (action.action_type === 'STANDALONE_POST' ? 'Standalone group message' : action.action_type === 'REPLY' ? 'Reply' : 'Comment') + ' · Not sent';
+      + ' · ' + (action.action_type === 'STANDALONE_POST' ? reviewText('Standalone group message','Сообщение в группу')
+        : action.action_type === 'REPLY' ? reviewText('Reply','Ответ') : reviewText('Comment','Комментарий'))
+      + (canReviewNow(action) ? reviewText(' · Not sent',' · Не отправлено') : reviewText(' · Confirmation unavailable',' · Согласование недоступно'));
     const button = $('workspace-next-review-open');
     if (first) {
       const state = canReviewNow(first) ? reviewText('Needs your review', 'На согласование') : reviewText(...queueState(first));
@@ -624,7 +631,7 @@
       setText($('workspace-next-review-label'), state);
       setText($('workspace-next-review-title'), queueTitle(first));
       setText($('workspace-next-review-context'), context(first));
-      setText(button, canReviewNow(first) ? 'Review draft' : 'View draft');
+      setText(button, canReviewNow(first) ? 'Review draft' : reviewText('What blocks sending?', 'Что мешает отправке'));
       button.dataset.reviewCommunityAction = first.action_id;
     } else {
       delete homeReview.dataset.reviewReady;
@@ -639,18 +646,36 @@
       queue.innerHTML = html;
     }
     queue.classList.toggle('v5-drafts', Boolean(rows.length));
+    const previous = actionRead.previous || [];
+    archivedDrafts.hidden = !previous.length;
+    if (!previous.length) archivedDrafts.open = false;
+    const archive = previous.length ? `<summary>${reviewText('Drafts from previous plans','Черновики прошлых планов')} · ${previous.length}</summary>
+      <p>${reviewText('These drafts are saved for reference. They cannot be sent.', 'Эти черновики сохранены для просмотра. Отправка недоступна.')}</p>
+      ${previous.map(action => `<div class="task-queue-row">
+        <div><strong data-i18n-ignore>${escapeHtml(window.PartizanChannels?.actionDestinationName(action, actionProject) || queueTitle(action))}</strong>
+        <small>${escapeHtml(draftStamp(action))}</small></div>
+        <button type="button" class="ws-text-link" data-review-community-action="${escapeHtml(action.action_id)}">${reviewText('View draft','Посмотреть черновик')}</button>
+      </div>`).join('')}` : '';
+    if (reviewArchiveMarkup !== archive) {
+      reviewArchiveMarkup = archive;
+      archivedDrafts.innerHTML = archive;
+    }
     applyReviewFilter();
     syncTelegramReview();
   };
-  window.addEventListener('partizan:languagechange', renderReviewQueue);
+  window.addEventListener('partizan:languagechange', () => { renderReviewQueue(); syncTabs(); });
   window.addEventListener('partizan:community-actions-rendered', event => {
     const {projectId, state, actions} = event.detail || {};
     const currentProject = new URLSearchParams(location.search).get('project');
     if (projectId && currentProject === projectId) {
       actionProject = projectId;
-      actionRead = {state, items:(actions || []).filter(action => ['PREPARED', 'APPROVED'].includes(action.action_status)
-        && action.saved_from_previous_plan !== true
-        && (action.review_queue_eligible === true || (action.review_queue_eligible == null && action.review_publish_allowed === true)))};
+      const pending = (actions || []).filter(action => ['PREPARED', 'APPROVED'].includes(action.action_status));
+      actionRead = {state,
+        items:pending.filter(action => action.saved_from_previous_plan !== true
+          && (action.review_queue_eligible === true || (action.review_queue_eligible == null && action.review_publish_allowed === true))),
+        previous:pending.filter(action => action.saved_from_previous_plan === true)
+          .sort((a,b) => (Date.parse(b.prepared_at) || 0) - (Date.parse(a.prepared_at) || 0)),
+      };
       renderReviewQueue();
     }
     syncSummary();

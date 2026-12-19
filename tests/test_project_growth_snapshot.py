@@ -209,6 +209,44 @@ class TestProjectGrowthSnapshot(unittest.TestCase):
         self.assertIsNone(q.facts.goal_count)
         self.assertIn("goal_cohort_unavailable", q.diagnostics)
 
+    def test_channel_switch_and_product_forecast_have_separate_diagnostics(self):
+        self.save("customer_telegram_connection", self.project_id, {
+            "project_id": self.project_id, "status": "ACTIVE", "telegram_user_id": 1234,
+        })
+        self.save("customer_telegram_automation_authorization", self.project_id, {
+            "project_id": self.project_id, "status": "ENABLED", "max_publishes_per_day": 2,
+            "allow_community_joins": False,
+        })
+        self.save("growth_mandate", self.product_id, {
+            "product_id": self.product_id, "status": "ACTIVE", "allowed_platforms": ["TELEGRAM"],
+        })
+        for channels, preference, reason in (
+            (None, "AUTO", "forecast_channels_missing"),
+            ([], "AUTO", "forecast_channels_missing"),
+            (["  "], "AUTO", "forecast_channels_missing"),
+            (["INSTAGRAM"], "AUTO", "telegram_excluded_from_forecast"),
+            ([], "RESEARCH_ONLY", "forecast_channels_missing"),
+            ([], "OFF", "telegram_channel_off"),
+            (["TELEGRAM"], "OFF", "telegram_channel_off"),
+            (["TELEGRAM"], " off ", "telegram_channel_off"),
+        ):
+            with self.subTest(channels=channels, preference=preference):
+                self.project["channel_preferences"]["TELEGRAM"] = preference
+                self.save("customer_acquisition_projects", self.project_id, self.project)
+                self.save("product_intake", self.product_id, {
+                    "product": {**self.product, "allowed_channels": channels},
+                })
+                snapshot = self.capture()
+                self.assertEqual(set(snapshot.diagnostics) & {
+                    "forecast_channels_missing", "telegram_excluded_from_forecast",
+                    "telegram_channel_off", "telegram_not_selected",
+                }, {reason})
+                self.assertFalse(snapshot.mechanism_supported)
+                self.assertNotIn("TELEGRAM", snapshot.allowed_channels)
+                self.assertEqual(snapshot.facts.legacy_connected_profiles, 1)
+                self.assertEqual(snapshot.planning.available_profiles, 0)
+                self.assertIsNone(snapshot.planning.project_limit)
+
     def test_aggregate_live_event_verifies_delivery_but_not_unique_customers(self):
         self.key(verified=False)
         experiment, _ = self.experiment()

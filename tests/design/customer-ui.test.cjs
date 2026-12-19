@@ -1136,7 +1136,7 @@ test('fresh standalone Telegram groups show checked access without implying a pr
   const historical = [
     { ...group, title: 'Join needed group', url: 'https://t.me/join_needed', publishability: 'JOIN_REQUIRED' },
     { ...group, title: 'Stale group', url: 'https://t.me/stale_group', status: 'STALE', freshness: 'STALE' },
-    { ...group, title: 'Saved comment', url: 'https://t.me/example_channel/12', kind: 'COMMENT' },
+    { ...group, title: 'Saved comment', url: 'https://t.me/example_channel/12', kind: 'COMMENT', status: 'PUBLISHED' },
   ];
   const registry = { community_id: 'current-group', title: group.title, handle: 'example_group', community_url: group.url, audience_decision: 'CONFIRMED', standalone_target_url: group.url, snapshot_state: 'CHECKED', write_access_state: 'READY' };
   const ui = await open('/workspace', { query: '?project=project-1', respond: call => {
@@ -1340,15 +1340,15 @@ test('latest Telegram search separates access checks, source coverage and the cu
     if (call.url.endsWith('/community-actions')) return [current, {...current, action_id:'previous-draft', saved_from_previous_plan:true}];
   }}); t.after(ui.close);
   const {d} = ui;
-  assert.match(d.querySelector('.task-latest-search').textContent, /Last completed search.*5 targets checked.*1 with write access/);
+  assert.match(d.querySelector('.task-latest-search').textContent, /Last completed search.*5 access checks.*1 confirmed/);
   assert.doesNotMatch(d.querySelector('.task-latest-search').textContent, /10 community records|2 drafts/);
   d.querySelector('#growth-dashboard [data-task-search-details]').click(); await flush();
   const summary = d.querySelector('[data-latest-search-result]');
   assert.match(summary.querySelector('[data-additional-community-search]').textContent,
     /Additional community search.*2 new community references.*Telegram returned no new communities/);
   assert.equal(d.getElementById('design-page-title').textContent, 'Activity');
-  assert.match(summary.textContent, /Targets checked.*5.*Write access confirmed.*1.*Join needed.*1.*Not ready after access check.*3/s);
-  assert.match(summary.querySelector('[data-latest-search-drafts]').textContent, /wasn.t recorded/);
+  assert.match(summary.textContent, /Access checks.*5.*Write access confirmed.*1.*Join needed.*1.*Not ready after access check.*3/s);
+  assert.match(summary.querySelector('[data-latest-search-drafts]').textContent, /Drafts are prepared separately.*Review queue/);
   assert.equal(d.querySelector('.discovery-source-details').open, false);
   const review = d.querySelector('#discovery-activity-status [data-latest-search-review]');
   assert.match(review.textContent, /1 Telegram draft needs review now/);
@@ -3530,4 +3530,358 @@ test('V5 failed focused channel reads cannot restore stale settings on language 
     assert.deepEqual(mutations(ui), []);
     assert.deepEqual(ui.errors, []);
   }
+});
+
+test('resume shows the saved Telegram scopes and balance without modifying permissions', async t => {
+  const data = structuredClone(fixture);
+  data.autopilot.autopilot_status = 'PAUSED';
+  data.autopilot.growth_balance.available_usd = 9.999;
+  const grant = {...managePermission, review_policy:'REQUIRE_APPROVAL', max_publishes_per_day:2};
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:data, respond:manageRespond(manageChannels(), call => {
+    if (call.url.endsWith('/telegram/automation')) return grant;
+  })}); t.after(ui.close);
+  ui.d.getElementById('resume-button').click();
+  const rows = ui.d.getElementById('resume-permissions');
+  const facts = () => Object.fromEntries([...rows.querySelectorAll('dt')].map(dt => [dt.textContent, dt.nextElementSibling.textContent]));
+  assert.equal(rows.hidden, false);
+  assert.equal(facts().Sender, '@demo_profile');
+  assert.match(facts().Messages, /approve each text/);
+  assert.equal(facts()['Automatic joins'], 'Off');
+  assert.equal(facts()['Publish limit per 24 hours'], '2');
+  assert.match(facts()['Available balance'], /9.999/);
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:channel-launch-state', {detail:{
+    projectId:'project-2',channel:{mode:'AUTO'},reviewPolicy:'AUTOMATIC',groupJoins:true,
+  }}));
+  assert.equal(facts()['Automatic joins'], 'Off');
+  ui.d.querySelector('#workspace-status-confirmation [data-status-cancel]').click();
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('turning off automatic joins only removes that scope, without reauthorizing execution', async t => {
+  const grant = {...managePermission, review_policy:'REQUIRE_APPROVAL', max_publishes_per_day:2, allow_community_joins:true};
+  const ui = await open('/workspace', {query:'?project=project-1',respond:manageRespond(manageChannels(), call => {
+    if (call.url.endsWith('/telegram/automation/joins')) {
+      grant.allow_community_joins = false;
+      return grant;
+    }
+    if (call.url.endsWith('/telegram/automation')) return grant;
+  })}); t.after(ui.close);
+  await enterTelegram(ui);
+  const toggle = ui.d.querySelector('[data-telegram-joins-disable]');
+  assert.equal(ui.d.querySelector('[name=confirm_client_owned_execution]').checked, false);
+  toggle.click(); toggle.click(); await flush(); await flush();
+  assert.deepEqual(mutations(ui).map(c => [c.method,c.url,Boolean(c.body)]), [
+    ['DELETE','/customer/workspace/project-1/telegram/automation/joins',false],
+  ]);
+  assert.equal(ui.d.querySelector('[data-telegram-joins-disable]'), null);
+  assert.equal(ui.d.querySelector('[name=allow_community_joins]').checked, false);
+  assert.equal(ui.d.querySelector('[name=max_publishes_per_day]').value, '2');
+  assert.deepEqual(ui.errors, []);
+});
+
+test('saved work includes a later Telegram draft beyond the old four-row cutoff', async t => {
+  const data = structuredClone(fixture);
+  data.autopilot.waiting_experiments = Array.from({length:9}, (_,i) => ({
+    experiment_id:'test-draft-'+i,platform:'TELEGRAM',action_type:'COMMENT',status:'DRAFT',action_status:'PREPARED',
+  }));
+  const ui = await open('/workspace', {query:'?project=project-1',fixture:data,respond(call) {
+    if (call.url.endsWith('/community-actions')) return [{
+      experiment_id:'test-draft-8', platform:'TELEGRAM', action_id:'last-saved-draft', action_type:'COMMENT',
+      action_status:'PREPARED', target_url:'https://t.me/demo_group/712', content_text:'Last saved text',
+      saved_from_previous_plan:true, review_queue_eligible:false, review_publish_allowed:false,
+    }];
+  }}); t.after(ui.close);
+  assert.match(ui.d.querySelector('#current-work [data-experiment-id="test-draft-8"]').textContent, /Last saved text/);
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('V5 Recent events accepts fresh search and draft records after the report snapshot with separate server cutoffs', async t => {
+  const data = acquisitionFixture();
+  data.autopilot.autopilot_status = 'ACTIVE';
+  const projectId = data.project.project_id;
+  const activity = {
+    ...activityExample(), as_of:'2026-11-27T22:00:00Z', last_success_at:'2026-11-27T21:38:00Z',
+    last_attempt_at:'2026-11-27T21:37:00Z', next_at:'2026-11-28T03:38:00Z',
+    execution:{recorded_at:'2026-11-27T21:44:00Z', state:'NOT_SENT', reason_code:'NO_OTHER_ELIGIBLE_TARGET'},
+  };
+  const actions = [
+    {platform:'TELEGRAM', action_id:'fresh', action_type:'COMMENT', action_status:'PREPARED',
+      prepared_at:'2026-11-27T21:39:00Z', opportunity_title:'Fresh discussion'},
+    {platform:'TELEGRAM', action_id:'later', action_type:'COMMENT', action_status:'PREPARED',
+      prepared_at:'2026-11-27T22:01:00.375Z', opportunity_title:'Later discussion'},
+    {platform:'TELEGRAM', action_id:'future', action_type:'COMMENT', action_status:'PREPARED',
+      prepared_at:'2026-11-27T22:01:01Z', opportunity_title:'Future discussion'},
+    {platform:'TELEGRAM', action_id:'oldest', action_type:'COMMENT', action_status:'PREPARED',
+      prepared_at:'2026-11-21T23:59:59Z', opportunity_title:'Oldest discussion'},
+  ];
+  data.performance.periods['7'].publications = [{platform:'TELEGRAM', action_id:'invalid', published_at:'2026-11-27T21:40:00Z', title:'After report'}];
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:data, respond(call) {
+    if (call.url.endsWith('/channels')) return activityChannels();
+    if (call.url.endsWith('/community-actions')) return actions;
+    if (call.url.endsWith('/telegram-discovery')) return {activity, stages:[], latest_search:{
+      completed_at:activity.last_success_at, access:{checked:6, ready:4, excluded:2, join_required:0},
+    }};
+  }});
+  t.after(ui.close);
+  const {w,d} = ui;
+  const panel = d.getElementById('activity-timeline');
+  assert.match(panel.textContent,/Access checks · 6/);
+  assert.match(panel.textContent,/No other Telegram target qualified/);
+  assert.match(panel.textContent,/Draft prepared.*Fresh discussion/s);
+  assert.match(panel.textContent,/Oldest discussion/);
+  assert.doesNotMatch(panel.textContent,/After report|Future discussion|Later discussion/);
+  assert.match(panel.querySelector('time[datetime="2026-11-27T21:38:00.000Z"]').textContent,/28 Nov 2026.*00:38 MSK/);
+  const lang = d.getElementById('partizan-ui-language');
+  lang.value='ru'; lang.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.match(panel.textContent,/Проверок доступа · 6/);
+  assert.match(panel.textContent,/00:38 МСК/);
+  const refresh = (id, stamp) => w.dispatchEvent(new w.CustomEvent('partizan:community-actions-rendered',
+    {detail:{projectId:id, actions, state:'ready', asOf:new Date(stamp).toUTCString()}}));
+  refresh('another-project', '2026-11-27T22:01:01Z');
+  assert.doesNotMatch(panel.textContent,/Later discussion/);
+  refresh(projectId, '2026-11-27T22:01:00Z');
+  assert.match(panel.textContent,/Later discussion/);
+  assert.doesNotMatch(panel.textContent,/Future discussion|After report/);
+  refresh(projectId, '2026-11-28T00:00:00Z');
+  assert.doesNotMatch(panel.textContent,/Oldest discussion|After report/);
+  assert.match(panel.textContent,/Fresh discussion/);
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
+const reviewComment = {
+  platform: 'TELEGRAM', action_id: 'sample-comment', action_status: 'PREPARED', action_type: 'COMMENT',
+  review_edit_allowed: true, review_publish_allowed: true, review_queue_eligible: true,
+  review_sender_label: '@sample_writer', review_sender_account_id: 27,
+  target_url: 'https://t.me/sample_space/13', opportunity_title: 'Sample space',
+  prepared_at: '2026-11-26T10:01:00Z', content_text: 'Draft for discussion.',
+};
+const reviewFixture = readActions => open('/workspace', {
+  query: '?project=project-1', fixture: acquisitionFixture(),
+  respond: manageRespond(manageChannels(), call => {
+    if (call.url.endsWith('/telegram/connection')) return {status:'ACTIVE', telegram_user_id:27, username:'sample_writer'};
+    if (call.url.endsWith('/community-actions')) return readActions();
+  }),
+});
+const newReviewCheck = (w, executionAt, projectId = 'project-1') => w.dispatchEvent(
+  new w.CustomEvent('partizan:telegram-search-rendered', {detail:{projectId, executionAt}}),
+);
+
+test('an activity check refreshes the queue, overview and badge without transferring confirmation to changed text', async t => {
+  let actions = [];
+  const ui = await reviewFixture(() => actions); t.after(ui.close);
+  const {d,w} = ui;
+  const badge = d.getElementById('task-review-badge');
+  const home = d.getElementById('workspace-next-review-open');
+  const queue = d.getElementById('workspace-review-queue');
+  assert.equal(badge.hidden, true);
+  actions = [reviewComment];
+  newReviewCheck(w,'2026-11-26T10:05:00Z');
+  await flush(); await flush();
+  assert.equal(badge.textContent,'1');
+  assert.equal(home.dataset.reviewCommunityAction,'sample-comment');
+  assert.match(queue.textContent, /@sample_writer/);
+  home.click();
+  assert.match(d.getElementById('community-action-review').textContent, /@sample_writer/);
+  const confirm = d.getElementById('community-action-confirm');
+  const publish = d.getElementById('community-action-publish');
+  const editor = d.getElementById('community-action-edit');
+  confirm.click();
+  newReviewCheck(w,'2026-11-26T10:10:00Z');
+  await flush();
+  assert.equal(confirm.checked,true);
+  editor.value = 'My unsaved text';
+  editor.dispatchEvent(new w.Event('input'));
+  assert.equal(confirm.checked,false);
+  newReviewCheck(w,'2026-11-26T10:15:00Z');
+  await flush();
+  assert.equal(d.getElementById('community-action-edit'),editor);
+  assert.equal(editor.value,'My unsaved text');
+  assert.equal(editor.readOnly,false);
+  actions = [{...reviewComment, content_text:'Changed in another session.'}];
+  newReviewCheck(w,'2026-11-26T10:20:00Z');
+  await flush();
+  assert.equal(editor.value,'My unsaved text');
+  assert.equal(editor.readOnly,true);
+  assert.equal(confirm.disabled,true);
+  assert.equal(publish.hidden,true);
+  assert.equal(d.getElementById('community-action-save').hidden,true);
+  assert.match(d.getElementById('community-action-policy-note').textContent, /reopen the draft/);
+  assert.match(queue.textContent, /Changed in another session/);
+  d.getElementById('community-action-close').click();
+  home.click();
+  confirm.click();
+  actions = [{...reviewComment, review_sender_account_id:28, review_sender_label:'@another_writer'}];
+  newReviewCheck(w,'2026-11-26T10:25:00Z');
+  await flush();
+  assert.equal(confirm.checked,false);
+  assert.equal(publish.hidden,true);
+  assert.equal(badge.hidden,true);
+  assert.match(queue.textContent, /Telegram account changed/);
+  assert.doesNotMatch(queue.textContent, /@another_writer|@sample_writer/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('navigation distinguishes group plan eligibility from access and keeps all previous drafts readable separately', async t => {
+  let actions = [reviewComment];
+  const ui = await reviewFixture(() => actions); t.after(ui.close);
+  const {d,w} = ui;
+  const old = {...reviewComment, saved_from_previous_plan:true, review_blocker_code:'PREVIOUS_PLAN',
+    review_queue_eligible:false, review_publish_allowed:false, review_edit_allowed:false};
+  actions = [
+    ...Array.from({length:6}, (_,i) => ({...old, action_id:'old-'+i, prepared_at:'2026-11-2'+i+'T11:03:00Z'})),
+    {...old, content_text:'The retained comment.'},
+    {...reviewComment, action_id:'waiting', action_type:'STANDALONE_POST', target_url:'https://t.me/sample_group',
+      review_only:true, review_publish_allowed:false, review_blocker_code:'GROUP_IDENTITY_REQUIRED',
+      review_destination_title:'Sample group', review_access_status:'READY', review_access_checked_at:'2026-11-26T11:20:00Z'},
+  ];
+  d.querySelector('.ws-nav [data-workspace-section=review]').click();
+  await flush(); await flush();
+  assert.equal(d.getElementById('task-review-badge').hidden,true);
+  assert.equal(d.getElementById('workspace-next-review-open').textContent,'What blocks sending?');
+  const queue = d.getElementById('workspace-review-queue');
+  assert.equal(queue.querySelectorAll('[data-review-community-action]').length,1);
+  assert.match(queue.textContent,/Sender missing from group plan/);
+  assert.doesNotMatch(queue.textContent,/Waiting for group access|The retained comment/);
+  queue.querySelector('button').click();
+  assert.match(d.getElementById('community-action-review').textContent,/Writing allowed at last check/);
+  assert.match(d.getElementById('community-action-policy-note').textContent,/current plan does not include/);
+  assert.equal(d.getElementById('community-action-publish').hidden,true);
+  d.getElementById('community-action-close').click();
+  const previous = d.getElementById('review-previous-drafts');
+  assert.equal(previous.hidden,false);
+  assert.equal(previous.querySelectorAll('button').length,7);
+  previous.open = true;
+  newReviewCheck(w,'2026-11-26T11:45:00Z');
+  await flush();
+  assert.equal(previous.open,true);
+  assert.equal(previous.querySelector('button').dataset.reviewCommunityAction,'sample-comment');
+  previous.querySelector('button').click();
+  assert.match(d.getElementById('community-action-review').textContent,/The retained comment/);
+  assert.equal(d.getElementById('community-action-edit'),null);
+  for (const id of ['publish','confirm-label','save','skip']) assert.equal(d.getElementById('community-action-'+id).hidden,true);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('a late queue response cannot replace newer results or recover a draft from another project', async t => {
+  let hold = false, release;
+  const ui = await reviewFixture(() => {
+    if (!hold) return [reviewComment];
+    hold = false;
+    return new Promise(resolve => { release = () => resolve([]); });
+  }); t.after(ui.close);
+  const {d,w} = ui;
+  const count = () => ui.calls.filter(call => call.url.endsWith('/community-actions')).length;
+  const before = count();
+  newReviewCheck(w,'2026-11-26T11:15:00Z','other'); await flush();
+  assert.equal(count(),before);
+  hold = true;
+  newReviewCheck(w,'2026-11-26T11:20:00Z'); await flush();
+  d.querySelector('.ws-nav [data-workspace-section=review]').click(); await flush();
+  assert.ok(count() >= before + 2);
+  release(); await flush();
+  assert.equal(d.getElementById('task-review-badge').textContent,'1');
+  d.querySelector('#workspace-review-queue button').click();
+  hold = true;
+  newReviewCheck(w,'2026-11-26T11:25:00Z'); await flush();
+  w.history.replaceState({},'', '/workspace?project=other');
+  w.dispatchEvent(new w.CustomEvent('partizan:workspace-loading',{detail:{projectId:'other'}}));
+  release(); await flush();
+  assert.equal(d.getElementById('community-action-modal'),null);
+  assert.equal(d.getElementById('task-review-badge').hidden,true);
+  assert.doesNotMatch(d.getElementById('workspace-review-queue').textContent,/sample_writer/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('Telegram targets distinguish fresh discussions from history and keep details open on refresh', async t => {
+  const target = {
+    platform:'TELEGRAM', kind:'COMMENT', status:'ACTIVE', freshness:'NEW', publishability:'READY',
+    url:'https://t.me/channel_demo/123', title:'Current topic — latest participation surface',
+    last_checked_at:'2026-12-15T23:08:00Z', rationale:'Topic summary', opportunity_id:'current',
+  };
+  const historical = Array.from({length:15}, (_, i) => ({ ...target, title:'History '+i,
+    url:'https://t.me/channel_demo/'+(i+1), opportunity_id:'history-'+i, status:'STALE', freshness:'STALE' }));
+  const active = Array.from({length:9}, (_, i) => ({ ...target, title:'Reply '+i, kind:'REPLY',
+    url:'https://t.me/reply_demo_'+i+'/88', opportunity_id:'reply-'+i, freshness:'EXPIRING_SOON' }));
+  const archived = [
+    {...target, opportunity_id:'checked', title:'Access failed', publishability:'PRECHECK_FAILED'},
+    {...target, opportunity_id:'past', title:'Past draft', status:'DISMISSED'},
+    {...target, opportunity_id:'missing', title:'Missing post ID', url:'https://t.me/channel_demo'},
+    {...target, opportunity_id:'unknown', title:'Unknown freshness', freshness:null},
+    ...historical,
+  ];
+  let rows = [target, ...active, ...archived];
+  const ui = await open('/workspace', { query:'?project=project-1', fixture:acquisitionFixture(),
+    respond:call => call.url.endsWith('/live-opportunities') ? rows : undefined,
+  }); t.after(ui.close);
+  const {d,w} = ui;
+  const panel = d.getElementById('live-opportunities-panel');
+  assert.equal(panel.querySelector('.live-opportunities-count').textContent,'10 active');
+  assert.equal(panel.querySelectorAll('.live-opportunities-history article').length,19);
+  const first = panel.querySelector('[data-saved-target="current"]');
+  assert.match(first.textContent,/Channel comment.*16 Dec.*02:08 MSK/);
+  assert.equal(first.closest('.live-opportunities-history'),null);
+  assert.match(panel.querySelector('[data-saved-target="reply-8"]').textContent,/Group reply/);
+  assert.doesNotMatch(panel.querySelector('.live-opportunities-history').textContent,/Current topic|Reply 8/);
+  panel.querySelector('.live-opportunities-history').open = true;
+  const expanded = '[data-saved-target="history-14"] details';
+  panel.querySelector(expanded).open = true;
+  rows = [active[0], ...archived.reverse(), target, ...active.slice(1)];
+  w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
+  assert.equal(panel.querySelector('.live-opportunities-history').open,true);
+  assert.equal(panel.querySelector(expanded).open,true);
+  assert.equal(panel.querySelector('[data-saved-target="history-13"] details').open,false);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change', {bubbles:true})); await flush();
+  assert.match(panel.querySelector('[data-saved-target="current"]').textContent,/Комментарий к посту канала.*МСК/);
+  assert.equal(panel.querySelector(expanded).open,true);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('Telegram search shows earlier inspected candidates, a later cooldown and only linked drafts in both locales', async t => {
+  const sample = acquisitionFixture(); sample.autopilot.autopilot_status = 'ACTIVE';
+  const activity = activityExample();
+  activity.execution = {state:'WAITING_APPROVAL', recorded_at:activity.last_success_at,
+    message:'This check recorded that a prepared action needed approval. See Review queue for current drafts.'};
+  activity.publishing = {state:'REVIEW_REQUIRED',
+    message:'Each Telegram message requires your approval. Open Review queue for drafts that need a decision.'};
+  const pass = {stage:'native', status:'COMPLETED', label:'Telegram search', source:'Telegram',
+    detail:'Telegram returned community candidates', search_query:'books <script>bad()</script>', candidate_count:1,
+    inspected_count:4, unseen_count:3, inspection_partial:true};
+  const cooldown = {stage:'native', status:'DEFERRED_COOLDOWN', label:'Telegram search',
+    detail:'Recent Telegram query is on cooldown', next_attempt_at:'2000-01-01T00:00:00Z', candidate_count:0};
+  const result = {completed_at:activity.last_success_at, draftable_targets:2, drafts_prepared:1,
+    access:{checked:6,ready:4,join_required:0,excluded:2,blocked:0,check_failed:2,other:0},
+    rounds:[{started_at:activity.last_attempt_at, complete:true, stages:[pass]},
+      {started_at:activity.last_success_at, complete:true, stages:[cooldown]}],
+  };
+  const ui = await open('/workspace', {query:'?project=project-1',fixture:sample,
+    respond:call => call.url.endsWith('/telegram-discovery') ? {
+      activity, latest_search:result, last_telegram_query:{started_at:activity.last_attempt_at, complete:true, stages:[pass]}, last_run_complete:true, last_run_at:activity.last_success_at, stages:[cooldown],
+    } : undefined,
+  }); t.after(ui.close);
+  const {d,w} = ui;
+  const detail = d.querySelector('.discovery-source-details');
+  detail.open = true;
+  assert.equal(detail.querySelectorAll('.tg-discovery-row').length,2);
+  assert.equal(detail.querySelector('script'),null);
+  assert.match(detail.textContent,/books <script>.*Communities inspected · 4.*Previously unknown · 3.*could not be checked.*Recorded wait ended/s);
+  const summary = d.querySelector('#discovery-activity-status');
+  assert.match(summary.querySelector('[data-latest-search-targets]').textContent,/eligible for drafting.*2/);
+  assert.match(summary.querySelector('[data-latest-search-drafts]').textContent,/1 draft prepared from this search/);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.equal(detail.open,true);
+  assert.match(detail.textContent,/Поиск в Telegram.*Проверено сообществ · 4.*Из них ранее не было в базе · 3.*требовалась пауза.*срок ожидания истёк/s);
+  assert.doesNotMatch(detail.textContent,/Telegram search|cooldown|Communities inspected/i);
+  assert.match(summary.querySelector('.telegram-activity-outcome').textContent,/На момент проверки.*согласования/);
+  assert.match(summary.querySelector('.telegram-publishing-status').textContent,/Каждое сообщение в Telegram/);
+  assert.match(summary.querySelector('[data-latest-search-drafts]').textContent,/подготовлено черновиков · 1/);
+  result.rounds = [result.rounds[1]];
+  w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
+  assert.equal(detail.querySelectorAll('.tg-discovery-row').length,2);
+  assert.match(detail.textContent,/Последняя сохранённая попытка запроса в Telegram.*books <script>/s);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
 });
