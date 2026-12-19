@@ -28,6 +28,7 @@ from app.telegram_discovery_stage_queue import (
     language_diagnostics,
 )
 from app.telegram_discovery_strategy import MAX_ADAPTIVE_DISCOVERY_ROUNDS
+from app.telegram_target_selection import TelegramTargetSelection
 
 _STAGE_LABELS = {
     "registry": "Saved communities",
@@ -127,6 +128,7 @@ class CustomerTelegramSearchOutcomeView(BaseModel):
     access: CustomerTelegramSearchAccessView | None = None
     rounds: list[CustomerTelegramProspectingView] = Field(default_factory=list)
     draftable_targets: int | None = None
+    target_selection: TelegramTargetSelection | None = None
     # The separate sweep can still run later. Missing evidence is not a completed zero.
     drafts_prepared: int | None = None
 
@@ -174,9 +176,10 @@ class CustomerTelegramDiscoveryService:
         activity = CustomerTelegramActivityService(self._store).for_project(
             project_id, project, product_id, refresh, snapshot, now=current,
         )
-        latest_search = self._latest_search(project_id, product_id, refresh, current)
+        sole_project = bool(refresh) and self._sole_project(project_id, product_id)
+        latest_search = self._latest_search(project_id, product_id, refresh, current, sole_project)
         last_query = None
-        if latest_search and latest_search.access is not None and self._sole_project(project_id, product_id):
+        if latest_search and latest_search.access is not None and sole_project:
             # Historical source evidence can predate the latest scheduled search.
             # Do not add these candidates to the current totals or infer draft links.
             attempt = TelegramDiscoveryStageQueue.last_telegram_query(self._store, product_id, current)
@@ -253,7 +256,7 @@ class CustomerTelegramDiscoveryService:
         return stages
 
     def _latest_search(
-        self, project_id: UUID, product_id: UUID, refresh: dict, current: datetime,
+        self, project_id: UUID, product_id: UUID, refresh: dict, current: datetime, sole_project: bool,
     ) -> CustomerTelegramSearchOutcomeView | None:
         saved = completed_refresh_evidence(refresh)
         if not saved:
@@ -262,13 +265,20 @@ class CustomerTelegramDiscoveryService:
         end = self._timestamp(saved.get("last_success_at"))
         if not start or not end or not start <= end <= current:
             return None
-        access = self._search_access(project_id, product_id, saved)
+        access = self._search_access(project_id, sole_project, saved)
         view = CustomerTelegramSearchOutcomeView(started_at=start, completed_at=end, access=access)
         if access is None or saved.get("telegram_preflight_project_id") != str(project_id):
             return view
         available = saved.get("telegram_draftable_target_count")
         if type(available) is int and 0 <= available <= access.ready:
             view.draftable_targets = available
+            if (
+                sole_project and "telegram_target_selection" in saved
+                and saved.get("product_id") == refresh.get("product_id") == str(product_id)
+            ):
+                view.target_selection = TelegramTargetSelection.from_saved(
+                    saved["telegram_target_selection"], available,
+                )
         view.rounds = self._search_rounds(product_id, saved.get("telegram_round_ids"), start, end)
         view.drafts_prepared = self._linked_drafts(product_id, saved.get("telegram_play_ids"), start, current)
         return view
@@ -337,8 +347,9 @@ class CustomerTelegramDiscoveryService:
         )
         return [row.get("id") for row in projects if not row.get("deleted_at")] == [str(project_id)]
 
+    @staticmethod
     def _search_access(
-        self, project_id: UUID, product_id: UUID, saved: dict,
+        project_id: UUID, sole_project: bool, saved: dict,
     ) -> CustomerTelegramSearchAccessView | None:
         def counts(*fields: str) -> dict[str, int] | None:
             values = {field: saved.get(f"telegram_preflight_{field}") for field in fields}
@@ -357,7 +368,7 @@ class CustomerTelegramDiscoveryService:
             # was attached. Do not assign their counts to ambiguous owners.
             if saved.get("adaptive_stop_reason") == "NO_PUBLISHER_PROJECT":
                 return None
-            if not self._sole_project(project_id, product_id):
+            if not sole_project:
                 return None
         detail = counts("blocked", "check_failed", "other")
         if detail is None or sum(detail.values()) != base["excluded"]:

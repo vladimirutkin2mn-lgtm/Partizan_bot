@@ -829,6 +829,35 @@ body.workspace-task-layout #design-budget #balance-available { font:700 35px/1.2
 #discovery-activity-status .activity-v5-search-details {
   margin-top: 10px;
 }
+#discovery-activity-status:has(.activity-v5-search-details[open]) .activity-v5-schedule {
+  align-self: start;
+}
+#discovery-activity-status [data-latest-search-targets] {
+  margin-top: 10px;
+  color: var(--task-ink);
+  font-weight: 600;
+}
+#discovery-activity-status [data-target-selection] ul {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  border-bottom: 1px solid var(--rd-line);
+}
+#discovery-activity-status [data-target-selection] li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+  padding-block: 10px;
+  border-top: 1px solid var(--rd-line);
+  color: var(--task-ink);
+  font-size: 13px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+#discovery-activity-status [data-target-selection] small {
+  color: var(--rd-muted);
+  font-size: 12px;
+}
 #discovery-activity-status > .telegram-activity-details {
   padding-block: 12px;
 }

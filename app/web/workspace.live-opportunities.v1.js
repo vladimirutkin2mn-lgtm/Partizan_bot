@@ -164,9 +164,10 @@
           <div><dt data-i18n="Нет подтверждения доступа">Not ready after access check</dt><dd data-access-count="excluded"></dd></div>
         </dl>
         <p data-latest-search-access-note hidden></p>
+        <p data-latest-search-targets hidden></p>
         <details class="activity-v5-search-details" hidden>
           <summary data-i18n="Подробности поиска">Search details</summary>
-          <p data-latest-search-targets hidden></p>
+          <div data-target-selection data-i18n-ignore hidden></div>
           <p data-latest-search-drafts hidden></p>
           <p data-additional-community-search hidden></p>
         </details>`;
@@ -240,6 +241,79 @@
 
   const setText = (node, text) => { if ((window.PartizanLocale?.originalText(node) ?? node.textContent) !== text) node.textContent = text; };
   const setOptionalText = (node, text) => { node.hidden = !text; setText(node, text); };
+  const targetModes = {
+    CHANNEL_COMMENT: ['Channel comment', 'Комментарий к посту'],
+    GROUP_REPLY: ['Group reply', 'Ответ в группе'],
+    STANDALONE_POST: ['Group message', 'Сообщение в группу'],
+  };
+  const accessRestrictions = {
+    JOIN_REQUIRED: ['Membership required', 'Нужно вступить'],
+    NO_WRITE_ACCESS: ['No write access', 'Нет права писать'],
+    NO_DISCUSSION: ['Discussion unavailable', 'Обсуждение недоступно'],
+    PRECHECK_FAILED: ['Access check incomplete', 'Проверка доступа не завершена'],
+  };
+  const targetAccess = {
+    ...accessRestrictions,
+    READY: ['Write access confirmed', 'Право писать подтверждено'],
+    NOT_CHECKED: ['Access not checked', 'Доступ не проверялся'],
+  };
+  const targetReasons = {
+    ...accessRestrictions,
+    ELIGIBLE: ['Eligible for a draft', 'Подходит для подготовки текста'],
+    AUDIENCE_UNCONFIRMED: ['Audience match unconfirmed', 'Соответствие аудитории не подтверждено'],
+    TARGET_UNVERIFIED: ['Destination unverified', 'Площадка или пост не подтверждены'],
+    ACCESS_UNVERIFIED: ['Write access unverified', 'Право писать не подтверждено'],
+    SENDER_UNAVAILABLE: ['No eligible sender for this format', 'Для этого формата нет подходящего отправителя'],
+    POLICY_BLOCKED: ['Community rules check did not pass', 'Проверка правил сообщества не пройдена'],
+    PLAN_BLOCKED: ['Blocked by the current plan', 'Не соответствует условиям плана'],
+    ACTION_NOT_ALLOWED: ['Format outside project permissions', 'Формат не разрешён в проекте'],
+    PENDING: ['An earlier action here was pending', 'На момент поиска здесь уже было незавершённое действие'],
+    PROCESSED: ['Already processed for this sender', 'Для этого отправителя цель уже обработана'],
+    NOT_IN_PLAN: ['Outside the final plan', 'Не вошло в итоговый план'],
+  };
+  const targetLabel = (labels, code, fallback) => typeof code === 'string' && Object.hasOwn(labels, code)
+    ? tr(...labels[code]) : fallback;
+  const selectionRow = (item, index) => {
+    const handle = item?.handle;
+    const name = tr('Target ', 'Цель ') + (index + 1)
+      + (typeof handle === 'string' && /^[a-z][a-z0-9_]{4,31}$/.test(handle) ? ' · @' + handle : '');
+    const mode = targetLabel(targetModes, item?.mode, tr('Format unknown', 'Формат неизвестен'));
+    const access = targetLabel(targetAccess, item?.access, tr('Access unknown', 'Нет данных о доступе'));
+    const reason = targetLabel(targetReasons, item?.reason, tr('Decision not recorded', 'Нет данных о решении'));
+    const duplicate = isCount(item?.duplicates) && item.duplicates
+      ? tr('Duplicate records merged · ', 'Объединено повторных записей · ') + item.duplicates : '';
+    const context = [mode, access === reason ? '' : access, duplicate].filter(Boolean).join(' · ');
+    return `<li><strong>${escapeHtml(name)}</strong><small>${escapeHtml(context)}</small>
+      <span>${escapeHtml(reason)}</span></li>`;
+  };
+  const renderSelection = (result, record) => {
+    const count = record?.draftable_targets;
+    const selection = record?.target_selection;
+    const list = selection?.targets;
+    const known = Array.isArray(list) && isCount(selection.total) && list.length <= selection.total
+      && (!isCount(count) || count <= selection.total);
+    const summary = known && selection.total > 0
+      ? tr(`Distinct targets eligible for drafting · ${count} of ${selection.total}`,
+          `Уникальные цели для подготовки текста · ${count} из ${selection.total}`)
+      : tr(`Distinct targets eligible for drafting at the end of this search · ${count}`,
+          `Отдельных площадок или постов для подготовки текста по итогам поиска · ${count}`);
+    setOptionalText(result.querySelector('[data-latest-search-targets]'), isCount(count) ? summary : '');
+    const node = result.querySelector('[data-target-selection]');
+    let markup = '';
+    if (known && list.length) {
+      const shown = list.slice(0, 50);
+      const note = tr('Each target is a community or post. It may have several access checks or none.',
+        'Цель — сообщество или пост. У одной цели может быть несколько проверок доступа или ни одной.');
+      const part = selection.partial || shown.length < selection.total
+        ? tr(`Partial list · showing ${shown.length} of ${selection.total}`, `Показана часть целей · ${shown.length} из ${selection.total}`) : '';
+      markup = `<p>${note}</p>${part ? `<p>${part}</p>` : ''}<ul>${shown.map(selectionRow).join('')}</ul>`;
+    } else if (record?.access && (!known || selection.total > 0)) {
+      markup = `<p>${tr('Individual target details were not recorded for this search.',
+        'Для этого поиска не сохранены подробности по отдельным целям.')}</p>`;
+    }
+    if (node.innerHTML !== markup) node.innerHTML = markup;
+    node.hidden = !markup;
+  };
   const renderSearchResult = (root, cached, value, readState) => {
     const record = cached?.latestSearch;
     const recordedCompletion = scheduleLabel(record?.completed_at);
@@ -276,10 +350,7 @@
       : cached ? 'No completed Telegram search is recorded yet.'
       : readState === 'FAILED' ? 'The last search result could not be read.' : 'Reading the last search result…');
     const prepared = recordedCompletion ? record.drafts_prepared : null;
-    const targets = recordedCompletion ? record.draftable_targets : null;
-    setOptionalText(result.querySelector('[data-latest-search-targets]'), isCount(targets)
-      ? tr(`Distinct targets eligible for drafting at the end of this search · ${targets}`,
-          `Отдельных площадок или постов для подготовки текста по итогам поиска · ${targets}`) : '');
+    renderSelection(result, recordedCompletion ? record : null);
     const drafts = !isCount(prepared)
       ? tr('Drafts are prepared separately. Open the Review queue to see current drafts.',
           'Партизан готовит тексты отдельно. Актуальные черновики видны в очереди согласования.')

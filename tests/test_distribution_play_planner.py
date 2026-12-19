@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
-from app.autonomous_opportunity_refresh import AutonomousOpportunityRefreshService
+from app.autonomous_opportunity_refresh import AutonomousOpportunityRefreshService, _RefreshPreflight
 from app.distribution_play_planner import DistributionPlayPlanner
 from app.distribution_play_schemas import DistributionPlayStatus
 from app.distribution_schemas import (
@@ -330,7 +330,7 @@ def test_telegram_comment_requires_verified_native_comment_target() -> None:
     identities = [preferred, identity]
     service = AutonomousOpportunityRefreshService(store=MemoryRuntimeStateStore())
     mandate = SimpleNamespace(allowed_actions=[DistributionActionType.COMMENT])
-    preflight = SimpleNamespace(current={
+    preflight = _RefreshPreflight(current={
         "CHANNEL_COMMENT|https://t.me/example_channel/42": SimpleNamespace(status="READY"),
     })
 
@@ -351,11 +351,16 @@ def test_telegram_comment_requires_verified_native_comment_target() -> None:
         assert comment.status == DistributionPlayStatus.BLOCKED
         assert any("CampaignSlot" in reason for reason in comment.blockers)
         assert count == 0
+        assert preflight.selection.targets[0].reason == "SENDER_UNAVAILABLE"
 
     ready, count = plan([slot])
     assert ready.status == DistributionPlayStatus.READY
     assert ready.selected_identity_id == identity.id
     assert count == 1
+    assert preflight.selection.targets[0].reason == "ELIGIBLE"
+    mandate.allowed_actions = [DistributionActionType.STANDALONE_POST]
+    assert plan([slot])[1] == 0
+    assert preflight.selection.targets[0].reason == "ACTION_NOT_ALLOWED"
 
 
 def test_telegram_standalone_post_requires_verified_publisher_permission() -> None:
