@@ -66,6 +66,7 @@ from app.workspace_llm_costs import (
     workspace_llm_costs,
     workspace_llm_costs_enabled,
 )
+from app.workspace_telegram_pool_grant import pool_available
 
 router = APIRouter(tags=["customer-account"])
 
@@ -274,6 +275,7 @@ def get_customer_workspace(
             workspace_llm_costs_enabled(project_id, settings)
             and account.account_id == settings.workspace_llm_cost_operator_account_id
         ),
+        telegram_pool_available=pool_available(settings, account.account_id, project_id),
         preview_directions=preview_directions,
         preview_research_status=str(preview_payload.get("free_research_status") or "NOT_RUN"),
         preview_research_message=str(preview_payload.get("free_research_message") or ""),

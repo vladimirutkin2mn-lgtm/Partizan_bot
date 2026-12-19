@@ -4064,3 +4064,154 @@ test('Telegram search shows earlier inspected candidates, a later cooldown and o
   assert.match(detail.textContent,/Последняя сохранённая попытка запроса в Telegram.*books <script>/s);
   assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
 });
+
+const poolUrl = '/customer/workspace/project-1/telegram-pool';
+const ownerPool = () => ({
+  ...acquisitionFixture(), account:{...account, account_id:'test-owner'}, telegram_pool_available:true,
+});
+const poolRow = {
+  id:'11111111-1111-4111-8111-111111111111', revision:2, status:'CODE_REQUIRED', phone_mask:'+*******0123',
+  attempt_id:'22222222-2222-4222-8222-222222222222', expires_at:'2099-01-01T00:00:00Z',
+};
+async function openPool(ui) {
+  ui.d.querySelector('.ws-nav [data-tab="settings"]').click();
+  await flush();
+  const entry = ui.d.getElementById('settings-telegram-pool');
+  assert.equal(entry.hidden, false);
+  entry.click();
+  await flush();
+  return ui.d.getElementById('telegram-pool');
+}
+
+test('the pool is private even when cost reporting is available', async t => {
+  const ui = await open('/workspace', {fixture:{...ownerPool(),llm_costs_available:true,telegram_pool_available:false}});
+  t.after(ui.close);
+  const entry = ui.d.getElementById('settings-telegram-pool');
+  assert.equal(entry.hidden, true);
+  entry.click();
+  assert.equal(ui.d.getElementById('telegram-pool').open, false);
+  assert.ok(!ui.calls.some(c => c.url.startsWith(poolUrl)));
+  assert.deepEqual(ui.errors, []);
+});
+
+test('adding Telegram submits only explicit owner-scoped requests, including optional 2FA', async t => {
+  const options = [];
+  const ui = await open('/workspace', {fixture:ownerPool(), beforeScripts(w) {
+    const fetch = w.fetch;
+    w.fetch = (url, init) => {
+      if (String(url).startsWith(poolUrl)) options.push([init.mode, init.cache, init.credentials, init.redirect, init.headers['X-Partizan-Workspace-Pool']]);
+      return fetch(url, init);
+    };
+  }, respond:call => {
+    if (call.url === poolUrl) return {accounts:[]};
+    if (call.url === poolUrl + '/start') return poolRow;
+    if (call.url.endsWith('/verify-code')) return {...poolRow, revision:4, status:'PASSWORD_REQUIRED'};
+    if (call.url.endsWith('/verify-password')) return {...poolRow, revision:6, status:'AUTHORIZED', session_status:'ACTIVE', username:'mock_sender'};
+  }});
+  t.after(ui.close);
+  assert.equal(ui.calls.some(c => c.url.startsWith(poolUrl)), false);
+  const dialog = await openPool(ui);
+  assert.match(dialog.textContent, /current sender stays connected/);
+  assert.equal(dialog.querySelector('input'), null);
+  dialog.querySelector('.button').click();
+  assert.equal(mutations(ui).length, 0);
+  const phone = dialog.querySelector('input');
+  phone.value = '123';
+  dialog.querySelector('[type=submit]').click();
+  assert.equal(mutations(ui).length, 0);
+  assert.match(dialog.textContent, /country code/);
+  phone.value = '+1 202 555 0123';
+  const start = dialog.querySelector('[type=submit]');
+  start.click(); start.click(); await flush();
+  assert.equal(phone.value, '');
+  const code = dialog.querySelector('#telegram-pool-code');
+  assert.equal(code.autocomplete, 'one-time-code');
+  assert.equal(dialog.querySelector('[type=password]'), null);
+  code.value = '000123';
+  dialog.querySelector('[type=submit]').click(); await flush();
+  assert.equal(code.value, '');
+  const password = dialog.querySelector('input[type=password]');
+  assert.equal(password.maxLength, 256);
+  password.value = ' synthetic secret ';
+  dialog.querySelector('[type=submit]').click(); await flush();
+  assert.equal(password.value, '');
+  assert.match(dialog.textContent, /@mock_sender.*Added to the pool/s);
+  assert.equal(dialog.querySelector('input'), null);
+  const posts = mutations(ui);
+  assert.deepEqual(posts.map(c => c.url), [poolUrl+'/start',poolUrl+'/'+poolRow.id+'/verify-code',poolUrl+'/'+poolRow.id+'/verify-password']);
+  assert.deepEqual(Object.keys(posts[0].body).sort(), ['idempotency_key','phone']);
+  assert.equal(posts[0].body.phone, '+12025550123');
+  assert.match(posts[0].body.idempotency_key, /^[a-f0-9-]{32,36}$/);
+  assert.deepEqual(posts[1].body, {expected_revision:2,attempt_id:poolRow.attempt_id,code:'000123'});
+  assert.deepEqual(posts[2].body, {expected_revision:4,attempt_id:poolRow.attempt_id,password:' synthetic secret '});
+  assert.equal(options.length, 4);
+  for (const meta of options) assert.deepEqual(meta, ['same-origin','no-store','same-origin','error','1']);
+  for (const text of [dialog.outerHTML,ui.w.location.href,JSON.stringify(ui.w.localStorage),JSON.stringify(ui.w.sessionStorage)])
+    assert.doesNotMatch(text, /12025550123|000123|synthetic secret/);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('Russian pool resumes only on request and clears inputs and late responses on close or access loss', async t => {
+  let release;
+  const ui = await open('/workspace', {fixture:ownerPool(), respond:async call => {
+    if (call.url === poolUrl) return {accounts:[poolRow]};
+    if (call.url.endsWith('/verify-code')) {
+      await new Promise(resolve => {release = resolve;});
+      return {...poolRow,revision:4,status:'PASSWORD_REQUIRED'};
+    }
+  }});
+  t.after(ui.close);
+  const lang=ui.d.getElementById('partizan-ui-language');
+  lang.value='ru'; lang.dispatchEvent(new ui.w.Event('change',{bubbles:true})); await flush();
+  const dialog = await openPool(ui);
+  assert.match(dialog.textContent, /Пул аккаунтов.*Продолжить вход.*Добавить Telegram/s);
+  dialog.querySelector('article button').click();
+  const code = dialog.querySelector('input');
+  code.value = '000123';
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-loading', {
+    detail:{projectId:project.project_id,refreshing:true},
+  }));
+  assert.equal(code.value, '000123');
+  dialog.querySelector('#telegram-pool-close').click();
+  assert.equal(code.value, '');
+  assert.equal(dialog.querySelector('input'), null);
+  assert.doesNotMatch(dialog.textContent, /0123/);
+  assert.equal(mutations(ui).length, 0);
+  ui.d.getElementById('settings-telegram-pool').click(); await flush();
+  dialog.querySelector('article button').click();
+  dialog.querySelector('input').value = '000123';
+  dialog.querySelector('[type=submit]').click(); await flush();
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-snapshot', {
+    detail:{projectId:project.project_id,data:{...ownerPool(),telegram_pool_available:false}},
+  }));
+  release(); await flush();
+  assert.equal(dialog.open, false);
+  assert.equal(ui.d.getElementById('settings-telegram-pool').hidden, true);
+  assert.equal(dialog.querySelector('input'), null);
+  assert.equal(mutations(ui).length, 1);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('pool status never echoes unmasked identifiers or retries login automatically', async t => {
+  const ui = await open('/workspace', {fixture:ownerPool(), respond:call => {
+    if (call.url === poolUrl) return {accounts:[
+      {...poolRow,status:'EXPIRED',phone_mask:'+12025550123'},
+      {...poolRow,id:'33333333-3333-4333-8333-333333333333',status:'RETRY_REQUIRED',retry_after:'2099-01-01T00:00:00Z'},
+      {...poolRow,id:'44444444-4444-4444-8444-444444444444',status:'RECONCILIATION_REQUIRED'},
+      {...poolRow,id:'55555555-5555-4555-8555-555555555555',status:'VERIFYING_CODE',expires_at:'2020-01-01T00:00:00Z'},
+    ]};
+    if (call.url === poolUrl+'/'+poolRow.id+'/start') return {...poolRow,revision:5};
+  }});
+  t.after(ui.close);
+  const dialog = await openPool(ui);
+  assert.doesNotMatch(dialog.textContent, /12025550123/);
+  assert.match(dialog.textContent, /code expired.*Try again after.*Contact support/s);
+  assert.match(dialog.textContent, /needs manual review/);
+  assert.equal(dialog.querySelectorAll('article button').length, 1);
+  assert.deepEqual(mutations(ui), []);
+  dialog.querySelector('article button').click(); await flush();
+  assert.equal(mutations(ui).length, 1);
+  assert.equal(mutations(ui)[0].body.expected_revision, 2);
+  assert.ok(dialog.querySelector('#telegram-pool-code'));
+  assert.deepEqual(ui.errors, []);
+});

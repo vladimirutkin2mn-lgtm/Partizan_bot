@@ -22,7 +22,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 if TYPE_CHECKING:
     from app.config import Settings
-    from app.runtime_store import RuntimeStateStore
+    from app.runtime_store import RuntimeStateStore, SnapshotChange
 
 PHONE_INDEX_NAMESPACE = "pool_phone_index"
 INTAKE_NAMESPACE = "pool_intake"
@@ -378,6 +378,44 @@ class PoolStore:
             raise PoolError("preview_changed")
         if preview["error_count"]:
             raise PoolError("import_invalid_rows")
+        ids, changes = self._import_changes(pending, application, role, application_revision)
+        result = {**preview, "imported_intake_ids": ids, "imported_count": len(ids)}
+        changes.append(
+            (IMPORT_NAMESPACE, receipt_key, None, {"request_hash": request_hash, "result": result})
+        )
+        if self._store.replace_snapshots(changes):
+            return deepcopy(result)
+        self.validate_configuration()
+        existing = replay()
+        if existing is not None:
+            return existing
+        raise PoolError("preview_changed")
+
+    def prepare_workspace_publish(
+        self, phone: str, application: str, application_revision: str, scope: str, idempotency_key: str,
+    ) -> tuple[dict, list[SnapshotChange]]:
+        """Prepare a single *new* phone for the workspace's atomic ownership claim."""
+        if not isinstance(phone, str) or not re.fullmatch(r"\+[1-9][0-9]{6,14}", phone):
+            raise PoolError("invalid_phone")
+        if not isinstance(idempotency_key, str) or not _TOKEN.fullmatch(idempotency_key):
+            raise PoolError("invalid_idempotency_key")
+        _application(application, "PUBLISH", application_revision)
+        # Require absence of the entire phone index at commit, including SEARCH.
+        # An existing intake from any scope can never be adopted or disclosed.
+        pending = [(phone, "", self._mac("phone", phone), None)]
+        ids, changes = self._import_changes(
+            pending, application, "PUBLISH", application_revision, workspace_scope=scope,
+        )
+        return {
+            "id": ids[0],
+            "key": self._mac("workspace-key", _json([scope, idempotency_key])),
+            "intent": self._mac("workspace-intent", _json([scope, phone, application, application_revision])),
+            "created_at": _now(),
+        }, changes
+
+    def _import_changes(
+        self, pending, application: str, role: str, application_revision: str, *, workspace_scope=None,
+    ) -> tuple[list[str], list[SnapshotChange]]:
         changes = []
         _, index_secret = self._crypto()
         sentinel = self._store.get(KEY_CHECK_NAMESPACE, _KEY_CHECK_ID)
@@ -419,20 +457,12 @@ class PoolStore:
                 "password_attempts": 0,
                 "created_at": _now(),
             }
+            if workspace_scope is not None:
+                record["workspace_scope"] = workspace_scope
             changes.append((INTAKE_NAMESPACE, intake_id, None, record))
             changes.append((PHONE_INDEX_NAMESPACE, index_key, old, index))
             ids.append(intake_id)
-        result = {**preview, "imported_intake_ids": ids, "imported_count": len(ids)}
-        changes.append(
-            (IMPORT_NAMESPACE, receipt_key, None, {"request_hash": request_hash, "result": result})
-        )
-        if self._store.replace_snapshots(changes):
-            return deepcopy(result)
-        self.validate_configuration()
-        existing = replay()
-        if existing is not None:
-            return existing
-        raise PoolError("preview_changed")
+        return ids, changes
 
     def get_intake(self, intake_id: str | UUID) -> dict | None:
         return deepcopy(self._store.get(INTAKE_NAMESPACE, _uuid(intake_id)))

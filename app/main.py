@@ -56,6 +56,7 @@ from app.telegram_membership_routes import (
     operator_router as operator_telegram_membership_router,
 )
 from app.web_routes import router as web_router
+from app.workspace_telegram_pool_routes import router as workspace_telegram_pool_router
 
 enable_checkout_first_growth_balance_funding()
 install_paid_checkout_project_recovery()
@@ -73,6 +74,7 @@ app.include_router(web_router)
 app.include_router(account_pool_router)
 app.include_router(customer_router)
 app.include_router(customer_account_router)
+app.include_router(workspace_telegram_pool_router)
 app.include_router(customer_results_router)
 app.include_router(results_telegram_membership_router)
 app.include_router(results_website_analytics_router)

@@ -57,15 +57,15 @@ def _authorize(request: Request, settings: Settings) -> Response | None:
     return None
 
 
-async def _bounded_request(request: Request) -> Request | Response:
+async def _bounded_request(request: Request, *, max_body: int = _MAX_BODY) -> Request | Response:
     if request.method != "POST":
         return request
     content_length = request.headers.get("content-length")
-    if content_length is not None and (not content_length.isdecimal() or int(content_length) > _MAX_BODY):
+    if content_length is not None and (not content_length.isdecimal() or int(content_length) > max_body):
         return _failure(413, "REQUEST_TOO_LARGE")
     body = bytearray()
     async for chunk in request.stream():
-        if len(body) + len(chunk) > _MAX_BODY:
+        if len(body) + len(chunk) > max_body:
             return _failure(413, "REQUEST_TOO_LARGE")
         body.extend(chunk)
     message = {"type": "http.request", "body": bytes(body), "more_body": False}
