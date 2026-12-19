@@ -27,6 +27,8 @@ _BOILERPLATE = re.compile(
     r"\b(?:what the product does|power users?|alternative switchers?|problem solvers?|"
     r"generic tool|manual solution|hypothesis segment|target audience|marketing instructions?|"
     r"price[- ](?:sensitive|switchers?)|early adopters?|high[- ]intent|alternative seekers?|"
+    r"outcome-maximizing buyers|convenience-first users|category enthusiasts|repeat habit builders|"
+    r"budget-conscious testers|community-led discoverers|lapsed category users|premium experience seekers|"
     r"pain points?|customer segments?|switchers?|sales funnel|audience hypothesis|"
     r"ценов\w* переключател\w*|переключател\w*|сегмент\w*|горячий спрос|ранние последователи|"
     r"текущий спрос|срочная замена|целевая аудитория|переключение тематики)\b",
@@ -43,6 +45,9 @@ _GENERIC = frozenset("""
     a an of and for the any in on new telegram tg bot chat channel channels community group groups
     product service app promoted asset users people members adults audience segment customers icp
     ru en english russian online public interested looking who kpi cpa cac
+    want wants need needs when feel feels their find them about have with they that this which
+    around problem solution solutions generic manual alternative product value unknown private
+    хотят хочет найти нужно нужен могут может чтобы когда быть свой свои русском английском
     обсуждать обсуждение желающие интересующиеся своими сейчас которые активные
     и в на по для или с о из от телеграм телеграмм бот чат канал группа сообщество аудитория люди
     пользователи взрослые участники подписчики продукт сервис приложение сегмент ищут интересы
@@ -123,6 +128,28 @@ def usable_hint(hint: object) -> bool:
     )
 
 
+def _shared_topic_terms(product, icp, language):
+    """Retain a short subject when an analyst label contains no actual topic."""
+    def terms(raw):
+        if not isinstance(raw, str) or len(raw) > 128:
+            return []
+        clean = raw.strip().removesuffix(".")
+        if (
+            not re.fullmatch(r"[a-zA-Zа-яА-ЯёЁ -]+", clean)
+            or _UNSAFE.search(clean) or _ADDRESS.search(clean) or _BOILERPLATE.search(clean)
+            or re.search(r"\b(?:private|confidential|internal|личн\w*|приватн\w*)\b", clean, re.I)
+        ):
+            return []
+        return [
+            word for word in clean.replace("-", " ").casefold().split()
+            if 4 <= len(word) <= 22 and _WORD[language].fullmatch(word) and word not in _GENERIC
+        ]
+
+    audience = set(terms(_field(icp, "pain")))
+    shared = dict.fromkeys(word for word in terms(_field(product, "problem_or_desire")) if word in audience)
+    return list(shared)[:2]
+
+
 def localized_topics(product, icp, language: str, hint: str | None = None) -> tuple[str, ...]:
     """Return group, channel and adjacent topics or no plan without a usable anchor.
 
@@ -138,6 +165,8 @@ def localized_topics(product, icp, language: str, hint: str | None = None) -> tu
         word for word in _words(_field(icp, "title"))
         if _WORD[language].fullmatch(word) or _ACRONYM.fullmatch(word)
     ]
+    if name and not segment:
+        segment = _shared_topic_terms(product, icp, language)
     anchor = _distinct(name + segment, 55)
     if not anchor:
         return ()
