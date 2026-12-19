@@ -772,7 +772,29 @@
         'Назначение аккаунта действует, но в текущем плане для этого сообщения в группу не выбран отправитель.'],
     },
   };
-  function reviewBlocker(code, reason) {
+  const replyAssignments = {
+    CHANNEL_COMMENTS_ONLY: {
+      title: groupAssignments.CHANNEL_COMMENTS_ONLY.title,
+      help: ['This account can comment on channel posts. Partizan cannot send replies to group members from it.',
+        'В Partizan этому аккаунту разрешены только комментарии к постам в каналах. Отправка ответов участникам группы недоступна.'],
+    },
+    GROUP_FORMAT_NOT_ALLOWED: {
+      title: ['Group replies unavailable', 'Ответы в группах недоступны'],
+      help: ['This account cannot send replies to group members in Partizan.',
+        'В Partizan для этого аккаунта недоступна отправка ответов участникам группы.'],
+    },
+  };
+  function reviewBlocker(code, reason, actionType) {
+    if (actionType === 'REPLY' && code === 'GROUP_TARGET_CHANGED') {
+      return {
+        title: ['Reply destination changed', 'Группа или сообщение изменились'],
+        help: ['The current group or message differs from the one saved with this reply.',
+          'Этот ответ подготовлен для другой группы или другого сообщения.'],
+      };
+    }
+    if (code === 'GROUP_IDENTITY_REQUIRED' && actionType === 'REPLY' && Object.hasOwn(replyAssignments, reason)) {
+      return replyAssignments[reason];
+    }
     if (code === 'GROUP_IDENTITY_REQUIRED' && Object.hasOwn(groupAssignments, reason)) return groupAssignments[reason];
     return Object.hasOwn(reviewBlockers, code) ? reviewBlockers[code] : null;
   }
@@ -797,16 +819,20 @@
       review_preview_only:code === 'GROUP_IDENTITY_REQUIRED' && action.review_preview_only === true,
       review_access_status:blocked ? null : action.review_access_status,
       review_access_checked_at:blocked ? null : action.review_access_checked_at,
-      review_publish_allowed:code || action.review_preview_only ? false : action.review_publish_allowed};
+      review_publish_allowed:code || action.review_preview_only || (action.action_type === 'REPLY' && action.review_only)
+        ? false : action.review_publish_allowed};
   };
   const hasPreviousPlanBlocker = (action) =>
     /^This saved action belongs to a previous plan\./.test(action.review_publish_blocker ?? '');
   // Older payloads only identify a previous plan in the blocker text.
-  const isPreviousPlanDraft = (action) => isPendingDraft(action)
-    && (action.saved_from_previous_plan === true
-      || (action.saved_from_previous_plan == null && hasPreviousPlanBlocker(action)));
-  const isSavedOnlyDraft = (action) => isPendingDraft(action)
-    && (action.review_queue_eligible === false || isPreviousPlanDraft(action));
+  const isArchivedDraft = action => action?.review_archived === true && action.action_status === 'SKIPPED';
+  const isPreviousPlanDraft = (action) => {
+    if (isArchivedDraft(action)) return true;
+    if (!isPendingDraft(action)) return false;
+    return action.saved_from_previous_plan ?? hasPreviousPlanBlocker(action);
+  };
+  const isSavedOnlyDraft = (action) => isPreviousPlanDraft(action)
+    || (isPendingDraft(action) && action.review_queue_eligible === false);
   const canConfirmCommunityPublish = (action) => selectedModeFor(action?.platform) === 'CLIENT_OWNED'
     && !isSavedOnlyDraft(action)
     && (action?.platform === 'TELEGRAM'
@@ -838,8 +864,9 @@
   };
 
   const actionStatusLabel = (action) => {
+    if (isArchivedDraft(action)) return tr('Archived draft', 'Архивный черновик');
     if (isPreviousPlanDraft(action)) return 'Saved draft · Previous plan';
-    const blocker = reviewBlocker(action.review_blocker_code, action.review_group_reason);
+    const blocker = reviewBlocker(action.review_blocker_code, action.review_group_reason, action.action_type);
     if (isPendingDraft(action) && blocker) return tr(...blocker.title);
     if (usesHistoryDraftPreview(action)) return 'Saved draft';
     return ({
@@ -1068,7 +1095,7 @@
     action.action_id, action.action_status, action.platform, action.action_type,
     action.target_url, action.content_text, action.context_text, action.review_sender_label, action.review_destination_title,
     action.review_sender_account_id, action.review_blocker_code, action.review_publish_allowed,
-    action.review_group_reason, action.review_preview_only,
+    action.review_group_reason, action.review_preview_only, action.review_archived,
     action.review_edit_allowed, action.review_queue_eligible, action.saved_from_previous_plan,
   ]);
   const reconcileOpenReview = actions => {
@@ -1124,15 +1151,18 @@
     $('community-action-policy-note').hidden = false;
     const standalone = action.action_type === 'STANDALONE_POST';
     const comment = action.action_type === 'COMMENT';
+    const groupReply = action.platform === 'TELEGRAM' && action.action_type === 'REPLY' && action.review_only;
     $('community-action-title').textContent = savedOnly ? 'View draft' : action.review_preview_only
-      ? tr('Group message preview', 'Предпросмотр сообщения в группу') : comment ? 'Review comment' : 'Review message';
+      ? groupReply ? tr('Group reply preview', 'Предпросмотр ответа в группе')
+        : tr('Group message preview', 'Предпросмотр сообщения в группу') : comment ? 'Review comment' : 'Review message';
     const targetUrl = safeActionTarget(action);
     const target = targetUrl
       ? `<a href="${escapeHtml(targetUrl.href)}" target="_blank" rel="noopener noreferrer">${standalone
         && action.platform === 'TELEGRAM' ? tr('Open group in Telegram ↗', 'Открыть группу в Telegram ↗')
-        : escapeHtml(targetUrl.href)}</a>`
+        : groupReply ? tr('Open original message in Telegram ↗', 'Открыть исходное сообщение в Telegram ↗')
+          : escapeHtml(targetUrl.href)}</a>`
       : '<em>No target URL stored</em>';
-    const blocker = reviewBlocker(action.review_blocker_code, action.review_group_reason);
+    const blocker = reviewBlocker(action.review_blocker_code, action.review_group_reason, action.action_type);
     const waitingForAccess = action.review_blocker_code === 'WAITING_FOR_GROUP_ACCESS'
       || (action.action_type === 'STANDALONE_POST' && action.review_only === true && !canPublish
         && !action.review_blocker_code && !action.review_publish_blocker);
@@ -1157,7 +1187,10 @@
     $('community-action-confirm-label').querySelector('span').textContent = `I confirm sending this exact ${comment?'comment':'message'} from ${account || 'my connected account'}.`;
     $('community-action-result').textContent = '';
     $('community-action-result').classList.remove('community-action-success');
-    const savedPolicy = previousPlan
+    const savedPolicy = isArchivedDraft(action)
+      ? tr('The conversation changed. This draft is saved for reference only.',
+        'Обсуждение изменилось. Черновик сохранён в архиве только для чтения.')
+      : previousPlan
       ? (hasPreviousPlanBlocker(action) ? action.review_publish_blocker : 'This saved action belongs to a previous plan. Its text is available for review; prepare a new message for the current opportunity before sending.')
       : /^This action needs the separate execution-request review\./.test(action.review_publish_blocker ?? '')
         ? action.review_publish_blocker : 'This saved draft cannot be sent from Activity.';

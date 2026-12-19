@@ -4,6 +4,11 @@ from uuid import UUID
 
 from app.runtime_store import get_runtime_store
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
+from app.telegram_group_format import latest_group_message
+
+
+class TelegramPublisherAccessError(ValueError):
+    """The selected target failed its access check before any text generation."""
 
 
 class TelegramPublisherAccessGate:
@@ -89,17 +94,21 @@ class TelegramPublisherAccessGate:
             handle = urlsplit(target).path.strip("/").split("/")[0]
         access = await self._service().check_community(selected, handle)
         if access.status != "READY":
-            raise ValueError(
+            raise TelegramPublisherAccessError(
                 f"Telegram publisher access {access.status}: "
                 f"{access.reason or 'review access before drafting'}"
             )
-        access = await self._service().check_target(selected, target, mode, require_latest=True)
+        options = {}
+        if mode == "GROUP_REPLY" and metadata.get("contextual_group_reply"):
+            latest = latest_group_message(metadata, str(opportunity.url)) or {}
+            options["expected_group_message"] = metadata.get("telegram_entity_id"), latest.get("text")
+        access = await self._service().check_target(selected, target, mode, require_latest=True, **options)
         expected_link = metadata.get("linked_discussion_id")
         if (mode == "CHANNEL_COMMENT" and expected_link and access.status == "READY"
                 and access.linked_chat_id != expected_link):
-            raise ValueError("Telegram publisher access changed linked discussion")
+            raise TelegramPublisherAccessError("Telegram publisher access changed linked discussion")
         if access.status != "READY":
-            raise ValueError(
+            raise TelegramPublisherAccessError(
                 f"Telegram publisher access {access.status}: "
                 f"{access.reason or 'review access before drafting'}"
             )

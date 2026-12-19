@@ -34,7 +34,12 @@ from app.distribution_types import (
 from app.meta_preview_binding import MetaPreviewReference, preview_for_meta_action
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import ProductProfileView
-from app.telegram_group_draft_history import TelegramGroupReviewChanged, telegram_group_review_already_handled
+from app.telegram_group_draft_history import (
+    TelegramGroupReviewChanged,
+    group_context_marker,
+    group_review_changes,
+    telegram_group_review_already_handled,
+)
 from app.telegram_group_draft_scope import (
     TelegramGroupDraftScope,
     current_group_draft_opportunity,
@@ -285,6 +290,7 @@ class InMemoryDistributionExecutionService:
             operational_metadata["telegram_start_tracking_warning"] = bot_tracking_warning
         if telegram_group_review is not None:
             operational_metadata.update({
+                **group_context_marker(opportunity),
                 "telegram_group_review_only": True,
                 "customer_project_id": str(telegram_group_review.project_id),
                 "telegram_draft_account_id": str(telegram_group_review.telegram_user_id),
@@ -334,11 +340,21 @@ class InMemoryDistributionExecutionService:
             self._persist_experiment(experiment)
             record_action_basis(self._store, product, play, opportunity, action)
         else:
-            inserted = self._store.insert_snapshots([
+            rows = [
                 (DISTRIBUTION_ACTION_NAMESPACE, str(action.id), action.model_dump(mode="json")),
                 (DISTRIBUTION_EXPERIMENT_NAMESPACE, str(experiment.id), experiment.model_dump(mode="json")),
                 (ACTION_BASIS_NAMESPACE, str(action.id), action_basis(product, play, opportunity, action)),
-            ])
+            ]
+            if telegram_group_review is not None:
+                # A concurrent edit, approval, skip or another replacement must win as a unit.
+                changes = group_review_changes(self._store, play, telegram_group_review, new_id=action.id)
+                if changes is None:
+                    raise TelegramGroupReviewChanged("The group conversation already has a draft")
+                inserted = self._store.replace_snapshots([
+                    *changes, *((ns, key, None, value) for ns, key, value in rows),
+                ])
+            else:
+                inserted = self._store.insert_snapshots(rows)
             if not inserted:
                 if telegram_group_review is None:
                     # Do not let a competing execution path approve the winning draft.
@@ -653,7 +669,12 @@ class InMemoryDistributionExecutionService:
         else:
             if not edited_text.strip() or len(edited_text) > 4000:
                 raise ValueError("Enter Telegram text of 1–4000 characters")
-            updated = action.model_copy(update={"content_text": edited_text.strip()})
+            changes = {"content_text": edited_text.strip()}
+            if action.operational_metadata.get("telegram_group_review_only"):
+                changes["operational_metadata"] = {
+                    **action.operational_metadata, "telegram_group_edited_at": datetime.now(UTC).isoformat(),
+                }
+            updated = action.model_copy(update=changes)
             self._replace_unchanged_action(action, updated)
         return updated
 

@@ -3869,6 +3869,55 @@ const groupPreview = {
   review_access_status:'READY', review_access_checked_at:'2026-11-26T11:20:00Z', prepared_at:'2026-11-26T11:25:00Z',
 };
 
+test('a group reply preview keeps the exact source message and cannot send', async t => {
+  const reply = {...groupPreview, action_id:'reply', action_type:'REPLY', target_url:'https://t.me/sample_group/45',
+    context_text:'Which date works best?', content_text:'I can join on Friday.'};
+  const ui = await reviewFixture(() => [reply]); t.after(ui.close);
+  const {d,w} = ui;
+  const queue = d.getElementById('workspace-review-queue');
+  assert.match(queue.textContent,/Group reply.*cannot send replies to group members/s);
+  assert.doesNotMatch(queue.textContent,/standalone/i);
+  assert.equal(d.getElementById('task-review-badge').hidden,true);
+  queue.querySelector('button').click();
+  const dialog = d.getElementById('community-action-review');
+  assert.equal(dialog.querySelector('a').href,reply.target_url);
+  assert.match(dialog.textContent,/Open original message.*Which date works best\?/s);
+  assert.equal(d.getElementById('community-action-title').textContent,'Group reply preview');
+  assert.equal(d.getElementById('community-action-edit').value,reply.content_text);
+  for (const id of ['confirm-label','publish','setup','checks']) assert.equal(d.getElementById('community-action-'+id).hidden,true);
+  for (const id of ['save','skip']) assert.equal(d.getElementById('community-action-'+id).hidden,false);
+  d.getElementById('community-action-close').click();
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change', {bubbles:true})); await flush();
+  assert.match(queue.textContent,/Ответ в группе.*Отправка ответов участникам группы недоступна/s);
+  queue.querySelector('button').click();
+  assert.match(dialog.textContent,/Открыть исходное сообщение/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('a replaced group preview remains readable outside the active queue and ordinary skips stay out', async t => {
+  const archived = {...groupPreview, action_status:'SKIPPED', experiment_status:'CANCELLED',
+    review_archived:true, saved_from_previous_plan:true, review_preview_only:false, review_edit_allowed:false,
+    review_queue_eligible:false, review_blocker_code:'PREVIOUS_PLAN', review_group_reason:null,
+    content_text:'Preserve this edited draft.'};
+  const skipped = {...archived, action_id:'skipped', review_archived:false, saved_from_previous_plan:false};
+  const ui = await reviewFixture(() => [archived, skipped]); t.after(ui.close);
+  const {d} = ui;
+  assert.equal(d.getElementById('workspace-review-queue').querySelectorAll('[data-draft-state]').length,0);
+  assert.equal(d.getElementById('task-review-badge').hidden,true);
+  assert.equal(d.getElementById('workspace-next-review').hidden,true);
+  const previous = d.getElementById('review-previous-drafts');
+  assert.equal(previous.hidden,false);
+  assert.equal(previous.querySelectorAll('button').length,1);
+  previous.open = true;
+  previous.querySelector('button').click();
+  assert.match(d.getElementById('community-action-review').textContent,/Preserve this edited draft\./);
+  assert.match(d.getElementById('community-action-policy-note').textContent,/conversation changed/);
+  assert.equal(d.getElementById('community-action-edit'),null);
+  for (const id of ['publish','confirm-label','save','skip','setup','checks']) assert.equal(d.getElementById('community-action-'+id).hidden,true);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
 test('a group preview explains Telegram access versus the Partizan assignment without offering confirmation', async t => {
   const data = acquisitionFixture(); data.autopilot.autopilot_status = 'ACTIVE';
   const activity = activityExample();

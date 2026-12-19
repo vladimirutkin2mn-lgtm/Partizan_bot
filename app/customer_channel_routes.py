@@ -147,6 +147,7 @@ class CustomerCommunityActionView(BaseModel):
     profile_pack_status: str | None = None
     execution_fee_usd: float | None = 0.0
     saved_from_previous_plan: bool = False
+    review_archived: bool = False
     review_only: bool = False
     review_queue_eligible: bool = False
     review_edit_allowed: bool = False
@@ -219,6 +220,13 @@ def _project_token(session_token: str | None, project_id: UUID) -> str:
         raise HTTPException(status_code=404, detail="Customer project not found") from exc
     except CustomerProjectAccessError as exc:
         raise HTTPException(status_code=403, detail="This project does not belong to this account") from exc
+
+
+def _group_review_action(action) -> bool:
+    return action.platform.value == "TELEGRAM" and (
+        action.action_type.value == "STANDALONE_POST"
+        or (action.action_type.value == "REPLY" and is_telegram_group_review_only(action))
+    )
 
 
 def _saved_group_title(action, metadata, rows, store, play_title: str | None) -> str | None:
@@ -355,16 +363,13 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
     store = get_runtime_store()
     now = datetime.now(UTC)
     fees = settled_telegram_fees(store, project_id, now)
-    has_group_action = any(
-        action.platform.value == "TELEGRAM" and action.action_type.value == "STANDALONE_POST"
-        for action, _, _ in entries
-    )
+    has_group_action = any(_group_review_action(action) for action, _, _ in entries)
     saved_groups = [
         row for row in TelegramCommunityRegistry(store).list_for_product(product_id)
         if row.get("kind") == "GROUP"
     ] if has_group_action else []
     connection = store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(project_id)) or {}
-    sender_binding = None
+    sender_bindings = {}
     result: list[CustomerCommunityActionView] = []
     for action, experiment, item in entries:
         platform = action.platform.value
@@ -372,6 +377,11 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
         if platform not in {"TELEGRAM", "REDDIT"} or not telegram_group_draft_visible(metadata, project_id):
             continue
         review_only = is_telegram_group_review_only(action)
+        archived = (
+            review_only and _group_review_action(action)
+            and metadata.get("telegram_group_review_archived") is True
+            and action.status.value == "SKIPPED" and experiment.status.value == "CANCELLED"
+        )
 
         execution_outcome = None
         execution_message = None
@@ -391,7 +401,12 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 blocker_code = group_review.blocker
                 if blocker_code:
                     review_blocker = TELEGRAM_GROUP_REVIEW_NOTICE
-            if item is None and not review_only:
+                if review_only and action.action_type.value == "REPLY":
+                    review_blocker = "This group reply is saved for review only. Sending is unavailable."
+            if archived:
+                blocker_code = "PREVIOUS_PLAN"
+                review_blocker = "The group conversation changed. This draft is saved for reference only."
+            elif item is None and not review_only:
                 blocker_code = "PREVIOUS_PLAN" if pending else None
                 review_blocker = (
                     "This saved action belongs to a previous plan. Its text is available for "
@@ -446,15 +461,17 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
             if sender_blocker:
                 blocker_code = sender_blocker
                 review_blocker = review_blocker or "The Telegram sender could not be verified for this draft."
-        if platform == "TELEGRAM" and action.action_type.value == "STANDALONE_POST":
+        if _group_review_action(action):
             # Explain an existing blocker only for the verified sender. Blocked
             # plays have no selected identity to use for this lookup.
             if sender and blocker_code == "GROUP_IDENTITY_REQUIRED" and group_review:
-                if sender_binding is None:
-                    sender_binding = group_sender_binding(
+                kind = action.action_type.value
+                if kind not in sender_bindings:
+                    sender_bindings[kind] = group_sender_binding(
                         store, product_id, project_id, connection["telegram_user_id"], now,
+                        action_type=kind,
                     )
-                group_reason = group_review.sender_reason(sender_binding)
+                group_reason = group_review.sender_reason(sender_bindings[kind])
             destination_title = _saved_group_title(
                 action, metadata, saved_groups, store, item.play.opportunity_title if item else None,
             )
@@ -497,7 +514,8 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                     (str(action.id), str(experiment.id)),
                     float(item.costs.execution_fee) if item else None,
                 ),
-                saved_from_previous_plan=pending and item is None and not review_only,
+                saved_from_previous_plan=archived or (pending and item is None and not review_only),
+                review_archived=archived,
                 review_only=review_only,
                 review_queue_eligible=eligible,
                 review_edit_allowed=(
@@ -1402,6 +1420,11 @@ async def publish_customer_telegram_action(
     if is_telegram_group_review_only(action):
         if not telegram_group_draft_visible(action.operational_metadata, project_id):
             raise HTTPException(status_code=404, detail="Telegram action not found")
+        if (
+            action.action_type.value == "REPLY"
+            or action.operational_metadata.get("telegram_group_review_archived")
+        ):
+            raise HTTPException(status_code=409, detail="This saved group draft cannot be published.")
     reviewed = next(
         (item for item in _community_actions(project_id, customer_token) if item.action_id == action_id),
         None,

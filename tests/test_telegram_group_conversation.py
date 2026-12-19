@@ -1,0 +1,206 @@
+"""Full offline discovery -> ranking -> review with a real saved plan and an inert Telegram client."""
+
+import asyncio
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from uuid import UUID, uuid4
+
+import pytest
+from test_telegram_draft_ranking import QUESTION
+from test_telegram_draft_ranking import mixed as mixed
+from test_telegram_group_review_end_to_end import GROUP_URL
+
+from app.audience_intelligence_service import audience_intelligence_service
+from app.autonomous_opportunity_refresh import AutonomousOpportunityRefreshService
+from app.distribution_execution_service import distribution_execution_service
+from app.distribution_play_service import distribution_play_service
+from app.distribution_schemas import AudienceDistributionMapView
+from app.icp_service import icp_service
+from app.telegram_community_registry import TelegramCommunityRegistry
+from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
+from app.telegram_group_draft_history import (
+    group_is_reserved,
+    pending_group_review_scopes,
+    telegram_group_review_already_handled,
+)
+from app.telegram_group_draft_scope import find_group_draft_scope
+from app.telegram_opportunity_preflight import TelegramOpportunityPreflightResult
+
+HANDLE = GROUP_URL.rsplit("/", 1)[1]
+
+
+def _refresh(m, monkeypatch, text=QUESTION, number=42, *, access="READY", adaptive=False, duplicate=False):
+    project = UUID(m.identity.profile_config["customer_project_id"])
+    now = datetime.now(UTC)
+    message = {
+        "url": f"{GROUP_URL}/{number}", "message_id": number, "text": text,
+        "published_at": (now - timedelta(minutes=3)).isoformat(),
+    }
+    meta = {**m.group.metadata, "recent_context": [message], "source_checked_at": now.isoformat()}
+    group = m.group.model_copy(update={"id": uuid4(), "metadata": meta})
+    TelegramCommunityRegistry(m.store).upsert(
+        product_id=m.product.id, canonical_key=group.canonical_key, title=group.title,
+        url=GROUP_URL, kind="GROUP", metadata=meta,
+    )
+    items = [group]
+    if duplicate:
+        items.insert(0, group.model_copy(update={
+            "id": uuid4(), "icp_id": uuid4(), "metadata": {**meta, "recent_context": []},
+        }))
+    distribution = AudienceDistributionMapView(
+        product_id=m.product.id, product_revision_id=m.product.revision_id, top_icp_count=1,
+        opportunity_count=len(items), opportunities=items,
+    )
+    m.plan(*items)
+    calls = []
+
+    async def discover(*_):
+        return distribution
+
+    async def rediscover(*_, **__):
+        current = audience_intelligence_service.get(m.product.id)
+        merged = audience_intelligence_service._merge_opportunities(current.opportunities, [group])
+        return current.model_copy(update={"opportunities": merged})
+
+    async def check(pid, url, mode, *, require_latest=False, expected_group_message=None):
+        assert pid == project
+        if mode == "GROUP_REPLY":
+            assert expected_group_message == (meta["telegram_entity_id"], text)
+        calls.append((mode, url, require_latest))
+        result = TelegramOpportunityPreflightResult(
+            status=access if mode == "GROUP_REPLY" else "READY", handle=HANDLE,
+            post_id=number if mode == "GROUP_REPLY" else None,
+            action_target_mode=mode,
+        )
+        memory = TelegramCommunityRestrictionMemory(m.store)
+        memory.observe_preflight(project, result, account_key=memory.account_key(project))
+        return result
+
+    monkeypatch.setattr(icp_service, "get", lambda product: SimpleNamespace(icps=[]))
+    service = AutonomousOpportunityRefreshService(
+        store=m.store, telegram_preflight_service=SimpleNamespace(check_target=check),
+        audience_service=SimpleNamespace(discover=discover,
+                                         update_opportunity=audience_intelligence_service.update_opportunity),
+    )
+    if adaptive:
+        service._audience_service.discover_with_hints = rediscover
+        monkeypatch.setattr(service, "_adaptive_discovery_hints", lambda **_: ["one hint"])
+    m.store.delete("autonomous_opportunity_refresh", str(m.product.id))
+    [result] = asyncio.run(service.run_once(product_id=m.product.id, force=True))
+    assert result["status"] == "REFRESHED", result
+    assert result["adaptive_discovery_rounds"] == (2 if adaptive else 1)
+    assert result["telegram_draftable_target_count"] == 0
+    [row] = result["telegram_target_selection"]["targets"]
+    assert row["handle"] == HANDLE
+    assert len(calls) == 1, calls
+    return row, calls[0]
+
+
+def _old_preview(m, *, days=17):
+    m.plan(m.group)
+    assert m.sweep().waiting_approval_count == 1
+    [draft] = m.queue()
+    assert draft["review_only"] and not draft["review_publish_allowed"]
+    key = draft["action_id"]
+    updated = distribution_execution_service.update_customer_telegram_draft(
+        UUID(key), expected_target_url=GROUP_URL, expected_content_text=draft["content_text"],
+        edited_text="An exact customer revision that must survive.",
+    )
+    saved = updated.model_dump(mode="json")
+    saved["prepared_at"] = (datetime.now(UTC) - timedelta(days=days, minutes=2)).isoformat()
+    saved["operational_metadata"]["telegram_group_edited_at"] = saved["prepared_at"]
+    m.store.put("distribution_action", key, saved)
+    return key, updated.content_text
+
+
+def test_discovery_picks_one_verified_message_then_replaces_old_preview_only_once(mixed, monkeypatch):
+    m = mixed
+    key, text = _old_preview(m)
+    row, call = _refresh(m, monkeypatch)
+    assert call == ("GROUP_REPLY", f"{GROUP_URL}/42", True)
+    assert row["reason"] == "GROUP_DRAFT_AVAILABLE"
+    assert m.store.get("distribution_action", key)["status"] == "PREPARED"
+    assert m.sweep().waiting_approval_count == 1
+    archive, current = sorted(m.queue(), key=lambda draft: not draft["review_archived"])
+    assert archive["action_id"] == key and archive["content_text"] == text
+    assert archive["saved_from_previous_plan"] and archive["review_archived"]
+    assert not any(archive[k] for k in (
+        "review_queue_eligible", "review_publish_allowed", "review_edit_allowed",
+    ))
+    assert current["action_type"] == "REPLY" and current["review_preview_only"]
+    assert current["target_url"] == f"{GROUP_URL}/42" and not current["review_publish_allowed"]
+    assert not m.store.get("distribution_action", key)["operational_metadata"].get("customer_skipped_target")
+    row, _ = _refresh(m, monkeypatch)
+    assert row["reason"] == "GROUP_DRAFT_PENDING"
+    assert not m.sweep().waiting_approval_count
+    assert m.composer.await_count == 2
+
+
+@pytest.mark.parametrize("case", ["no_change", "new_edit", "not_ready", "failed", "concurrent", "age_only"])
+def test_active_draft_survives_until_proven_context_change_and_successful_commit(mixed, monkeypatch, case):
+    m = mixed
+    key, text = _old_preview(m, days=0 if case == "new_edit" else 17)
+    if case == "age_only":
+        m.plan(m.group.model_copy(update={"id": uuid4()}))
+    else:
+        row, call = _refresh(
+            m, monkeypatch, "Такие встречи проходят каждые выходные." if case == "no_change" else QUESTION,
+            access="NO_WRITE_ACCESS" if case == "not_ready" else "READY",
+        )
+        if case == "no_change":
+            assert call == ("STANDALONE_POST", GROUP_URL, False)
+            assert row["reason"] == "GROUP_DRAFT_PENDING"
+        if case == "not_ready":
+            assert row["access"] == "NO_WRITE_ACCESS"
+        if case == "new_edit":
+            assert row["reason"] == "GROUP_DRAFT_PENDING"
+    if case == "failed":
+        m.composer.side_effect = ValueError("synthetic writer failure")
+    if case == "concurrent":
+        original = m.store.replace_snapshots
+
+        def edit_before_save(changes):
+            if any(ns == "distribution_action" and action == key for ns, action, _, _ in changes):
+                distribution_execution_service.update_customer_telegram_draft(
+                    UUID(key), expected_target_url=GROUP_URL, expected_content_text=text,
+                    edited_text="Newer edit wins",
+                )
+            return original(changes)
+
+        monkeypatch.setattr(m.store, "replace_snapshots", edit_before_save)
+    assert not m.sweep().waiting_approval_count
+    [current] = m.queue()
+    assert current["action_id"] == key and current["action_status"] == "PREPARED"
+    assert current["content_text"] == ("Newer edit wins" if case == "concurrent" else text)
+    assert not current["review_archived"]
+    assert m.composer.await_count == (2 if case in {"failed", "concurrent"} else 1)
+    assert distribution_play_service.get(m.product.id).plays
+
+
+@pytest.mark.parametrize("adaptive,duplicate", [(True, False), (False, True), (True, True)])
+def test_denied_reply_has_no_standalone_fallback(mixed, monkeypatch, adaptive, duplicate):
+    row, call = _refresh(mixed, monkeypatch, access="PRECHECK_FAILED", adaptive=adaptive, duplicate=duplicate)
+    assert call == ("GROUP_REPLY", f"{GROUP_URL}/42", True)
+    assert row["access"] == "PRECHECK_FAILED"
+    assert not mixed.sweep().waiting_approval_count
+    assert not mixed.queue()
+    mixed.composer.assert_not_awaited()
+
+
+def test_group_rename_keeps_pending_draft_reservation_under_both_names(mixed):
+    m = mixed
+    generation = m.plan(m.group)
+    play = next(p for p in generation.plays if p.action_type == "STANDALONE_POST")
+    scope = find_group_draft_scope(m.store, m.product.id, play)
+    assert scope and scope.peer_id
+    assert m.sweep().waiting_approval_count == 1
+    renamed = replace(scope, target_url="https://t.me/renamed_review_group/123")
+    updated = play.model_copy(update={"id": uuid4(), "opportunity_id": uuid4(), "action_type": "REPLY"})
+    assert telegram_group_review_already_handled(m.store, updated, renamed)
+    reserved = pending_group_review_scopes(m.store, m.product.id)
+    for url in (scope.target_url, renamed.target_url):
+        assert group_is_reserved(reserved, scope.project_id, scope.telegram_user_id, url, scope.peer_id)
+    assert not group_is_reserved(
+        reserved, scope.project_id, scope.telegram_user_id, renamed.target_url, scope.peer_id + 1,
+    )

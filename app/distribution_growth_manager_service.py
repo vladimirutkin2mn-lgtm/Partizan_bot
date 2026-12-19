@@ -4,7 +4,9 @@ from datetime import UTC, datetime
 from hashlib import sha1
 from uuid import UUID, uuid4
 
+from app import telegram_group_draft_scope
 from app.audience_intelligence_service import audience_intelligence_service
+from app.customer_telegram_communities import telegram_handle
 from app.distribution_analytics_schemas import (
     DistributionExperimentAnalyticsView,
     DistributionGrowthDecisionView,
@@ -22,6 +24,7 @@ from app.distribution_types import DistributionActionStatus, DistributionActionT
 from app.growth_planning import growth_planning_engine
 from app.product_intake import product_intake_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_group_draft_history import telegram_group_review_already_handled
 from app.telegram_processed_targets import (
     processed_telegram_targets_by_identity,
     telegram_target_keys,
@@ -54,6 +57,28 @@ def _executed(item: DistributionExperimentAnalyticsView) -> bool:
         and item.action.status == DistributionActionStatus.EXECUTED
         and item.experiment.action_id == item.action.id
     )
+
+
+_TELEGRAM_GROUP_MODES = {
+    DistributionActionType.STANDALONE_POST: "STANDALONE_POST",
+    DistributionActionType.REPLY: "GROUP_REPLY",
+}
+
+
+def group_review_candidate(
+    store: RuntimeStateStore, product_id: UUID, play: DistributionPlayView,
+) -> telegram_group_draft_scope.TelegramGroupDraftScope | None:
+    """Recheck the exact current plan, account and reservation without granting execution."""
+    if (
+        play.platform != DistributionPlatform.TELEGRAM
+        or play.action_type not in _TELEGRAM_GROUP_MODES
+        or play.status != DistributionPlayStatus.BLOCKED
+    ):
+        return None
+    scope = telegram_group_draft_scope.find_group_draft_scope(store, product_id, play)
+    if scope is None or telegram_group_review_already_handled(store, play, scope):
+        return None
+    return scope
 
 
 class InMemoryDistributionGrowthManagerService:
@@ -199,6 +224,7 @@ class InMemoryDistributionGrowthManagerService:
         excluded_play_ids: Collection[UUID] = (),
         excluded_telegram_opportunity_ids: Collection[UUID] = (),
         exclude_processed_telegram_targets: bool = False,
+        include_telegram_review_drafts: bool = False,
     ) -> DistributionPortfolioView:
         product = product_intake_service.get_product(product_id)
         play_result = distribution_play_service.get(product_id)
@@ -210,43 +236,63 @@ class InMemoryDistributionGrowthManagerService:
         # Costs still count against the budget above, including costs of a
         # cancelled attempt. Only completed actions can inform ranking.
         executed = [item for item in product_analytics.experiments if _executed(item)]
-        ready = [
-            play
-            for play in play_result.plays
-            if play.status == DistributionPlayStatus.READY
+        # A review draft can compete for a preparation turn only. Keep its
+        # BLOCKED status so it can never be mistaken for an executable action.
+        candidates = [
+            play for play in play_result.plays
+            if (play.status == DistributionPlayStatus.READY or (
+                include_telegram_review_drafts
+                and play.platform == DistributionPlatform.TELEGRAM
+                and play.action_type in _TELEGRAM_GROUP_MODES
+            ))
             and play.id not in excluded_play_ids
+            and (allowed_platforms is None or play.platform in allowed_platforms)
+            and (allowed_actions is None or play.action_type in allowed_actions)
             and (
                 play.platform != DistributionPlatform.TELEGRAM
                 or play.opportunity_id not in excluded_telegram_opportunity_ids
             )
         ]
-        if allowed_platforms is not None:
-            ready = [play for play in ready if play.platform in allowed_platforms]
-        if allowed_actions is not None:
-            ready = [play for play in ready if play.action_type in allowed_actions]
         running_play_ids = {
             experiment.distribution_play_id
             for experiment in distribution_execution_service.list_experiments(product_id)
             if experiment.status == DistributionExperimentStatus.RUNNING
         }
-        ready = [play for play in ready if play.id not in running_play_ids]
+        candidates = [play for play in candidates if play.id not in running_play_ids]
         handled_targets = {}
         if exclude_processed_telegram_targets and any(
-            play.platform == DistributionPlatform.TELEGRAM for play in ready
+            play.platform == DistributionPlatform.TELEGRAM for play in candidates
         ):
             handled_targets = processed_telegram_targets_by_identity(self._store, product_id)
 
         scored: list[tuple[float, DistributionPlayView, list[str]]] = []
-        for play in ready:
+        groups = {}
+        for play in candidates:
             metadata = self._opportunity_metadata(play)
             if play.platform == DistributionPlatform.TELEGRAM:
-                # Comments and replies use the native post. Standalone messages use the group URL.
                 target_url = metadata.get("action_target_url")
-                used = handled_targets.get(str(play.selected_identity_id), set())
+                peer = telegram_target_peer(metadata)
+                identity = play.selected_identity_id
+                mode = _TELEGRAM_GROUP_MODES.get(play.action_type)
+                if mode and (include_telegram_review_drafts or exclude_processed_telegram_targets):
+                    # A group can have two templates, but discovery verified
+                    # one target. Do not turn a failed reply into a group post.
+                    selected = metadata.get("action_target_mode")
+                    if selected != mode and (
+                        selected is not None or metadata.get("native_research_status") == "VERIFIED"
+                    ):
+                        continue
+                    if play.status == DistributionPlayStatus.BLOCKED:
+                        scope = group_review_candidate(self._store, product_id, play)
+                        if scope is None:
+                            continue
+                        identity, target_url = scope.identity_id, scope.target_url
+                    groups[play.id] = peer or telegram_handle(target_url) or play.opportunity_id
+                used = handled_targets.get(str(identity), set())
                 if "*" in handled_targets:
                     used = used | handled_targets["*"]
                 if used and target_url and used.intersection(
-                    telegram_target_keys(play.action_type, target_url, telegram_target_peer(metadata))
+                    telegram_target_keys(play.action_type, target_url, peer)
                 ):
                     continue
             signals = metadata.get("research_signals")
@@ -276,6 +322,14 @@ class InMemoryDistributionGrowthManagerService:
             ]
             scored.append((score, play, rationale))
         scored.sort(key=self._portfolio_sort_key)
+        if groups:
+            # Repeated observations of one conversation occupy a single slot
+            # before the portfolio cap, even across distinct audience segments.
+            unique = {}
+            for item in scored:
+                play_id = item[1].id
+                unique.setdefault(groups.get(play_id, play_id), item)
+            scored = list(unique.values())
         scored = self._retain_observed_tactics(
             scored,
             executed,

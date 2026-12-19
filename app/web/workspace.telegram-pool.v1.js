@@ -158,6 +158,8 @@
   ];
   const previousSearchReasons = {
     PENDING:['Previous action still open', 'Ожидали решения по предыдущему действию'],
+    GROUP_DRAFT_AVAILABLE:['Group draft for preview only', 'Можно подготовить групповой черновик для просмотра'],
+    GROUP_DRAFT_PENDING:['Groups with an open draft', 'Группы с черновиком на рассмотрении'],
     SENDER_UNAVAILABLE:['Format unavailable to sender', 'Формат недоступен отправителю'],
     PRECHECK_FAILED:['Access check incomplete', 'Проверка доступа не завершена'],
     ACCESS_UNVERIFIED:['Write access unconfirmed', 'Право писать не подтверждено'],
@@ -177,8 +179,14 @@
     const section = el('div', '', 'pool-search');
     const when = Number.isFinite(Date.parse(search.checked_at)) ? ' · ' + time(search.checked_at) : '';
     section.append(el('strong', tr('Previous search · Current sender', 'Прошлый поиск · Основной аккаунт')));
-    section.append(el('p', tr(`Eligible for drafts · ${search.eligible} of ${search.total}`,
-      `Подошло для черновиков · ${search.eligible} из ${search.total}`) + when));
+    const groupDrafts = ['GROUP_DRAFT_AVAILABLE', 'GROUP_DRAFT_PENDING'].some(code =>
+      count(search.reasons?.[code]) && search.reasons[code] > 0 && search.reasons[code] <= search.total);
+    const summary = groupDrafts
+      ? tr(`Eligible with an assigned sender · ${search.eligible} of ${search.total}`,
+        `Цели с подходящим отправителем · ${search.eligible} из ${search.total}`)
+      : tr(`Eligible for drafts · ${search.eligible} of ${search.total}`,
+        `Подошло для черновиков · ${search.eligible} из ${search.total}`);
+    section.append(el('p', summary + when));
     const reasons = el('dl', '', 'pool-limits');
     for (const [code, labels] of Object.entries(previousSearchReasons)) {
       const n = search.reasons?.[code];

@@ -550,7 +550,13 @@
     for (const draft of drafts) counts[draftState(draft)]++;
     return counts;
   };
-  const draftBlocker = action => window.PartizanChannels?.reviewBlocker(action.review_blocker_code, action.review_group_reason);
+  const draftBlocker = action => window.PartizanChannels?.reviewBlocker(action.review_blocker_code, action.review_group_reason, action.action_type);
+  const draftType = (action, full = false) => {
+    if (action.action_type === 'STANDALONE_POST') return reviewText(full ? 'Standalone group message' : 'Group message','Сообщение в группу');
+    if (action.action_type !== 'REPLY') return reviewText('Comment','Комментарий');
+    return action.platform === 'TELEGRAM' && action.review_only
+      ? reviewText('Group reply','Ответ в группе') : reviewText('Reply','Ответ');
+  };
   const draftButton = action => canReviewNow(action) ? reviewText('Review draft','Проверить текст')
     : isPreview(action) ? reviewText('Open draft','Открыть черновик') : reviewText('What blocks sending?','Что мешает отправке');
   const queueTitle = action => action.review_destination_title
@@ -602,8 +608,7 @@
     const blocker = draftBlocker(action);
     const sender = blocker?.account ? '' : action.review_sender_label;
     const stamp = draftStamp(action);
-    const type = action.action_type === 'STANDALONE_POST' ? reviewText('Group message','Сообщение в группу')
-      : action.action_type === 'REPLY' ? reviewText('Reply','Ответ') : reviewText('Comment','Комментарий');
+    const type = draftType(action);
     const reason = blocker ? reviewText(...blocker.help) : reviewText(state, translated);
     return `<article class="task-queue-row" data-draft-state="${draftState(action)}">
       <div class="v5-draft-meta"><span data-i18n="${escapeHtml(translated)}">${escapeHtml(state)}</span><small>${escapeHtml(stamp)}</small></div>
@@ -638,8 +643,7 @@
     ) : '';
     homeReview.hidden = !rows.length;
     const first = rows[0], context = action => (action.platform === 'TELEGRAM' ? 'Telegram' : 'Reddit')
-      + ' · ' + (action.action_type === 'STANDALONE_POST' ? reviewText('Standalone group message','Сообщение в группу')
-        : action.action_type === 'REPLY' ? reviewText('Reply','Ответ') : reviewText('Comment','Комментарий'))
+      + ' · ' + draftType(action, true)
       + (isPreview(action) && draftBlocker(action) ? ' · ' + reviewText(...draftBlocker(action).title)
         : canReviewNow(action) ? reviewText(' · Not sent',' · Не отправлено') : reviewText(' · Confirmation unavailable',' · Согласование недоступно'));
     const button = $('workspace-next-review-open');
@@ -674,7 +678,7 @@
       <p>${reviewText('These drafts are saved for reference. They cannot be sent.', 'Эти черновики сохранены для просмотра. Отправка недоступна.')}</p>
       ${previous.map(action => `<div class="task-queue-row">
         <div><strong data-i18n-ignore>${escapeHtml(window.PartizanChannels?.actionDestinationName(action, actionProject) || queueTitle(action))}</strong>
-        <small>${escapeHtml(draftStamp(action))}</small></div>
+        <small>${action.review_archived ? draftType(action) + ' · ' : ''}${escapeHtml(draftStamp(action))}</small></div>
         <button type="button" class="ws-text-link" data-review-community-action="${escapeHtml(action.action_id)}">${reviewText('View draft','Посмотреть черновик')}</button>
       </div>`).join('')}` : '';
     if (reviewArchiveMarkup !== archive) {
@@ -694,7 +698,9 @@
       actionRead = {state,
         items:pending.filter(action => action.saved_from_previous_plan !== true
           && (action.review_queue_eligible === true || (action.review_queue_eligible == null && action.review_publish_allowed === true))),
-        previous:pending.filter(action => action.saved_from_previous_plan === true)
+        previous:(actions || []).filter(action => action.saved_from_previous_plan === true
+          && (['PREPARED', 'APPROVED'].includes(action.action_status)
+            || (action.action_status === 'SKIPPED' && action.review_archived === true)))
           .sort((a,b) => (Date.parse(b.prepared_at) || 0) - (Date.parse(a.prepared_at) || 0)),
       };
       renderReviewQueue();

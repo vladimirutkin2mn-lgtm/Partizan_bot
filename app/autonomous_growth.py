@@ -26,7 +26,11 @@ from app.autonomy_service import (
 )
 from app.distribution_execution_schemas import DistributionExperimentStatus
 from app.distribution_execution_service import distribution_execution_service
-from app.distribution_growth_manager_service import distribution_growth_manager_service
+from app.distribution_growth_manager_service import (
+    distribution_growth_manager_service,
+    group_review_candidate,
+)
+from app.distribution_play_schemas import DistributionPlayStatus, DistributionPlayView
 from app.distribution_types import DistributionActionType, DistributionPlatform
 from app.execution_adapters import (
     AdapterExecutionOutcome,
@@ -41,6 +45,8 @@ from app.telegram_autonomous_execution import (
     customer_telegram_autonomous_execution_service,
 )
 from app.telegram_client_publishing import TelegramPublishCadenceError
+from app.telegram_group_draft_history import TelegramGroupReviewChanged
+from app.telegram_publisher_access import TelegramPublisherAccessError
 from app.telegram_review_policy import customer_telegram_review_required
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 from app.workspace_pool_drafts import prioritize_pool_comments, route_pool_draft
@@ -190,6 +196,11 @@ class AutonomousGrowthSweepService:
 
         try:
             product = product_intake_service.get_product(mandate.product_id)
+            manual_drafts = (
+                mandate.autonomous_prepare
+                and DistributionPlatform.TELEGRAM in allowed_platforms
+                and customer_telegram_review_required(self._store, mandate.product_id)
+            )
             portfolio = distribution_growth_manager_service.portfolio(
                 mandate.product_id,
                 max_items=AUTONOMOUS_PORTFOLIO_LIMIT,
@@ -201,6 +212,7 @@ class AutonomousGrowthSweepService:
                 excluded_play_ids=pending_play_ids,
                 excluded_telegram_opportunity_ids=pending_opportunity_ids,
                 exclude_processed_telegram_targets=True,
+                include_telegram_review_drafts=manual_drafts,
             )
         except KeyError:
             return [
@@ -239,16 +251,6 @@ class AutonomousGrowthSweepService:
                 or item.play.opportunity_id not in pending_opportunity_ids
             )
         ]
-        if (
-            not eligible and mandate.autonomous_prepare
-            and DistributionPlatform.TELEGRAM in allowed_platforms
-            and DistributionActionType.STANDALONE_POST in mandate.allowed_actions
-        ):
-            draft = await self._prepare_group_for_review(
-                run_id, mandate, product, pending_play_ids, pending_opportunity_ids
-            )
-            if draft is not None:
-                return [draft]
         if not eligible:
             return [
                 self._record(
@@ -268,6 +270,12 @@ class AutonomousGrowthSweepService:
         decisions: list[AutonomousGrowthDecisionView] = []
         for item in prioritize_pool_comments(self._store, product.id, eligible):
             play = item.play
+            if play.status == DistributionPlayStatus.BLOCKED:
+                if manual_drafts:
+                    draft = await self._prepare_group_for_review(run_id, mandate, product, play)
+                    if draft is not None:
+                        return [*decisions, draft]
+                continue
             precheck = self._mandate_service.evaluate(
                 mandate.product_id,
                 AutonomyEvaluationRequest(
@@ -350,6 +358,7 @@ class AutonomousGrowthSweepService:
                 outcome = (
                     AutonomousGrowthOutcome.BLOCKED
                     if isinstance(exc, TelegramPublishCadenceError)
+                    or (manual_drafts and isinstance(exc, TelegramPublisherAccessError))
                     else AutonomousGrowthOutcome.ERROR
                 )
                 decisions.append(
@@ -364,12 +373,18 @@ class AutonomousGrowthSweepService:
                         reasons=[str(exc)[:1000]],
                     )
                 )
+                # Only a known pre-composition block can yield the same
+                # Telegram review turn to another candidate without a second bill.
+                if (manual_drafts and play.platform == DistributionPlatform.TELEGRAM
+                        and outcome == AutonomousGrowthOutcome.ERROR):
+                    return decisions
                 continue
 
             # AUTO/channel authorization is distinct from permission to approve
             # this exact draft. Enforce customer review even in a mixed mandate.
-            if (play.platform == DistributionPlatform.TELEGRAM
-                    and customer_telegram_review_required(self._store, mandate.product_id)):
+            if play.platform == DistributionPlatform.TELEGRAM and (
+                manual_drafts or customer_telegram_review_required(self._store, mandate.product_id)
+            ):
                 return decisions + [self._record(
                     run_id=run_id, mandate=mandate, play_id=play.id,
                     action_id=plan.action.id, experiment_id=plan.experiment.id,
@@ -629,68 +644,49 @@ class AutonomousGrowthSweepService:
             return fallback
 
     async def _prepare_group_for_review(
-        self, run_id: UUID, mandate: GrowthMandateView, product,
-        pending_play_ids: set[UUID], pending_opportunity_ids: set[UUID],
+        self, run_id: UUID, mandate: GrowthMandateView, product, play: DistributionPlayView,
     ) -> AutonomousGrowthDecisionView | None:
-        from app.distribution_play_service import InMemoryDistributionPlayService
-        from app.telegram_group_draft_history import (
-            TelegramGroupReviewChanged,
-            telegram_group_review_already_handled,
-        )
-        from app.telegram_group_draft_scope import find_group_draft_scope
-
-        try:
-            plays = InMemoryDistributionPlayService(self._store).get(product.id).plays
-        except (KeyError, ValueError):
+        # Never re-select a different group or promote the ranked preview to
+        # auto_prepare when access or review settings changed during the sweep.
+        scope = group_review_candidate(self._store, product.id, play)
+        if scope is None:
             return None
-        for play in plays:
-            if (
-                play.platform != DistributionPlatform.TELEGRAM
-                or play.action_type != DistributionActionType.STANDALONE_POST
-                or play.status != "BLOCKED"
-                or play.id in pending_play_ids or play.opportunity_id in pending_opportunity_ids
-            ):
-                continue
-            scope = find_group_draft_scope(self._store, product.id, play)
-            if scope is None or telegram_group_review_already_handled(self._store, play, scope):
-                continue
-            check = self._mandate_service.evaluate(product.id, AutonomyEvaluationRequest(
-                platform=play.platform, action_type=play.action_type, proposed_budget=0,
-                requires_prepare=True, requires_approval=False, requests_paid_activation=False,
-            ))
-            fields = dict(
-                run_id=run_id, mandate=mandate, play_id=play.id, platform=play.platform.value,
-                action_type=play.action_type.value, evaluation_decision=check.decision,
-            )
-            if self._mandate_changed(mandate, check):
-                fields["mandate"] = self._current_mandate(mandate)
-                return self._record(
-                    **fields, outcome=AutonomousGrowthOutcome.BLOCKED,
-                    reasons=["Growth Mandate changed before preparation of the Telegram group draft"],
-                )
-            if check.decision != AutonomyDecision.ALLOW:
-                return self._record(**fields, outcome=AutonomousGrowthOutcome.BLOCKED, reasons=check.reasons)
-            try:
-                with scheduled_workspace_llm_cost_context(self._store, product.id):
-                    plan = await self._drafting_service.prepare_telegram_group_review(
-                        product=product, play=play, scope=scope,
-                    )
-            except TelegramGroupReviewChanged:
-                return self._record(
-                    **fields, outcome=AutonomousGrowthOutcome.SKIPPED,
-                    reasons=["The group or its pending review changed before preparation finished"],
-                )
-            except (KeyError, RuntimeError, ValueError) as exc:
-                return self._record(
-                    **fields, outcome=AutonomousGrowthOutcome.ERROR, reasons=[str(exc)[:1000]],
-                )
-            fields["evaluation_decision"] = AutonomyDecision.REQUIRE_APPROVAL
+        check = self._mandate_service.evaluate(product.id, AutonomyEvaluationRequest(
+            platform=play.platform, action_type=play.action_type, proposed_budget=0,
+            requires_prepare=True, requires_approval=False, requests_paid_activation=False,
+        ))
+        fields = dict(
+            run_id=run_id, mandate=mandate, play_id=play.id, platform=play.platform.value,
+            action_type=play.action_type.value, evaluation_decision=check.decision,
+        )
+        if self._mandate_changed(mandate, check):
+            fields["mandate"] = self._current_mandate(mandate)
             return self._record(
-                **fields, outcome=AutonomousGrowthOutcome.WAITING_APPROVAL,
-                action_id=plan.action.id, experiment_id=plan.experiment.id,
-                reasons=["A Telegram group draft is ready for manual review"],
+                **fields, outcome=AutonomousGrowthOutcome.BLOCKED,
+                reasons=["Growth Mandate changed before preparation of the Telegram group draft"],
             )
-        return None
+        if check.decision != AutonomyDecision.ALLOW:
+            return self._record(**fields, outcome=AutonomousGrowthOutcome.BLOCKED, reasons=check.reasons)
+        try:
+            with scheduled_workspace_llm_cost_context(self._store, product.id):
+                plan = await self._drafting_service.prepare_telegram_group_review(
+                    product=product, play=play, scope=scope,
+                )
+        except TelegramGroupReviewChanged:
+            return self._record(
+                **fields, outcome=AutonomousGrowthOutcome.SKIPPED,
+                reasons=["The group or its pending review changed before preparation finished"],
+            )
+        except (KeyError, RuntimeError, ValueError) as exc:
+            return self._record(
+                **fields, outcome=AutonomousGrowthOutcome.ERROR, reasons=[str(exc)[:1000]],
+            )
+        fields["evaluation_decision"] = AutonomyDecision.REQUIRE_APPROVAL
+        return self._record(
+            **fields, outcome=AutonomousGrowthOutcome.WAITING_APPROVAL,
+            action_id=plan.action.id, experiment_id=plan.experiment.id,
+            reasons=["A Telegram group draft is ready for manual review"],
+        )
 
     def _adapter_outcome(
         self,

@@ -95,7 +95,9 @@ class TelegramOpportunityPreflightService:
         action_target_mode: str,
         *,
         require_latest: bool = False,
+        expected_group_message: tuple[int, str] | None = None,
     ) -> TelegramOpportunityPreflightResult:
+        """A contextual group reply binds the latest message to its native peer ID and text."""
         mode = str(action_target_mode or "").upper()
         if mode == TelegramParticipationMode.CHANNEL_COMMENT.value:
             return await self._observed_check(
@@ -107,7 +109,10 @@ class TelegramOpportunityPreflightService:
         }:
             return await self._observed_check(
                 project_id,
-                self._check_group_target(project_id, target_url, mode, require_latest=require_latest),
+                self._check_group_target(
+                    project_id, target_url, mode, require_latest=require_latest,
+                    expected_group_message=expected_group_message,
+                ),
             )
         return TelegramOpportunityPreflightResult(
             status="PRECHECK_FAILED",
@@ -299,6 +304,7 @@ class TelegramOpportunityPreflightService:
         mode: str,
         *,
         require_latest: bool = False,
+        expected_group_message: tuple[int, str] | None = None,
     ) -> TelegramOpportunityPreflightResult:
         require_message = mode == TelegramParticipationMode.GROUP_REPLY.value
         parsed = self._parse_public_target(target_url, require_message=require_message)
@@ -309,6 +315,20 @@ class TelegramOpportunityPreflightService:
                 action_target_mode=mode,
             )
         handle, post_id = parsed
+
+        def failed(reason: str) -> TelegramOpportunityPreflightResult:
+            return TelegramOpportunityPreflightResult(
+                status="PRECHECK_FAILED", handle=handle, post_id=post_id,
+                reason=reason, action_target_mode=mode,
+            )
+
+        if expected_group_message is not None:
+            peer, text = expected_group_message
+            if (
+                not require_message or not require_latest or type(peer) is not int or peer <= 0
+                or not isinstance(text, str) or not text.strip()
+            ):
+                return failed("INVALID_GROUP_MESSAGE_CONTEXT")
 
         known_restriction = self._restriction_checker(project_id, handle)
         if known_restriction is not None:
@@ -341,24 +361,21 @@ class TelegramOpportunityPreflightService:
                 )
             entity = await client.get_entity(f"@{handle}")
             if not bool(getattr(entity, "megagroup", False)):
-                return TelegramOpportunityPreflightResult(
-                    status="PRECHECK_FAILED",
-                    handle=handle,
-                    post_id=post_id,
-                    reason="TARGET_IS_NOT_GROUP",
-                    action_target_mode=mode,
-                )
+                return failed("TARGET_IS_NOT_GROUP")
 
             if require_message:
+                if expected_group_message is not None and getattr(entity, "id", None) != peer:
+                    return failed("TARGET_GROUP_CHANGED")
                 message = await self._post_for_check(client, entity, post_id, require_latest)
                 if message is None or int(getattr(message, "id", 0) or 0) != post_id:
-                    return TelegramOpportunityPreflightResult(
-                        status="PRECHECK_FAILED",
-                        handle=handle,
-                        post_id=post_id,
-                        reason="TARGET_NO_LONGER_LATEST" if require_latest else "TARGET_NOT_FOUND",
-                        action_target_mode=mode,
-                    )
+                    return failed("TARGET_NO_LONGER_LATEST" if require_latest else "TARGET_NOT_FOUND")
+                if expected_group_message is not None:
+                    # Only the publisher's session can identify its own outgoing messages.
+                    if getattr(message, "out", False):
+                        return failed("TARGET_IS_OWN_MESSAGE")
+                    actual = getattr(message, "message", None)
+                    if not isinstance(actual, str) or actual.strip() != text.strip():
+                        return failed("TARGET_MESSAGE_CHANGED")
 
             status, reason = await self._group_write_status(client, entity)
             return TelegramOpportunityPreflightResult(
