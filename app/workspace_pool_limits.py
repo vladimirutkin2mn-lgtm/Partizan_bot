@@ -15,7 +15,7 @@ from app.customer_telegram_activity import timestamp
 from app.project_growth_snapshot import PLANNING_EVIDENCE_NAMESPACE, ProjectGrowthSnapshotService
 from app.project_profile_assignments import CLAIMS
 from app.runtime_store import RuntimeStateStore, SnapshotChange
-from app.telegram_client_publishing_impl import _MAX_PUBLISHES_PER_DAY, _MIN_PUBLISH_INTERVAL
+from app.telegram_client_publishing import _MAX_PUBLISHES_PER_DAY, _MIN_PUBLISH_INTERVAL
 from app.telegram_message_cadence import (
     AMBIGUOUS_TELEGRAM_PUBLISH_ERRORS,
     CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE,

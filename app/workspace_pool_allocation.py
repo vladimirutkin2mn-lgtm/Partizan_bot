@@ -17,7 +17,7 @@ from app.config import Settings, get_settings
 from app.distribution_play_service import DISTRIBUTION_PLAY_NAMESPACE, InMemoryDistributionPlayService
 from app.profile_allocation_planner import ProfileSlot, match_draft_slots
 from app.runtime_store import MemoryRuntimeStateStore, RuntimeStateStore, SnapshotChange
-from app.telegram_client_publishing_impl import _MIN_PUBLISH_INTERVAL
+from app.telegram_client_publishing import _MIN_PUBLISH_INTERVAL
 from app.telegram_message_cadence import TELEGRAM_ACCOUNT_MESSAGE_INTERVAL
 from app.telegram_target_selection import TelegramTargetSelection
 from app.workspace_pool_candidates import (

@@ -45,7 +45,7 @@ from app.project_profile_assignments import CLAIMS
 from app.provider_secret_store import TELEGRAM_SESSION_SECRET_PREFIX, ProviderSecretStore
 from app.runtime_store import MemoryRuntimeStateStore, RuntimeStateStore, SnapshotChange
 from app.telegram_audience_decisions import audience_revision
-from app.telegram_client_publishing_impl import TelethonClientPublishTransport
+from app.telegram_client_publishing import TelethonClientPublishTransport
 from app.telegram_comment_access import preflight_comment_access
 from app.telegram_community_promotion_rules import explicitly_prohibits_promotion
 from app.telegram_community_registry import (
