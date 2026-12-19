@@ -13,6 +13,7 @@ _WORD = {
     "ru": re.compile(r"[А-Яа-яЁё0-9]+"),
 }
 _ACRONYM = re.compile(r"[A-Z][A-Z0-9]{1,5}")
+_COMPOUND_NAME = re.compile(r"[A-Z][a-z]+(?:[A-Z][a-z]+)+")
 # Reject the whole source field on contact data, credentials, prompt material or
 # instructions. In particular, do not extract apparently safe pieces from a URL.
 _UNSAFE = re.compile(
@@ -165,6 +166,12 @@ def localized_topics(product, icp, language: str, hint: str | None = None) -> tu
         word for word in _words(_field(icp, "title"))
         if _WORD[language].fullmatch(word) or _ACRONYM.fullmatch(word)
     ]
+    # A single compound name can identify a Russian-language topic even
+    # when the product has a generic name. Never copy foreign prose.
+    if language == "ru" and not (name or segment):
+        title = _field(icp, "title")
+        if isinstance(title, str) and _COMPOUND_NAME.fullmatch(title.strip()):
+            segment = _words(title)
     if name and not segment:
         segment = _shared_topic_terms(product, icp, language)
     anchor = _distinct(name + segment, 55)
