@@ -3786,6 +3786,85 @@ test('navigation distinguishes group plan eligibility from access and keeps all 
   assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
 });
 
+const groupPreview = {
+  ...reviewComment, action_id:'preview', action_type:'STANDALONE_POST', target_url:'https://t.me/sample_group',
+  review_destination_title:'Sample group', review_only:true, review_publish_allowed:false,
+  review_blocker_code:'GROUP_IDENTITY_REQUIRED', review_group_reason:'CHANNEL_COMMENTS_ONLY', review_preview_only:true,
+  review_access_status:'READY', review_access_checked_at:'2026-11-26T11:20:00Z', prepared_at:'2026-11-26T11:25:00Z',
+};
+
+test('a group preview explains Telegram access versus the Partizan assignment without offering confirmation', async t => {
+  const data = acquisitionFixture(); data.autopilot.autopilot_status = 'ACTIVE';
+  const activity = activityExample();
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:data, respond:manageRespond(manageChannels(), call => {
+    if (call.url.endsWith('/telegram/connection')) return {status:'ACTIVE', telegram_user_id:27, username:'sample_writer'};
+    if (call.url.endsWith('/community-actions')) return [groupPreview];
+    if (call.url.endsWith('/telegram-discovery')) return {activity, latest_search:{
+      started_at:activity.last_attempt_at, completed_at:activity.last_success_at, access:null, drafts_prepared:null,
+    }};
+  })}); t.after(ui.close);
+  const {d,w} = ui;
+  const summary = () => d.querySelector('#discovery-activity-status [data-latest-search-review]').textContent;
+  assert.match(summary(), /For preview only: 1/);
+  assert.doesNotMatch(summary(), /needs review now|cannot be sent/);
+  assert.equal(d.getElementById('task-review-badge').hidden, true);
+  const home = d.getElementById('workspace-next-review');
+  assert.equal(home.dataset.reviewReady, 'false');
+  assert.match(home.textContent, /Preview only.*Channel comments only.*Open draft/s);
+  const queue = d.getElementById('workspace-review-queue');
+  assert.match(queue.textContent, /Preview only.*only for comments on channel posts/s);
+  assert.doesNotMatch(queue.querySelector('[data-draft-state=preview]').textContent, /waiting|ready for your confirmation|What blocks sending/i);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change', {bubbles:true})); await flush();
+  assert.match(summary(), /Только для просмотра: 1/);
+  assert.match(queue.textContent, /Только для просмотра.*разрешены только комментарии к постам в каналах/s);
+  queue.querySelector('button').click();
+  assert.match(d.getElementById('community-action-review').textContent, /Право писать подтверждено при проверке/);
+  assert.match(d.getElementById('community-action-policy-note').textContent, /Отправка отдельного сообщения в группу недоступна/);
+  for (const id of ['confirm-label','publish','setup','checks']) assert.equal(d.getElementById('community-action-'+id).hidden,true);
+  for (const id of ['save','skip']) assert.equal(d.getElementById('community-action-'+id).hidden,false);
+  const editor = d.getElementById('community-action-edit');
+  editor.value = 'Изменённый текст'; editor.dispatchEvent(new w.Event('input'));
+  assert.equal(d.getElementById('community-action-save').disabled,false);
+  assert.equal(d.getElementById('community-action-confirm').disabled,true);
+  assert.match(d.getElementById('community-action-edit-tip').textContent, /Изменится только текст черновика/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('previews have their own filter and lose old account information when a sender changes', async t => {
+  const preview = {...groupPreview, review_group_reason:'GROUP_FORMAT_NOT_ALLOWED'};
+  const waiting = {...groupPreview, action_id:'checking', review_blocker_code:'WAITING_FOR_GROUP_ACCESS',
+    review_preview_only:false, review_group_reason:null, review_access_status:null, review_access_checked_at:null,
+    prepared_at:'2026-11-26T11:05:00Z'};
+  let actions = [preview, waiting, reviewComment];
+  const ui = await reviewFixture(() => actions); t.after(ui.close);
+  const {d,w} = ui;
+  const queue = d.getElementById('workspace-review-queue');
+  assert.deepEqual([...queue.querySelectorAll('[data-draft-state]')].map(card => card.dataset.draftState), ['ready','waiting','preview']);
+  assert.equal(d.getElementById('task-review-badge').textContent, '1');
+  assert.equal(d.getElementById('workspace-next-review-open').dataset.reviewCommunityAction, reviewComment.action_id);
+  assert.match(d.getElementById('review-toolbar').textContent, /Ready · 1.*Waiting · 1.*Preview only · 1/s);
+  const filter = d.querySelector('[data-review-filter=preview]');
+  assert.equal(filter.hidden, false); filter.click();
+  assert.equal(queue.querySelector('[data-draft-state=waiting]').hidden, true);
+  assert.equal(queue.querySelector('[data-draft-state=ready]').hidden, true);
+  const card = queue.querySelector('[data-draft-state=preview]');
+  assert.equal(card.hidden, false);
+  assert.match(card.textContent, /exclude standalone messages to groups/);
+  card.querySelector('button').click();
+  actions = [{...preview, review_sender_account_id:28, review_sender_label:'@new_writer'}];
+  newReviewCheck(w,'2026-11-26T11:35:00Z'); await flush(); await flush();
+  assert.equal(filter.hidden, true);
+  assert.equal(d.querySelector('[data-review-filter=all]').getAttribute('aria-pressed'), 'true');
+  assert.equal(queue.querySelector('[data-draft-state=waiting]').hidden, false);
+  assert.match(queue.textContent, /Telegram account changed/);
+  assert.doesNotMatch(queue.textContent, /@new_writer|@sample_writer|exclude standalone|Preview only/);
+  assert.doesNotMatch(d.getElementById('community-action-modal').textContent, /Writing allowed|Group messages unavailable|exclude standalone/);
+  assert.equal(d.getElementById('community-action-edit').readOnly, true);
+  assert.equal(d.getElementById('community-action-publish').hidden, true);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
 test('a late queue response cannot replace newer results or recover a draft from another project', async t => {
   let hold = false, release;
   const ui = await reviewFixture(() => {

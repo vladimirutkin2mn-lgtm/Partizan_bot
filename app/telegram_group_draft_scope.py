@@ -41,11 +41,42 @@ GroupReviewBlocker = Literal[
     "GROUP_DRAFT_OUTDATED",
 ]
 
+GroupSenderReason = Literal[
+    "CHANNEL_COMMENTS_ONLY",
+    "GROUP_FORMAT_NOT_ALLOWED",
+    "ASSIGNMENT_MISSING",
+    "ASSIGNMENT_AMBIGUOUS",
+    "ASSIGNMENT_INACTIVE",
+    "ASSIGNMENT_UNVERIFIED",
+    "PLAN_SENDER_MISMATCH",
+    "PLAN_SENDER_MISSING",
+]
+
+
+@dataclass(frozen=True)
+class GroupSenderBinding:
+    identity_id: UUID
+    slot_id: UUID
+    format_blocker: GroupSenderReason | None
+
 
 @dataclass(frozen=True)
 class GroupReviewResolution:
     blocker: GroupReviewBlocker | None
     assignment: tuple[DistributionPlayView, TelegramGroupDraftScope] | None = None
+    # Internal evidence for read-only diagnostics. Never select a sender from it.
+    planned_senders: frozenset[UUID | None] = frozenset()
+
+    def sender_reason(self, binding: GroupSenderBinding | GroupSenderReason) -> GroupSenderReason:
+        if isinstance(binding, str):
+            return binding
+        if binding.format_blocker:
+            return binding.format_blocker
+        if self.planned_senders == {None}:
+            return "PLAN_SENDER_MISSING"
+        if len(self.planned_senders) == 1 and binding.identity_id not in self.planned_senders:
+            return "PLAN_SENDER_MISMATCH"
+        return "ASSIGNMENT_UNVERIFIED"
 
 
 def _public_group(value: object) -> str | None:
@@ -132,10 +163,16 @@ def _group_target(store, product_id, play, *, executable=False):
     return target_url, preflight
 
 
-def _group_binding(store, product_id, project_id, user_id, now, *, executable):
-    active = [slot for slot in store.list_namespace("campaign_slot") if slot.get("status") == "ACTIVE"]
+def group_sender_binding(
+    store, product_id, project_id, user_id, now,
+) -> GroupSenderBinding | GroupSenderReason:
+    """Inspect this project's connected sender without changing a slot or its permissions."""
+    if type(user_id) is not int or user_id <= 0:
+        return "ASSIGNMENT_UNVERIFIED"
+    slots = store.list_namespace("campaign_slot")
     bound = []
-    for slot in active:
+    inactive = False
+    for slot in slots:
         if slot.get("product_id") != str(product_id) or slot.get("platform") != "TELEGRAM":
             continue
         identity_id = slot.get("distribution_identity_id")
@@ -145,39 +182,60 @@ def _group_binding(store, product_id, project_id, user_id, now, *, executable):
         profile = identity.get("profile_config")
         if (
             identity.get("id") == identity_id
-            and identity.get("status") == "ACTIVE"
             and identity.get("platform") == "TELEGRAM"
             and isinstance(profile, dict)
             and profile.get("publisher_mode") == "CLIENT_OWNED"
             and profile.get("customer_project_id") == str(project_id)
             and profile.get("telegram_user_id") == user_id
         ):
-            bound.append((slot, identity))
+            if identity.get("status") == "ACTIVE" and slot.get("status") == "ACTIVE":
+                bound.append((slot, identity))
+            else:
+                metadata = slot.get("metadata") or {}
+                if isinstance(metadata, dict) and metadata.get("customer_project_id") in (
+                    None, str(project_id),
+                ):
+                    inactive = True
+    if not bound:
+        return "ASSIGNMENT_INACTIVE" if inactive else "ASSIGNMENT_MISSING"
     if len(bound) != 1:
-        return None
+        return "ASSIGNMENT_AMBIGUOUS"
     slot, identity = bound[0]
+    if type(identity["profile_config"]["telegram_user_id"]) is not int:
+        return "ASSIGNMENT_UNVERIFIED"
     slot_meta = slot.get("metadata") or {}
     if not isinstance(slot_meta, dict) or slot_meta.get("customer_project_id") not in (None, str(project_id)):
-        return None
+        return "ASSIGNMENT_UNVERIFIED"
     if any(
-        s.get("id") != slot.get("id") and s.get("distribution_identity_id") == identity["id"] for s in active
+        s.get("status") == "ACTIVE" and s.get("id") != slot.get("id")
+        and s.get("distribution_identity_id") == identity["id"] for s in slots
     ):
-        return None
+        return "ASSIGNMENT_UNVERIFIED"
     if not _in_window(slot, now, "starts_at", "ends_at"):
-        return None
+        return "ASSIGNMENT_INACTIVE"
+    try:
+        identity_id, slot_id = UUID(identity["id"]), UUID(slot.get("id"))
+    except (TypeError, ValueError, AttributeError):
+        return "ASSIGNMENT_UNVERIFIED"
+    if str(identity_id) != identity["id"]:
+        return "ASSIGNMENT_UNVERIFIED"
     eligibility = identity.get("eligibility")
     if not isinstance(eligibility, dict):
-        return None
+        return "ASSIGNMENT_UNVERIFIED"
     kinds, actions = eligibility.get("allowed_opportunity_kinds", []), eligibility.get("allowed_actions", [])
     if not isinstance(kinds, list) or not isinstance(actions, list):
-        return None
+        return "ASSIGNMENT_UNVERIFIED"
     kinds = {str(kind).upper() for kind in kinds}
     actions = {str(action).upper() for action in actions}
     # An empty allowlist in DistributionIdentitySelector means unrestricted.
     can_post = (not kinds or "GROUP" in kinds) and (not actions or "STANDALONE_POST" in actions)
-    if can_post != executable:
-        return None
-    return identity["id"], slot.get("id")
+    restriction = None
+    if not can_post:
+        restriction = (
+            "CHANNEL_COMMENTS_ONLY" if kinds == {"CHANNEL"} and actions == {"COMMENT"}
+            else "GROUP_FORMAT_NOT_ALLOWED"
+        )
+    return GroupSenderBinding(identity_id, slot_id, restriction)
 
 
 def _in_window(record, now, start_key, end_key):
@@ -288,15 +346,13 @@ def _resolve_scope(
         return "TELEGRAM_ACCOUNT_REQUIRED"
     if not _checked_for_connection(store, project_id, product_id, connection, *target, now):
         return "WAITING_FOR_GROUP_ACCESS"
-    binding = _group_binding(store, product_id, project_id, user_id, now, executable=executable)
-    if not binding or (executable and str(play.selected_identity_id) != binding[0]):
+    binding = group_sender_binding(store, product_id, project_id, user_id, now)
+    if isinstance(binding, str) or (binding.format_blocker is None) != executable:
         return "GROUP_IDENTITY_REQUIRED"
-    try:
-        identity_id, slot_id = (UUID(value) for value in binding)
-    except (TypeError, ValueError, AttributeError):
+    if executable and play.selected_identity_id != binding.identity_id:
         return "GROUP_IDENTITY_REQUIRED"
     return TelegramGroupDraftScope(
-        project_id, identity_id, slot_id, user_id, target[0], mandate_id, mandate["version"]
+        project_id, binding.identity_id, binding.slot_id, user_id, target[0], mandate_id, mandate["version"]
     )
 
 
@@ -362,6 +418,7 @@ def resolve_group_review(store, product_id, project_id, action) -> GroupReviewRe
     target_ids = {row.get("id") for row in candidates}
     matches = []
     reasons: set[GroupReviewBlocker] = set()
+    planned_senders = set()
     for play in generation.plays:
         if (
             str(play.opportunity_id) not in target_ids
@@ -371,10 +428,13 @@ def resolve_group_review(store, product_id, project_id, action) -> GroupReviewRe
         if play.status != "READY":
             if play.status == "BLOCKED" and play.blockers == [DISTRIBUTION_IDENTITY_REQUIRED]:
                 reasons.add("GROUP_IDENTITY_REQUIRED")
+                planned_senders.add(play.selected_identity_id)
             continue
         scope = _resolve_scope(store, product_id, play, datetime.now(UTC), executable=True)
         if isinstance(scope, str):
             reasons.add(scope)
+            if scope == "GROUP_IDENTITY_REQUIRED":
+                planned_senders.add(play.selected_identity_id)
             continue
         if scope.target_url != target_url or scope.project_id != project_id:
             continue
@@ -397,5 +457,5 @@ def resolve_group_review(store, product_id, project_id, action) -> GroupReviewRe
     if len(matches) == 1:
         return GroupReviewResolution(None, matches[0])
     if not matches and len(reasons) == 1:
-        return GroupReviewResolution(reasons.pop())
+        return GroupReviewResolution(reasons.pop(), planned_senders=frozenset(planned_senders))
     return GroupReviewResolution("GROUP_PLAN_REQUIRED")

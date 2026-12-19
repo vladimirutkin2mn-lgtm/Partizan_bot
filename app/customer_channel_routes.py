@@ -61,7 +61,12 @@ from app.telegram_client_publishing import (
 )
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
-from app.telegram_group_draft_scope import GroupReviewBlocker, resolve_group_review
+from app.telegram_group_draft_scope import (
+    GroupReviewBlocker,
+    GroupSenderReason,
+    group_sender_binding,
+    resolve_group_review,
+)
 from app.telegram_native_attribution import (
     TelegramNativeAttributionError,
     TelegramNativeAttributionView,
@@ -148,6 +153,8 @@ class CustomerCommunityActionView(BaseModel):
     review_publish_allowed: bool = False
     review_publish_blocker: str | None = None
     review_blocker_code: GroupReviewBlocker | Literal["PREVIOUS_PLAN"] | None = None
+    review_group_reason: GroupSenderReason | None = None
+    review_preview_only: bool = False
     review_destination_title: str | None = None
     review_sender_label: str | None = None
     review_sender_account_id: int | None = None
@@ -357,6 +364,7 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
         if row.get("kind") == "GROUP"
     ] if has_group_action else []
     connection = store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(project_id)) or {}
+    sender_binding = None
     result: list[CustomerCommunityActionView] = []
     for action, experiment, item in entries:
         platform = action.platform.value
@@ -374,11 +382,13 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
         profile_pack_id = None
         profile_pack_status = None
         review_blocker = blocker_code = None
+        group_review = group_reason = None
         pending = action.status.value in {"PREPARED", "APPROVED"}
         if platform == "TELEGRAM":
             review_blocker = _telegram_review_blocker(project_id, project, action)
             if pending and (review_only or metadata.get("telegram_group_review_previous_play")):
-                blocker_code = resolve_group_review(store, product_id, project_id, action).blocker
+                group_review = resolve_group_review(store, product_id, project_id, action)
+                blocker_code = group_review.blocker
                 if blocker_code:
                     review_blocker = TELEGRAM_GROUP_REVIEW_NOTICE
             if item is None and not review_only:
@@ -437,6 +447,14 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 blocker_code = sender_blocker
                 review_blocker = review_blocker or "The Telegram sender could not be verified for this draft."
         if platform == "TELEGRAM" and action.action_type.value == "STANDALONE_POST":
+            # Explain an existing blocker only for the verified sender. Blocked
+            # plays have no selected identity to use for this lookup.
+            if sender and blocker_code == "GROUP_IDENTITY_REQUIRED" and group_review:
+                if sender_binding is None:
+                    sender_binding = group_sender_binding(
+                        store, product_id, project_id, connection["telegram_user_id"], now,
+                    )
+                group_reason = group_review.sender_reason(sender_binding)
             destination_title = _saved_group_title(
                 action, metadata, saved_groups, store, item.play.opportunity_title if item else None,
             )
@@ -491,6 +509,10 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 review_publish_allowed=bool(sender and review_blocker is None),
                 review_publish_blocker=review_blocker,
                 review_blocker_code=blocker_code,
+                review_group_reason=group_reason,
+                review_preview_only=review_only and group_reason in {
+                    "CHANNEL_COMMENTS_ONLY", "GROUP_FORMAT_NOT_ALLOWED",
+                },
                 review_destination_title=destination_title,
                 review_sender_label=sender,
                 review_sender_account_id=connection.get("telegram_user_id") if sender else None,
