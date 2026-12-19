@@ -1,4 +1,4 @@
-"""Build short Telegram topics from an explicit language selection, without a translator."""
+"""Build short Telegram topics for default and explicitly selected search languages."""
 
 import re
 from collections.abc import Mapping
@@ -26,13 +26,24 @@ _UNSAFE = re.compile(
 _BOILERPLATE = re.compile(
     r"\b(?:what the product does|power users?|alternative switchers?|problem solvers?|"
     r"generic tool|manual solution|hypothesis segment|target audience|marketing instructions?|"
+    r"price[- ](?:sensitive|switchers?)|early adopters?|high[- ]intent|alternative seekers?|"
+    r"pain points?|customer segments?|switchers?|sales funnel|audience hypothesis|"
+    r"ценов\w* переключател\w*|переключател\w*|сегмент\w*|горячий спрос|ранние последователи|"
     r"текущий спрос|срочная замена|целевая аудитория|переключение тематики)\b",
+    re.I,
+)
+# A venue address and an internal label are not audience vocabulary. Discard
+# the entire field rather than salvaging pieces of an address as keywords.
+_ADDRESS = re.compile(
+    r"\b(?:avenue|boulevard|suite|postcode|address|адрес|улица|ул|проспект|"
+    r"переулок|набережная|шоссе|слобода|корпус|строение)\b|\b(?:street|road)$|\b\d+(?:[а-яa-z]\d*)?\b",
     re.I,
 )
 _GENERIC = frozenset("""
     a an of and for the any in on new telegram tg bot chat channel channels community group groups
     product service app promoted asset users people members adults audience segment customers icp
-    ru en english russian online public interested looking who
+    ru en english russian online public interested looking who kpi cpa cac
+    обсуждать обсуждение желающие интересующиеся своими сейчас которые активные
     и в на по для или с о из от телеграм телеграмм бот чат канал группа сообщество аудитория люди
     пользователи взрослые участники подписчики продукт сервис приложение сегмент ищут интересы
 """.split())
@@ -43,7 +54,7 @@ def _field(record, key):
 
 
 def search_languages(product) -> tuple[str, ...]:
-    """Keep the project order. A missing selection leaves the old planner in charge."""
+    """Keep the project order. An empty selection does not authorize a change of search languages."""
     values = _field(product, "telegram_search_languages")
     if not isinstance(values, (list, tuple)):
         return ()
@@ -57,6 +68,7 @@ def _words(raw: object, *, brand: bool = False) -> list[str]:
     if (
         not re.fullmatch(r"[a-zA-Zа-яА-ЯёЁ0-9 :\-]+", text)
         or _UNSAFE.search(text)
+        or _ADDRESS.search(text)
         or sum(char.isdigit() for char in text) > 3
     ):
         return []
@@ -89,13 +101,35 @@ def _distinct(words: list[str], limit: int) -> str:
     return " ".join(result)
 
 
+def default_topic_language(product, icp) -> str:
+    """Choose the product's existing language, or infer a script when unspecified."""
+    declared = str(_field(product, "language") or "").strip().lower()
+    if re.match(r"^(?:ru\b|russian\b|рус)", declared):
+        return "ru"
+    if re.match(r"^(?:en\b|english\b|англ)", declared):
+        return "en"
+    for field in (_field(product, "name"), _field(icp, "title"), _field(product, "known_audience")):
+        if re.search("[А-Яа-яЁё]", str(field or "")):
+            return "ru"
+    return "en"
+
+
+def usable_hint(hint: object) -> bool:
+    """Only a short topical phrase may enter the queue of related searches."""
+    return (
+        isinstance(hint, str) and len(hint) <= 38 and ":" not in hint
+        and len(hint.replace("-", " ").split()) <= 4
+        and not _BOILERPLATE.search(hint) and bool(_words(hint))
+    )
+
+
 def localized_topics(product, icp, language: str, hint: str | None = None) -> tuple[str, ...]:
     """Return group, channel and adjacent topics or no plan without a usable anchor.
 
     A Latin brand can be searched in Russian. English searches require an
     English-script brand or topic. Hints cannot supply the anchor by themselves.
     """
-    if language not in search_languages(product):
+    if language not in (search_languages(product) or (default_topic_language(product, icp),)):
         return ()
     name = _words(_field(product, "name"), brand=True)
     if language == "en":
@@ -108,13 +142,16 @@ def localized_topics(product, icp, language: str, hint: str | None = None) -> tu
     if not anchor:
         return ()
     adjacent = anchor
-    if isinstance(hint, str) and len(hint) <= 38 and ":" not in hint:
+    if hint and usable_hint(hint):
         parts = _words(hint)
         if (
             any(word.casefold() not in anchor.casefold().split() for word in parts)
             and all(_WORD[language].fullmatch(word) for word in hint.replace("-", " ").split())
         ):
             base = _distinct(name or segment, 40)
-            adjacent = _distinct(base.split() + parts, 80)
+            # Preserve the actual phrase in the diagnostic trail. Do not label
+            # a truncated, duplicate or translated phrase as an attempted search.
+            if not ({word.casefold() for word in hint.split()} & set(base.casefold().split())):
+                adjacent = f"{base} {hint}"
     group, channel, community = _SURFACES[language]
     return f"{anchor} {group}", f"{anchor} {channel}", f"{adjacent} {community}"

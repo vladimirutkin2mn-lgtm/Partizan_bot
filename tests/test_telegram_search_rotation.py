@@ -207,3 +207,64 @@ async def test_paired_web_fallback_is_bounded_scoped_and_disabled_during_pause(m
     assert engine._native_no_fit_confirmed(product, icps)
     product.telegram_search_languages = ["en"]
     assert not engine._native_no_fit_confirmed(product, icps)
+
+
+@pytest.mark.parametrize("codes", [(), ("ru", "en")])
+@pytest.mark.asyncio
+async def test_bad_phrases_never_claim_the_shared_slot_or_reach_web_search(codes):
+    store, product, icps = example(*codes)
+    icps[0].title = "Ценовые переключатели"
+    icps[1].title = "Ценовые переключатели: клуб на улице"
+    native = Native()
+    noisy = [
+        icps[0].title, icps[1].title, "Тестовый клуб Ленинская Слобода",
+        "Тестовый клуб, ул. Садовая 19к2", "Mystery Club 16 Main Street",
+        "https://example.com", "price switchers", "target audience", "Telegram group",
+    ]
+    ad = adapter(store, native, adaptive_hints=noisy)
+    for icp in icps:
+        assert [r.topic for r in ad.build_requests(product, icp)] == (
+            ["FemDom чат", "FemDom chat", "FemDom канал"] if codes
+            else ["FemDom чат", "FemDom канал", "FemDom сообщество"]
+        )
+    await ad.replenish_native(product, icps, confirmed_count=None, now=NOW)
+    assert native.queries == []
+    assert not store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+    await adapter(store, native, adaptive_hints=[*noisy, "практики согласия"]).replenish_native(
+        product, icps, confirmed_count=None, now=NOW,
+    )
+    assert native.queries == ["FemDom практики согласия сообщество"]
+    saved = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+    assert saved["last_query_kind"] == "RELATED_TOPIC"
+    assert saved["last_query_language"] == "ru"
+    assert saved["last_query_hypothesis"] == "практики согласия"
+    await adapter(store, native).replenish_native(product, icps, confirmed_count=0, now=NOW)
+    assert len(native.queries) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_writable_target_can_fall_back_to_clean_topic_without_resetting_history():
+    store, product, icps = example()
+    native = Native()
+    ad = adapter(store, native, adaptive_hints=["Ценовые переключатели"])
+    for hour in (0, 2, 24):
+        await ad.replenish_native(
+            product, icps, confirmed_count=None, allow_topic_fallback=True, now=NOW+timedelta(hours=hour),
+        )
+    assert native.queries == ["FemDom чат", "FemDom BDSM чат"]
+    saved = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+    assert saved["last_query_kind"] == "TOPIC"
+    assert saved["last_query_hypothesis"] is None
+    assert product.telegram_search_languages == []
+
+
+@pytest.mark.asyncio
+async def test_no_address_or_hint_can_substitute_for_missing_topic():
+    store, product, icps = example()
+    product.name = "Promoted asset: Клуб Садовая 19к2"
+    native = Native()
+    ad = adapter(store, native, adaptive_hints=["группа читателей"])
+    await ad.replenish_native(product, icps[:1], confirmed_count=None, now=NOW, allow_topic_fallback=True)
+    assert native.queries == []
+    assert ad.build_requests(product, icps[0]) == []
+    assert not store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))

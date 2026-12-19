@@ -97,14 +97,14 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         # language. Keep all three angles for the eligible language only.
         languages = search_languages(product)
         attempted_language = None
-        if languages and any(job[2].platform == DistributionPlatform.TELEGRAM for job in jobs):
+        if any(job[2].platform == DistributionPlatform.TELEGRAM for job in jobs):
             native = self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id)) or {}
             if self._native_no_fit_confirmed(product, self.native_search_icps or icps, state=native):
                 attempted_language = native.get("last_query_language")
         for job in jobs:
             icp, adapter, request = job
             if request.platform == DistributionPlatform.TELEGRAM:
-                if not languages:
+                if not languages and (not attempted_language or request.query_language == attempted_language):
                     telegram_by_icp.setdefault(icp.id, []).append(job)
                 elif attempted_language in languages and icp.id not in telegram_by_icp:
                     telegram_by_icp[icp.id] = [
@@ -119,7 +119,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 if job is not None:
                     query_jobs.setdefault(job[2].discovery_query.query, job)
         query = self._provider.select_query(list(query_jobs))
-        self._paid_query_language = attempted_language if query and languages else None
+        self._paid_query_language = attempted_language if query else None
         return [query_jobs[query], *other_jobs] if query is not None else other_jobs
 
     async def _enrich_job(self, adapter, request, candidates):
@@ -397,6 +397,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             candidates = await adapter.replenish_native(
                 product, self.native_search_icps or icps, confirmed_count=confirmed_count,
                 queue=queue, prospect_only=prospect_only, language_coverage=language_coverage,
+                allow_topic_fallback=self._writable_deficit,
             )
         enough = confirmed_count is not None and confirmed_count >= TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES
         if linked_count:

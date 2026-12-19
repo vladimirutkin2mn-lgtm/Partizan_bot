@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from itertools import product as cartesian_product
 from itertools import zip_longest
@@ -49,7 +48,7 @@ from app.telegram_research import (
 )
 from app.telegram_review_policy import telegram_review_policy
 from app.telegram_saved_target_bridge import sync_verified_telegram_opportunity
-from app.telegram_search_languages import search_languages
+from app.telegram_search_languages import search_languages, usable_hint
 from app.telegram_search_rotation import (
     assert_language_selection,
     language_order,
@@ -66,11 +65,12 @@ TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES = 3
 TELEGRAM_NATIVE_REPLENISH_COOLDOWN = timedelta(hours=24)
 TELEGRAM_NATIVE_QUERY_CACHE_TTL = timedelta(days=7)
 _POST_JOIN_REFRESH_WINDOW = timedelta(hours=24)
+_QUERY_POLICY = "topic-phrases-v2"
 
 
 def native_audience_scope(store, product, icps) -> list[str | None]:
     return [
-        assert_source_current(store, product),
+        _QUERY_POLICY, assert_source_current(store, product),
         audience_revision(store, product.id) or audience_fingerprint(icps),
         *assert_language_selection(store, product),
     ]
@@ -137,10 +137,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
 
     def build_requests(self, product, icp) -> list[PlatformDiscoveryRequest]:
         self._prepare_context(product, icp)
-        languages = search_languages(product)
-        if languages:
-            return web_requests(product, icp, languages, COMMUNITY_FIRST_TELEGRAM_QUERY_BUDGET)
-        return self._legacy_requests(product, icp)
+        return web_requests(product, icp, search_languages(product), COMMUNITY_FIRST_TELEGRAM_QUERY_BUDGET)
 
     def _prepare_context(self, product, icp):
         self._product_id = getattr(product, "id", None)
@@ -151,65 +148,6 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         self._fit_product = product
         saved_icps = (self._store.get("icp_generation", str(self._product_id)) or {}).get("icps")
         self._fit_icp = audience_summary(saved_icps or [icp])
-
-    def _legacy_requests(self, product, icp):
-        market, language = self._market_language(product)
-        discussion_terms, learning_terms, community_terms = self._participation_terms(language)
-        stable_anchor = self._stable_search_anchor(product, icp)
-        if not stable_anchor:
-            return []
-        alternatives = self._compact_alternatives(getattr(icp, "alternatives", []))
-        hints = self._relevance_learning.filter_hints(getattr(product, "id", None), self._adaptive_hints)
-        third_anchor = stable_anchor
-        third_intent = discussion_terms
-        if hints:
-            # Native search receives at most 96 characters. Keep both the product
-            # identity and the new hypothesis inside that limit.
-            name = self._product_name_anchor(getattr(product, "name", ""))
-            hint = self._concise_fragment(str(hints[0])[:52])
-            if hint:
-                third_anchor = self._bounded_anchor((name or stable_anchor)[:40], hint)
-        elif alternatives:
-            third_anchor = self._bounded_anchor(stable_anchor, alternatives)
-
-        requests = [
-            self._request(
-                OpportunityKind.GROUP,
-                stable_anchor,
-                community_terms,
-                "Telegram group community audience",
-                market,
-                language,
-            ),
-            self._request(
-                OpportunityKind.CHANNEL,
-                stable_anchor,
-                learning_terms,
-                "Telegram channel community audience",
-                market,
-                language,
-            ),
-            self._request(
-                OpportunityKind.CHANNEL,
-                third_anchor,
-                third_intent,
-                "Telegram adjacent community",
-                market,
-                language,
-            ),
-        ]
-        if hints:
-            # Give the adaptive hypothesis the first available native query slot.
-            requests.insert(0, requests.pop())
-        result: list[PlatformDiscoveryRequest] = []
-        seen: set[str] = set()
-        for request in requests:
-            key = " ".join(request.discovery_query.query.casefold().split())
-            if key in seen:
-                continue
-            seen.add(key)
-            result.append(request)
-        return result[:COMMUNITY_FIRST_TELEGRAM_QUERY_BUDGET]
 
     async def _reconcile_cached_direct_audiences(self, product, icp) -> int:
         """Persist prior validated DIRECT verdicts; never buy them again.
@@ -363,7 +301,13 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         # Existing peers use their saved identity, even when there is no safe
         # search term in the selected language. Never issue a search here.
         self._prepare_context(product, icps[0])
-        requests = self._legacy_requests(product, icps[0])
+        # This request never goes to a search provider. Keep the existing fit
+        # evidence independent of whether an external query can be built.
+        request = self._request(
+            OpportunityKind.GROUP, self._stable_search_anchor(product, icps[0]),
+            self._participation_terms(self._market_language(product)[1])[2],
+            "Telegram group community audience", *self._market_language(product),
+        )
         self._fit_icp = audience_summary(
             (self._store.get("icp_generation", str(self._product_id)) or {}).get("icps") or icps
         )
@@ -385,9 +329,6 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         )
         if not rows:
             return []
-        if not requests:
-            return []
-        request = requests[0]
 
         # Only public handles can be inspected directly. Unverified invite
         # links remain in the registry and cannot become READY by refresh.
@@ -739,7 +680,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         if not prior and not self._adaptive_hints:
             return {}
         scope = [
-            assert_source_current(self._store, product), audience_revision(self._store, product.id),
+            _QUERY_POLICY, assert_source_current(self._store, product),
+            audience_revision(self._store, product.id),
             *assert_language_selection(self._store, product),
         ]
         for _ in range(3):
@@ -752,7 +694,10 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             queued = (current.get("hints") or []) if active else []
             if not self._adaptive_hints:
                 return current if active else {}
-            hints = self._relevance_learning.filter_hints(product.id, [*queued, *self._adaptive_hints])[:8]
+            clean = [h for h in [*queued, *self._adaptive_hints] if usable_hint(h)]
+            hints = self._relevance_learning.filter_hints(product.id, clean)[:8]
+            if not hints:
+                return {}
             if hints == queued and active:
                 return current
             updated = {"scope": scope, "queued_at": now.isoformat(), "hints": hints}
@@ -775,38 +720,15 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 for key, value in self._native_query_plan(product, icps, hints, language=code).items()
             }
         segment_plans = []
-        name = self._product_name_anchor(getattr(product, "name", ""))
-        discussion, learning, community = self._participation_terms(self._market_language(product)[1])
         for icp in icps:
-            if language:
-                localized = localized_requests(product, icp, language, hints=hints)
-                segment_plans.append([
-                    (request, request.topic, hint) for request, hint in localized
-                ])
-                continue
-            requests = self.build_requests(product, icp)
-            if not requests:
-                continue
-            audience = self._clean(getattr(icp, "title", "")) or self._stable_search_anchor(product, icp)
-            if hints:
-                variants = [(requests[0], audience, hint, hint) for hint in hints]
+            if language or hints:
+                pairs = localized_requests(product, icp, language, hints=hints)
             else:
-                alternatives = self._compact_alternatives(getattr(icp, "alternatives", []))
-                angles = [(audience, community), (audience, learning), (alternatives or audience, discussion)]
-                variants = [
-                    (request, segment, angle, None)
-                    for request, (segment, angle) in zip(requests, angles, strict=False)
-                ]
-            segment_plan = []
-            for request, segment, angle, hypothesis in variants:
-                # Bound each part independently: a long product description must
-                # not push the distinct segment or hypothesis past Telegram's cutoff.
-                query = self._clean(request.topic or "")
-                if hypothesis or len(query) > 96:
-                    query = self._native_topic(name, segment, angle)
-                if query:
-                    segment_plan.append((request, query, hypothesis))
-            segment_plans.append(segment_plan)
+                pairs = [(request, None) for request in self.build_requests(product, icp)]
+            segment_plans.append([
+                (request, request.topic, hint) for request, hint in pairs
+                if request.topic and len(request.topic) <= 96
+            ])
         plans = {}
         for across_segments in zip_longest(*segment_plans):
             for plan in across_segments:
@@ -814,20 +736,6 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     digest = hashlib.sha256(plan[1].casefold().encode("utf-8")).hexdigest()
                     plans.setdefault(digest, plan)
         return plans
-
-    @staticmethod
-    def _native_topic(name: str, segment: str, angle: str) -> str:
-        parts = [" ".join(str(part or "").split()) for part in (name, segment, angle)]
-        if len(" ".join(parts)) <= 96:
-            return " ".join(part for part in parts if part)
-        shortened = []
-        for part, limit in zip(parts, (22, 32, 40), strict=True):
-            if len(part) > limit:
-                boundary = part.rfind(" ", 0, limit + 1)
-                part = part[:boundary if boundary > 0 else limit]
-            if part:
-                shortened.append(part)
-        return " ".join(shortened)
 
     async def replenish_native(
         self,
@@ -838,6 +746,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         language_coverage: dict[str, int] | None = None,
         now: datetime | None = None,
         prospect_only: bool = False,
+        allow_topic_fallback: bool = False,
         queue: TelegramDiscoveryStageQueue | None = None,
     ) -> list[PlatformCandidate]:
         """Run one bounded native query. A coverage-independent pass supplies no count."""
@@ -862,8 +771,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         if self._product_id is None or not icps:
             mark("SKIPPED_NO_CANDIDATES", "NATIVE_QUERY_NOT_PLANNED")
             return []
-        if languages:
-            self._prepare_context(product, icps[0])
+        self._prepare_context(product, icps[0])
         if (
             confirmed_count is not None
             and confirmed_count >= TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES
@@ -903,6 +811,14 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 recent_queries[str(digest)] = str(raw_timestamp)
 
         hints = self._relevance_learning.filter_hints(product.id, pending.get("hints") or [])
+        if hints:
+            # A formerly queued hint can become the name of an already saved peer.
+            known = {
+                str(value or "").strip().casefold()
+                for row in self._registry.list_for_product(product.id)
+                for value in (row.get("title"), self._registry.hydrate_metadata(row).get("handle"))
+            }
+            hints = [hint for hint in hints if usable_hint(hint) and hint.strip().casefold() not in known]
         # Alternate when both ordinary and previously deferred adaptive searches
         # are eligible. A currently hinted pass can use only its adaptive pool.
         pools = [[]]
@@ -916,6 +832,14 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             languages, language_coverage if confirmed_count is not None else None,
             state.get("last_query_language"), TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES,
         ) if languages else [None]
+        # A full registry can still lack any writable target. Only that pass
+        # may substitute an ordinary topic for unusable related phrases.
+        if self._adaptive_hints and allow_topic_fallback and (
+            not hints or not any(
+                self._native_query_plan(product, icps, hints, language=code) for code in due_languages
+            )
+        ):
+            pools = [[]]
         checked_hashes = []
         for language, pool in cartesian_product(due_languages, pools):
             plans = self._native_query_plan(product, icps, pool, language=language)
@@ -943,7 +867,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             return []
 
         request, query, hypothesis = plans[digest]
-        request = replace(request, topic=query)
+        language = language or request.query_language
         scope = native_audience_scope(self._store, product, icps)
         saved = self._store.get("icp_generation", str(self._product_id)) or {}
         self._fit_icp = audience_summary(saved.get("icps") or icps)
@@ -973,6 +897,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 "last_attempt_at": checked_at.isoformat(),
                 "last_query": query,
                 "last_query_language": language,
+                "last_query_kind": "RELATED_TOPIC" if hypothesis else "TOPIC",
                 "last_query_hash": digest,
                 "last_query_hypothesis": hypothesis,
                 cursor_key: digest,

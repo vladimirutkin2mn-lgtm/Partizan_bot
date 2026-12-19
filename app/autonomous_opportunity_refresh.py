@@ -562,6 +562,7 @@ class AutonomousOpportunityRefreshService:
         return self._dedupe_hints(hints)
 
     def _learning_hints(self, product_id: UUID) -> list[str]:
+        """Use matching audience terms only. Venue titles can include street addresses."""
         positive_rows: list[dict] = []
         negative_opportunity_ids: set[str] = set()
         for row in self._store.list_namespace(DISTRIBUTION_LEARNING_NAMESPACE):
@@ -627,9 +628,6 @@ class AutonomousOpportunityRefreshService:
                     if matched:
                         hints.append(" ".join(matched))
                         break
-            title = str(getattr(opportunity, "title", "") or "").strip()
-            if title:
-                hints.append(title)
         return self._dedupe_hints(hints)[:6]
 
     @staticmethod

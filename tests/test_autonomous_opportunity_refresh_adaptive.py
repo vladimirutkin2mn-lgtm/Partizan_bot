@@ -414,7 +414,7 @@ def test_positive_growth_learning_becomes_next_discovery_hypothesis() -> None:
     joined = " | ".join(hints).lower()
     assert "education beginners questions" in joined
     assert "consent boundaries advice" in joined
-    assert "trusted peer education" in joined
+    assert "trusted peer education" not in joined
 
 
 @pytest.mark.parametrize("scope,expected", [("same", 0), ("other_account", 5), ("other_project", 5)])
@@ -483,7 +483,10 @@ def test_placement_decisions_alone_do_not_bias_discovery(action, paid):
     store = MemoryRuntimeStateStore()
     product_id, opportunity_id = uuid4(), str(uuid4())
     audience = AdaptiveAudienceService()
-    audience.opportunities[opportunity_id] = SimpleNamespace(title="Independent discussion", metadata={})
+    audience.opportunities[opportunity_id] = SimpleNamespace(
+        title="Independent discussion",
+        metadata={"research_signals": {"matched_terms": ["urban", "gardening"]}},
+    )
     row = {
         "product_id": str(product_id), "platform": "TELEGRAM", "opportunity_id": opportunity_id,
         "action_type": "COMMENT", "action": action, "paid_users": paid,
@@ -492,6 +495,6 @@ def test_placement_decisions_alone_do_not_bias_discovery(action, paid):
     service = AutonomousOpportunityRefreshService(store=store, audience_service=audience)
     assert service._learning_hints(product_id) == []
     store.put(DISTRIBUTION_LEARNING_NAMESPACE, "reply", dict(row, action="CONTINUE", replies=1))
-    assert service._learning_hints(product_id) == ["Independent discussion"]
+    assert service._learning_hints(product_id) == ["urban gardening"]
     store.put(DISTRIBUTION_LEARNING_NAMESPACE, "removed", dict(row, removals=1))
     assert service._learning_hints(product_id) == []
