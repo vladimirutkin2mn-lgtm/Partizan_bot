@@ -50,6 +50,9 @@ action = dict(
     experiment_status="DRAFT",
     publisher_mode="CLIENT_OWNED",
     review_publish_allowed=True,
+    review_sender_label="@demo_profile",
+    review_sender_account_id=27,
+    prepared_at="2026-11-26T18:10:00Z",
     opportunity_title="ATMOSPHERE · Community conversations | Events, meetups and everyday discussion",
     target_url="https://t.me/example/2148",
     content_text=(
@@ -59,6 +62,9 @@ action = dict(
 )
 history_actions = [action]
 channels = [dict(c, mode="OFF", publisher_mode="CLIENT_OWNED") for c in base["channels"]]
+channels[0].update(connected=True, publisher_modes=[
+    dict(mode="CLIENT_OWNED", available=True), dict(mode="MANUAL", available=True),
+])
 communities = [
     dict(community_id="atmosphere", title="ATMOSPHERE", handle="a_sfera",
          community_url="https://t.me/a_sfera", audience_decision="CONFIRMED",
@@ -73,7 +79,7 @@ communities = [
 ]
 requests = []
 errors = []
-telegram_connection = {}
+telegram_connection = dict(status="ACTIVE", telegram_user_id=27, username="demo_profile")
 telegram_permission = {}
 telegram_connection_error = False
 llm_costs = {}
@@ -181,9 +187,12 @@ with sync_playwright() as p:
     page.screenshot(path=str(OUT / "01-home-ready.png"), full_page=True)
     page.locator('[data-workspace-section="review"]').click()
     page.locator("#workspace-review-queue button[data-review-community-action]").wait_for()
+    ready_draft = page.locator('#workspace-review-queue [data-draft-state="ready"]')
+    ready_draft.get_by_text("@demo_profile", exact=True).wait_for()
     page.screenshot(path=str(OUT / "59-review-queue.png"))
     page.locator("#workspace-review-queue button[data-review-community-action]").click()
     page.locator("#community-action-title").filter(has_text="Review comment").wait_for()
+    assert page.locator("#community-action-sender strong").inner_text() == action["review_sender_label"]
     page.screenshot(path=str(OUT / "02-comment-review.png"))
     page.set_viewport_size({"width": 390, "height": 844})
     page.screenshot(path=str(OUT / "03-comment-mobile.png"))
@@ -1097,6 +1106,9 @@ with sync_playwright() as p:
     mobile.locator('#channel-snapshot [data-design-manage="TELEGRAM"]').tap()
     assert_mobile_section('channels', '.channel-manage-telegram [data-telegram-manage-back]')
     mobile.locator('.channel-manage-account-row').wait_for()
+    status = mobile.locator('.channel-manage-status')
+    status.get_by_text("Каждый текст требует согласования", exact=True).wait_for()
+    assert "подтверждаете его точный текст" in status.locator('p').inner_text()
     mobile.evaluate("scrollTo(0, 0)")
     mobile.screenshot(path=str(OUT / "83-mobile-telegram-ru-430.png"))
     open_more_section('[data-workspace-section="strategy"]')
