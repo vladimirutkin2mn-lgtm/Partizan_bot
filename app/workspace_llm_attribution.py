@@ -13,6 +13,11 @@ _scheduled_workspace_work: ContextVar[bool] = ContextVar(
 )
 
 
+def is_scheduled_workspace_work() -> bool:
+    """Only a recurring worker may consume an automatic pool assignment."""
+    return _scheduled_workspace_work.get()
+
+
 @contextmanager
 def scheduled_workspace_llm_work(enabled: bool) -> Iterator[None]:
     """Opt in at the recurring worker, never at the shared services/one-shot CLI."""

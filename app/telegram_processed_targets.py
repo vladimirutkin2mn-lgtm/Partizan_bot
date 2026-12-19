@@ -6,6 +6,7 @@ from app.customer_telegram_communities import public_telegram_url
 from app.runtime_store import RuntimeStateStore
 from app.telegram_public_post_links import canonical_public_post
 
+POOL_DRAFTS = "workspace_pool_comment_drafts_v1"
 _ALL_IDENTITIES = object()
 _POST_MODES = {"COMMENT": "CHANNEL_COMMENT", "REPLY": "GROUP_REPLY"}
 _HANDLED = {"PREPARED", "APPROVED", "EXECUTED", "FAILED"}
@@ -35,6 +36,13 @@ def telegram_target_keys(mode: str, url: object, entity_id: int | None) -> set[t
 
 
 def _target_history(store: RuntimeStateStore, product_id: UUID, identity_id):
+    # Private draft reservations are product-wide. A new author or an expired
+    # allocation is not a reason to pay for the same comment again.
+    for row in store.list_namespace(POOL_DRAFTS, match={"product_id": str(product_id)}):
+        if row.get("status") not in {"RESERVED", "READY", "UNKNOWN"}:
+            continue
+        for key in telegram_target_keys("COMMENT", row["target_url"], row["peer_id"]):
+            yield "*", key, row["id"], True, "PROCESSED"
     for experiment in store.list_namespace("distribution_experiment", match={"product_id": str(product_id)}):
         action_id = str(experiment.get("action_id"))
         action = store.get("distribution_action", action_id) or {}

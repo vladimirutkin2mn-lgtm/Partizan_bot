@@ -539,3 +539,42 @@ def plan_allocation(
         quote, tuple(options), exclusions,
         matched_capacities=tuple(matched_capacities) if matched is not None else None,
     )
+
+
+def match_draft_slots(
+    slots: tuple[ProfileSlot, ...], paths: tuple[tuple[TargetKey, TargetCandidate, int], ...],
+    *, remaining: int,
+) -> tuple[ScheduledTarget, ...]:
+    """Schedule a fixed roster using P5 without a synthetic tariff or conversion rate.
+
+    The third item in each verified path is the actual discussion peer. Linked
+    channels share one quota even when they have different public handles.
+    Only the latest commentable post per channel participates in this pilot.
+    """
+    if not 0 < remaining or not slots or not paths:
+        return ()
+    if len(paths) > _MAX_TARGETS or len(slots) > _MAX_SLOTS:
+        raise ValueError("allocation_snapshot_too_large")
+    links = []
+    discussions = {}
+    projects = {target.project_id for target, _, _ in paths}
+    peers = {}
+    for target, candidate, discussion in paths:
+        if (
+            len(projects) != 1 or candidate.format != "COMMENT" or target.kind != "POST"
+            or target.community != candidate.community or target.post_id != candidate.post_id
+            or type(discussion) is not int or discussion <= 0
+            or discussions.setdefault(target.community.key, str(discussion)) != str(discussion)
+            or peers.setdefault(target.community.key, target.key) != target.key
+        ):
+            raise ValueError("inconsistent_draft_scope")
+        for slot in slots:
+            if target.key in slot.target_keys:
+                links.append(_Compatible(slot, target, candidate, 0))
+    profiles = tuple(dict.fromkeys(slot.account for slot in slots))
+    if len(profiles) > 2 or len({(s.account, s.at) for s in slots}) != len(slots):
+        raise ValueError("invalid_draft_slots")
+    return _portfolio_flow(
+        profiles, tuple(links), period_limit=remaining, actions_per_profile_day=remaining,
+        quota_groups=discussions, quota_limits=dict.fromkeys(discussions.values(), 1), requested=remaining,
+    )[1]

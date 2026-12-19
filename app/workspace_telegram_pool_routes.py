@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, StrictBool
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
@@ -70,6 +70,8 @@ def _authorized(request: Request, settings: Settings) -> WorkspaceTelegramPool |
     application = granted_application(store, settings, owner, project_id)
     if application is None:
         return _failure(404, "NOT_FOUND")
+    request.state.pool_owner = owner
+    request.state.pool_project = project_id
     return WorkspaceTelegramPool(store, settings, owner, project_id, application, TelegramLoginProvider())
 
 
@@ -123,7 +125,38 @@ router = APIRouter(
 
 @router.get("")
 def list_accounts(request: Request) -> dict:
-    return {"accounts": request.state.workspace_pool.list_accounts()}
+    response = {"accounts": request.state.workspace_pool.list_accounts()}
+    if request.headers.get("x-partizan-pool-allocation") == "1" or request.method == "POST":
+        from app.workspace_pool_allocation import allocation_view
+
+        try:
+            response["allocation"] = allocation_view(
+                get_runtime_store(), get_settings(), request.state.pool_owner, request.state.pool_project,
+            )
+        except Exception:
+            # Registration and revocation must remain accessible if the forecast is unavailable.
+            from app.workspace_pool_allocation import STATE
+
+            response["allocation"] = {
+                "enabled": bool(get_runtime_store().get(STATE, str(request.state.pool_project))),
+                "draft_only": True, "status": "NEED_DATA", "reasons": ["RECHECK_REQUIRED"],
+            }
+    return response
+
+
+class AllocationRequest(_StrictRequest):
+    enabled: StrictBool
+
+
+@router.post("/allocation")
+def allocation(request: Request, payload: AllocationRequest) -> dict:
+    from app.workspace_pool_allocation import set_allocation
+
+    set_allocation(
+        get_runtime_store(), get_settings(), request.state.pool_owner,
+        request.state.pool_project, enabled=payload.enabled,
+    )
+    return list_accounts(request)
 
 
 @router.post("/start")

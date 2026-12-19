@@ -1,4 +1,4 @@
-/* Owner-scoped enrollment only. No channel connection, assignment or automation changes. */
+/* Owner-scoped enrollment and optional draft planning. No send, join or profile controls. */
 (() => {
   'use strict';
   const $ = id => document.getElementById(id);
@@ -28,7 +28,7 @@
   const expired = row => Date.parse(row.expires_at) <= Date.now();
   const active = row => row.status === 'AUTHORIZED' && row.session_status === 'ACTIVE';
   const time = stamp => new Date(stamp).toLocaleString(tr('en-GB','ru-RU'), {dateStyle:'short',timeStyle:'medium'});
-  let scope = null, request = null, accounts = [];
+  let scope = null, request = null, accounts = [], allocation = null, expiryTimer;
 
   function current() {
     const urlProject = new URLSearchParams(location.search).get('project');
@@ -36,6 +36,7 @@
       && !entry.hidden && !workspace.classList.contains('hidden');
   }
   function clearBody(message = '', error = false) {
+    clearTimeout(expiryTimer);
     const field = body.querySelector('input');
     if (field) field.value = '';
     body.replaceChildren();
@@ -47,6 +48,7 @@
     request?.abort();
     request = null;
     accounts = [];
+    allocation = null;
     clearBody();
     if (dialog.open) dialog.close();
   }
@@ -96,14 +98,242 @@
       default: return tr('Sign-in needs review. Contact support.', 'Нужно проверить вход. Обратитесь в поддержку.');
     }
   }
+  const handle = value => typeof value === 'string' && /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(value) ? '@' + value : '';
+  const count = value => Number.isSafeInteger(value) && value >= 0;
+  const registrationScope = () => tr(
+    'Your current sender stays connected. New accounts remain unassigned. Joining groups and sending messages stay off for them.',
+    'Текущий отправитель останется подключённым. Новый аккаунт останется в пуле без назначения проекту, вступлений и отправки сообщений.');
+  const allocationError = () => tr('Refresh the list to check auto-selection.', 'Обновите список, чтобы проверить автоподбор.');
+  const decisionTitles = {
+    CHECKING:['Checking access to discussions', 'Проверяем доступ к обсуждениям'],
+    NEED_DATA:['More data needed', 'Пока недостаточно данных'],
+    KEEP_ONE:['One account is enough', 'Достаточно одного аккаунта'],
+    ADD_SECOND:['A second account would help', 'Второй аккаунт даст прирост'],
+    ASSIGNED:['Second account assigned to drafts', 'Второй аккаунт подключён к черновикам'],
+    PAUSED:['Planning paused', 'Расчёт на паузе'],
+    BLOCKED:['Assignment unavailable', 'Назначение недоступно'],
+  };
+  // Use the first actionable explanation. Never display provider output or internal reason codes.
+  const explanations = [
+    ['STALE', 'Refresh the list for a new comparison.', 'Обновите список для нового сравнения.'],
+    ['PROJECT_PAUSED PROJECT_INACTIVE PROJECT_STOPPED', 'The project is paused or inactive.', 'Проект на паузе или отключён.'],
+    ['TELEGRAM_CHANNEL_INACTIVE', 'Telegram is off for this project.', 'Telegram для проекта выключен.'],
+    ['TELEGRAM_MANUAL_REVIEW_REQUIRED TELEGRAM_JOINS_ENABLED',
+      'This mode requires manual review and automatic joining turned off.',
+      'Для этого режима нужно согласовывать каждую отправку и отключить автовступления.'],
+    ['TELEGRAM_DRAFTS_DISABLED TELEGRAM_MANDATE_INACTIVE TELEGRAM_AUTHORIZATION_MISSING',
+      'Check permission to prepare Telegram drafts.', 'Проверьте разрешение на подготовку черновиков в Telegram.'],
+    ['NO_CURRENT CURRENT_SENDER_UNAVAILABLE', 'Check the current sender in Channels.', 'Проверьте основного отправителя в разделе «Каналы».'],
+    ['POOL_ACCESS_REQUIRED', 'Access to the pool is required.', 'Нужен доступ к пулу.'],
+    ['POOL_ACCOUNT_RESERVED', 'The other account is busy.', 'Другой аккаунт занят.'],
+    ['POOL_ACCOUNT_RESTRICTED', 'Telegram restricts the other account.', 'Telegram ограничил работу другого аккаунта.'],
+    ['POOL_PROFILE_REQUIRED', 'The other profile needs setup.', 'Нужно настроить второй профиль.'],
+    ['RECHECK_REQUIRED', 'The comparison is unavailable. Refresh the list.', 'Сравнение временно недоступно. Обновите список.'],
+    ['POOL_SESSION_RECHECK_REQUIRED', 'The second account needs a fresh check.', 'Нужно повторно проверить второй аккаунт.'],
+    ['NO_CANDIDATE POOL_ACCOUNT_UNAVAILABLE POOL_ACCOUNT_MISSING', 'No other account is ready in the pool.', 'В пуле нет свободного аккаунта, готового к работе.'],
+    ['BUDGET_LIMIT BUDGET_EXHAUSTED', 'The budget limits both options.', 'Доступный бюджет ограничивает оба варианта.'],
+    ['PROJECT_LIMIT TELEGRAM_LIMIT_REACHED EXPERIMENT_LIMIT_REACHED',
+      'Both accounts share a project limit.', 'На оба аккаунта действует общий лимит проекта.'],
+    ['WALLET_UNAVAILABLE WALLET_RECONCILIATION_REQUIRED',
+      'The available balance needs verification.', 'Нужно сверить доступный остаток бюджета.'],
+    ['TELEGRAM_HISTORY_INVALID TELEGRAM_OUTCOME_UNKNOWN TELEGRAM_LIMIT_UNKNOWN',
+      'The remaining limit needs verification.', 'Пока не удалось подтвердить остаток лимита.'],
+    ['NO_ACTIVE_PLAN', 'No eligible posts in the active plan.', 'В действующем плане пока нет подходящих постов.'],
+    ['FLOOD_WAIT', 'Waiting for Telegram to allow another check.', 'Ждём, когда Telegram разрешит следующую проверку.'],
+    ['ACCOUNT_CHANGED', 'The sender needs to be verified again.', 'Нужно заново проверить отправителя.'],
+    ['JOIN_REQUIRED', 'Commenting requires membership.', 'Для комментариев нужно вступить в сообщество.'],
+    ['NO_WRITE_ACCESS NO_DISCUSSION', 'Commenting unavailable.', 'В этих обсуждениях нельзя комментировать.'],
+    ['NO_FRESH_TARGETS', 'Waiting for fresh posts from the next search.', 'Ждём свежих постов из следующего поиска.'],
+    ['ACCESS_UNVERIFIED PRECHECK_FAILED', 'Access to discussions is unconfirmed.', 'Доступ к обсуждениям ещё не подтверждён.'],
+    ['CADENCE', 'Waiting for the interval between messages.', 'Действует интервал между сообщениями.'],
+    ['FORMAT_UNAVAILABLE', 'No eligible channel posts for comments.', 'Пока нет подходящих постов для комментариев.'],
+    ['ALREADY_HANDLED', 'These discussions are already covered.', 'Эти обсуждения уже обработаны.'],
+    ['TARGET_CHANGED TARGET_UNVERIFIED TARGET_CONFLICT TARGET_STALE', 'The posts need a fresh check.', 'Нужно заново проверить посты.'],
+    ['RESTRICTED', 'Community restrictions apply.', 'Действуют ограничения сообщества.'],
+    ['DRAFT_PENDING', 'Waiting for the next draft.', 'Ожидаем черновик.'],
+    ['UNIQUE_TARGETS_EXHAUSTED', 'The current account covers all eligible discussions.',
+      'Основной аккаунт охватывает все доступные обсуждения.'],
+    ['NO_INCREMENT', 'Adding an account would give the same coverage.',
+      'С двумя аккаунтами доступно столько же обсуждений.'],
+  ];
+  const previousSearchReasons = {
+    PENDING:['Previous action still open', 'Ожидали решения по предыдущему действию'],
+    SENDER_UNAVAILABLE:['Format unavailable to sender', 'Формат недоступен отправителю'],
+    PRECHECK_FAILED:['Access check incomplete', 'Проверка доступа не завершена'],
+    ACCESS_UNVERIFIED:['Write access unconfirmed', 'Право писать не подтверждено'],
+    TARGET_UNVERIFIED:['Unverified community or post', 'Площадка или пост не подтверждены'],
+    NO_DISCUSSION:['Discussion unavailable', 'Обсуждение недоступно'],
+    JOIN_REQUIRED:['Membership required', 'Нужно вступить'],
+    NO_WRITE_ACCESS:['No write access', 'Нет права писать'],
+    AUDIENCE_UNCONFIRMED:['Audience match unconfirmed', 'Аудитория не подтверждена'],
+    POLICY_BLOCKED:['Community rules', 'Ограничения сообщества'],
+    PLAN_BLOCKED:['Plan restrictions', 'Ограничения плана'],
+    ACTION_NOT_ALLOWED:['Format not allowed', 'Формат не разрешён'],
+    PROCESSED:['Already processed', 'Уже обработано'],
+    NOT_IN_PLAN:['Outside the plan', 'Не вошло в план'],
+  };
+  function addPreviousSearch(detail, search) {
+    if (!count(search?.total) || !count(search.eligible) || search.eligible > search.total) return;
+    const section = el('div', '', 'pool-search');
+    const when = Number.isFinite(Date.parse(search.checked_at)) ? ' · ' + time(search.checked_at) : '';
+    section.append(el('strong', tr('Previous search · Current sender', 'Прошлый поиск · Основной аккаунт')));
+    section.append(el('p', tr(`Eligible for drafts · ${search.eligible} of ${search.total}`,
+      `Подошло для черновиков · ${search.eligible} из ${search.total}`) + when));
+    const reasons = el('dl', '', 'pool-limits');
+    for (const [code, labels] of Object.entries(previousSearchReasons)) {
+      const n = search.reasons?.[code];
+      if (!count(n) || !n || n > search.total) continue;
+      const row = el('div');
+      row.append(el('dt',tr(...labels)),el('dd',String(n)));
+      reasons.append(row);
+    }
+    if (reasons.children.length) section.append(reasons);
+    if (search.partial === true) section.append(el('p', tr('Reasons available for some targets only.',
+      'Причины известны только для части целей.')));
+    detail.append(section);
+  }
+
+  function comparison(plan) {
+    const numbers = el('dl', '', 'pool-comparison');
+    for (const [label, value, plus] of [[tr('1 account', '1 аккаунт'), plan.one], [tr('2 accounts', '2 аккаунта'), plan.two],
+      [tr('Gain', 'Прирост'), plan.extra, true]]) {
+      const cell = el('div');
+      const display = count(value) ? (plus && value > 0 ? '+' : '') + value : '—';
+      cell.append(el('dt', label), el('dd', display));
+      numbers.append(cell);
+    }
+    return numbers;
+  }
+
+  function addLastAssignment(section, last) {
+    if (!count(last?.one) || !count(last.two) || !count(last.extra) || last.extra < 1 ||
+        last.two - last.one !== last.extra || !count(last.assigned_targets) || !last.assigned_targets ||
+        !Number.isFinite(Date.parse(last.checked_at))) return;
+    const record = el('details', '', 'pool-last-assignment');
+    record.append(el('summary', [tr('Last assignment', 'Последнее назначение'), handle(last.candidate),
+      tr(`Gain +${last.extra}`, `Прирост +${last.extra}`)].filter(Boolean).join(' · ')));
+    record.append(el('p', time(last.checked_at) + ' · ' + tr('Discussions assigned · ', 'Назначено обсуждений · ') + last.assigned_targets));
+    record.append(comparison(last));
+    section.append(record);
+  }
+
+  function addDrafts(section, plan, assigned) {
+    const displayed = new Set();
+    function append(parent, drafts) {
+      for (const draft of Array.isArray(drafts) ? drafts : []) {
+        if (!draft || typeof draft.text !== 'string' || !draft.text.trim()) continue;
+        const author = handle(draft.author);
+        const community = typeof draft.community === 'string' ? draft.community : '';
+        const key = JSON.stringify([author, community, draft.text]);
+        if (displayed.has(key)) continue;
+        displayed.add(key);
+        const item = el('details', '', 'pool-draft');
+        const stamp = Number.isFinite(Date.parse(draft.created_at)) ? time(draft.created_at) : '';
+        item.append(el('summary', [tr('Draft', 'Черновик'), author, community, stamp].filter(Boolean).join(' · ')),
+          el('p', draft.text));
+        parent.append(item);
+      }
+    }
+    if (assigned) {
+      section.append(el('strong', tr('Discussions assigned to the second account · ', 'Обсуждений у второго аккаунта · ') + plan.assigned_targets));
+      append(section, plan.drafts);
+    } else addLastAssignment(section, plan.last_assignment);
+    if (Array.isArray(plan.history) && plan.history.length) {
+      const history = el('details', '', 'pool-history');
+      history.append(el('summary', tr('Previous drafts · View only', 'Прошлые черновики · Только просмотр')));
+      append(history, plan.history.slice(0,5));
+      if (history.children.length > 1) section.append(history);
+    }
+  }
+
+  function renderAllocation(plan) {
+    const expires = Date.parse(plan.valid_until);
+    const stale = (Number.isFinite(expires) && expires <= Date.now()) ||
+      (plan.status === 'ASSIGNED' && (!plan.enabled || !count(plan.assigned_targets) || !plan.assigned_targets || !Number.isFinite(expires)));
+    const state = stale ? 'NEED_DATA' : plan.status;
+    const assigned = state === 'ASSIGNED';
+    const reasons = new Set(stale ? ['STALE'] : (Array.isArray(plan.reasons) ? plan.reasons : [])
+      .filter(code => typeof code === 'string').map(code => code.toUpperCase()));
+    const section = el('section', '', 'pool-plan');
+    section.setAttribute('aria-labelledby', 'pool-plan-heading');
+    const title = el('h3', tr(...decisionTitles[state]));
+    title.id = 'pool-plan-heading';
+    title.tabIndex = -1;
+    section.append(title);
+    const currentHandle = handle(plan.current), second = handle(plan.candidate);
+    const senders = [];
+    if (currentHandle) senders.push(tr('Current ', 'Основной ') + currentHandle);
+    if (!stale && second) senders.push((assigned ? tr('Assigned ', 'Назначен ') : tr('Candidate ', 'Кандидат ')) + second);
+    if (senders.length) section.append(el('p', senders.join(' · '), 'pool-meta'));
+    if (!stale && (count(plan.one) || count(plan.two))) {
+      section.append(el('p', tr('Discussions available for drafts over the next 24 hours',
+        'Доступные обсуждения на ближайшие 24 часа'), 'pool-label'));
+      section.append(comparison(plan));
+    }
+    const reason = explanations.find(([codes]) => codes.split(' ').some(code => reasons.has(code)));
+    if (reason) section.append(el('p', tr(reason[1], reason[2])));
+    if (!stale && (reasons.has('DRAFT_CAPACITY_ONLY') || reasons.has('TELEGRAM_TARIFF_INCOMPLETE'))) {
+      section.append(el('p', tr('Full placement price unknown. The comparison covers drafts only.',
+        'Полная цена размещения пока неизвестна.')));
+    }
+    const detail = el('details');
+    detail.append(el('summary', tr('How this was calculated', 'Как считали')));
+    detail.append(el('p', tr('Only eligible comments on channel posts count. When enabled, auto-selection runs with the next scheduled planning cycle.',
+      'Учитываем только разрешённые комментарии к постам каналов. Если автоподбор включён, планировщик проверит доступ при следующем запуске.')));
+    const stats = el('dl', '', 'pool-limits');
+    const add = (label, value) => {
+      const row = el('div');
+      row.append(el('dt',label), el('dd',value));
+      stats.append(row);
+    };
+    if (!stale) {
+      if (count(plan.unique_targets)) add(tr('Unique discussions', 'Уникальных обсуждений'), String(plan.unique_targets));
+      if (count(plan.project_remaining)) add(tr('Project limit left', 'Остаток лимита проекта'), String(plan.project_remaining));
+      if (count(plan.budget_limit)) add(tr('Budget limit in placements', 'Лимит по бюджету в размещениях'), String(plan.budget_limit));
+    }
+    if (Number.isFinite(Date.parse(plan.checked_at))) add(tr('Checked', 'Проверено'), time(plan.checked_at));
+    if (Number.isFinite(expires)) add(tr('Valid until', 'Действует до'), time(plan.valid_until));
+    if (stats.children.length) detail.append(stats);
+    addPreviousSearch(detail, plan.last_search);
+    section.append(detail);
+    addDrafts(section, plan, assigned);
+    const control = button(plan.enabled ? tr('Turn off auto-selection', 'Отключить автоподбор')
+      : tr('Enable auto-selection', 'Включить автоподбор'), () => {
+      if (control.isConnected && allocation === plan) send('/allocation', {enabled:!plan.enabled});
+    }, !plan.enabled);
+    control.classList.add('pool-toggle');
+    control.setAttribute('aria-describedby', 'telegram-pool-scope');
+    section.append(control);
+    body.append(section);
+    if (!stale && Number.isFinite(expires) && expires - Date.now() <= 86400000) {
+      expiryTimer = setTimeout(() => {
+        if (current() && dialog.open && section.isConnected && allocation === plan) renderList();
+      }, Math.max(1, expires - Date.now() + 1));
+    }
+    return assigned ? second.toLowerCase() : '';
+  }
+
+  function scopeDescription(plan) {
+    if (!plan) return registrationScope();
+    if (plan.enabled) return tr(
+      'Auto-selection on · Channel comment drafts only. No joining, sending or profile changes.',
+      'Автоподбор включён для черновиков комментариев в каналах. Без вступлений, отправки и изменений профиля.');
+    return tr(
+      'At the next scheduled check, auto-selection verifies access and assigns another account to channel comment drafts if needed. No joining, sending or profile changes.',
+      'При следующей проверке автоподбор оценит доступ к каналам и при необходимости подключит второй аккаунт к черновикам. Без вступлений, отправки и изменений профиля.');
+  }
   function renderList() {
     clearBody();
+    $('telegram-pool-scope').textContent = scopeDescription(allocation);
+    const assigned = allocation ? renderAllocation(allocation) : '';
     if (!accounts.length) body.append(el('p', tr('No accounts added here yet.', 'Здесь пока нет добавленных аккаунтов.')));
     for (const row of accounts) {
       const card = el('article');
       card.toggleAttribute('data-connected', active(row));
-      const handle = active(row) && /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/.test(row.username || '') ? '@' + row.username + ' · ' : '';
-      card.append(el('strong', handle + masked(row)), el('p', status(row)));
+      const label = active(row) && handle(row.username) ? handle(row.username) + ' · ' : '';
+      const drafting = assigned && active(row) && handle(row.username).toLowerCase() === assigned;
+      card.append(el('strong', label + masked(row)),
+        el('p', drafting ? tr('Assigned to drafts only', 'Назначен только для черновиков') : status(row)));
       if (Date.parse(row.retry_after) > Date.now()) {
         card.append(el('p', tr('Try again after ', 'Можно повторить после ') + time(row.retry_after)));
       } else if (challenge(row) && !expired(row)) {
@@ -184,12 +414,15 @@
     const controller = new AbortController();
     request = controller;
     const timeout = setTimeout(() => controller.abort(), 45000);
-    clearBody(payload ? tr('Contacting Telegram…', 'Связываемся с Telegram…') : tr('Loading accounts…', 'Загружаем аккаунты…'));
+    const changingPlan = path === '/allocation';
+    clearBody(changingPlan ? tr('Updating auto-selection…', 'Обновляем автоподбор…')
+      : payload ? tr('Contacting Telegram…', 'Связываемся с Telegram…') : tr('Loading accounts…', 'Загружаем аккаунты…'));
     try {
       const response = await fetch('/customer/workspace/' + encodeURIComponent(scope.project) + '/telegram-pool' + path, {
         method:payload ? 'POST' : 'GET', mode:'same-origin', credentials:'same-origin', cache:'no-store',
         redirect:'error', signal:controller.signal,
-        headers:{'X-Partizan-Workspace-Pool':'1', 'Content-Type':'application/json', Accept:'application/json'},
+        headers:{'X-Partizan-Workspace-Pool':'1', 'Content-Type':'application/json', Accept:'application/json',
+          ...(!payload ? {'X-Partizan-Pool-Allocation':'1'} : {})},
         body:payload ? JSON.stringify(payload) : undefined,
       });
       const result = await response.json();
@@ -198,6 +431,7 @@
         if ([401,403,404].includes(response.status)) {
           scope = null;
           accounts = [];
+          allocation = null;
           entry.hidden = true;
           clearBody(tr('Access unavailable. Reload the workspace.', 'Нет доступа. Обновите страницу кабинета.'), true);
           return;
@@ -205,21 +439,30 @@
         const delay = result?.detail?.retry_after;
         const when = Number.isSafeInteger(delay) && delay > 0 && delay < 31536000
           ? tr(' Try again after ', ' Можно повторить после ') + time(Date.now() + delay * 1000) : '';
-        clearBody(message(result?.detail?.code) + when, true);
+        clearBody((changingPlan ? allocationError()
+          : message(result?.detail?.code)) + when, true);
         body.append(refreshButton());
-      } else if (!payload && Array.isArray(result?.accounts) && result.accounts.every(valid)) {
+      } else if ((!payload || changingPlan) && Array.isArray(result?.accounts) && result.accounts.every(valid)) {
         accounts = result.accounts;
+        const plan = result.allocation;
+        allocation = plan?.draft_only === true && typeof plan.enabled === 'boolean' &&
+          Object.hasOwn(decisionTitles, plan.status) ? plan : null;
+        if (changingPlan && allocation?.enabled !== payload.enabled) throw new Error();
         renderList();
-      } else if (payload && valid(result)) {
+        if (changingPlan) body.querySelector('#pool-plan-heading')?.focus();
+      } else if (payload && !changingPlan && valid(result)) {
         accounts = [result, ...accounts.filter(item => item.id !== result.id)];
         if (challenge(result) && !expired(result) && !(Date.parse(result.retry_after) > Date.now())) showInput(result);
-        else renderList();
+        else if (allocation && active(result)) {
+          request = null;
+          return send();
+        } else renderList();
       } else {
         throw new Error();
       }
     } catch {
       if (request !== controller || !current() || !dialog.open) return;
-      clearBody(message(), true);
+      clearBody(changingPlan ? allocationError() : message(), true);
       body.append(refreshButton());
     } finally {
       clearTimeout(timeout);
@@ -230,9 +473,7 @@
   entry.addEventListener('click', () => {
     if (!current() || dialog.open) return;
     $('telegram-pool-title').textContent = tr('Account pool', 'Пул аккаунтов');
-    $('telegram-pool-scope').textContent = tr(
-      'Your current sender stays connected. New accounts remain unassigned. Joining groups and sending messages stay off for them.',
-      'Текущий отправитель останется подключённым. Новый аккаунт останется в пуле без назначения проекту, вступлений и отправки сообщений.');
+    $('telegram-pool-scope').textContent = tr('Your current sender stays connected.', 'Основной отправитель остаётся подключённым.');
     exit.setAttribute('aria-label', tr('Close', 'Закрыть'));
     dialog.showModal();
     send();

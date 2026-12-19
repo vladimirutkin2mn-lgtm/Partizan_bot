@@ -4215,3 +4215,87 @@ test('pool status never echoes unmasked identifiers or retries login automatical
   assert.ok(dialog.querySelector('#telegram-pool-code'));
   assert.deepEqual(ui.errors, []);
 });
+
+const allocationExample = () => ({
+  status:'ADD_SECOND', enabled:false, draft_only:true, current:'first_author', candidate:'other_author',
+  one:1, two:2, extra:1, unique_targets:3, project_remaining:3, budget_limit:null,
+  checked_at:new Date().toISOString(), valid_until:new Date(Date.now()+60000).toISOString(),
+  reasons:['EXTRA_COVERAGE','DRAFT_CAPACITY_ONLY'], assigned_targets:0, drafts:[], history:[],
+});
+
+test('pool compares shared draft capacity and only explicit clicks toggle auto-selection', async t => {
+  const plan = allocationExample(), headers = [];
+  const draft = {author:plan.candidate, community:'example', text:'<script>example</script> draft'};
+  const ui = await open('/workspace', {fixture:ownerPool(), beforeScripts(w) {
+    const fetch = w.fetch;
+    w.fetch = (url, init) => {
+      if (url === poolUrl) headers.push(init.headers['X-Partizan-Pool-Allocation']);
+      return fetch(url,init);
+    };
+  }, respond:call => {
+    if (call.url === poolUrl) return {accounts:[], allocation:plan};
+    if (call.url === poolUrl+'/allocation') return {accounts:[], allocation:call.body.enabled ? {
+      ...plan, enabled:true, status:'ASSIGNED', assigned_targets:1, drafts:[draft],
+      history:[{...draft,created_at:plan.checked_at}, {...draft, text:'previous draft', created_at:plan.checked_at}],
+    } : plan};
+  }});
+  t.after(ui.close);
+  const dialog = await openPool(ui);
+  assert.deepEqual(headers, ['1']);
+  assert.match(dialog.textContent, /No joining, sending or profile changes/);
+  assert.match(dialog.textContent, /@first_author.*Candidate @other_author.*24 hours/s);
+  assert.match(dialog.textContent, /placement price unknown/);
+  assert.doesNotMatch(dialog.textContent, /remain unassigned|Budget limit in placements|<script>/);
+  assert.deepEqual(Array.from(dialog.querySelectorAll('.pool-comparison dd'), n => n.textContent), ['1','2','+1']);
+  assert.deepEqual(mutations(ui), []);
+  const enable = dialog.querySelector('.pool-toggle');
+  enable.click(); enable.click(); await flush();
+  assert.match(dialog.textContent, /assigned to drafts.*Assigned @other_author.*<script>example.*previous draft/s);
+  assert.equal(dialog.querySelectorAll('.pool-draft').length, 2);
+  assert.equal(dialog.querySelector('.pool-history .pool-draft').textContent.includes('previous draft'),true);
+  assert.equal(dialog.querySelector('.pool-plan script,.pool-plan a,.pool-plan input'), null);
+  assert.equal(dialog.querySelectorAll('.pool-plan button').length, 1);
+  dialog.querySelector('.pool-toggle').click(); await flush();
+  assert.doesNotMatch(dialog.textContent,/assigned to drafts|previous draft/);
+  assert.deepEqual(mutations(ui).map(c => [c.method,c.url,c.body]), [
+    ['POST',poolUrl+'/allocation',{enabled:true}], ['POST',poolUrl+'/allocation',{enabled:false}],
+  ]);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('pool never confuses an unknown result with zero gain, nor an expired draft with active work', async t => {
+  const plan = {...allocationExample(), status:'NEED_DATA', enabled:true, one:0, two:null, extra:null,
+    reasons:['PRIVATE_ERROR_1234','ACCESS_UNVERIFIED'], candidate:'+12025550123',
+    drafts:[{text:'hidden draft'}],history:[{text:'view only'}],
+    last_assignment:{candidate:'previous_author', one:1, two:2, extra:1, checked_at:'2026-12-19T10:15:00Z', assigned_targets:1},
+    last_search:{total:5,eligible:0,checked_at:'2026-12-19T10:10:00Z',partial:true,reasons:{
+      SENDER_UNAVAILABLE:1, TARGET_UNVERIFIED:3, PENDING:1, SECRET_PROVIDER_NOTE:22, JOIN_REQUIRED:0,
+    }}};
+  const ui = await open('/workspace',{fixture:ownerPool(), respond:c => c.url === poolUrl ? {accounts:[],allocation:plan} : undefined});
+  t.after(ui.close);
+  const lang=ui.d.getElementById('partizan-ui-language');
+  lang.value='ru'; lang.dispatchEvent(new ui.w.Event('change',{bubbles:true})); await flush();
+  const dialog = await openPool(ui);
+  const refresh = async () => {dialog.querySelector('.pool-actions .text-button').click(); await flush();};
+  assert.match(dialog.textContent,/недостаточно данных.*ещё не подтверждён.*Только просмотр.*view only/s);
+  assert.doesNotMatch(dialog.textContent,/PRIVATE_ERROR|12025550123|hidden draft|SECRET_PROVIDER_NOTE|Нужно вступить/);
+  assert.match(dialog.querySelector('.pool-search').textContent,
+    /Прошлый поиск · Основной аккаунт.*Подошло для черновиков · 0 из 5.*Формат недоступен отправителю1.*пост не подтверждены3/s);
+  assert.match(dialog.querySelector('.pool-search').textContent,/только для части целей/);
+  assert.match(dialog.querySelector('.pool-last-assignment').textContent,
+    /Последнее назначение · @previous_author · Прирост \+1.*Назначено обсуждений · 1.*Прирост\+1/s);
+  assert.deepEqual(Array.from(dialog.querySelectorAll('.pool-plan > .pool-comparison dd'), n => n.textContent), ['0','—','—']);
+  Object.assign(plan, {status:'KEEP_ONE',one:1,two:1,extra:0,reasons:['PROJECT_LIMIT']});
+  await refresh();
+  assert.match(dialog.textContent, /Достаточно одного аккаунта.*Прирост0.*общий лимит/s);
+  Object.assign(plan,{status:'ASSIGNED',assigned_targets:1,valid_until:'2000-01-01T00:00:00Z'});
+  await refresh();
+  assert.match(dialog.textContent,/Обновите список.*view only/s);
+  assert.doesNotMatch(dialog.textContent,/подключён к черновикам|hidden draft/);
+  assert.equal(dialog.querySelector('.pool-plan > .pool-comparison'), null);
+  plan.draft_only=false;
+  await refresh();
+  assert.equal(dialog.querySelector('.pool-plan'),null);
+  assert.deepEqual(mutations(ui),[]);
+  assert.deepEqual(ui.errors,[]);
+});
