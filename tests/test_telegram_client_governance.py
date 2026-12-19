@@ -232,6 +232,28 @@ def test_remove_join_scope_never_restores_a_concurrently_revoked_grant(monkeypat
     assert store.get(*key) == {"status": "REVOKED"}
 
 
+@pytest.mark.parametrize("revoke", [False, True])
+def test_stopping_automation_cannot_restore_removed_join_permission(monkeypatch, revoke):
+    store, project, *_ = _fixture(monkeypatch)
+    service = _service(store)
+    project_id = project["project_id"]
+    key = CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id)
+    store.put(*key, {"status": "ENABLED", "allow_community_joins": True, "max_publishes_per_day": 2})
+    swap = store.compare_and_swap
+
+    def disable_joins_first(*args):
+        monkeypatch.setattr(store, "compare_and_swap", swap)
+        service.disable_community_joins(project_id, "customer-token")
+        return swap(*args)
+
+    monkeypatch.setattr(store, "compare_and_swap", disable_joins_first)
+    stop = service.revoke_automation if revoke else service.pause_automation
+    result = stop(project_id, "customer-token")
+    assert result.status == ("REVOKED" if revoke else "PAUSED")
+    assert not result.allow_community_joins
+    assert result.max_publishes_per_day == 2
+
+
 def test_automation_requires_explicit_confirmation_and_live_readiness(monkeypatch) -> None:
     store, project, _, _, publish_service = _fixture(monkeypatch)
     service = _service(store)

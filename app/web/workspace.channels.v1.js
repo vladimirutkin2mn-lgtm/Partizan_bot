@@ -843,13 +843,22 @@
     return url ? `<a href="${escapeHtml(url.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url.host + url.pathname + url.search)}</a>` : '';
   };
 
+  const experimentFallbacks = new WeakMap();
   const syncCommunityExperimentRows = () => {
     if (communityActionsProjectId !== currentProjectId()) return;
     const byExperiment = new Map(communityActions.map(action => [String(action.experiment_id), action]));
     document.querySelectorAll('#current-work [data-experiment-id], #experiments [data-experiment-id]').forEach(row => {
       const action = byExperiment.get(row.dataset.experimentId);
       row.hidden = Boolean(action && row.parentElement.id === 'experiments');
-      if (!action || row.hidden) return;
+      if (!action || row.hidden) {
+        // A failed read or a removed action must not leave a stale review button.
+        if (experimentFallbacks.has(row)) {
+          row.replaceChildren(...experimentFallbacks.get(row));
+          experimentFallbacks.delete(row);
+        }
+        return;
+      }
+      if (!experimentFallbacks.has(row)) experimentFallbacks.set(row, [...row.childNodes]);
       const reviewLabel = action.action_status === 'EXECUTED' ? 'View publication' : usesHistoryDraftPreview(action) ? 'View draft' : 'View action';
       row.innerHTML = `<strong data-i18n-ignore>${escapeHtml(actionDestinationName(action))}</strong><span>${escapeHtml(actionTypeLabel(action))} · ${escapeHtml(actionStatusLabel(action))}</span><div class="community-progress-target">${actionTarget(action) || 'Target not recorded'}</div><p class="community-action-copy">${escapeHtml(action.content_text || 'No saved text')}</p><small>${escapeHtml(actionStamp(action))}</small><div class="community-progress-review"><button type="button" class="text-button" data-review-community-action="${escapeHtml(action.action_id)}">${reviewLabel} →</button></div>`;
     });
@@ -1795,13 +1804,14 @@
   const workspaceObserver = new MutationObserver(() => {
     const visible = !workspace.classList.contains('hidden');
     if (visible && !workspaceWasVisible) scheduleRefresh();
-    else if (!visible) clearChannelProject();
+    else if (!visible) clearChannelProject(false);
     workspaceWasVisible = visible;
   });
-  const clearChannelProject = () => {
+  const clearChannelProject = (requireSnapshot = true) => {
     // Clearing the old controls also fires dataObserver. Wait for the new
     // workspace's authoritative snapshot before looking up its queue.
-    awaitingProjectSnapshot = true;
+    // Merely hiding and reopening the same workspace is also supported.
+    if (requireSnapshot !== false) awaitingProjectSnapshot = true;
     window.clearTimeout(renderTimer);
     channelLaunchSnapshot = null; communityReadState = null;
     window.clearTimeout(reviewReadTimer);
@@ -1838,7 +1848,7 @@
         detail:{projectId:id, state:communityReadState, actions:communityActions, asOf:communityAsOf},
       }));
   });
-  $('project-switcher')?.addEventListener('change', clearChannelProject, true);
+  $('project-switcher')?.addEventListener('change', () => clearChannelProject(), true);
   workspaceObserver.observe(workspace, { attributes: true, attributeFilter: ['class'] });
   ensureStyles();
   connectDataObserver();

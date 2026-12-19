@@ -3582,10 +3582,12 @@ test('turning off automatic joins only removes that scope, without reauthorizing
 
 test('saved work includes a later Telegram draft beyond the old four-row cutoff', async t => {
   const data = structuredClone(fixture);
+  let available = true;
   data.autopilot.waiting_experiments = Array.from({length:9}, (_,i) => ({
     experiment_id:'test-draft-'+i,platform:'TELEGRAM',action_type:'COMMENT',status:'DRAFT',action_status:'PREPARED',
   }));
   const ui = await open('/workspace', {query:'?project=project-1',fixture:data,respond(call) {
+    if (call.url.endsWith('/community-actions') && !available) return [];
     if (call.url.endsWith('/community-actions')) return [{
       experiment_id:'test-draft-8', platform:'TELEGRAM', action_id:'last-saved-draft', action_type:'COMMENT',
       action_status:'PREPARED', target_url:'https://t.me/demo_group/712', content_text:'Last saved text',
@@ -3593,6 +3595,11 @@ test('saved work includes a later Telegram draft beyond the old four-row cutoff'
     }];
   }}); t.after(ui.close);
   assert.match(ui.d.querySelector('#current-work [data-experiment-id="test-draft-8"]').textContent, /Last saved text/);
+  available = false;
+  ui.w.PartizanChannels.refreshDrafts(); await flush(); await flush();
+  assert.doesNotMatch(ui.d.getElementById('current-work').textContent, /Last saved text/);
+  assert.equal(ui.d.querySelector('#current-work [data-review-community-action]'), null);
+  assert.equal(ui.d.querySelectorAll('#current-work > div').length,9);
   assert.equal(mutations(ui).length, 0);
   assert.deepEqual(ui.errors, []);
 });
@@ -3631,6 +3638,13 @@ test('V5 Recent events accepts fresh search and draft records after the report s
   assert.match(panel.textContent,/No other Telegram target qualified/);
   assert.match(panel.textContent,/Draft prepared.*Fresh discussion/s);
   assert.match(panel.textContent,/Oldest discussion/);
+  const historyStatus = d.querySelector('[data-history-filter=status]');
+  historyStatus.value = 'PREPARED';
+  historyStatus.dispatchEvent(new w.Event('change', {bubbles:true}));
+  const hidden = key => d.querySelector('.community-action-card[data-action-id="' + key + '"]').hidden;
+  assert.equal(hidden('fresh'), false);
+  assert.equal(hidden('later'), true);
+  assert.equal(hidden('oldest'), false);
   assert.doesNotMatch(panel.textContent,/After report|Future discussion|Later discussion/);
   assert.match(panel.querySelector('time[datetime="2026-11-27T21:38:00.000Z"]').textContent,/28 Nov 2026.*00:38 MSK/);
   const lang = d.getElementById('partizan-ui-language');
@@ -3643,9 +3657,12 @@ test('V5 Recent events accepts fresh search and draft records after the report s
   assert.doesNotMatch(panel.textContent,/Later discussion/);
   refresh(projectId, '2026-11-27T22:01:00Z');
   assert.match(panel.textContent,/Later discussion/);
+  assert.equal(hidden('later'), false);
+  assert.equal(hidden('future'), true);
   assert.doesNotMatch(panel.textContent,/Future discussion|After report/);
   refresh(projectId, '2026-11-28T00:00:00Z');
   assert.doesNotMatch(panel.textContent,/Oldest discussion|After report/);
+  assert.equal(hidden('oldest'), true);
   assert.match(panel.textContent,/Fresh discussion/);
   assert.deepEqual(mutations(ui), []);
   assert.deepEqual(ui.errors, []);

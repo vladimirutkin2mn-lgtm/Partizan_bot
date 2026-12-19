@@ -548,6 +548,7 @@
     if (event.detail?.projectId !== project()) return;
     searchEvent = event.detail;
     renderTimeline();
+    filterHistory();
   });
   window.addEventListener('partizan:community-actions-rendered', event => {
     if (event.detail?.projectId !== project()) return;
@@ -970,16 +971,24 @@
     if (draftAdvice) draftAdvice.hidden = publishedOnly;
     const title = inbox.closest('.experiments-card')?.querySelector('.section-head h2');
     setHistoryHeading(title, publishedOnly);
-    const cards=[...inbox.querySelectorAll('.community-action-card')], asOf=new Date(current()?.performance?.as_of).getTime();let shown=0;
+    const cards=[...inbox.querySelectorAll('.community-action-card')];
+    let shown=0;
+    const {snapshot, actions} = activityCutoffs();
     const range=current()?.performance?.periods?.[historyFilters.days];
-    const from=Date.parse(range?.start + 'T00:00:00Z');
-    const until=Date.parse(range?.end + 'T00:00:00Z') + 86400000;
+    const day = 86400000;
+    const reportFrom=Date.parse(range?.start + 'T00:00:00Z');
+    const reportUntil=Date.parse(range?.end + 'T00:00:00Z') + day;
+    const draftUntil=(Math.floor(actions / day) + 1) * day;
+    const draftFrom=draftUntil-Number(historyFilters.days)*day;
     for(const card of cards){
-      const stamp=card.dataset.actionStatus==='EXECUTED'?card.dataset.executedAt:card.dataset.preparedAt, time=stamp?new Date(stamp).getTime():NaN;
+      const published = card.dataset.actionStatus === 'EXECUTED';
+      const stamp=published?card.dataset.executedAt:card.dataset.preparedAt, time=stamp?new Date(stamp).getTime():NaN;
       const known=Number.isFinite(time);
+      const inRange = published ? time>=reportFrom && time<reportUntil && time<=snapshot
+        : time>=draftFrom && time<draftUntil && time<=actions;
       const visible=(historyFilters.status==='ALL'||card.dataset.actionStatus===historyFilters.status)
         &&(historyFilters.platform==='ALL'||card.dataset.platform===historyFilters.platform)
-        &&(historyFilters.days==='ALL'||(historyFilters.days==='UNKNOWN'?!known:known&&time>=from&&time<until&&time<=asOf));
+        &&(historyFilters.days==='ALL'||(historyFilters.days==='UNKNOWN'?!known:known&&inRange));
       card.hidden=!visible;shown+=visible?1:0;
     }
     inbox.querySelectorAll('.community-action-day').forEach(group=>{
