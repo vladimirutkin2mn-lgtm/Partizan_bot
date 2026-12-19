@@ -18,6 +18,7 @@
   };
 
   let renderTimer = null;
+  let awaitingProjectSnapshot = false;
   let syncing = false;
   let latestChannels = [];
   let communityActions = [];
@@ -927,7 +928,7 @@
 
   const refreshCommunityActions = async () => {
     const projectId = currentProjectId();
-    if (!projectId) return;
+    if (!projectId || awaitingProjectSnapshot) return;
     window.clearTimeout(reviewReadTimer);
     lastReviewRead = Date.now();
     const generation = ++communityReadGeneration;
@@ -1281,7 +1282,7 @@
   };
 
   const refresh = async () => {
-    if (syncing || workspace.classList.contains('hidden') || workspace.dataset.channelsBootPending) return;
+    if (awaitingProjectSnapshot || syncing || workspace.classList.contains('hidden') || workspace.dataset.channelsBootPending) return;
     const projectId = currentProjectId();
     if (!projectId) return;
     const generation = ++channelReadGeneration;
@@ -1337,6 +1338,7 @@
 
   function scheduleRefresh() {
     window.clearTimeout(renderTimer);
+    if (awaitingProjectSnapshot) return;
     renderTimer = window.setTimeout(() => refresh(), 0);
   }
 
@@ -1419,6 +1421,7 @@
   const receiveWorkspace = event => {
     const { projectId, data } = event.detail || {};
     if (projectId === currentProjectId() && data?.project?.project_id === projectId) {
+      awaitingProjectSnapshot = false;
       workspaceData = { projectId, data };
       if (data.channels_state && data.channels_state !== 'READY') {
         ++channelReadGeneration;
@@ -1796,6 +1799,10 @@
     workspaceWasVisible = visible;
   });
   const clearChannelProject = () => {
+    // Clearing the old controls also fires dataObserver. Wait for the new
+    // workspace's authoritative snapshot before looking up its queue.
+    awaitingProjectSnapshot = true;
+    window.clearTimeout(renderTimer);
     channelLaunchSnapshot = null; communityReadState = null;
     window.clearTimeout(reviewReadTimer);
     ++communityReadGeneration; communityActionsProjectId = null;
@@ -1803,6 +1810,8 @@
     selectedCommunityAction = null; selectedReviewAccountId = null; communityReviewOpener = null;
     $('community-action-modal')?.remove();
     $('community-action-inbox')?.replaceChildren();
+    $('current-work')?.replaceChildren();
+    $('experiments')?.replaceChildren();
     ++projectEpoch;
     ++channelReadGeneration; channelReadProject = null; workspaceData = null;
     channelDetailsReadFailed = false;

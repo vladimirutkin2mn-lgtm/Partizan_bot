@@ -3786,11 +3786,14 @@ test('a late queue response cannot replace newer results or recover a draft from
   d.querySelector('#workspace-review-queue button').click();
   hold = true;
   newReviewCheck(w,'2026-11-26T11:25:00Z'); await flush();
+  const readsBeforeSwitch = count();
   w.history.replaceState({},'', '/workspace?project=other');
   w.dispatchEvent(new w.CustomEvent('partizan:workspace-loading',{detail:{projectId:'other'}}));
   release(); await flush();
   assert.equal(d.getElementById('community-action-modal'),null);
   assert.equal(d.getElementById('task-review-badge').hidden,true);
+  assert.equal(count(),readsBeforeSwitch,'wait for the new project snapshot before reading its queue');
+  assert.equal(d.getElementById('workspace-next-review-title').textContent,'');
   assert.doesNotMatch(d.getElementById('workspace-review-queue').textContent,/sample_writer/);
   assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
 });

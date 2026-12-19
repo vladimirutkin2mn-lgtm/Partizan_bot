@@ -636,6 +636,8 @@
     } else {
       delete homeReview.dataset.reviewReady;
       delete button.dataset.reviewCommunityAction;
+      homeReview.removeAttribute('aria-label');
+      for (const key of ['label', 'title', 'context']) setText($('workspace-next-review-' + key), '');
     }
     const html = rows.length ? rows.map(draftCard).join('') + '<p id="review-filter-empty" role="status" hidden></p>'
       : actionRead.state === 'loading' ? '<p role="status">Reading drafts…</p>'
