@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID
 
 from app.customer_live_opportunities import CustomerLiveOpportunityService
@@ -26,6 +27,25 @@ class TelegramGroupDraftScope:
     target_url: str
     mandate_id: UUID
     mandate_version: int
+
+
+GroupReviewBlocker = Literal[
+    "WAITING_FOR_GROUP_ACCESS",
+    "TELEGRAM_ACCOUNT_CHANGED",
+    "TELEGRAM_ACCOUNT_REQUIRED",
+    "TELEGRAM_ACCOUNT_UNVERIFIED",
+    "GROUP_IDENTITY_REQUIRED",
+    "GROUP_PLAN_REQUIRED",
+    "GROUP_TARGET_UNVERIFIED",
+    "GROUP_TARGET_CHANGED",
+    "GROUP_DRAFT_OUTDATED",
+]
+
+
+@dataclass(frozen=True)
+class GroupReviewResolution:
+    blocker: GroupReviewBlocker | None
+    assignment: tuple[DistributionPlayView, TelegramGroupDraftScope] | None = None
 
 
 def _public_group(value: object) -> str | None:
@@ -217,24 +237,30 @@ def find_group_draft_scope(
     executable: bool = False,
 ) -> TelegramGroupDraftScope | None:
     """Return the exact customer account, target and mandate eligible for preparation only."""
-    now = now or datetime.now(UTC)
+    result = _resolve_scope(store, product_id, play, now or datetime.now(UTC), executable=executable)
+    return result if isinstance(result, TelegramGroupDraftScope) else None
+
+
+def _resolve_scope(
+    store, product_id, play, now, *, executable,
+) -> TelegramGroupDraftScope | GroupReviewBlocker:
     target = _group_target(store, product_id, play, executable=executable)
     if target is None:
-        return None
+        return "GROUP_PLAN_REQUIRED"
     projects = [
         p
         for p in store.list_namespace("customer_acquisition_projects")
         if p.get("product_id") == str(product_id) and not p.get("deleted_at")
     ]
     if len(projects) != 1:
-        return None
+        return "GROUP_PLAN_REQUIRED"
     project = projects[0]
     if not (
         (project.get("channel_preferences") or {}).get("TELEGRAM") == "AUTO"
         and (project.get("channel_publisher_modes") or {}).get("TELEGRAM") == "CLIENT_OWNED"
         and telegram_review_policy(project) == "REQUIRE_APPROVAL"
     ):
-        return None
+        return "GROUP_PLAN_REQUIRED"
     mandate = store.get("growth_mandate", str(product_id)) or {}
     if not (
         mandate.get("product_id") == str(product_id)
@@ -246,11 +272,11 @@ def find_group_draft_scope(
         and mandate["version"] > 0
         and _in_window(mandate, now, "effective_from", "effective_until")
     ):
-        return None
+        return "GROUP_PLAN_REQUIRED"
     try:
         project_id, mandate_id = UUID(project["id"]), UUID(mandate["id"])
     except (KeyError, TypeError, ValueError, AttributeError):
-        return None
+        return "GROUP_PLAN_REQUIRED"
     connection = store.get("customer_telegram_connection", str(project_id)) or {}
     user_id = connection.get("telegram_user_id")
     if not (
@@ -258,22 +284,28 @@ def find_group_draft_scope(
         and connection.get("status") == "ACTIVE"
         and type(user_id) is int
         and user_id > 0
-        and _checked_for_connection(store, project_id, product_id, connection, *target, now)
     ):
-        return None
+        return "TELEGRAM_ACCOUNT_REQUIRED"
+    if not _checked_for_connection(store, project_id, product_id, connection, *target, now):
+        return "WAITING_FOR_GROUP_ACCESS"
     binding = _group_binding(store, product_id, project_id, user_id, now, executable=executable)
     if not binding or (executable and str(play.selected_identity_id) != binding[0]):
-        return None
+        return "GROUP_IDENTITY_REQUIRED"
     try:
         identity_id, slot_id = (UUID(value) for value in binding)
     except (TypeError, ValueError, AttributeError):
-        return None
+        return "GROUP_IDENTITY_REQUIRED"
     return TelegramGroupDraftScope(
         project_id, identity_id, slot_id, user_id, target[0], mandate_id, mandate["version"]
     )
 
 
 def publishable_group_review(store, product_id, project_id, action):
+    """Only a unique verified assignment can ever be used for execution."""
+    return resolve_group_review(store, product_id, project_id, action).assignment
+
+
+def resolve_group_review(store, product_id, project_id, action) -> GroupReviewResolution:
     """Match saved text to the same Telegram peer and account in the active, fresh plan."""
     meta = action.operational_metadata
     bound = bool(meta.get("telegram_group_review_previous_play"))
@@ -284,46 +316,70 @@ def publishable_group_review(store, product_id, project_id, action):
         or not (bound or meta.get("telegram_group_review_only") is True)
         or meta.get("customer_project_id") != str(project_id)
     ):
-        return None
+        return GroupReviewResolution("GROUP_PLAN_REQUIRED")
+    if not meta.get("telegram_draft_account_id"):
+        return GroupReviewResolution("TELEGRAM_ACCOUNT_UNVERIFIED")
     target_url = _public_group(action.target_url)
     original_entity = meta.get("telegram_draft_entity_id")
     if original_entity is None:
         # Legacy drafts can establish the original peer via their archived opportunity.
         prior = store.get("audience_distribution_opportunity", str(action.opportunity_id)) or {}
         if _public_group(prior.get("url")) != target_url:
-            return None
+            return GroupReviewResolution("GROUP_TARGET_UNVERIFIED")
         prior_meta = prior.get("metadata") or {}
         checked = timestamp(prior_meta.get("source_checked_at"))
-        if not checked or not action.prepared_at or checked > action.prepared_at:
-            return None
+        prepared = timestamp(action.prepared_at)
+        if not checked or not prepared or checked > prepared:
+            return GroupReviewResolution("GROUP_TARGET_UNVERIFIED")
         original_entity = prior_meta.get("telegram_entity_id")
-    if not target_url or not str(original_entity).isdigit() or int(original_entity) <= 0:
-        return None
+    if not target_url or not str(original_entity).isdecimal() or int(original_entity) <= 0:
+        return GroupReviewResolution("GROUP_TARGET_UNVERIFIED")
     basis = store.get("distribution_action_basis", str(action.id)) or {}
     if basis.get("product_id") != str(product_id) or not basis.get("product_revision_id"):
-        return None
+        return GroupReviewResolution("GROUP_PLAN_REQUIRED")
     try:
         require_current_result(store, product_id, basis["product_revision_id"])
+    except (KeyError, ValueError):
+        return GroupReviewResolution("GROUP_DRAFT_OUTDATED")
+    try:
         generation = InMemoryDistributionPlayService(store).get(product_id)
     except (KeyError, ValueError):
-        return None
+        return GroupReviewResolution("GROUP_PLAN_REQUIRED")
     mapping = store.get("audience_distribution_map", str(product_id)) or {}
-    target_ids = {
-        row.get("id") for row in mapping.get("opportunities") or []
-        if _public_group(row.get("url")) == target_url
-        and str((row.get("metadata") or {}).get("telegram_entity_id")) == str(original_entity)
-    }
+    candidates = [
+        row for row in mapping.get("opportunities") or []
+        if isinstance(row, dict) and _public_group(row.get("url")) == target_url
+    ]
+    if not candidates:
+        return GroupReviewResolution("GROUP_PLAN_REQUIRED")
+    # A handle alone is not proof that the original group still owns it.
+    peers = {str((row.get("metadata") or {}).get("telegram_entity_id")) for row in candidates}
+    if peers != {str(original_entity)}:
+        sole_peer = next(iter(peers)) if len(peers) == 1 else ""
+        if sole_peer.isdecimal() and int(sole_peer) > 0:
+            return GroupReviewResolution("GROUP_TARGET_CHANGED")
+        return GroupReviewResolution("GROUP_TARGET_UNVERIFIED")
+    target_ids = {row.get("id") for row in candidates}
     matches = []
+    reasons: set[GroupReviewBlocker] = set()
     for play in generation.plays:
         if (
-            str(play.opportunity_id) not in target_ids or play.status != "READY"
+            str(play.opportunity_id) not in target_ids
             or play.action_type != "STANDALONE_POST" or play.platform != "TELEGRAM"
         ):
             continue
-        scope = find_group_draft_scope(store, product_id, play, executable=True)
-        if scope is None or scope.target_url != target_url or scope.project_id != project_id:
+        if play.status != "READY":
+            if play.status == "BLOCKED" and play.blockers == [DISTRIBUTION_IDENTITY_REQUIRED]:
+                reasons.add("GROUP_IDENTITY_REQUIRED")
+            continue
+        scope = _resolve_scope(store, product_id, play, datetime.now(UTC), executable=True)
+        if isinstance(scope, str):
+            reasons.add(scope)
+            continue
+        if scope.target_url != target_url or scope.project_id != project_id:
             continue
         if str(scope.telegram_user_id) != str(meta.get("telegram_draft_account_id")):
+            reasons.add("TELEGRAM_ACCOUNT_CHANGED")
             continue
         if bound and (
             meta.get("distribution_play_id") != str(play.id)
@@ -332,7 +388,14 @@ def publishable_group_review(store, product_id, project_id, action):
             or play.opportunity_id != action.opportunity_id
         ):
             continue
-        opportunity = current_group_draft_opportunity(store, product_id, play)
+        try:
+            opportunity = current_group_draft_opportunity(store, product_id, play)
+        except (KeyError, ValueError):
+            return GroupReviewResolution("GROUP_PLAN_REQUIRED")
         if str(opportunity.metadata.get("telegram_entity_id")) == str(original_entity):
             matches.append((play, scope))
-    return matches[0] if len(matches) == 1 else None
+    if len(matches) == 1:
+        return GroupReviewResolution(None, matches[0])
+    if not matches and len(reasons) == 1:
+        return GroupReviewResolution(reasons.pop())
+    return GroupReviewResolution("GROUP_PLAN_REQUIRED")

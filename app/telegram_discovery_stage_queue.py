@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -30,6 +33,33 @@ TERMINAL_STATUSES = {
     "SKIPPED_OTHER_SOURCE", "DEFERRED_COOLDOWN", "DEFERRED_RATE_LIMIT",
     "BLOCKED", "BUDGET_EXHAUSTED", "NOT_APPLICABLE",
 }
+
+_refresh_rounds: ContextVar[tuple[str, list[str]] | None] = ContextVar(
+    "telegram_refresh_rounds", default=None,
+)
+
+
+@contextmanager
+def capture_telegram_rounds(product_id: object, rounds: list[str]) -> Iterator[None]:
+    """Remember only this worker's calls. The global latest pointer may race another refresh."""
+    token = _refresh_rounds.set((str(product_id), rounds))
+    try:
+        yield
+    finally:
+        _refresh_rounds.reset(token)
+
+
+def inspection_diagnostics(stage: str, status: str, query: object, data: object) -> dict:
+    """Counts after connector exclusions, before qualification. Never expose IDs or raw results."""
+    if (stage != "native" or status not in _QUERY_ATTEMPTS
+            or not isinstance(query, str) or not query.strip() or not isinstance(data, dict)):
+        return {}
+    checked, unseen = data.get("inspected_count"), data.get("unseen_count")
+    partial = data.get("inspection_partial")
+    if (type(checked) is not int or type(unseen) is not int or type(partial) is not bool
+            or not 0 <= unseen <= checked < 2**53):
+        return {}
+    return {"inspected_count": checked, "unseen_count": unseen, "inspection_partial": partial}
 
 
 def language_diagnostics(
@@ -103,6 +133,9 @@ class TelegramDiscoveryStageQueue:
         # The latest-run pointer is for convenience only. All individual
         # run checkpoints retain their identity under concurrent workers.
         if not self._supplemental:
+            capture = _refresh_rounds.get()
+            if capture and self.product_id == capture[0]:
+                capture[1].append(self.run_id)
             self._store.put(
                 TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE,
                 self.product_id,
@@ -216,6 +249,7 @@ class TelegramDiscoveryStageQueue:
         query: str | None = None,
         query_language: str | None = None,
         language_coverage: dict[str, int] | None = None,
+        inspection: dict | None = None,
         hypothesis: str | None = None,
         gate: str | None = None,
     ) -> dict:
@@ -225,6 +259,8 @@ class TelegramDiscoveryStageQueue:
         row = self._store.get(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, self._key(stage))
         if row is None:
             raise RuntimeError("Missing Telegram discovery stage checkpoint")
+        for key in ("inspected_count", "unseen_count", "inspection_partial"):
+            row.pop(key, None)
         row.update(
             {
                 "status": status,
@@ -236,6 +272,7 @@ class TelegramDiscoveryStageQueue:
                 "source": str(source or "")[:60] or None,
                 "query": str(query or "")[:220] or None,
                 **language_diagnostics(stage, status, query, query_language, language_coverage),
+                **inspection_diagnostics(stage, status, query, inspection),
                 "hypothesis": hypothesis if query else None,
                 "gate": str(gate or "")[:100] or None,
             }
@@ -285,6 +322,24 @@ class TelegramDiscoveryStageQueue:
             "complete": len(rows) == len(TELEGRAM_DISCOVERY_STAGES)
             and all(row["status"] in TERMINAL_STATUSES for row in rows),
         }
+
+    @classmethod
+    def last_telegram_query(cls, store: RuntimeStateStore, product_id: object, now: datetime) -> dict | None:
+        """A later scheduled refresh may contain nothing but cooldowns. Read retained attempts separately."""
+        rows = store.list_namespace(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, match={
+            "product_id": str(product_id), "stage": "native", "source": "TELETHON_NATIVE",
+        })
+        latest, at = None, None
+        for row in rows:
+            if (not isinstance(row.get("query"), str) or not row["query"].strip()
+                    or str(row.get("status")) not in _QUERY_ATTEMPTS
+                    or row.get("id") != f"{product_id}:{row.get('run_id')}:native"):
+                continue
+            started = cls._utc(row.get("started_at"))
+            finished = cls._utc(row.get("finished_at"))
+            if started and finished and started <= finished <= now and (at is None or started > at):
+                latest, at = row, started
+        return latest
 
     @classmethod
     def latest(cls, store: RuntimeStateStore, product_id: object, *, supplemental=False) -> dict | None:

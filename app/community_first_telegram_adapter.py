@@ -844,6 +844,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         hypothesis = None
         language = None
         languages = search_languages(product)
+        inspection = {}
 
         def mark(status, reason, *, query=None, count=0, due=None, error=None):
             if queue is not None:
@@ -853,6 +854,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     hypothesis=hypothesis if query else None,
                     query_language=language if query else None,
                     language_coverage=language_coverage if languages else None,
+                    inspection=inspection,
                     source="TELETHON_NATIVE", gate="COMMUNITY_FIT_AND_NATIVE_VERIFICATION",
                 )
 
@@ -989,9 +991,9 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             )
         try:
             if prospect_only:
-                candidates = await self.enrich_candidates(request, [], prospect_only=True)
+                candidates = await self.enrich_candidates(request, [], inspection, prospect_only=True)
             else:
-                assessed = await self.enrich_candidates(request, [])
+                assessed = await self.enrich_candidates(request, [], inspection)
                 candidates = [
                     c for c in assessed
                     if c.metadata.get("community_fit_pass") is True
@@ -1262,7 +1264,9 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             return
         self._apply_semantic_decision(metadata, semantic)
 
-    async def enrich_candidates(self, request, candidates, *, prospect_only=False, paid_web_results=False):
+    async def enrich_candidates(
+        self, request, candidates, inspection=None, *, prospect_only=False, paid_web_results=False,
+    ):
         if self._product_id is not None:
             self._registry.apply_reviewed_corrections(self._product_id)
         pending, confirmed, blocked = [], [], []
@@ -1315,11 +1319,13 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         incomplete = False
         if unknown or (not candidates and not paid_web_results):
             if isinstance(self._research_connector, TelegramResearchConnector):
-                settled = [
+                saved_peers = [
                     self._registry.hydrate_metadata(row)
                     for row in self._registry.list_for_product(self._product_id)
-                    if prospect_only or self._registry.hydrate_metadata(row).get("audience_decision")
-                    in {"CONFIRMED", "REJECTED"}
+                ]
+                settled = [
+                    peer for peer in saved_peers
+                    if prospect_only or peer.get("audience_decision") in {"CONFIRMED", "REJECTED"}
                 ]
                 # Settle decisions by peer ID, so a new owner of the handle is
                 # still discoverable. Keep account write restrictions in force.
@@ -1350,6 +1356,22 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                         excluded_entity_ids=excluded_ids,
                     )
                 incomplete = isinstance(snapshots, PartialTelegramSnapshots)
+                if inspection is not None and not paid_web_results:
+                    # The connector already deduplicates by numeric peer. An unresolved
+                    # registry lead can be checked again without counting as a new peer.
+                    known = {str(peer.get("telegram_entity_id")) for peer in saved_peers}
+                    aliases = {
+                        str(peer.get("handle") or "").lstrip("@").casefold()
+                        for peer in saved_peers if peer.get("telegram_entity_id") is None
+                    }
+                    inspection.update(
+                        inspected_count=len(snapshots),
+                        unseen_count=sum(
+                            str(item.entity_id) not in known
+                            and str(item.username or "").casefold() not in aliases for item in snapshots
+                        ),
+                        inspection_partial=incomplete,
+                    )
                 enriched = self._merge_native_snapshots(request, unknown, snapshots)
             elif not paid_web_results:
                 enriched = await TelegramDiscoveryAdapter.enrich_candidates(self, request, unknown)

@@ -77,7 +77,12 @@
     goal_selection_required: ['Select which result to measure.','Выберите целевое событие.'],
     goal_measurement_required: ['The selected goal is not yet verified.','Измерение выбранной цели ещё не подтверждено.'],
     goal_cohort_unavailable: ['Comparable acquisition and placement observations are not available.','Нет сопоставимых данных о размещениях и привлечении.'],
-    telegram_not_selected: ['Telegram is not selected for this project.','Telegram не выбран для этого проекта.'],
+    telegram_not_selected: ['Telegram placements are outside this forecast.','Размещения в Telegram не входят в этот прогноз.'],
+    telegram_channel_off: ['The forecast excludes Telegram because the channel is off.','Telegram выключен в разделе «Каналы» и исключён из расчёта.'],
+    forecast_channels_missing: ['The product has no channel list for the placement forecast. Search and drafts follow your channel settings.',
+      'У продукта нет списка каналов для прогноза размещений. Поиск и черновики зависят от настроек в разделе «Каналы».'],
+    telegram_excluded_from_forecast: ['The product’s forecast does not include Telegram. Search and drafts follow your channel settings.',
+      'Telegram не входит в прогноз размещений для продукта. Поиск и черновики зависят от настроек в разделе «Каналы».'],
     telegram_connection_unavailable: ['A usable Telegram connection has not been verified.','Подключение Telegram для продвижения пока не подтверждено.'],
     telegram_authorization_missing: ['Telegram execution permissions have not been established.','Разрешения на выполнение действий Telegram пока не подтверждены.'],
     telegram_capacity_unverified: ['Known communities do not establish how many placements are permitted.','Сохранённые сообщества не определяют число разрешённых размещений.'],
@@ -95,6 +100,37 @@
     planning_inputs_required: ['Enter a budget, a target, or both.','Укажите бюджет, цель или оба параметра.'],
   };
   let activeProject = null, ready = false, envelope = null, dirty = false;
+  let telegram = null, customPreview = false;
+  const channelSummary = el('p',null,'growth-plan-meta');
+  channelSummary.id = 'growth-plan-telegram';
+  panel.querySelector('.growth-plan-header').after(channelSummary);
+  // Mirror Channels, never infer posting permission from AUTO or a forecast.
+  function showTelegram() {
+    const info = telegram;
+    const mode = info?.channel?.mode;
+    const parts = [];
+    if (info?.channelUnavailable) parts.push(tr('Telegram settings unavailable','Настройки Telegram недоступны'));
+    else if (mode === 'OFF') parts.push(tr('Telegram off','Telegram выключен'));
+    else if (mode === 'RESEARCH_ONLY') parts.push(tr('Telegram · research only','Telegram · только поиск'));
+    else if (mode === 'AUTO') {
+      parts.push(tr('Telegram on','Telegram включён'));
+      if (info.automationUnavailable) parts.push(tr('permissions unavailable','разрешения неизвестны'));
+      else if (info.automationStatus === 'PAUSED') parts.push(tr('publishing paused','публикации на паузе'));
+      else if (['REVOKED','DISABLED'].includes(info.automationStatus))
+        parts.push(tr('publishing permission off','разрешение на публикации выключено'));
+      else if (info.automationStatus === 'ENABLED') {
+        if (info.reviewPolicy === 'REQUIRE_APPROVAL')
+          parts.push(tr('each message needs your approval','каждое сообщение требует вашего согласования'));
+        else if (info.reviewPolicy === 'AUTOMATIC')
+          parts.push(tr('automatic approval selected','выбрано автоматическое согласование'));
+        if (typeof info.groupJoins === 'boolean') parts.push(info.groupJoins
+          ? tr('automatic joins allowed','автовступления разрешены')
+          : tr('automatic joins off','автовступления выключены'));
+      }
+    }
+    channelSummary.hidden = !parts.length;
+    channelSummary.textContent = parts.join(' · ');
+  }
   let pending = null, generation = 0, inFlight = null, expiredTimer = null;
   let loadFailed = false, noticeCode = '', savedHere = false, saveRetry = null;
   const notices = {
@@ -199,6 +235,7 @@
     return details;
   }
   function render() {
+    showTelegram();
     output.replaceChildren();
     $('growth-plan-event').textContent = envelope?.diagnostics?.includes('goal_selection_invalid')
       ? tr('Goal needs review','Проверьте цель') : eventLabel(envelope?.goal_event);
@@ -257,6 +294,9 @@
         ...(usableQuote?.status && usableQuote.status !== 'ready' ? [usableQuote.status] : []),
       ]);
       if (envelope.mechanism_supported === false) reasons.add('mechanism_unsupported');
+      if (['telegram_not_selected','telegram_channel_off','forecast_channels_missing',
+        'telegram_excluded_from_forecast','product_required'].some(code => reasons.has(code)))
+        reasons.delete('mechanism_unsupported');
       reasons.delete('goal_limit'); // Reaching the target is not a growth blocker.
       // On first load the server has no scenario yet. A budget can be entered without a goal.
       if (awaitingInputs && !envelope.goal_event) {
@@ -322,10 +362,12 @@
   }
   function reset(id = null, preserve = false) {
     stopRequest(); clearExpiry();
+    telegram = null; customPreview = false;
     activeProject = id; ready = false; loadFailed = false; envelope = null; savedHere = false; saveRetry = null;
     noticeCode = '';
+    dirty = preserve;
     if (!preserve) {
-      dirty = false; days.value = '30'; budget.value = target.value = cac.value = '';
+      days.value = '30'; budget.value = target.value = cac.value = '';
     }
     panel.hidden = !id;
     render(); updateControls();
@@ -344,6 +386,7 @@
   }
   function accept(data, mode) {
     envelope = data;
+    customPreview = mode === 'calculating';
     savedHere = mode === 'saving' || (mode === 'loading' && Boolean(data.current_version) && !data.current_version.stale);
     // Keep unsubmitted edits on a same-project workspace refresh.
     if (mode !== 'loading' || !dirty) {
@@ -472,8 +515,22 @@
     if (!id || id !== project() || event.detail?.data?.project?.project_id !== id) return;
     if (id !== activeProject) reset(id);
     ready = true;
+    if (!telegram) window.dispatchEvent(new CustomEvent('partizan:launch-state-request',{detail:{projectId:id}}));
     updateControls(); ensureLoaded();
   }
+  window.addEventListener('partizan:channel-launch-state', event => {
+    const info = event.detail;
+    if (!current(info?.projectId)) return;
+    const before = telegram?.channel?.mode, after = info.channel?.mode;
+    // A changed switch invalidates the quote, never a partially entered budget.
+    if (before && after && before !== after && pending !== 'saving' && (envelope || pending)) {
+      reset(activeProject,dirty || customPreview);
+      ready = true;
+    }
+    telegram = info;
+    showTelegram();
+    ensureLoaded();
+  });
   window.addEventListener('partizan:workspace-loading', event => {
     const id = event.detail?.projectId;
     if (!id || id !== project()) return;

@@ -121,6 +121,43 @@ function placementResponse({status = 'tracking_required', revision = 0} = {}) {
   return payload;
 }
 
+test('Strategy shows channel settings separately from missing product forecast inputs', async t => {
+  const ui = setup(t,() => ({
+    ...response(),allowed_channels:[],mechanism_supported:false,can_save:false,quote:null,
+    diagnostics:['forecast_channels_missing','mechanism_unsupported'],
+  }));
+  ui.receive('one'); ui.openStrategy(); await tick();
+  const info = {projectId:'one',channel:{platform:'TELEGRAM',mode:'AUTO'},automationStatus:'ENABLED',
+    reviewPolicy:'REQUIRE_APPROVAL',groupJoins:false};
+  ui.emit('channel-launch-state',info);
+  ui.emit('channel-launch-state',{...info,projectId:'two',reviewPolicy:'AUTOMATIC',groupJoins:true});
+  assert.match(ui.panel.textContent,/Telegram on · each message needs your approval · automatic joins off/);
+  assert.match(ui.panel.textContent,/no channel list for the placement forecast/);
+  assert.doesNotMatch(ui.panel.textContent,/not selected for this project|currently covers Telegram|automatic approval selected/);
+  assert.equal(ui.$('growth-plan-save').disabled,true);
+  ui.d.documentElement.lang='ru'; ui.emit('languagechange',{language:'ru'});
+  assert.match(ui.panel.textContent,/каждое сообщение требует вашего согласования · автовступления выключены/);
+  assert.match(ui.panel.textContent,/нет списка каналов для прогноза/);
+  ui.emit('channel-launch-state',{...info,automationUnavailable:true});
+  assert.match(ui.panel.textContent,/разрешения неизвестны/);
+  assert.doesNotMatch(ui.panel.textContent,/автовступления выключены/);
+  assert.deepEqual(ui.calls.map(call => call.method),['GET']);
+});
+
+test('a changed Telegram mode invalidates the preview and retains edited budget without submitting it', async t => {
+  const ui = setup(t);
+  ui.receive('one');
+  const state = mode => ui.emit('channel-launch-state',{projectId:'one',channel:{platform:'TELEGRAM',mode}});
+  state('RESEARCH_ONLY'); ui.openStrategy(); await tick();
+  assert.match(ui.panel.textContent,/Telegram · research only/);
+  ui.value('budget','77'); state('OFF'); await tick();
+  assert.match(ui.panel.textContent,/Telegram off/);
+  assert.doesNotMatch(ui.panel.textContent,/Telegram · research only/);
+  assert.equal(ui.$('growth-plan-budget').value,'77');
+  assert.equal(ui.$('growth-plan-save').disabled,true);
+  assert.deepEqual(ui.calls.map(call => call.method),['GET','GET']);
+});
+
 test('the empty form offers budget planning without blocking on a missing measurement goal', async t => {
   const ui = setup(t,() => ({
     ...placementResponse(),request:{days:30,budget_usd:null,target_customers:null,max_cac_usd:null},

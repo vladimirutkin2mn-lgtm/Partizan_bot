@@ -284,6 +284,99 @@ async def test_processed_posts_cannot_fill_five_draftable_slots(monkeypatch, ada
     assert result["adaptive_hypothesis_count"] == 2 < result["adaptive_proposed_hypothesis_count"]
 
 
+@pytest.mark.asyncio
+async def test_completed_refresh_preserves_actual_search_before_cooldown_and_only_linked_drafts(
+    monkeypatch, adaptive_refresh,
+):
+    from app.autonomous_opportunity_refresh import AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE
+    from app.customer_telegram_discovery_diagnostics import CustomerTelegramDiscoveryService
+    from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
+
+    service, audience, project_id, product_id = adaptive_refresh
+    store = service._store
+    play = SimpleNamespace(
+        id=uuid4(), product_id=product_id, platform="TELEGRAM", action_type="COMMENT",
+    )
+    saved_snapshot = audience.snapshot
+    targets = [SimpleNamespace(status="ACTIVE", freshness="FRESH", platform="TELEGRAM", kind="COMMENT",
+                               url="https://t.me/example/7")]
+    audience.live = lambda: targets
+    monkeypatch.setattr("app.autonomous_opportunity_refresh.customer_live_opportunity_service.list_for_project",
+                        lambda _: targets)
+    monkeypatch.setattr(service, "_preflight_target", AsyncMock(
+        return_value=TelegramOpportunityPreflightResult(status="READY"),
+    ))
+    monkeypatch.setattr("app.autonomous_opportunity_refresh.distribution_play_service.generate",
+                        lambda *a, **kw: SimpleNamespace(play_count=1, ready_count=1, plays=[play]))
+
+    def snapshot(product, hint=None):
+        # Neither a different product nor a supplemental pass belongs in the main result.
+        TelegramDiscoveryStageQueue(store, uuid4()).start()
+        TelegramDiscoveryStageQueue(store, product, supplemental=True).start()
+        queue = TelegramDiscoveryStageQueue(store, product)
+        queue.mark("registry", "COMPLETED", reason="PEER_INSPECTION_COMPLETED")
+        if audience.adaptive_calls:
+            queue.mark("native", "DEFERRED_COOLDOWN", reason="NATIVE_QUERY_ALREADY_ATTEMPTED")
+        else:
+            queue.mark("native", "NO_FIT", reason="NO_FIT_MATCH", query="book clubs",
+                       source="TELETHON_NATIVE",
+                       inspection={"inspected_count": 3, "unseen_count": 2, "inspection_partial": False})
+        queue.mark("catalog", "SKIPPED_DISABLED", reason="DISABLED")
+        queue.mark("paid", "NOT_APPLICABLE", reason="NOT_APPLICABLE")
+        return saved_snapshot(product, hint)
+
+    monkeypatch.setattr(audience, "snapshot", snapshot)
+    result, = await service.run_once()
+    assert result["status"] == "REFRESHED"
+    discovery = CustomerTelegramDiscoveryService(store)
+    view = discovery.for_project(project_id)
+    assert view.stages[1].status == "DEFERRED_COOLDOWN"
+    search = view.latest_search
+    assert len(search.rounds) == 3
+    native = search.rounds[0].stages[1]
+    assert native.search_query == "book clubs"
+    assert (native.inspected_count, native.unseen_count, native.inspection_partial) == (3, 2, False)
+    assert search.rounds[1].stages[1].inspected_count is None
+    assert search.draftable_targets == 1
+    assert search.drafts_prepared is None
+
+    def prepare(original_play, owner=product_id):
+        action_id = str(uuid4())
+        store.put("distribution_experiment", str(uuid4()), {
+            "product_id": str(owner), "distribution_play_id": str(play.id), "action_id": action_id,
+        })
+        store.put("distribution_action_basis", action_id, {
+            "product_id": str(owner), "action_id": action_id, "prepared_at": datetime.now(UTC).isoformat(),
+            "approach": {"play_id": str(original_play)},
+        })
+
+    prepare(uuid4())  # An old action rebound to this plan is not a new draft.
+    prepare(play.id, owner=uuid4())
+    assert discovery.for_project(project_id).latest_search.drafts_prepared is None
+    prepare(play.id)
+    saved = store.get(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product_id))
+    # An independent source check cannot orphan the previous completed search.
+    TelegramDiscoveryStageQueue(store, product_id).start()
+    payload = discovery.for_project(project_id)
+    assert payload.latest_search.drafts_prepared == 1
+    assert payload.latest_search.rounds == search.rounds
+    assert str(play.id) not in payload.model_dump_json()
+    assert all(key not in payload.model_dump_json() for key in saved["telegram_round_ids"])
+    # A later scheduled refresh may consist entirely of cooldowns. A retained
+    # query survives independently, never as a candidate of that new search.
+    store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product_id),
+              {**saved, "telegram_round_ids": saved["telegram_round_ids"][1:]})
+    later = discovery.for_project(project_id)
+    assert later.last_telegram_query.stages == [native]
+    assert all(not item.stages[1].search_query for item in later.latest_search.rounds)
+    store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product_id),
+              {**saved, "telegram_preflight_project_id": str(uuid4())})
+    scoped = discovery.for_project(project_id)
+    assert scoped.last_telegram_query is None
+    foreign = scoped.latest_search
+    assert not foreign.rounds and foreign.draftable_targets is None and foreign.drafts_prepared is None
+
+
 def test_positive_growth_learning_becomes_next_discovery_hypothesis() -> None:
     store = MemoryRuntimeStateStore()
     product_id = uuid4()

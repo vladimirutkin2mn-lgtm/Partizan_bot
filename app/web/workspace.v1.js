@@ -398,12 +398,12 @@
       if (item.action_status === 'PREPARED' || item.action_status === 'APPROVED') return 'Ready for review';
       return ({ RUNNING: 'In progress', DRAFT: 'Being prepared', PAUSED: 'Paused', COMPLETED: 'Completed' })[item.status] || 'Checking progress';
     };
-    overview.running_experiments.slice(0, 4).forEach((item) => work.push({
+    overview.running_experiments.forEach((item) => work.push({
       experimentId: item.experiment_id,
       title: `${item.platform} · ${item.action_type} · ${String(item.experiment_id).slice(0, 8)}`,
       detail: actionLabel(item),
     }));
-    overview.waiting_experiments.slice(0, 4).forEach((item) => work.push({
+    overview.waiting_experiments.forEach((item) => work.push({
       experimentId: item.experiment_id,
       title: `${item.platform} · ${item.action_type} · ${String(item.experiment_id).slice(0, 8)}`,
       detail: actionLabel(item),
@@ -421,7 +421,7 @@
 
     const experiments = [...overview.running_experiments, ...overview.waiting_experiments];
     $('experiments').innerHTML = experiments.length
-      ? experiments.slice(0, 8).map((item) => `<div data-experiment-id="${escapeHtml(item.experiment_id)}"><strong>${escapeHtml(item.platform)} · ${escapeHtml(item.action_type)} · ${escapeHtml(String(item.experiment_id).slice(0, 8))}</strong><span>${escapeHtml(actionLabel(item))}${item.budget_cap == null ? '' : ` · ${money(item.budget_cap)}`}</span></div>`).join('')
+      ? experiments.map((item) => `<div data-experiment-id="${escapeHtml(item.experiment_id)}"><strong>${escapeHtml(item.platform)} · ${escapeHtml(item.action_type)} · ${escapeHtml(String(item.experiment_id).slice(0, 8))}</strong><span>${escapeHtml(actionLabel(item))}${item.budget_cap == null ? '' : ` · ${money(item.budget_cap)}`}</span></div>`).join('')
       : '<div><strong>No test yet</strong><span>Partizan will create the first eligible test after research and launch prerequisites are complete.</span></div>';
     $('decisions').innerHTML = overview.recent_decisions.length
       ? overview.recent_decisions.slice(0, 8).map((item) => `<div><strong>${escapeHtml(item.decision || item.outcome)}</strong><span>${escapeHtml(item.reasons[0] || item.kind)}</span></div>`).join('')
@@ -1138,6 +1138,7 @@
   statusDialog.innerHTML = `<form>
     <h2 id="workspace-status-confirmation-title"></h2>
     <p id="workspace-status-confirmation-copy"></p>
+    <dl id="resume-permissions" data-i18n-ignore hidden></dl>
     <p role="alert" hidden></p>
     <div class="v3-actions">
       <button type="button" class="button button-secondary" data-status-cancel></button>
@@ -1151,6 +1152,67 @@
   const statusConfirm = statusDialog.querySelector('[type="submit"]');
   let statusChange = null;
 
+  let resumeInfo = null;
+  window.addEventListener('partizan:channel-launch-state', ({detail}) => {
+    if (detail?.projectId !== projectId) return;
+    resumeInfo = detail;
+    if (statusChange?.status === 'ACTIVE') renderStatusConfirmation();
+  });
+  for (const event of ['partizan:workspace-loading', 'partizan:workspace-refresh-failed']) {
+    window.addEventListener(event, () => {
+      resumeInfo = null;
+      if (statusChange?.status === 'ACTIVE') renderStatusConfirmation();
+    });
+  }
+
+  function renderResumePermissions(pause) {
+    const list = $('resume-permissions');
+    list.replaceChildren();
+    list.hidden = pause;
+    if (pause) return;
+    const t = financeText;
+    const row = (label, value) => {
+      const term = document.createElement('dt'), detail = document.createElement('dd');
+      term.textContent = label;
+      detail.textContent = value;
+      list.append(term, detail);
+    };
+    const info = resumeInfo?.projectId === statusChange.projectId ? resumeInfo : null;
+    const mode = info?.channel?.mode;
+    const check = t('Check in Channels', 'Проверьте в «Каналах»');
+    const off = t('Off', 'Выключено');
+    if (mode === 'AUTO') {
+      row('Telegram', t('Search enabled', 'Поиск включён'));
+      const own = info.channel.publisher_mode === 'CLIENT_OWNED';
+      const connected = own && !info.accountUnavailable && info.connectionStatus === 'ACTIVE';
+      const granted = !info.automationUnavailable && info.automationStatus === 'ENABLED';
+      const manual = info.channel.publisher_mode === 'MANUAL';
+      row(t('Sender', 'Отправитель'), manual ? t('You publish manually', 'Вы публикуете вручную')
+        : connected && info.username ? '@' + info.username.replace(/^@/, '')
+        : connected && info.displayName || check);
+      const disabled = ['PAUSED', 'DISABLED', 'REVOKED'].includes(info.automationStatus);
+      const delivery = manual || disabled ? t('Automatic sending off', 'Автоотправка выключена')
+        : !granted || !own ? check
+        : info.reviewPolicy === 'REQUIRE_APPROVAL'
+          ? t('Drafts only until you approve each text', 'Только черновики до согласования каждого текста')
+        : info.reviewPolicy === 'AUTOMATIC'
+          ? t('Automatic sending allowed after checks', 'После проверок разрешена автоотправка') : check;
+      row(t('Messages', 'Сообщения'), delivery);
+      row(t('Automatic joins', 'Автовступления'), disabled || (granted && info.groupJoins === false) ? off
+        : granted && info.groupJoins === true ? t('Allowed, up to 3 per day', 'Разрешены, до 3 в сутки') : check);
+      if (granted && Number.isInteger(info.dailyLimit)) {
+        row(t('Publish limit per 24 hours', 'Лимит публикаций за 24 часа'), info.dailyLimit);
+      }
+    } else {
+      row('Telegram', mode === 'OFF' ? off : mode === 'RESEARCH_ONLY' ? t('Research only', 'Только поиск') : check);
+    }
+    const balance = workspace?.autopilot?.growth_balance || {};
+    const usd = new Intl.NumberFormat(document.documentElement.lang === 'ru' ? 'ru-RU' : 'en-US',
+      {style:'currency', currency:'USD', maximumFractionDigits:6});
+    if (Number.isFinite(balance.available_usd)) row(t('Available balance', 'Доступный баланс'), usd.format(balance.available_usd));
+    if (Number.isFinite(balance.launch_limit_usd)) row(t('Launch spending limit', 'Лимит расходов на запуск'), usd.format(balance.launch_limit_usd));
+  }
+
   function renderStatusConfirmation() {
     if (!statusChange) return;
     const { status, pending, error } = statusChange;
@@ -1163,6 +1225,7 @@
         'Partizan остановит автоматическую работу и запросит приостановку активной рекламы. Черновики можно проверять вручную, а прошлые результаты доступны в кабинете.')
       : financeText('Automatic work can resume under your current channel permissions, balance and spending limits.',
         'Автоматическая работа возобновится с учётом разрешений каналов, баланса и лимитов расходов.');
+    renderResumePermissions(pause);
     statusCancel.textContent = financeText('Cancel', 'Отмена');
     statusCancel.disabled = pending;
     statusConfirm.disabled = pending;

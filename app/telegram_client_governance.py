@@ -304,32 +304,58 @@ class CustomerTelegramGovernanceService:
         self._store.put(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id), record)
         return self._automation_view(project_id, project)
 
+    def disable_community_joins(
+        self,
+        project_id: UUID,
+        customer_token: str,
+    ) -> TelegramAutomationView:
+        """Remove a scope without granting execution or restoring an older authorization."""
+        project = customer_funnel_service.get_project_payload(project_id, customer_token)
+        namespace, key = CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id)
+        record = self._store.get(namespace, key)
+        if record and record.get("allow_community_joins") is True:
+            if not self._store.compare_and_swap(
+                namespace, key, record, {**record, "allow_community_joins": False}
+            ):
+                raise CustomerTelegramClientPublishError(
+                    "Telegram permissions changed. Reopen Telegram and check the current settings."
+                )
+        return self._automation_view(project_id, project)
+
+    def _stop_automation(self, project_id: UUID, *, revoke: bool) -> None:
+        """Pause/revoke the latest grant without restoring concurrently removed scopes."""
+        ns, key = CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id)
+        for _ in range(3):
+            current = self._store.get(ns, key)
+            if not revoke and (not current or current.get("status") == TelegramAutomationStatus.REVOKED):
+                return
+            updated = dict(current) if current else {
+                "project_id": key, "max_publishes_per_day": 1, "authorized_at": None, "paused_at": None,
+            }
+            status = TelegramAutomationStatus.REVOKED if revoke else TelegramAutomationStatus.PAUSED
+            updated["status"] = status.value
+            updated["revoked_at" if revoke else "paused_at"] = datetime.now(UTC).isoformat()
+            if current is None:
+                if self._store.put_if_absent(ns, key, updated):
+                    return
+            elif self._store.compare_and_swap(ns, key, current, updated):
+                return
+        raise CustomerTelegramClientPublishError(
+            "Telegram permissions changed. Reopen Telegram and check the current settings."
+        )
+
     def pause_automation(
         self,
         project_id: UUID,
         customer_token: str,
     ) -> TelegramAutomationView:
-        customer_funnel_service.get_project_payload(project_id, customer_token)
-        record = self._store.get(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id))
-        if record is None:
-            return self.automation_status(project_id, customer_token)
-        if record.get("status") == TelegramAutomationStatus.REVOKED.value:
-            return self.automation_status(project_id, customer_token)
-        record["status"] = TelegramAutomationStatus.PAUSED.value
-        record["paused_at"] = datetime.now(UTC).isoformat()
-        self._store.put(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id), record)
-        return self.automation_status(project_id, customer_token)
+        project = customer_funnel_service.get_project_payload(project_id, customer_token)
+        self._stop_automation(project_id, revoke=False)
+        return self._automation_view(project_id, project)
 
     def pause_automation_internal(self, project_id: UUID) -> TelegramAutomationView:
         project = self._internal_project(project_id)
-        record = self._store.get(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id))
-        if record is None:
-            return self._automation_view(project_id, project)
-        if record.get("status") == TelegramAutomationStatus.REVOKED.value:
-            return self._automation_view(project_id, project)
-        record["status"] = TelegramAutomationStatus.PAUSED.value
-        record["paused_at"] = datetime.now(UTC).isoformat()
-        self._store.put(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id), record)
+        self._stop_automation(project_id, revoke=False)
         return self._automation_view(project_id, project)
 
     def revoke_automation(
@@ -337,17 +363,9 @@ class CustomerTelegramGovernanceService:
         project_id: UUID,
         customer_token: str,
     ) -> TelegramAutomationView:
-        customer_funnel_service.get_project_payload(project_id, customer_token)
-        record = self._store.get(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id)) or {
-            "project_id": str(project_id),
-            "max_publishes_per_day": 1,
-            "authorized_at": None,
-            "paused_at": None,
-        }
-        record["status"] = TelegramAutomationStatus.REVOKED.value
-        record["revoked_at"] = datetime.now(UTC).isoformat()
-        self._store.put(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id), record)
-        return self.automation_status(project_id, customer_token)
+        project = customer_funnel_service.get_project_payload(project_id, customer_token)
+        self._stop_automation(project_id, revoke=True)
+        return self._automation_view(project_id, project)
 
     async def automated_publish(
         self,

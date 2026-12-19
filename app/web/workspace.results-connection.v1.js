@@ -167,7 +167,9 @@
       const reason = productMismatch && saved.asset_type === 'website'
         ? tr('The product link opens Telegram.', 'Ссылка на продукт ведёт в Telegram.')
         : productMismatch || mismatch;
-      alert.querySelector('p').textContent = $('rc-saved-goal').textContent + '. ' + reason;
+      alert.querySelector('p').textContent = $('rc-saved-goal').textContent + '. ' + reason
+        + tr(' This affects result tracking. Draft readiness is shown separately in the review queue.',
+          ' Это влияет на учёт результатов. Готовность каждого текста показана в очереди согласования.');
     }
     const notice = $('rc-mismatch');
     notice.hidden = !mismatch;

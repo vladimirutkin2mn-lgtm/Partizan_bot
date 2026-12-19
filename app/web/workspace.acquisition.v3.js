@@ -435,6 +435,16 @@
     $('growth-measurement-summary')?.remove();
   }
   let searchEvent, actionEvents;
+  function activityCutoffs() {
+    const snapshot = Date.parse(current()?.performance?.as_of);
+    const searchStamp = Date.parse(searchEvent?.projectId === project() ? searchEvent.asOf : '');
+    const search = Number.isFinite(searchStamp) ? searchStamp : snapshot;
+    const actionsStamp = Date.parse(actionEvents?.projectId === project() && actionEvents.state === 'ready' ? actionEvents.asOf : '');
+    // The queue's HTTP Date has one-second precision. Without that header,
+    // use the latest server snapshot, never the browser's wall clock.
+    const actions = Number.isFinite(actionsStamp) ? actionsStamp + 999 : Math.max(...[snapshot, search].filter(Number.isFinite));
+    return {snapshot, search, actions};
+  }
   function renderTimeline() {
     const panel = $('activity-timeline');
     const report = selected();
@@ -444,12 +454,17 @@
     // action snapshot, not an event journal: never derive transition dates
     // (approval, rejection, etc.) from its current action status.
     const events = new Map();
-    const asOf = Date.parse(current()?.performance?.as_of);
-    function add(key, when, title, description) {
+    const {snapshot, search, actions} = activityCutoffs();
+    // A tab can remain open across UTC midnight. Keep a single rolling 7/30
+    // day window for Recent events, while each feed retains its own cutoff.
+    const latestRead = Math.max(...[snapshot, search, actions].filter(Number.isFinite));
+    const dayMs = 86400000;
+    const end = Math.max(Date.parse(report.end + 'T00:00:00Z'), Math.floor(latestRead / dayMs) * dayMs);
+    const start = end - (Number(period) - 1) * dayMs;
+    function add(key, when, title, description, through = snapshot) {
       const time = new Date(when);
-      if (!when || !Number.isFinite(time.getTime())) return;
-      const utcDay = time.toISOString().slice(0,10);
-      if (utcDay < report.start || utcDay > report.end || (Number.isFinite(asOf) && time.getTime() > asOf)) return;
+      if (!when || !Number.isFinite(time.getTime()) || !Number.isFinite(through)) return;
+      if (time < start || time >= end + dayMs || time > through) return;
       if (!events.has(key)) events.set(key,{time, title, description});
     }
     const publication = localized('Published','Опубликовано');
@@ -461,12 +476,12 @@
         if (!action.action_id) continue;
         const key = actionKey(action);
         const title = posts.get(key)?.title || window.PartizanChannels?.actionDestinationName?.(action,project()) || name(action.platform);
-        add('draft:'+key, action.prepared_at, localized('Draft prepared','Подготовлен черновик'), title);
+        add('draft:'+key, action.prepared_at, localized('Draft prepared','Подготовлен черновик'), title, actions);
         // History's execution_at may be receipt creation rather than actual
         // publication time. Only the canonical Results rows can establish
         // a confirmed, dated publication.
-        add('access:'+key, action.review_access_checked_at, localized('Access checked','Проверен доступ к площадке'), title);
-        add('observation:'+key, action.observation_checked_at, localized('Publication observation checked','Проверена публикация'), title);
+        add('access:'+key, action.review_access_checked_at, localized('Access checked','Проверен доступ к площадке'), title, actions);
+        add('observation:'+key, action.observation_checked_at, localized('Publication observation checked','Проверена публикация'), title, actions);
       }
     }
     const decisions = {
@@ -479,6 +494,8 @@
       MODIFY:localized('Modify','Изменить'), STOP:localized('Stop','Остановить'),
       BLOCKED:localized('Blocked','Заблокировано'), FAILED:localized('Failed','Не удалось'),
       SKIPPED:localized('Skipped','Пропущено'),
+      WAITING_APPROVAL:localized('Approval required','Требовалось согласование'),
+      NOT_SENT:localized('No confirmed send','Отправка не подтверждена'),
     };
     for (const record of current()?.autopilot?.recent_decisions || []) {
       if (!decisions[record.kind]) continue;
@@ -489,22 +506,31 @@
       add('decision:'+key, stamp, decisions[record.kind], outcomes[record.decision] || outcomes[record.outcome] || '');
     }
     if (searchEvent?.projectId === project()) {
-      const {completedAt, checked, attemptAt, attemptState, executionAt, additionalStartedAt} = searchEvent;
-      add('search:completed', completedAt, localized('Telegram search completed','Завершён поиск в Telegram'),
-        Number.isInteger(checked) ? localized('Targets checked · ','Проверено площадок · ') + checked : '');
+      const {completedAt, checked, attemptAt, attemptState, executionAt, executionState, executionReason, additionalStartedAt} = searchEvent;
+      add('search:completed', completedAt, localized('Telegram opportunity check completed','Завершена проверка возможностей в Telegram'),
+        Number.isInteger(checked) ? localized('Access checks · ','Проверок доступа · ') + checked : '', search);
       if (['FAILED','SEARCHING'].includes(attemptState) && Date.parse(attemptAt) !== Date.parse(completedAt))
         add('search:attempt', attemptAt, attemptState === 'FAILED'
           ? localized('Telegram search did not complete','Поиск в Telegram не завершён')
-          : localized('Telegram search started','Начат поиск в Telegram'), '');
-      add('search:additional', additionalStartedAt, localized('Additional community search started','Начат дополнительный поиск сообществ'), '');
-      add('search:execution', executionAt, localized('Telegram publishing check recorded','Записана проверка отправки в Telegram'), '');
+          : localized('Telegram search started','Начат поиск в Telegram'), '', search);
+      add('search:additional', additionalStartedAt, localized('Additional community search started','Начат дополнительный поиск сообществ'), '', search);
+      const skipped = {
+        NO_OTHER_ELIGIBLE_TARGET: localized('An earlier action was pending. No other Telegram target qualified.', 'Предыдущее действие ожидало решения. Других подходящих целей в Telegram не было.'),
+        GROUP_REVIEW_CHANGED: localized('The group or its review changed during preparation.', 'Во время подготовки изменились группа или статус согласования.'),
+      };
+      const explanation = executionState === 'NOT_SENT' ? skipped[executionReason] : '';
+      add('search:execution', executionAt, localized('Telegram publishing check recorded','Записана проверка отправки в Telegram'),
+        explanation || outcomes[executionState] || '', search);
     }
     const rows = [...events.values()].sort((a,b) => b.time - a.time);
     const row = event =>
-      `<li><time datetime="${event.time.toISOString()}">${esc(resultDate(event.time))}</time><strong>${esc(event.title)}</strong><span data-i18n-ignore>${esc(event.description)}</span></li>`
+      `<li><time datetime="${event.time.toISOString()}">${esc(date(event.time))}</time><strong>${esc(event.title)}</strong><span data-i18n-ignore>${esc(event.description)}</span></li>`;
     const initial = rows.slice(0,8).map(row).join('') || `<li>${localized('No dated events available for this period.', 'За выбранный период нет событий с известной датой.')}</li>`;
     const more = rows.length > 8 ? `<summary>${esc(localized(`Show other available events (${rows.length - 8})`,`Другие сохранённые события (${rows.length - 8})`))}</summary><ol>${rows.slice(8).map(row).join('')}</ol>` : '';
-    const note = localized('Available dated records through the report snapshot, UTC; not a complete activity log.', 'Доступные записи с известной датой на момент формирования отчёта, UTC; это не полный журнал действий.');
+    const note = localized(
+      'Available events with dates. Times are in Moscow, days follow UTC. Search and drafts update separately from the publication report.',
+      'Показаны события с известной датой. Время московское, границы дней по UTC. Поиск и черновики обновляются отдельно от отчёта о публикациях.'
+    );
     const html = JSON.stringify([initial,more,note]);
     if (panel.timelineMarkup !== html) {
       panel.querySelector(':scope > ol').innerHTML = initial;
@@ -522,6 +548,7 @@
     if (event.detail?.projectId !== project()) return;
     searchEvent = event.detail;
     renderTimeline();
+    filterHistory();
   });
   window.addEventListener('partizan:community-actions-rendered', event => {
     if (event.detail?.projectId !== project()) return;
@@ -944,16 +971,24 @@
     if (draftAdvice) draftAdvice.hidden = publishedOnly;
     const title = inbox.closest('.experiments-card')?.querySelector('.section-head h2');
     setHistoryHeading(title, publishedOnly);
-    const cards=[...inbox.querySelectorAll('.community-action-card')], asOf=new Date(current()?.performance?.as_of).getTime();let shown=0;
+    const cards=[...inbox.querySelectorAll('.community-action-card')];
+    let shown=0;
+    const {snapshot, actions} = activityCutoffs();
     const range=current()?.performance?.periods?.[historyFilters.days];
-    const from=Date.parse(range?.start + 'T00:00:00Z');
-    const until=Date.parse(range?.end + 'T00:00:00Z') + 86400000;
+    const day = 86400000;
+    const reportFrom=Date.parse(range?.start + 'T00:00:00Z');
+    const reportUntil=Date.parse(range?.end + 'T00:00:00Z') + day;
+    const draftUntil=(Math.floor(actions / day) + 1) * day;
+    const draftFrom=draftUntil-Number(historyFilters.days)*day;
     for(const card of cards){
-      const stamp=card.dataset.actionStatus==='EXECUTED'?card.dataset.executedAt:card.dataset.preparedAt, time=stamp?new Date(stamp).getTime():NaN;
+      const published = card.dataset.actionStatus === 'EXECUTED';
+      const stamp=published?card.dataset.executedAt:card.dataset.preparedAt, time=stamp?new Date(stamp).getTime():NaN;
       const known=Number.isFinite(time);
+      const inRange = published ? time>=reportFrom && time<reportUntil && time<=snapshot
+        : time>=draftFrom && time<draftUntil && time<=actions;
       const visible=(historyFilters.status==='ALL'||card.dataset.actionStatus===historyFilters.status)
         &&(historyFilters.platform==='ALL'||card.dataset.platform===historyFilters.platform)
-        &&(historyFilters.days==='ALL'||(historyFilters.days==='UNKNOWN'?!known:known&&time>=from&&time<until&&time<=asOf));
+        &&(historyFilters.days==='ALL'||(historyFilters.days==='UNKNOWN'?!known:known&&inRange));
       card.hidden=!visible;shown+=visible?1:0;
     }
     inbox.querySelectorAll('.community-action-day').forEach(group=>{

@@ -223,6 +223,12 @@ def test_comment_only_account_gets_one_group_draft_in_real_review_queue(monkeypa
         queue_before = client.get(queue_url)
         assert queue_before.status_code == 200
         assert not any(row["review_queue_eligible"] for row in queue_before.json())
+        assert len(queue_before.json()) == len(old_history)
+        for archived in queue_before.json():
+            assert archived["saved_from_previous_plan"]
+            assert archived["review_blocker_code"] == "PREVIOUS_PLAN"
+            assert archived["content_text"] == old_history[0][0].content_text
+            assert not archived["review_publish_allowed"]
         authorization = store.get(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id))
 
         async def compose(*, product, play, opportunity, target, **kwargs):
@@ -265,9 +271,11 @@ def test_comment_only_account_gets_one_group_draft_in_real_review_queue(monkeypa
         assert draft["review_only"] is True
         assert draft["review_publish_allowed"] is False
         assert draft["review_publish_blocker"]
-        assert draft["review_blocker_code"] == "WAITING_FOR_GROUP_ACCESS"
+        assert draft["review_blocker_code"] == "GROUP_IDENTITY_REQUIRED"
+        assert draft["review_access_status"] == "READY"
         assert draft["review_destination_title"] == group.title
         assert draft["review_sender_label"] == "@fixture_publisher"
+        assert draft["review_sender_account_id"] == ACCOUNT_ID
         assert draft["review_access_checked_at"]
 
         connection_key = str(project_id)
@@ -278,7 +286,9 @@ def test_comment_only_account_gets_one_group_draft_in_real_review_queue(monkeypa
         [changed] = [row for row in client.get(queue_url).json() if row["review_queue_eligible"]]
         assert changed["review_blocker_code"] == "TELEGRAM_ACCOUNT_CHANGED"
         assert changed["review_sender_label"] is None
+        assert changed["review_sender_account_id"] is None
         assert changed["review_access_checked_at"] is None
+        assert changed["review_access_status"] is None
         assert changed["review_publish_allowed"] is False
         store.put(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, connection_key, sender)
 
@@ -311,6 +321,7 @@ def test_comment_only_account_gets_one_group_draft_in_real_review_queue(monkeypa
         [retained] = [row for row in response.json() if row["review_queue_eligible"]]
         assert retained["action_id"] == str(prepared.action.id)
         assert retained["content_text"] == DRAFT_TEXT
+        assert retained["review_blocker_code"] == "GROUP_IDENTITY_REQUIRED"
 
         assert store.get("distribution_identity", str(identity.id)) == identity.model_dump(mode="json")
         assert store.get("campaign_slot", str(slot.id)) == slot.model_dump(mode="json")
@@ -343,6 +354,31 @@ def test_comment_only_account_gets_one_group_draft_in_real_review_queue(monkeypa
                 row for row in client.get(queue_url).json() if row["action_id"] == str(prepared.action.id)
             )
 
+        action_key = str(prepared.action.id)
+        basis = store.get("distribution_action_basis", action_key)
+        for revision, expected in (("previous", "GROUP_DRAFT_OUTDATED"), (None, "GROUP_PLAN_REQUIRED")):
+            store.put("distribution_action_basis", action_key, {**basis, "product_revision_id": revision})
+            previous = current_review()
+            assert previous["review_blocker_code"] == expected
+            assert not previous["review_publish_allowed"]
+            assert previous["content_text"] == DRAFT_TEXT
+        store.put("distribution_action_basis", action_key, basis)
+
+        # A legacy draft can't be matched to a group using only the public handle.
+        original = store.get("distribution_action", action_key)
+        legacy = {**original, "operational_metadata": {
+            **original["operational_metadata"], "telegram_draft_entity_id": None,
+        }}
+        store.put("distribution_action", action_key, legacy)
+        prior = store.get(AUDIENCE_OPPORTUNITY_NAMESPACE, str(group.id))
+        store.delete(AUDIENCE_OPPORTUNITY_NAMESPACE, str(group.id))
+        unverified = current_review()
+        assert unverified["review_blocker_code"] == "GROUP_TARGET_UNVERIFIED"
+        assert not unverified["review_publish_allowed"]
+        assert unverified["review_access_status"] is None
+        store.put(AUDIENCE_OPPORTUNITY_NAMESPACE, str(group.id), prior)
+        store.put("distribution_action", action_key, original)
+
         saved_refresh = store.get(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product.id))
         store.put(
             AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
@@ -352,18 +388,27 @@ def test_comment_only_account_gets_one_group_draft_in_real_review_queue(monkeypa
                 "next_attempt_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
             },
         )
-        assert not current_review()["review_publish_allowed"]
+        expired = current_review()
+        assert not expired["review_publish_allowed"]
+        assert expired["review_blocker_code"] == "WAITING_FOR_GROUP_ACCESS"
+        assert expired["review_access_status"] == "READY"
         store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product.id), saved_refresh)
         # Reassignment of the public @handle to another peer invalidates the old text's destination.
         changed = fresh_group.model_copy(
             update={"metadata": {**fresh_group.metadata, "telegram_entity_id": 990099}}
         )
         _save_plan_generation(store, product, changed, authorized, slot)
-        assert not current_review()["review_publish_allowed"]
+        reassigned = current_review()
+        assert not reassigned["review_publish_allowed"]
+        assert reassigned["review_blocker_code"] == "GROUP_TARGET_CHANGED"
+        assert reassigned["review_access_status"] is None
+        assert reassigned["review_access_checked_at"] is None
         restored = _save_plan_generation(store, product, fresh_group, authorized, slot)
         [current] = [p for p in restored.plays if p.status == "READY" and p.action_type == "STANDALONE_POST"]
         review = current_review()
         assert review["review_publish_allowed"], review["review_publish_blocker"]
+        assert review["review_blocker_code"] is None
+        assert review["review_sender_account_id"] == ACCOUNT_ID
         owner_text = "Вот исправленный владельцем текст для отправки в выбранную группу."
         assert (
             client.patch(

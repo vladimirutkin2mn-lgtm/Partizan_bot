@@ -61,7 +61,7 @@ from app.telegram_client_publishing import (
 )
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
-from app.telegram_group_draft_scope import publishable_group_review
+from app.telegram_group_draft_scope import GroupReviewBlocker, resolve_group_review
 from app.telegram_native_attribution import (
     TelegramNativeAttributionError,
     TelegramNativeAttributionView,
@@ -147,12 +147,12 @@ class CustomerCommunityActionView(BaseModel):
     review_edit_allowed: bool = False
     review_publish_allowed: bool = False
     review_publish_blocker: str | None = None
-    review_blocker_code: Literal[
-        "WAITING_FOR_GROUP_ACCESS", "TELEGRAM_ACCOUNT_CHANGED", "TELEGRAM_ACCOUNT_REQUIRED"
-    ] | None = None
+    review_blocker_code: GroupReviewBlocker | Literal["PREVIOUS_PLAN"] | None = None
     review_destination_title: str | None = None
     review_sender_label: str | None = None
+    review_sender_account_id: int | None = None
     review_access_checked_at: datetime | None = None
+    review_access_status: str | None = None
     publication_rating_available: bool = False
 
 
@@ -176,13 +176,6 @@ def _telegram_review_blocker(project_id: UUID, project: dict, action) -> str | N
     """Local review readiness only; approval/publisher still enforce their own checks."""
     if action.status.value not in {"PREPARED", "APPROVED"}:
         return "This action is no longer waiting for publication."
-    group_review = is_telegram_group_review_only(action) or action.operational_metadata.get(
-        "telegram_group_review_previous_play"
-    )
-    if group_review and not publishable_group_review(
-        get_runtime_store(), UUID(str(project["product_id"])), project_id, action,
-    ):
-        return TELEGRAM_GROUP_REVIEW_NOTICE
     metadata = action.operational_metadata
     if metadata.get("customer_execution_request_id") or metadata.get(
         "customer_publish_confirmation_required"
@@ -252,29 +245,72 @@ def _saved_group_title(action, metadata, rows, store, play_title: str | None) ->
     return f"@{handle}"
 
 
-def _group_review_access(store, project_id, action, metadata, connection, waiting, now):
+def _telegram_review_sender(store, project_id, action, connection):
+    """Resolve one sender for the list, review dialog and final confirmation."""
+    metadata = action.operational_metadata
     pinned_account = metadata.get("telegram_draft_account_id")
     account_id = connection.get("telegram_user_id")
-    blocker = "WAITING_FOR_GROUP_ACCESS" if waiting else None
-    if connection.get("status") != "ACTIVE" or account_id is None:
-        return ("TELEGRAM_ACCOUNT_REQUIRED" if waiting else None), None, None
+    if (
+        connection.get("status") != "ACTIVE" or connection.get("project_id") != str(project_id)
+        or type(account_id) is not int or account_id <= 0
+    ):
+        return "TELEGRAM_ACCOUNT_REQUIRED", None
     if pinned_account is not None and str(pinned_account) != str(account_id):
-        return ("TELEGRAM_ACCOUNT_CHANGED" if waiting else None), None, None
+        return "TELEGRAM_ACCOUNT_CHANGED", None
+    if is_telegram_group_review_only(action) or metadata.get("telegram_group_review_previous_play"):
+        if not pinned_account:
+            return "TELEGRAM_ACCOUNT_UNVERIFIED", None
+    else:
+        # A comment/reply normally stores its account on the selected distribution
+        # identity, not in the group-only draft metadata.
+        identity_id = str(action.distribution_identity_id)
+        identity = store.get("distribution_identity", identity_id) or {}
+        profile = identity.get("profile_config")
+        if (
+            identity.get("id") != identity_id or identity.get("status") != "ACTIVE"
+            or identity.get("platform") != "TELEGRAM" or not isinstance(profile, dict)
+            or profile.get("customer_project_id") not in (None, str(project_id))
+            or profile.get("publisher_mode") not in (None, "CLIENT_OWNED")
+        ):
+            return "TELEGRAM_ACCOUNT_UNVERIFIED", None
+        user_id = profile.get("telegram_user_id")
+        if user_id is not None and str(user_id) != str(account_id):
+            return "TELEGRAM_ACCOUNT_CHANGED", None
+        if user_id is None and not pinned_account:
+            # Legacy unscoped manual actions have no user ID. Only the original
+            # uninterrupted connection can be used, never a replacement account.
+            since = timestamp(connection.get("connected_at"))
+            prepared = timestamp(action.prepared_at)
+            if (
+                profile.get("customer_project_id") or profile.get("publisher_mode")
+                or not since or not prepared or since > prepared
+            ):
+                return "TELEGRAM_ACCOUNT_UNVERIFIED", None
     username = str(connection.get("username") or "").strip().lstrip("@")
-    sender = f"@{username}" if username else str(connection.get("display_name") or "").strip() or None
+    sender = f"@{username}" if username else str(connection.get("display_name") or "").strip()
+    if not sender:
+        return "TELEGRAM_ACCOUNT_UNVERIFIED", None
+    return None, sender
+
+
+def _group_review_access(store, project_id, action, connection, now):
+    """The latest account-specific observation does not authorize sending a draft."""
     handle = telegram_handle(action.target_url)
     if not handle:
-        return blocker, sender, None
-    access = TelegramCommunityRestrictionMemory(store).latest_access(project_id, handle) or {}
+        return None, None
+    memory = TelegramCommunityRestrictionMemory(store)
+    access = memory.latest_access(project_id, handle) or {}
     checked_at = timestamp(access.get("checked_at"))
     connected_at = timestamp(connection.get("connected_at"))
+    account_key = memory.account_key_from_user_id(connection["telegram_user_id"])
     if not (
         access.get("project_id") == str(project_id)
         and access.get("community_handle") == handle
+        and access.get("publisher_account_key") == account_key
         and checked_at and connected_at and connected_at <= checked_at <= now
     ):
-        checked_at = None
-    return blocker, sender, checked_at
+        return None, None
+    return access.get("status"), checked_at
 
 
 def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCommunityActionView]:
@@ -320,9 +356,7 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
         row for row in TelegramCommunityRegistry(store).list_for_product(product_id)
         if row.get("kind") == "GROUP"
     ] if has_group_action else []
-    connection = {}
-    if has_group_action:
-        connection = store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(project_id)) or {}
+    connection = store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(project_id)) or {}
     result: list[CustomerCommunityActionView] = []
     for action, experiment, item in entries:
         platform = action.platform.value
@@ -339,10 +373,16 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
         observation_checked_at = None
         profile_pack_id = None
         profile_pack_status = None
-        review_blocker = None
+        review_blocker = blocker_code = None
+        pending = action.status.value in {"PREPARED", "APPROVED"}
         if platform == "TELEGRAM":
             review_blocker = _telegram_review_blocker(project_id, project, action)
+            if pending and (review_only or metadata.get("telegram_group_review_previous_play")):
+                blocker_code = resolve_group_review(store, product_id, project_id, action).blocker
+                if blocker_code:
+                    review_blocker = TELEGRAM_GROUP_REVIEW_NOTICE
             if item is None and not review_only:
+                blocker_code = "PREVIOUS_PLAN" if pending else None
                 review_blocker = (
                     "This saved action belongs to a previous plan. Its text is available for "
                     "review; prepare a new comment for the current opportunity before sending."
@@ -381,21 +421,28 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
             get_runtime_store(), action.id, platform, action.status.value,
             getattr(action, "executed_at", None),
         )
-        pending = action.status.value in {"PREPARED", "APPROVED"}
         eligible = (
             pending and (item is not None or review_only)
             and not metadata.get("customer_execution_request_id")
             and not metadata.get("customer_publish_confirmation_required")
         )
-        destination_title = blocker_code = sender = checked_at = None
+        destination_title = sender = checked_at = access_status = None
+        if (
+            platform == "TELEGRAM" and eligible
+            and action.action_type.value in {"COMMENT", "REPLY", "STANDALONE_POST"}
+            and (project.get("channel_publisher_modes") or {}).get("TELEGRAM") == "CLIENT_OWNED"
+        ):
+            sender_blocker, sender = _telegram_review_sender(store, project_id, action, connection)
+            if sender_blocker:
+                blocker_code = sender_blocker
+                review_blocker = review_blocker or "The Telegram sender could not be verified for this draft."
         if platform == "TELEGRAM" and action.action_type.value == "STANDALONE_POST":
             destination_title = _saved_group_title(
                 action, metadata, saved_groups, store, item.play.opportunity_title if item else None,
             )
-            if eligible:
-                blocker_code, sender, checked_at = _group_review_access(
-                    store, project_id, action, metadata, connection,
-                    review_blocker == TELEGRAM_GROUP_REVIEW_NOTICE, now,
+            if sender and blocker_code not in {"GROUP_TARGET_CHANGED", "GROUP_TARGET_UNVERIFIED"}:
+                access_status, checked_at = _group_review_access(
+                    store, project_id, action, connection, now,
                 )
         result.append(
             CustomerCommunityActionView(
@@ -441,12 +488,14 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                     and metadata.get("customer_exact_content_locked") is not True
                     and profile_pack_id is None and bool(action.target_url)
                 ),
-                review_publish_allowed=platform == "TELEGRAM" and review_blocker is None,
+                review_publish_allowed=bool(sender and review_blocker is None),
                 review_publish_blocker=review_blocker,
                 review_blocker_code=blocker_code,
                 review_destination_title=destination_title,
                 review_sender_label=sender,
+                review_sender_account_id=connection.get("telegram_user_id") if sender else None,
                 review_access_checked_at=checked_at,
+                review_access_status=access_status,
                 publication_rating_available=bool(
                     published and published <= datetime.now(UTC) and (action.content_text or "").strip()
                 ),
@@ -1228,6 +1277,21 @@ def authorize_customer_telegram_automation(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@router.delete(
+    "/customer/workspace/{project_id}/telegram/automation/joins",
+    response_model=TelegramAutomationView,
+)
+def disable_customer_telegram_joins(
+    project_id: UUID,
+    session_token: Annotated[str | None, Depends(_session_cookie)] = None,
+) -> TelegramAutomationView:
+    customer_token = _project_token(session_token, project_id)
+    try:
+        return customer_telegram_governance_service.disable_community_joins(project_id, customer_token)
+    except CustomerTelegramClientPublishError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.post(
     "/customer/workspace/{project_id}/telegram/automation/pause",
     response_model=TelegramAutomationView,
@@ -1349,7 +1413,10 @@ async def publish_customer_telegram_action(
             connected = customer_telegram_client_publish_service.connection(project_id, customer_token)
         except CustomerTelegramClientPublishError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        if connected.telegram_user_id != payload.expected_telegram_user_id:
+        if connected.telegram_user_id != payload.expected_telegram_user_id or (
+            reviewed.review_sender_account_id is not None
+            and reviewed.review_sender_account_id != payload.expected_telegram_user_id
+        ):
             raise HTTPException(
                 status_code=409, detail="The connected Telegram account changed; review the message again"
             )
@@ -1401,7 +1468,9 @@ async def publish_customer_telegram_action(
             action_id,
             TelegramPublishRequest(
                 retry=payload.retry,
-                expected_telegram_user_id=payload.expected_telegram_user_id,
+                expected_telegram_user_id=(
+                    payload.expected_telegram_user_id or reviewed.review_sender_account_id
+                ),
             ),
         )
     except (CustomerTelegramClientPublishError, ValueError, KeyError) as exc:

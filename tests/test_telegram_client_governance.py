@@ -194,6 +194,66 @@ def _service(store, results=None):
     )
 
 
+@pytest.mark.parametrize("status", ["ENABLED", "PAUSED", "REVOKED"])
+def test_remove_join_scope_only_even_when_publishing_is_blocked(monkeypatch, status):
+    store, project, _, _, publish = _fixture(monkeypatch)
+    project_id = project["project_id"]
+    service = _service(store)
+    project["telegram_review_policy"] = "REQUIRE_APPROVAL"
+    publish.blocker = "Cannot publish"
+    key = CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id)
+    assert service.disable_community_joins(project_id, "customer-token").status == "DISABLED"
+    assert store.get(*key) is None
+    record = {
+        "status": status, "project_id": str(project_id), "max_publishes_per_day": 2,
+        "authorized_at": "2026-11-10T12:00:00Z", "allow_community_joins": True,
+    }
+    store.put(*key, record)
+    for _ in range(2):
+        result = service.disable_community_joins(project_id, "customer-token")
+        assert not result.readiness_ok and not result.allow_community_joins
+        assert result.review_policy == "REQUIRE_APPROVAL"
+        assert store.get(*key) == {**record, "allow_community_joins": False}
+
+
+def test_remove_join_scope_never_restores_a_concurrently_revoked_grant(monkeypatch):
+    store, project, *_ = _fixture(monkeypatch)
+    key = CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project["project_id"])
+    store.put(*key, {"status": "ENABLED", "allow_community_joins": True})
+    swap = store.compare_and_swap
+
+    def revoke_first(*args):
+        store.put(*key, {"status": "REVOKED"})
+        return swap(*args)
+
+    monkeypatch.setattr(store, "compare_and_swap", revoke_first)
+    with pytest.raises(CustomerTelegramClientPublishError, match="permissions changed"):
+        _service(store).disable_community_joins(project["project_id"], "customer-token")
+    assert store.get(*key) == {"status": "REVOKED"}
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+def test_stopping_automation_cannot_restore_removed_join_permission(monkeypatch, revoke):
+    store, project, *_ = _fixture(monkeypatch)
+    service = _service(store)
+    project_id = project["project_id"]
+    key = CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id)
+    store.put(*key, {"status": "ENABLED", "allow_community_joins": True, "max_publishes_per_day": 2})
+    swap = store.compare_and_swap
+
+    def disable_joins_first(*args):
+        monkeypatch.setattr(store, "compare_and_swap", swap)
+        service.disable_community_joins(project_id, "customer-token")
+        return swap(*args)
+
+    monkeypatch.setattr(store, "compare_and_swap", disable_joins_first)
+    stop = service.revoke_automation if revoke else service.pause_automation
+    result = stop(project_id, "customer-token")
+    assert result.status == ("REVOKED" if revoke else "PAUSED")
+    assert not result.allow_community_joins
+    assert result.max_publishes_per_day == 2
+
+
 def test_automation_requires_explicit_confirmation_and_live_readiness(monkeypatch) -> None:
     store, project, _, _, publish_service = _fixture(monkeypatch)
     service = _service(store)

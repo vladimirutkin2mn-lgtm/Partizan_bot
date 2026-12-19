@@ -718,6 +718,80 @@ def test_history_observes_worker_state_changes_and_removals_after_prior_api_read
         distribution_execution_service.get_action(action.id)
 
 
+@pytest.mark.parametrize("action_type", ["COMMENT", "REPLY"])
+def test_pending_telegram_review_resolves_only_the_draft_sender(action_type):
+    transport = FakeTelegramClientTransport()
+    _enable_client_publish(transport)
+    client, preview = _registered_client()
+    _connect(client, preview.project_id)
+    product_id, action_id = _product_and_action(approve=False)
+    _bind_project_to_product(preview.project_id, product_id)
+    _select_client_owned(client, preview.project_id)
+    store = get_runtime_store()
+    project_id = str(preview.project_id)
+    base = f"/customer/workspace/{project_id}"
+    target = "https://t.me/fixture_telegram_channel/123"
+    action = store.get(DISTRIBUTION_ACTION_NAMESPACE, action_id)
+    action.update(action_type=action_type, target_url=target)
+    store.put(DISTRIBUTION_ACTION_NAMESPACE, action_id, action)
+    identity_id = action["distribution_identity_id"]
+    identity = store.get("distribution_identity", identity_id)
+    connection = store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, project_id)
+    profile = {
+        "customer_project_id": project_id,
+        "publisher_mode": "CLIENT_OWNED",
+        "telegram_user_id": connection["telegram_user_id"],
+    }
+    store.put("distribution_identity", identity_id, {**identity, "profile_config": profile})
+
+    def review():
+        response = client.get(f"{base}/community-actions")
+        assert response.status_code == 200
+        [draft] = response.json()
+        assert draft["review_queue_eligible"]
+        assert draft["review_access_checked_at"] is None
+        assert draft["review_access_status"] is None
+        return draft
+
+    draft = review()
+    assert draft["review_publish_allowed"]
+    assert draft["review_sender_label"] == "@founder_account"
+    assert draft["review_sender_account_id"] == connection["telegram_user_id"]
+    store.put(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, project_id, {**connection, "username": None})
+    assert review()["review_sender_label"] == connection["display_name"]
+
+    for update, expected_code in (
+        ({"status": "DISCONNECTED"}, "TELEGRAM_ACCOUNT_REQUIRED"),
+        ({"project_id": str(uuid4())}, "TELEGRAM_ACCOUNT_REQUIRED"),
+        ({"username": None, "display_name": ""}, "TELEGRAM_ACCOUNT_UNVERIFIED"),
+        ({"telegram_user_id": 777002, "username": "other_account"}, "TELEGRAM_ACCOUNT_CHANGED"),
+    ):
+        store.put(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, project_id, {**connection, **update})
+        blocked = review()
+        assert not blocked["review_publish_allowed"]
+        assert blocked["review_blocker_code"] == expected_code
+        assert blocked["review_sender_label"] is None
+        assert blocked["review_sender_account_id"] is None
+
+    # Even confirming the newly connected sender cannot reassign the old text.
+    assert client.post(f"{base}/telegram/actions/{action_id}/publish", json={
+        "expected_content_text": APPROVED_CONTENT, "expected_target_url": target,
+        "confirm_publish": True, "confirm_approval": True, "expected_telegram_user_id": 777002,
+    }).status_code == 409
+    # Missing account provenance cannot be repaired by displaying the new login.
+    store.put("distribution_identity", identity_id, {
+        **identity, "profile_config": {**profile, "telegram_user_id": None},
+    })
+    assert review()["review_blocker_code"] == "TELEGRAM_ACCOUNT_UNVERIFIED"
+    store.put("distribution_identity", identity_id, identity)
+    store.put(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, project_id, {
+        **connection, "connected_at": datetime.now(UTC).isoformat(),
+    })
+    assert review()["review_blocker_code"] == "TELEGRAM_ACCOUNT_UNVERIFIED"
+    assert store.get(DISTRIBUTION_ACTION_NAMESPACE, action_id) == action
+    assert transport.publish_calls == []
+
+
 def test_customer_publish_rejects_stale_review_snapshot() -> None:
     transport = FakeTelegramClientTransport()
     _enable_client_publish(transport)

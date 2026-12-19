@@ -11,6 +11,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
+from app.action_preparation_basis import ACTION_BASIS_NAMESPACE
 from app.autonomous_opportunity_refresh import (
     AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
     completed_refresh_evidence,
@@ -18,7 +19,15 @@ from app.autonomous_opportunity_refresh import (
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
 from app.customer_telegram_activity import CustomerTelegramActivityService, CustomerTelegramActivityView
 from app.runtime_store import RuntimeStateStore, get_runtime_store
-from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue, language_diagnostics
+from app.telegram_discovery_stage_queue import (
+    TELEGRAM_DISCOVERY_STAGE_NAMESPACE,
+    TELEGRAM_DISCOVERY_STAGES,
+    TERMINAL_STATUSES,
+    TelegramDiscoveryStageQueue,
+    inspection_diagnostics,
+    language_diagnostics,
+)
+from app.telegram_discovery_strategy import MAX_ADAPTIVE_DISCOVERY_ROUNDS
 
 _STAGE_LABELS = {
     "registry": "Saved communities",
@@ -40,6 +49,7 @@ _PUBLIC_REASON_TEXT = {
     "TELEGRAM_FLOOD_WAIT": "Telegram requested a pause",
     "VERIFIED_REGISTRY_COVERAGE": "Enough suitable saved communities",
     "NATIVE_CANDIDATES_FOUND": "Telegram returned community candidates",
+    "NATIVE_QUALIFICATION_PENDING": "New Telegram candidates still need audience or access checks",
     "NO_FIT_MATCH": "No community passed the relevance checks",
     "NATIVE_QUERY_ALREADY_ATTEMPTED": "Recent Telegram query is on cooldown",
     "NATIVE_RESEARCH_UNAVAILABLE": "Telegram research is unavailable",
@@ -88,6 +98,9 @@ class CustomerTelegramDiscoveryStageView(BaseModel):
     query_language: str | None = None
     language_coverage: dict[str, int] | None = None
     candidate_count: int = Field(ge=0)
+    inspected_count: int | None = None
+    unseen_count: int | None = None
+    inspection_partial: bool | None = None
     next_attempt_at: datetime | None = None
     linked_community_count: int | None = Field(default=None, ge=0)
 
@@ -112,7 +125,9 @@ class CustomerTelegramSearchOutcomeView(BaseModel):
     started_at: datetime
     completed_at: datetime
     access: CustomerTelegramSearchAccessView | None = None
-    # Drafts are prepared by a separate sweep without a retained search/run link.
+    rounds: list[CustomerTelegramProspectingView] = Field(default_factory=list)
+    draftable_targets: int | None = None
+    # The separate sweep can still run later. Missing evidence is not a completed zero.
     drafts_prepared: int | None = None
 
 
@@ -125,6 +140,7 @@ class CustomerTelegramDiscoveryView(BaseModel):
     stages: list[CustomerTelegramDiscoveryStageView] = Field(default_factory=list)
     activity: CustomerTelegramActivityView | None = None
     latest_search: CustomerTelegramSearchOutcomeView | None = None
+    last_telegram_query: CustomerTelegramProspectingView | None = None
     additional_community_search: CustomerTelegramProspectingView | None = None
 
 
@@ -159,6 +175,19 @@ class CustomerTelegramDiscoveryService:
             project_id, project, product_id, refresh, snapshot, now=current,
         )
         latest_search = self._latest_search(project_id, product_id, refresh, current)
+        last_query = None
+        if latest_search and latest_search.access is not None and self._sole_project(project_id, product_id):
+            # Historical source evidence can predate the latest scheduled search.
+            # Do not add these candidates to the current totals or infer draft links.
+            attempt = TelegramDiscoveryStageQueue.last_telegram_query(self._store, product_id, current)
+            if attempt:
+                try:
+                    last_query = CustomerTelegramProspectingView(
+                        started_at=attempt["started_at"], complete=True,
+                        stages=self._public_stages({"stages": [attempt]}),
+                    )
+                except (TypeError, ValueError, OverflowError):
+                    pass
         prospecting = TelegramDiscoveryStageQueue.latest(self._store, product_id, supplemental=True)
         supplemental = None
         if prospecting:
@@ -172,6 +201,7 @@ class CustomerTelegramDiscoveryService:
                 next_refresh_at=self._timestamp(refresh.get("next_attempt_at")),
                 next_refresh_reason=self._refresh_reason(refresh),
                 activity=activity,
+                last_telegram_query=last_query,
                 latest_search=latest_search, additional_community_search=supplemental,
             )
 
@@ -183,6 +213,7 @@ class CustomerTelegramDiscoveryService:
             next_refresh_reason=self._refresh_reason(refresh),
             stages=self._public_stages(snapshot),
             activity=activity,
+            last_telegram_query=last_query,
             latest_search=latest_search, additional_community_search=supplemental,
         )
 
@@ -212,6 +243,7 @@ class CustomerTelegramDiscoveryService:
                     **language_diagnostics(
                         stage, stage_status, query, row.get("query_language"), row.get("language_coverage"),
                     ),
+                    **inspection_diagnostics(stage, stage_status, query, row),
                     candidate_count=max(0, int(row.get("candidate_count") or 0)),
                     next_attempt_at=self._timestamp(row.get("next_attempt_at")),
                     linked_community_count=row.get("linked_community_count"),
@@ -230,10 +262,80 @@ class CustomerTelegramDiscoveryService:
         end = self._timestamp(saved.get("last_success_at"))
         if not start or not end or not start <= end <= current:
             return None
-        return CustomerTelegramSearchOutcomeView(
-            started_at=start, completed_at=end,
-            access=self._search_access(project_id, product_id, saved),
+        access = self._search_access(project_id, product_id, saved)
+        view = CustomerTelegramSearchOutcomeView(started_at=start, completed_at=end, access=access)
+        if access is None or saved.get("telegram_preflight_project_id") != str(project_id):
+            return view
+        available = saved.get("telegram_draftable_target_count")
+        if type(available) is int and 0 <= available <= access.ready:
+            view.draftable_targets = available
+        view.rounds = self._search_rounds(product_id, saved.get("telegram_round_ids"), start, end)
+        view.drafts_prepared = self._linked_drafts(product_id, saved.get("telegram_play_ids"), start, current)
+        return view
+
+    def _search_rounds(
+        self, product_id: UUID, run_ids: object, start: datetime, end: datetime,
+    ) -> list[CustomerTelegramProspectingView]:
+        """Keep actual earlier queries visible even if the last pass only recorded cooldown."""
+        if not isinstance(run_ids, list) or len(run_ids) > MAX_ADAPTIVE_DISCOVERY_ROUNDS:
+            return []
+        rounds = []
+        for run_id in run_ids:
+            if not isinstance(run_id, str) or not run_id:
+                continue
+            rows = self._store.list_namespace(
+                TELEGRAM_DISCOVERY_STAGE_NAMESPACE, match={"product_id": str(product_id), "run_id": run_id},
+            )
+            by_stage = {
+                row["stage"]: row for row in rows
+                if row.get("stage") in TELEGRAM_DISCOVERY_STAGES
+                and row.get("id") == f"{product_id}:{run_id}:{row['stage']}"
+                and str(row.get("status")) in TERMINAL_STATUSES
+            }
+            if len(by_stage) != len(TELEGRAM_DISCOVERY_STAGES):
+                continue  # History can be pruned separately from the worker record.
+            at = self._timestamp(by_stage["registry"].get("started_at"))
+            if not at or not start <= at <= end:
+                continue
+            ordered = [by_stage[stage] for stage in TELEGRAM_DISCOVERY_STAGES]
+            try:
+                stages = self._public_stages({"stages": ordered})
+            except (TypeError, ValueError, OverflowError):
+                continue
+            rounds.append(CustomerTelegramProspectingView(started_at=at, complete=True, stages=stages))
+        return rounds
+
+    def _linked_drafts(
+        self, product_id: UUID, play_ids: object, start: datetime, current: datetime,
+    ) -> int | None:
+        # Play IDs are generated anew on every refresh. Verify the immutable preparation
+        # record too: an old group draft can be rebound to a newer plan during review.
+        if not isinstance(play_ids, list) or not play_ids:
+            return None
+        plans = {key for key in play_ids if isinstance(key, str) and key}
+        found = set()
+        experiments = self._store.list_namespace(
+            "distribution_experiment", match={"product_id": str(product_id)},
         )
+        for row in experiments:
+            plan = row.get("distribution_play_id")
+            action = row.get("action_id")
+            if not isinstance(plan, str) or plan not in plans or not isinstance(action, str) or not action:
+                continue
+            basis = self._store.get(ACTION_BASIS_NAMESPACE, action) or {}
+            approach = basis.get("approach")
+            at = self._timestamp(basis.get("prepared_at"))
+            if (basis.get("product_id") == str(product_id) and basis.get("action_id") == action
+                    and isinstance(approach, dict) and approach.get("play_id") == plan
+                    and at is not None and start <= at <= current):
+                found.add(action)
+        return len(found) or None
+
+    def _sole_project(self, project_id: UUID, product_id: UUID) -> bool:
+        projects = self._store.list_namespace(
+            CUSTOMER_PROJECT_NAMESPACE, match={"product_id": str(product_id)},
+        )
+        return [row.get("id") for row in projects if not row.get("deleted_at")] == [str(project_id)]
 
     def _search_access(
         self, project_id: UUID, product_id: UUID, saved: dict,
@@ -255,11 +357,7 @@ class CustomerTelegramDiscoveryService:
             # was attached. Do not assign their counts to ambiguous owners.
             if saved.get("adaptive_stop_reason") == "NO_PUBLISHER_PROJECT":
                 return None
-            mapped_ids = [
-                row.get("id") for row in self._store.list_namespace(CUSTOMER_PROJECT_NAMESPACE)
-                if not row.get("deleted_at") and str(row.get("product_id")) == str(product_id)
-            ]
-            if mapped_ids != [str(project_id)]:
+            if not self._sole_project(project_id, product_id):
                 return None
         detail = counts("blocked", "check_failed", "other")
         if detail is None or sum(detail.values()) != base["excluded"]:

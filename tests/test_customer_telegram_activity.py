@@ -289,3 +289,39 @@ def test_legacy_grant_and_expired_limit_do_not_promise_an_automatic_send_under_m
     assert 'requires your approval' in result.publishing.message
     assert 'Review queue' in result.publishing.message
     assert result.state == 'SCHEDULED', 'discovery timing remains independent of sending'
+
+
+@pytest.mark.parametrize(("change", "expected"), [
+    ({}, "NO_OTHER_ELIGIBLE_TARGET"),
+    ({"platform": "INSTAGRAM"}, "NO_EXECUTION_CHECK"),
+    ({"mandate_version": 2}, "NO_EXECUTION_CHECK"),
+    ({"mandate_id": str(uuid4())}, "NO_EXECUTION_CHECK"),
+    ({"reasons": ["PRIVATE provider detail"]}, "NO_EXECUTION_CHECK"),
+])
+def test_product_skip_is_only_attributed_to_a_matching_telegram_check(change, expected):
+    data = fixture()
+    store, _, product_id, *_ = data
+    mandate_id = str(uuid4())
+    store.put("growth_mandate", str(product_id), {
+        "id": mandate_id, "version": 1, "status": "ACTIVE", "allowed_platforms": ["TELEGRAM"],
+    })
+    decision(data, outcome="SKIPPED", **{
+        "platform": None, "mandate_id": mandate_id, "mandate_version": 1, "reasons": [
+            "An existing DRAFT/APPROVED experiment requires resolution for the "
+            "available opportunities; no other eligible Telegram opportunity is available"
+        ], **change,
+    })
+    execution = view(data).execution
+    assert execution.reason_code == expected
+    assert "PRIVATE" not in execution.message
+    assert "DRAFT/APPROVED" not in execution.message
+
+
+def test_telegram_group_skip_explains_the_interrupted_preparation():
+    data = fixture()
+    decision(data, outcome="SKIPPED", reasons=[
+        "The group or its pending review changed before preparation finished"
+    ])
+    execution = view(data).execution
+    assert execution.state == "NOT_SENT"
+    assert execution.reason_code == "GROUP_REVIEW_CHANGED"
