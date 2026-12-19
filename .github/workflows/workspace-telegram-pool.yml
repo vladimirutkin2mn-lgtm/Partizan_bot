@@ -1,0 +1,83 @@
+name: Workspace Telegram pool registration access
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: >-
+          Enable permits the pilot owner to enroll separate login sessions with
+          the server's existing Telegram client app credentials. It grants no
+          assignment or posting permission.
+        type: choice
+        required: true
+        default: status
+        options:
+          - status
+          - enable-registration-only
+          - revoke
+
+permissions:
+  contents: read
+
+concurrency:
+  group: partizan-production
+  cancel-in-progress: false
+
+jobs:
+  access:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - name: Check current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 2
+          current_main="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          [[ "$GITHUB_SHA" == "$current_main" ]] || { echo '::error::Run from current main'; exit 2; }
+
+      - name: Check or change access in the deployed API
+        env:
+          POOL_ACTION: ${{ inputs.action }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$POOL_ACTION" in
+            status|revoke) cli_action="$POOL_ACTION" ;;
+            enable-registration-only) cli_action=enable-publish-only ;;
+            *) exit 2 ;;
+          esac
+          for key in DEPLOY_HOST DEPLOY_PATH DEPLOY_SSH_KEY DEPLOY_SSH_KNOWN_HOSTS; do
+            [[ -n "${!key}" ]] || { echo "::error::Missing production setting $key"; exit 2; }
+          done
+          [[ "$DEPLOY_PATH" == /* ]] || exit 2
+          umask 077
+          scratch="$(mktemp -d "${RUNNER_TEMP}/partizan-ssh.XXXXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$scratch/key"
+          printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" > "$scratch/hosts"
+          unset DEPLOY_SSH_KEY DEPLOY_SSH_KNOWN_HOSTS
+          printf -v remote 'cd -- %q && bash tools/compose_shared_host.sh exec -T api python -B -m app.workspace_telegram_pool_grant --action %q --expected-release %q' \
+            "$DEPLOY_PATH" "$cli_action" "$GITHUB_SHA"
+
+          # Compose or SSH can print deployment details even when the CLI fails.
+          if ! result="$(ssh -n -F /dev/null -i "$scratch/key" -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o ConnectTimeout=12 -o StrictHostKeyChecking=yes \
+            -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$scratch/hosts" \
+            -- "$DEPLOY_HOST" "$remote" 2>/dev/null)"; then
+            echo '::error::Check the deployed release, pilot owner and server configuration'
+            exit 1
+          fi
+          case "$cli_action/$result" in
+            status/enabled|status/disabled|enable-publish-only/enabled|revoke/disabled)
+              echo "Workspace Telegram pool access is $result" ;;
+            *) echo '::error::Unexpected access state'; exit 1 ;;
+          esac

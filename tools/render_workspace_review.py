@@ -136,6 +136,13 @@ def route(req):
         payload = data
     elif path == "/customer/workspace/project-1/llm-costs":
         payload = llm_costs
+    elif path == "/customer/workspace/project-1/telegram-pool":
+        payload = {"accounts": [{
+            "id": "11111111-1111-4111-8111-111111111111", "revision": 2,
+            "status": "CODE_REQUIRED", "phone_mask": "+*******0123",
+            "attempt_id": "22222222-2222-4222-8222-222222222222",
+            "expires_at": "2099-01-01T00:00:00Z",
+        }]}
     elif path.endswith("/channels"):
         payload = channels
     elif path.endswith("/product"):
@@ -1210,6 +1217,32 @@ with sync_playwright() as p:
     meta_settings.locator("[data-meta-manage-back]").click()
     assert not meta_settings.is_visible()
     assert meta_card.is_visible()
+
+    # An isolated owner can open a pending sign-in without requesting another code.
+    assert page.locator("#settings-telegram-pool").get_attribute("hidden") is not None
+    data["telegram_pool_available"] = True
+    data["account"]["account_id"] = "synthetic-owner"
+    page.set_viewport_size({"width": 1365, "height": 950})
+    page.goto("https://partizan.test/workspace?project=project-1")
+    page.wait_for_function("!document.getElementById('settings-telegram-pool').hidden")
+    page.locator("#partizan-ui-language").select_option("ru")
+    page.locator('[data-tab="settings"]').click()
+    page.locator("#settings-telegram-pool").click()
+    pool = page.locator("#telegram-pool")
+    pool.get_by_text("Продолжить вход", exact=True).wait_for()
+    page.screenshot(path=str(OUT / "84-owner-pool-ru.png"))
+    pool.get_by_text("Добавить Telegram", exact=True).click()
+    page.locator("#telegram-pool-phone").wait_for()
+    page.set_viewport_size({"width": 320, "height": 640})
+    assert pool.evaluate("node => node.scrollWidth <= node.clientWidth && node.offsetWidth <= innerWidth")
+    pool.get_by_text("К списку", exact=True).click()
+    pool.get_by_text("Продолжить вход", exact=True).click()
+    page.locator("#telegram-pool-code").wait_for()
+    assert pool.evaluate("node => node.scrollWidth <= node.clientWidth && node.offsetWidth <= innerWidth")
+    page.screenshot(path=str(OUT / "85-owner-pool-code-320-ru.png"))
+    page.keyboard.press("Escape")
+    pool.wait_for(state="hidden")
+    assert pool.locator("input").count() == 0
 
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors

@@ -73,6 +73,7 @@ class CustomerWorkspaceView(BaseModel):
     growth_results: CustomerGrowthResults | None = None
     performance: CustomerPerformanceView | None = None
     llm_costs_available: bool = False
+    telegram_pool_available: bool = False
     preview_directions: list[CustomerDirectionView] = Field(default_factory=list)
     preview_research_status: str = "NOT_RUN"
     preview_research_message: str = ""

@@ -1,0 +1,25 @@
+/* The owner-only dialog is separate from the project's channel controls. */
+#settings-telegram-pool[hidden], #telegram-pool [hidden] { display:none !important; }
+#telegram-pool {
+  width:min(490px,calc(100% - 28px)); padding:clamp(16px,4vw,28px);
+  max-height:calc(100dvh - 40px); overflow-wrap:anywhere; overscroll-behavior:contain;
+}
+#telegram-pool .design-dialog-head { margin-bottom:12px; gap:10px; }
+#telegram-pool h2 { font:700 clamp(21px,5vw,26px)/1.22 var(--v5-display, inherit); letter-spacing:-.025em; }
+#telegram-pool-close { min-width:42px; min-height:42px; }
+#telegram-pool p { margin:0; color:var(--rd-muted); font-size:14px; line-height:1.5; }
+#telegram-pool #telegram-pool-scope { background:#edf6f0; color:#305b43; padding:12px 14px; border-radius:10px; }
+#telegram-pool #telegram-pool-notice { margin-top:14px; }
+#telegram-pool #telegram-pool-notice[data-error] { color:#9a391d; }
+#telegram-pool-body, #telegram-pool form { display:grid; grid-template-columns:minmax(0,1fr); gap:14px; }
+#telegram-pool-body:not(:empty) { margin-top:20px; }
+#telegram-pool article { border-bottom:1px solid var(--rd-line); padding-bottom:14px; }
+#telegram-pool article strong { display:block; font-size:15px; margin-bottom:4px; }
+#telegram-pool article[data-connected] p { color:#096344; }
+#telegram-pool label { display:grid; gap:7px; font-size:14px; font-weight:600; }
+#telegram-pool input { width:100%; min-width:0; font-size:16px; font-weight:400; }
+#telegram-pool .pool-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px 16px; }
+#telegram-pool .text-button { min-height:40px; padding:5px 0; white-space:normal; text-align:left; }
+@media(max-width:440px) {
+  #telegram-pool .pool-actions > button { width:100%; text-align:center; }
+}
