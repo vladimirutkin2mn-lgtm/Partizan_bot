@@ -152,3 +152,13 @@ def test_brand_only_keeps_short_terms_shared_by_the_product_and_audience(codes):
     for unsafe in ["confidential account", "street address", "support https://example.org", "contact us"]:
         product.problem_or_desire = segment["pain"] = unsafe
         assert localized_topics(product, segment, "en")[0] == "Oracle chat"
+
+
+@pytest.mark.parametrize("codes", [[], ["ru"], ["ru", "en"]])
+def test_single_international_topic_can_anchor_a_generic_russian_product(codes):
+    product = _product("Product")
+    product.telegram_search_languages = codes
+    assert localized_topics(product, {"title": "FemDom"}, "ru")[0] == "FemDom чат"
+    assert localized_topics(product, {"title": "BrightGarden"}, "ru")[1] == "BrightGarden канал"
+    for title in ["Private URL", "Power users", "BrightGarden private discussions", "BrightGarden 19к2"]:
+        assert localized_topics(product, {"title": title}, "ru") == ()
