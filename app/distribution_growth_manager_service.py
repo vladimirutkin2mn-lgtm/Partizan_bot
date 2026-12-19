@@ -242,7 +242,9 @@ class InMemoryDistributionGrowthManagerService:
             if play.platform == DistributionPlatform.TELEGRAM:
                 # Comments and replies use the native post. Standalone messages use the group URL.
                 target_url = metadata.get("action_target_url")
-                used = handled_targets.get(str(play.selected_identity_id))
+                used = handled_targets.get(str(play.selected_identity_id), set())
+                if "*" in handled_targets:
+                    used = used | handled_targets["*"]
                 if used and target_url and used.intersection(
                     telegram_target_keys(play.action_type, target_url, telegram_target_peer(metadata))
                 ):

@@ -65,11 +65,15 @@ def pool_available(settings: Settings, owner: UUID, project: UUID) -> bool:
 
 
 def _manage(store: RuntimeStateStore, settings: Settings, action: str) -> str:
+    from app.workspace_pool_allocation import STATE
+
     key = pilot._PROJECT_ID
     current = store.get(GRANTS, key)
     if action == "revoke":
         # Revocation remains possible after an owner, key or provider change.
-        if current is not None and not store.replace_snapshots([(GRANTS, key, current, None)]):
+        approval = store.get(STATE, key)
+        changes = [(ns, key, row, None) for ns, row in ((GRANTS, current), (STATE, approval)) if row]
+        if changes and not store.replace_snapshots(changes):
             raise ValueError
         return "disabled"
     if action == "status" and current is None:
@@ -79,7 +83,13 @@ def _manage(store: RuntimeStateStore, settings: Settings, action: str) -> str:
         raise ValueError
     expected = _binding(owner, _application(store, settings))
     if action == "enable-publish-only" and current is None:
-        if not store.put_if_absent(GRANTS, key, expected):
+        # A concurrent opt-in could have committed just before an enrollment
+        # revocation. Never revive that approval on the next grant.
+        stale = store.get(STATE, key)
+        changes = [(GRANTS, key, None, expected)]
+        if stale is not None:
+            changes.append((STATE, key, stale, None))
+        if not store.replace_snapshots(changes):
             raise ValueError
         current = store.get(GRANTS, key)
     if current != expected:

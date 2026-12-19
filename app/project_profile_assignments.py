@@ -18,6 +18,7 @@ from uuid import UUID, uuid4
 
 from app.account_pool_store import (
     ACCOUNT_NAMESPACE,
+    INTAKE_NAMESPACE,
     NATIVE_INDEX_NAMESPACE,
     SESSION_NAMESPACE,
     VAULT_NAMESPACE,
@@ -187,11 +188,15 @@ def _claim_view(row: dict) -> LogicalClaim:
 
 
 class ProfileAssignments:
-    def __init__(self, store: RuntimeStateStore, applications: dict[str, TelegramApplication]):
+    def __init__(
+        self, store: RuntimeStateStore, applications: dict[str, TelegramApplication], *,
+        workspace_read_scope: str | None = None,
+    ):
+        self._workspace_read_scope = workspace_read_scope
         self.store = store
         self.applications = applications
 
-    def _read_ready(self, account_id, role, now):
+    def _read_ready(self, account_id, role, now, *, preview_scope=None):
         account_id, role, now = _uid(account_id), _role(role), _when(now)
         account = self.store.get(ACCOUNT_NAMESPACE, account_id)
         if not account:
@@ -216,6 +221,14 @@ class ProfileAssignments:
             session = self.store.get(SESSION_NAMESPACE, sid)
             if not session:
                 return None
+            # Workspace enrollments cannot become general P5 inventory, even if an
+            # operator later supplies an application of the same name. Only the
+            # matching owner's read-only projection may inspect this candidate.
+            if session.get("application_id") == "workspace-client-publish-v1":
+                intake = self.store.get(INTAKE_NAMESPACE, _uid(session["intake_id"]))
+                if (not preview_scope or not intake or intake.get("workspace_scope") != preview_scope
+                        or intake.get("session_id") != sid or intake.get("account_id") != account_id):
+                    return None
             ref = _uid(session.get("secret_ref"))
             vault = self.store.get(VAULT_NAMESPACE, ref)
             if (not vault or vault.get("kind") != "SESSION"
@@ -267,7 +280,7 @@ class ProfileAssignments:
         ]
 
     def ready_account(self, account_id, role, *, now: datetime) -> ReadyPoolAccount | None:
-        evidence = self._read_ready(account_id, role, now)
+        evidence = self._read_ready(account_id, role, now, preview_scope=self._workspace_read_scope)
         return evidence[0] if evidence else None
 
     def available_accounts(self, project_id, role, *, now: datetime) -> tuple[ReadyPoolAccount, ...]:

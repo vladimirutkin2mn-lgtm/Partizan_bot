@@ -43,6 +43,7 @@ from app.telegram_autonomous_execution import (
 from app.telegram_client_publishing import TelegramPublishCadenceError
 from app.telegram_review_policy import customer_telegram_review_required
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
+from app.workspace_pool_drafts import prioritize_pool_comments, route_pool_draft
 
 AUTONOMOUS_GROWTH_RUN_NAMESPACE = "autonomous_growth_run"
 AUTONOMOUS_GROWTH_DECISION_NAMESPACE = "autonomous_growth_decision"
@@ -265,7 +266,7 @@ class AutonomousGrowthSweepService:
             ]
 
         decisions: list[AutonomousGrowthDecisionView] = []
-        for item in eligible:
+        for item in prioritize_pool_comments(self._store, product.id, eligible):
             play = item.play
             precheck = self._mandate_service.evaluate(
                 mandate.product_id,
@@ -322,6 +323,25 @@ class AutonomousGrowthSweepService:
                     else nullcontext()
                 )
                 with cost_scope:
+                    # One existing approved preparation turn. A private pool
+                    # preview never creates an approvable or executable action.
+                    preview = await route_pool_draft(
+                        self._store, product=product, play=play, mandate=mandate,
+                    )
+                    if preview is not None:
+                        ready = preview == "READY"
+                        decisions.append(self._record(
+                            run_id=run_id, mandate=mandate, play_id=play.id,
+                            platform=play.platform.value, action_type=play.action_type.value,
+                            evaluation_decision=precheck.decision,
+                            outcome=(AutonomousGrowthOutcome.SKIPPED if ready
+                                     else AutonomousGrowthOutcome.BLOCKED),
+                            reasons=["Saved an account pool preview without a publication action"
+                                     if ready else "Telegram pool preview unavailable for this target"],
+                        ))
+                        if preview in {"READY", "UNKNOWN"}:
+                            return decisions
+                        continue
                     plan = await self._drafting_service.auto_prepare(
                         product=product,
                         play=play,

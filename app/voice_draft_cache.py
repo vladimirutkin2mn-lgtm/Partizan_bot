@@ -29,8 +29,9 @@ class VoiceDraftCache:
     def __init__(self, store: RuntimeStateStore | None = None) -> None:
         self._store = store if store is not None else get_runtime_store()
 
-    def reserve(
-        self, *, project_id: UUID | None, product_id: UUID,
+    @staticmethod
+    def _manifest(
+        *, project_id: UUID | None, product_id: UUID,
         voice_version_id: UUID | None, voice_content_hash: str | None,
         system_prompt: str, user_context: str, request_context: dict | None = None,
     ) -> VoiceDraftReservation:
@@ -58,6 +59,25 @@ class VoiceDraftCache:
             "request_hash": request_hash,
             "status": "RESERVED", "created_at": utcnow(),
         }
+        return VoiceDraftReservation(key=key, expected=expected)
+
+    def already_requested(self, **kwargs) -> bool:
+        """Read-only check of another sender's exact request. Never return its draft."""
+        key = self._manifest(**kwargs).key
+        row = self._store.get(VOICE_DRAFT_GENERATION_NAMESPACE, key)
+        return row is not None and row.get("status") != "PROVIDER_REFUSED"
+
+    def reserve(
+        self, *, project_id: UUID | None, product_id: UUID,
+        voice_version_id: UUID | None, voice_content_hash: str | None,
+        system_prompt: str, user_context: str, request_context: dict | None = None,
+    ) -> VoiceDraftReservation:
+        manifest = self._manifest(
+            project_id=project_id, product_id=product_id, voice_version_id=voice_version_id,
+            voice_content_hash=voice_content_hash, system_prompt=system_prompt,
+            user_context=user_context, request_context=request_context,
+        )
+        key, expected = manifest.key, manifest.expected
         if self._store.put_if_absent(
             VOICE_DRAFT_GENERATION_NAMESPACE, key, expected
         ):

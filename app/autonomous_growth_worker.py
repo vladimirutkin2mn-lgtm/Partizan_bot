@@ -102,6 +102,11 @@ class AutonomousGrowthWorker:
                         )
                     )
 
+                    if scheduled_run:
+                        from app.workspace_pool_allocation import run_scheduled_allocation
+
+                        asyncio.run(run_scheduled_allocation(self._sweep_service.store))
+
                     # Give an existing READY AutoResearch challenger first access to its exact,
                     # permissioned non-paid DistributionPlay. The bridge still delegates every
                     # mutation to the existing mandate, drafting, approval and adapter control plane.
