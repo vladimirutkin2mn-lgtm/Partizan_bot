@@ -137,15 +137,41 @@ def test_owner_only_read_and_no_cross_account_stage_data():
         "blocked": None, "check_failed": None, "other": None,
     }
     assert data["latest_search"]["drafts_prepared"] is None
+    assert data["latest_search"]["target_selection"] is None  # Legacy search without target evidence.
     assert "billing" not in str(data).casefold()
     assert "session" not in str(data).casefold()
     assert "publisher" not in str(data).casefold()
     assert "private-run" not in str(data)
 
+    selection = {
+        "total": 1, "partial": False, "targets": [
+            {"handle": "publicgroup", "mode": "STANDALONE_POST", "access": "READY",
+             "reason": "PENDING", "duplicates": 2},
+        ],
+    }
+    record = get_runtime_store().get(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product))
+    record.update(
+        product_id=str(product), telegram_preflight_project_id=str(project.project_id),
+        telegram_draftable_target_count=0, telegram_target_selection=selection,
+        telegram_preflight_checked=1, telegram_preflight_ready=1,
+        telegram_preflight_join_required=0, telegram_preflight_excluded=0,
+    )
+    get_runtime_store().put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product), record)
+    assert owner.get(url).json()["latest_search"]["target_selection"] == selection
     assert TestClient(app).get(url).status_code == 401
     assert intruder.get(url).status_code == 403
     own = intruder.get(f"/customer/workspace/{other.project_id}/telegram-discovery")
     assert own.json()["latest_search"] is None
+    for overrides in (
+        {"product_id": str(uuid4())}, {"telegram_preflight_project_id": str(uuid4())},
+        {"telegram_draftable_target_count": 1}, {"telegram_target_selection": {
+            **selection, "targets": [{**selection["targets"][0], "handle": "https://t.me/+private"}],
+        }},
+    ):
+        get_runtime_store().put(
+            AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product), {**record, **overrides},
+        )
+        assert owner.get(url).json()["latest_search"]["target_selection"] is None
 
 
 def test_search_languages_redact_invalid_saved_data_and_keep_old_results_unknown():

@@ -96,6 +96,15 @@ latest_search = dict(
     started_at=activity["last_attempt_at"],
     completed_at=activity["last_success_at"],
     access=dict(checked=5, ready=1, join_required=1, excluded=3, blocked=2, check_failed=1, other=0),
+    draftable_targets=0,
+    target_selection=dict(total=5, partial=False, targets=[
+        dict(handle="independent_design_community_lab", mode="STANDALONE_POST",
+             access="READY", reason="SENDER_UNAVAILABLE", duplicates=1),
+        dict(handle="design_events", mode="GROUP_REPLY", access="JOIN_REQUIRED", reason="JOIN_REQUIRED"),
+        dict(handle="design_digest", mode="CHANNEL_COMMENT", access="NO_DISCUSSION", reason="NO_DISCUSSION"),
+        dict(handle="studio_club", mode="GROUP_REPLY", access="NO_WRITE_ACCESS", reason="NO_WRITE_ACCESS"),
+        dict(handle=None, mode="CHANNEL_COMMENT", access="PRECHECK_FAILED", reason="PRECHECK_FAILED"),
+    ]),
     drafts_prepared=None,
 )
 with TestClient(app) as client:
@@ -797,6 +806,12 @@ with sync_playwright() as p:
     assert not search_details.locator("[data-latest-search-drafts]").is_visible()
     search_details.locator("summary").click()
     assert search_details.locator("[data-latest-search-drafts]").is_visible()
+    assert search_details.locator("[data-target-selection] li").count() == 5
+    assert "0 of 5" in search_result.locator("[data-latest-search-targets]").inner_text()
+    mobile.set_viewport_size({"width": 320, "height": 740})
+    assert mobile.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    search_result.screenshot(path=str(OUT / "84-mobile-telegram-target-selection.png"))
+    mobile.set_viewport_size({"width": 390, "height": 740})
     search_details.locator("summary").click()
     assert mobile.locator(".discovery-source-details").get_attribute("open") is None
     review_tab = nav.locator('[data-workspace-section="review"]')

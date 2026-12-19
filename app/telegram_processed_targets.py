@@ -59,14 +59,26 @@ def _target_history(store: RuntimeStateStore, product_id: UUID, identity_id):
             ) or {}
             entity_id = telegram_target_peer(original.get("metadata") or {})
         key = telegram_target_key(action_type, action["target_url"], entity_id)
-        yield str(actor), key, action_id, handled
+        yield str(actor), key, action_id, handled, status
 
 
 def processed_telegram_target_keys(
     store: RuntimeStateStore, product_id: UUID, *, identity_id=_ALL_IDENTITIES,
 ) -> set[tuple[str, str]]:
     """Pending group drafts reserve a chat. A resolved group message only consumes that action."""
-    return {key for _, key, _, handled in _target_history(store, product_id, identity_id) if handled}
+    return {key for _, key, _, handled, _ in _target_history(store, product_id, identity_id) if handled}
+
+
+def telegram_target_dispositions(store: RuntimeStateStore, product_id: UUID, *, identity_id):
+    """Same reservations as processed_telegram_target_keys, with a public reason for each."""
+    reasons = {}
+    for _, key, _, handled, status in _target_history(store, product_id, identity_id):
+        if handled:
+            if status in {"PREPARED", "APPROVED"}:
+                reasons[key] = "PENDING"
+            else:
+                reasons.setdefault(key, "PROCESSED")
+    return reasons
 
 
 def processed_telegram_targets_by_identity(
@@ -74,7 +86,7 @@ def processed_telegram_targets_by_identity(
 ) -> dict[str, set[tuple[str, str]]]:
     """Index one product's handled targets once for an entire autonomous portfolio."""
     by_identity: dict[str, set[tuple[str, str]]] = {}
-    for actor, key, _, handled in _target_history(store, product_id, _ALL_IDENTITIES):
+    for actor, key, _, handled, _ in _target_history(store, product_id, _ALL_IDENTITIES):
         if handled:
             by_identity.setdefault(actor, set()).add(key)
     return by_identity
@@ -87,7 +99,7 @@ def telegram_draft_id(
     target = telegram_target_key(action_type, url, entity_id)
     matching = telegram_target_keys(action_type, url, entity_id)
     previous = []
-    for _, key, action_id, handled in _target_history(store, product_id, identity_id):
+    for _, key, action_id, handled, _ in _target_history(store, product_id, identity_id):
         if key in matching:
             if handled:
                 raise ValueError("This Telegram target has already been prepared or handled")

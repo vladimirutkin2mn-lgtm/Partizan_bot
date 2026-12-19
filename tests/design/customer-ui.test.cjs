@@ -1358,6 +1358,82 @@ test('latest Telegram search separates access checks, source coverage and the cu
   assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
 });
 
+test('Telegram explains unique target decisions separately from repeated checks and current drafts', async t => {
+  const activity = activityExample();
+  const result = {
+    completed_at:activity.last_success_at, draftable_targets:0, drafts_prepared:null,
+    access:{checked:5, ready:3, join_required:0, excluded:2, blocked:0, check_failed:2, other:0},
+    target_selection:{total:3, partial:false, targets:[
+      {handle:'public_space', mode:'STANDALONE_POST', access:'READY', reason:'SENDER_UNAVAILABLE', duplicates:1},
+      {handle:'public_space', mode:'GROUP_REPLY', access:'READY', reason:'PENDING', duplicates:0},
+      {handle:null, mode:'CHANNEL_COMMENT', access:'PRECHECK_FAILED', reason:'PRECHECK_FAILED', duplicates:0},
+    ]},
+  };
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture(),
+    respond:call => call.url.endsWith('/telegram-discovery') ? {activity, stages:[], latest_search:result} : undefined,
+  }); t.after(ui.close);
+  const {w,d} = ui;
+  const summary = d.querySelector('[data-latest-search-result]');
+  const detail = summary.querySelector('.activity-v5-search-details');
+  const list = detail.querySelector('[data-target-selection]');
+  detail.open = true;
+  const entries = () => [...list.querySelectorAll('li')].map(item => item.textContent);
+  assert.equal(summary.querySelector('[data-access-count="ready"]').textContent,'3');
+  assert.match(summary.querySelector('[data-latest-search-targets]').textContent,/eligible for drafting · 0 of 3/);
+  assert.equal(entries().length,3);
+  assert.match(entries()[0],/@public_space.*Group message.*Write access confirmed.*Duplicate records merged · 1.*No eligible sender/s);
+  assert.match(entries()[1],/Target 2 · @public_space.*Group reply.*earlier action here was pending/s);
+  assert.match(entries()[2],/Target 3.*Channel comment.*Access check incomplete/s);
+  assert.equal(list.querySelector('a,button,input'),null);
+  assert.doesNotMatch(d.querySelector('[data-latest-search-review]').textContent,/public_space/);
+  assert.match(detail.querySelector('[data-latest-search-drafts]').textContent,/prepared separately/);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.equal(detail.open,true);
+  assert.match(entries()[0],/@public_space.*Сообщение в группу.*Право писать подтверждено.*нет подходящего отправителя/s);
+  assert.match(entries()[1],/Ответ в группе.*незавершённое действие/s);
+  assert.match(entries()[2],/Цель 3.*Комментарий к посту.*Проверка доступа не завершена/s);
+  assert.doesNotMatch(list.textContent,/Access check|Write access|Group reply|Target 3|PENDING/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('target evidence shows partial coverage, hides raw values and clears on an older search or read failure', async t => {
+  const activity = activityExample(), fail = {};
+  const result = {
+    completed_at:activity.last_success_at, draftable_targets:1, drafts_prepared:null,
+    access:{checked:2, ready:1, join_required:1, excluded:0, blocked:0, check_failed:0, other:0},
+    target_selection:{total:3, partial:true, targets:[
+      {handle:'public_discussion', mode:'CHANNEL_COMMENT', access:'READY', reason:'ELIGIBLE', duplicates:0},
+      {handle:'https://t.me/+PRIVATE', mode:'<script>bad()</script>', access:'unknown_code', reason:'__proto__'},
+    ]},
+  };
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture(), fail,
+    respond:call => call.url.endsWith('/telegram-discovery') ? {activity, stages:[], latest_search:result} : undefined,
+  }); t.after(ui.close);
+  const {w,d} = ui;
+  const list = d.querySelector('[data-target-selection]');
+  assert.match(list.textContent,/Partial list · showing 2 of 3.*@public_discussion.*Eligible for a draft/s);
+  assert.match(list.textContent,/Target 2.*Format unknown.*Access unknown.*Decision not recorded/s);
+  assert.doesNotMatch(list.textContent,/PRIVATE|unknown_code|__proto__|script/);
+  assert.equal(list.querySelector('script'),null);
+  const refresh = async () => {
+    w.dispatchEvent(new w.CustomEvent('partizan:workspace-ready')); await flush(); await flush();
+  };
+  const original = result.target_selection;
+  delete result.target_selection;
+  await refresh();
+  assert.match(list.textContent,/Individual target details were not recorded/);
+  assert.equal(list.querySelector('li'),null);
+  result.target_selection = original;
+  await refresh();
+  assert.match(list.textContent,/@public_discussion/);
+  fail['/customer/workspace/project-1/telegram-discovery'] = 503;
+  await refresh();
+  assert.equal(list.hidden,true);
+  assert.equal(list.textContent,'');
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
 test('a completed search without access details and an empty Telegram queue do not imply zero targets', async t => {
   const data = acquisitionFixture(); data.autopilot.autopilot_status = 'ACTIVE';
   const activity = activityExample();

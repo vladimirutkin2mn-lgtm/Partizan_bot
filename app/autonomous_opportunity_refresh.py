@@ -51,11 +51,12 @@ from app.telegram_opportunity_preflight import (
 )
 from app.telegram_participation_target import TelegramParticipationMode, latest_linked_comment_target
 from app.telegram_processed_targets import (
-    processed_telegram_target_keys,
+    telegram_target_dispositions,
     telegram_target_key,
     telegram_target_keys,
     telegram_target_peer,
 )
+from app.telegram_target_selection import SelectionTrace, TelegramTargetSelection, plan_blocker, selection_row
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 
 AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE = "autonomous_opportunity_refresh"
@@ -80,6 +81,8 @@ _CAPABILITY_BY_MODE = {
 }
 
 _COMPLETED_SEARCH_FIELDS = (
+    "product_id",
+    "telegram_target_selection",
     "attempted_at",
     "last_success_at",
     "adaptive_stop_reason",
@@ -128,12 +131,14 @@ class _RefreshPreflight:
     publisher: tuple[UUID, str, str] | None = None
     checked: dict[str, tuple[TelegramOpportunityPreflightResult, str]] = field(default_factory=dict)
     current: dict[str, TelegramOpportunityPreflightResult] = field(default_factory=dict)
+    selection: TelegramTargetSelection | None = None
 
     def bind(self, publisher: tuple[UUID, str, str] | None) -> None:
         if self.publisher != publisher:
             self.publisher = publisher
             self.checked.clear()
             self.current.clear()
+            self.selection = None
 
 
 class AutonomousOpportunityRefreshService:
@@ -418,6 +423,8 @@ class AutonomousOpportunityRefreshService:
             # Telegram plans. A later sweep can reuse a target or rebind an old draft.
             # Neither matching URLs nor nearby timestamps prove draft provenance.
             if project_id is not None:
+                if preflight.selection is not None:
+                    record["telegram_target_selection"] = preflight.selection.model_dump(mode="json")
                 record["telegram_round_ids"] = telegram_rounds
                 record["telegram_play_ids"] = [
                     str(play.id) for play in getattr(plays, "plays", ())
@@ -657,43 +664,75 @@ class AutonomousOpportunityRefreshService:
 
     def _draftable_count(self, product, mandate, distribution, preflight, planning_inputs) -> int:
         """Count writable, qualified targets the current mandate and selected identity can actually use."""
+        trace = SelectionTrace()
+        seen_checks = set()
         qualified = []
         targets = {}
         for opportunity in getattr(distribution, "opportunities", ()):
             if opportunity.platform != DistributionPlatform.TELEGRAM:
                 continue
             meta = opportunity.metadata or {}
+            mode = meta.get("action_target_mode")
+            url = meta.get("action_target_url")
+            if not isinstance(mode, str) or mode not in _CAPABILITY_BY_MODE or not url:
+                trace.include(
+                    telegram_target_key("UNKNOWN", url) if url else ("unverified", str(opportunity.id)),
+                    selection_row(mode, None, None, reason="TARGET_UNVERIFIED"),
+                )
+                continue
+            check = self._preflight_key(url, mode)
+            seen_checks.add(check)
+            observed = preflight.current.get(check)
+            peer = telegram_target_peer(meta)
+            target = telegram_target_key(mode, url, peer)
             decision = meta.get("audience_decision")
             confirmed = decision == "CONFIRMED" or (
                 decision is None and meta.get("community_fit_pass") is True
             )
+            row = selection_row(mode, url, observed)
             if not confirmed:
-                continue
-            mode = meta.get("action_target_mode")
-            url = meta.get("action_target_url")
-            if mode not in _CAPABILITY_BY_MODE or not url:
-                continue
-            observed = preflight.current.get(self._preflight_key(url, mode))
-            if observed is not None and observed.status == "READY":
+                row.reason = "AUDIENCE_UNCONFIRMED"
+            elif observed is not None and observed.status == "READY":
                 qualified.append(opportunity)
-                targets[opportunity.id] = (mode, url, telegram_target_peer(meta))
-        if not qualified:
-            return 0
-        current = distribution.model_copy(update={"opportunities": qualified})
-        plays = distribution_play_service.plan(product, current, **planning_inputs)
+                targets[opportunity.id] = (target, telegram_target_keys(mode, url, peer), row)
+                continue
+            elif observed is None and meta.get(f"native_{_CAPABILITY_BY_MODE[mode]}_surface") != "AVAILABLE":
+                row.reason = "TARGET_UNVERIFIED"
+            trace.include(target, row)
+
+        if qualified:
+            current = distribution.model_copy(update={"opportunities": qualified})
+            plays = distribution_play_service.plan(product, current, **planning_inputs)
+            self._record_plan_decisions(product.id, mandate, plays, targets, planning_inputs)
+            for target, _, row in targets.values():
+                trace.include(target, row)
+
+        # A live target can be checked but absent from the final distribution.
+        # Keep its actual access verdict, without inferring draft eligibility.
+        for check, (observed, _) in preflight.checked.items():
+            if check not in seen_checks:
+                mode, _, url = check.partition("|")
+                trace.include(telegram_target_key(mode, url), selection_row(mode, url, observed))
+        preflight.selection = trace.snapshot()
+        return trace.eligible_count
+
+    def _record_plan_decisions(self, product_id, mandate, plays, targets, planning_inputs) -> None:
         used_by_identity = {}
-        reserved_groups = pending_group_review_scopes(self._store, product.id)
+        reserved_groups = pending_group_review_scopes(self._store, product_id)
         profiles = {item.id: item.profile_config for item in planning_inputs["identities"]}
-        available = set()
         for play in plays:
-            if play.status != "READY" or play.action_type not in mandate.allowed_actions:
+            target, matching, row = targets[play.opportunity_id]
+            if _LIVE_MODE_BY_KIND.get(play.action_type) != target[0] or row.reason == "ELIGIBLE":
+                continue
+            if play.status != "READY":
+                row.reason = plan_blocker(play)
+                continue
+            if play.action_type not in mandate.allowed_actions:
+                row.reason = "ACTION_NOT_ALLOWED"
                 continue
             identity = play.selected_identity_id
             if identity is None:
-                continue
-            mode, url, peer = targets[play.opportunity_id]
-            target = telegram_target_key(mode, url, peer)
-            if _LIVE_MODE_BY_KIND.get(play.action_type.value) != target[0]:
+                row.reason = "SENDER_UNAVAILABLE"
                 continue
             if target[0] == "STANDALONE_POST" and reserved_groups:
                 profile = profiles.get(identity) or {}
@@ -701,14 +740,19 @@ class AutonomousOpportunityRefreshService:
                     profile.get("customer_project_id"), str(profile.get("telegram_user_id")), target[1],
                 )
                 if group_scope in reserved_groups:
+                    row.reason = "PENDING"
                     continue
             if identity not in used_by_identity:
-                used_by_identity[identity] = processed_telegram_target_keys(
-                    self._store, product.id, identity_id=identity,
+                used_by_identity[identity] = telegram_target_dispositions(
+                    self._store, product_id, identity_id=identity,
                 )
-            if not used_by_identity[identity].intersection(telegram_target_keys(mode, url, peer)):
-                available.add(target)
-        return len(available)
+            reasons = {used_by_identity[identity].get(key) for key in matching}
+            if "PENDING" in reasons:
+                row.reason = "PENDING"
+            elif "PROCESSED" in reasons:
+                row.reason = "PROCESSED"
+            else:
+                row.reason = "ELIGIBLE"
 
     @staticmethod
     def _ready_count(

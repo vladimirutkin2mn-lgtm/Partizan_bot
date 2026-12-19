@@ -1,8 +1,10 @@
 """Independent Telegram opportunities progress without touching human drafts."""
 
 from copy import deepcopy
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from uuid import uuid4
+from unittest.mock import AsyncMock
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -17,14 +19,16 @@ from app.distribution_execution_schemas import (
     DistributionExperimentView,
 )
 from app.distribution_execution_service import InMemoryDistributionExecutionService
-from app.distribution_play_schemas import DistributionPlayView
-from app.distribution_schemas import DistributionActionView
+from app.distribution_play_schemas import DistributionPlayStatus, DistributionPlayView
+from app.distribution_policy import DISTRIBUTION_IDENTITY_REQUIRED
+from app.distribution_schemas import DistributionActionView, DistributionOpportunityView
 from app.distribution_types import (
     AttributionLevel,
     AutomationLevel,
     DistributionActionStatus,
     DistributionActionType,
     DistributionPlatform,
+    OpportunityKind,
 )
 from app.runtime_store import MemoryRuntimeStateStore
 from app.telegram_client_publishing import TelegramPublishCadenceError
@@ -57,7 +61,10 @@ def play(product_id, opportunity_id=None, *, platform="TELEGRAM", action="COMMEN
     )
 
 
-def seed_plan(store, candidate, *, status="DRAFT", target_url="https://t.me/synthetic/123"):
+def seed_plan(
+    store, candidate, *, status="DRAFT", target_url="https://t.me/synthetic/123",
+    prepared_at=None, metadata=None,
+):
     action_id, experiment_id = uuid4(), uuid4()
     action = DistributionActionView(
         id=action_id,
@@ -77,7 +84,10 @@ def seed_plan(store, candidate, *, status="DRAFT", target_url="https://t.me/synt
         distribution_identity_id=candidate.selected_identity_id,
         target_url=target_url,
         content_text="Saved human preview text",
-        operational_metadata={"operator_confirmation_required": True, "customer_exact_content_locked": True},
+        prepared_at=prepared_at,
+        operational_metadata=metadata or {
+            "operator_confirmation_required": True, "customer_exact_content_locked": True,
+        },
     )
     experiment = DistributionExperimentView(
         id=experiment_id,
@@ -96,7 +106,7 @@ def seed_plan(store, candidate, *, status="DRAFT", target_url="https://t.me/synt
 
 
 @pytest.fixture
-def env(monkeypatch):
+def sweep(monkeypatch):
     store = MemoryRuntimeStateStore()
     execution = InMemoryDistributionExecutionService(store=store)
     monkeypatch.setattr(growth, "distribution_execution_service", execution)
@@ -117,7 +127,6 @@ def env(monkeypatch):
         ),
     )
     old = play(product_id)
-    old_plan = seed_plan(store, old)
     fresh = play(product_id)
     plays = [old, fresh]
     product = SimpleNamespace(id=product_id, budget=None, max_cac=None)
@@ -185,7 +194,6 @@ def env(monkeypatch):
         execution=execution,
         product_id=product_id,
         old=old,
-        old_plan=old_plan,
         fresh=fresh,
         plays=plays,
         manager=manager,
@@ -194,6 +202,146 @@ def env(monkeypatch):
         opportunities=opportunities,
         mandates=mandates,
     )
+
+
+@pytest.fixture
+def env(sweep):
+    sweep.old_plan = seed_plan(sweep.store, sweep.old)
+    return sweep
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("groups_blocked", [True, False], ids=["comment_only", "groups_now_eligible"])
+async def test_two_pending_group_previews_allow_one_fresh_comment_across_rediscovery(
+    sweep, monkeypatch, groups_blocked,
+):
+    import app.action_drafting as drafting
+    from app.customer_execution_boundary import (
+        TELEGRAM_GROUP_REVIEW_NOTICE,
+        require_customer_bound_mutation_scope,
+    )
+    from app.telegram_autonomous_membership_recovery import TelegramAutonomousMembershipRecovery
+    from app.telegram_client_governance import CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE
+    from app.telegram_publisher_access import TelegramPublisherAccessGate
+
+    store, product_id = sweep.store, sweep.product_id
+    project, identity = str(uuid4()), uuid4()
+    store.put("customer_acquisition_projects", project, {
+        "id": project, "product_id": str(product_id), "telegram_review_policy": "REQUIRE_APPROVAL",
+        "channel_preferences": {"TELEGRAM": "AUTO"}, "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+    })
+    store.put(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, project, {
+        "status": "ENABLED", "allow_community_joins": False,
+    })
+    store.put("distribution_identity", str(identity), {
+        "profile_config": {"customer_project_id": project, "telegram_user_id": 42},
+    })
+    join = AsyncMock(side_effect=AssertionError("Telegram membership changes are disabled"))
+    monkeypatch.setattr(TelegramAutonomousMembershipRecovery, "_join_and_recheck", join)
+
+    # Both group previews predate the current discovery and have no publishing identity.
+    old = []
+    group_urls = ["https://t.me/old_group_one", "https://t.me/old_group_two"]
+    for entity_id, url in enumerate(group_urls, start=101):
+        original = play(product_id, action="STANDALONE_POST")
+        old.append(seed_plan(
+            store, original, target_url=url, prepared_at=datetime.now(UTC) - timedelta(days=17),
+            metadata={
+                "operator_confirmation_required": True, "telegram_group_review_only": True,
+                "customer_project_id": project, "telegram_draft_account_id": "42",
+                "telegram_draft_entity_id": entity_id, "publisher_mode": "CLIENT_OWNED",
+            },
+        ))
+
+    post_url = "https://t.me/fresh_channel/42"
+
+    def rediscover():
+        # Rebuild every ID, with both reserved groups ranked ahead of the fresh post.
+        sweep.plays.clear()
+        sweep.opportunities.clear()
+        for url in [*group_urls, "https://t.me/fresh_channel"]:
+            group = url in group_urls
+            blocked = group and groups_blocked
+            action = "STANDALONE_POST" if group else "COMMENT"
+            candidate = play(product_id, action=action, priority=98 if group else 50).model_copy(update={
+                "opportunity_kind": OpportunityKind.GROUP if group else OpportunityKind.CHANNEL,
+                "identity_required": group, "selected_identity_id": None if blocked else identity,
+                "status": DistributionPlayStatus.BLOCKED if blocked else DistributionPlayStatus.READY,
+                "blockers": [DISTRIBUTION_IDENTITY_REQUIRED] if blocked else [],
+            })
+            sweep.plays.append(candidate)
+            sweep.opportunities[candidate.opportunity_id] = DistributionOpportunityView(
+                id=candidate.opportunity_id, icp_id=candidate.icp_id, kind=candidate.opportunity_kind,
+                platform="TELEGRAM", url=url, canonical_key=url, title=candidate.opportunity_title,
+                rationale="Observed discussion", metadata={
+                    "native_research_status": "VERIFIED", "action_target_specific": not group,
+                    "action_target_mode": "STANDALONE_POST" if group else "CHANNEL_COMMENT",
+                    "action_target_url": url if group else post_url,
+                    "community_fit_pass": True, "surface_capabilities": {action.lower(): "AVAILABLE"},
+                    "publisher_participation_preflight": {"status": "READY"},
+                    "recent_context": [] if group else [
+                        {"url": post_url, "message_id": 42, "text": "A question about the product"},
+                    ],
+                },
+            )
+        store.put("audience_distribution_map", str(product_id), {
+            "product_id": str(product_id), "opportunity_count": 3, "top_icp_count": 3,
+            "opportunities": [opp.model_dump(mode="json") for opp in sweep.opportunities.values()],
+        })
+        blocked_count = len(group_urls) if groups_blocked else 0
+        store.put("distribution_play_generation", str(product_id), {
+            "product_id": str(product_id), "play_count": 3,
+            "ready_count": 3 - blocked_count, "blocked_count": blocked_count,
+            "plays": [candidate.model_dump(mode="json") for candidate in sweep.plays],
+        })
+        return sweep.plays[-1]
+
+    product = growth.product_intake_service.get_product(product_id)
+    product.reference_links = ["https://example.test/"]
+    product.model_dump = lambda **_: {"name": "Demo"}
+    monkeypatch.setattr(drafting, "distribution_execution_service", sweep.execution)
+    ready = SimpleNamespace(status="READY")
+    preflight = SimpleNamespace(
+        check_community=AsyncMock(return_value=ready), check_target=AsyncMock(return_value=ready),
+    )
+    compose = AsyncMock(return_value=drafting.DistributionContentDraft(
+        context_text="A question about the product", content_text="A relevant reply", rationale="On topic",
+    ))
+    writer = drafting.DistributionActionDraftingService(
+        publisher_access_gate=TelegramPublisherAccessGate(store, preflight),
+        composer=SimpleNamespace(compose=compose),
+    )
+    monkeypatch.setattr(sweep.service, "_drafting_service", writer)
+
+    fresh = rediscover()
+    first = await sweep.service.run_once(product_id=product_id)
+    assert first.waiting_approval_count == 1
+    [decision] = first.decisions
+    assert decision.play_id == fresh.id
+    new = sweep.execution.get_plan(decision.action_id)
+    assert new.action.action_type == DistributionActionType.COMMENT
+    assert str(new.action.target_url) == post_url
+    assert new.action.status == DistributionActionStatus.PREPARED
+    assert new.experiment.status == DistributionExperimentStatus.DRAFT
+
+    rediscover()
+    second = await sweep.service.run_once(product_id=product_id)
+    assert [d.outcome for d in second.decisions] == [growth.AutonomousGrowthOutcome.SKIPPED]
+    assert first.executed_count == second.executed_count == 0
+    join.assert_not_called()
+    preflight.check_target.assert_awaited_once_with(
+        UUID(project), post_url, "CHANNEL_COMMENT", require_latest=True,
+    )
+    compose.assert_awaited_once()
+    assert len(store.list_namespace("distribution_action")) == 3
+    assert len(sweep.execution.list_experiments(product_id)) == 3
+    assert sweep.execution.get_plan(new.action.id) == new
+    for saved in old:
+        current = sweep.execution.get_plan(saved.action.id)
+        assert current == saved
+        with pytest.raises(ValueError) as blocked:
+            require_customer_bound_mutation_scope(current.action, "approval")
+        assert str(blocked.value) == TELEGRAM_GROUP_REVIEW_NOTICE
 
 
 @pytest.mark.asyncio
