@@ -3558,27 +3558,31 @@ test('resume shows the saved Telegram scopes and balance without modifying permi
   assert.deepEqual(ui.errors, []);
 });
 
-test('turning off automatic joins only removes that scope, without reauthorizing execution', async t => {
-  const grant = {...managePermission, review_policy:'REQUIRE_APPROVAL', max_publishes_per_day:2, allow_community_joins:true};
-  const ui = await open('/workspace', {query:'?project=project-1',respond:manageRespond(manageChannels(), call => {
-    if (call.url.endsWith('/telegram/automation/joins')) {
-      grant.allow_community_joins = false;
-      return grant;
-    }
-    if (call.url.endsWith('/telegram/automation')) return grant;
-  })}); t.after(ui.close);
-  await enterTelegram(ui);
-  const toggle = ui.d.querySelector('[data-telegram-joins-disable]');
-  assert.equal(ui.d.querySelector('[name=confirm_client_owned_execution]').checked, false);
-  toggle.click(); toggle.click(); await flush(); await flush();
-  assert.deepEqual(mutations(ui).map(c => [c.method,c.url,Boolean(c.body)]), [
-    ['DELETE','/customer/workspace/project-1/telegram/automation/joins',false],
-  ]);
-  assert.equal(ui.d.querySelector('[data-telegram-joins-disable]'), null);
-  assert.equal(ui.d.querySelector('[name=allow_community_joins]').checked, false);
-  assert.equal(ui.d.querySelector('[name=max_publishes_per_day]').value, '2');
-  assert.deepEqual(ui.errors, []);
-});
+for (const status of ['ENABLED', 'PAUSED', 'REVOKED']) {
+  test(`turning off automatic joins preserves the ${status} permission without reauthorizing execution`, async t => {
+    const grant = {...managePermission, status, review_policy:'REQUIRE_APPROVAL', max_publishes_per_day:2, allow_community_joins:true};
+    const ui = await open('/workspace', {query:'?project=project-1',respond:manageRespond(manageChannels(), call => {
+      if (call.url.endsWith('/telegram/automation/joins')) {
+        grant.allow_community_joins = false;
+        return grant;
+      }
+      if (call.url.endsWith('/telegram/automation')) return grant;
+    })}); t.after(ui.close);
+    await enterTelegram(ui);
+    const toggle = ui.d.querySelector('[data-telegram-joins-disable]');
+    assert.equal(ui.d.querySelector('[name=confirm_client_owned_execution]').checked, false);
+    toggle.click(); toggle.click(); await flush(); await flush();
+    assert.deepEqual(mutations(ui).map(c => [c.method,c.url,Boolean(c.body)]), [
+      ['DELETE','/customer/workspace/project-1/telegram/automation/joins',false],
+    ]);
+    assert.equal(ui.d.querySelector('[data-telegram-joins-disable]'), null);
+    assert.equal(ui.d.querySelector('[name=allow_community_joins]').checked, false);
+    assert.equal(ui.d.querySelector('[name=max_publishes_per_day]').value, '2');
+    assert.equal(ui.d.querySelector('[name=confirm_client_owned_execution]').checked, false);
+    assert.equal(Boolean(ui.d.querySelector('[data-telegram-automation-pause]')), status === 'ENABLED');
+    assert.deepEqual(ui.errors, []);
+  });
+}
 
 test('saved work includes a later Telegram draft beyond the old four-row cutoff', async t => {
   const data = structuredClone(fixture);
