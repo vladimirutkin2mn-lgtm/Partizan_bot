@@ -8,7 +8,7 @@ from app.distribution_play_schemas import DistributionPlayView
 from app.distribution_policy import DISTRIBUTION_IDENTITY_REQUIRED
 from app.runtime_store import MemoryRuntimeStateStore
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
-from app.telegram_group_draft_scope import find_group_draft_scope
+from app.telegram_group_draft_scope import GroupReviewResolution, find_group_draft_scope, group_sender_binding
 
 NOW = datetime(2026, 12, 2, 14, tzinfo=UTC)
 START = NOW - timedelta(minutes=4)
@@ -188,6 +188,58 @@ def test_scope_uses_retained_group_target_and_only_the_current_customer_account(
     )
     assert scope.telegram_user_id == 1234 and scope.mandate_version == 2
     assert play.status == "BLOCKED" and play.selected_identity_id is None
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"status": "COMPLETED"}, "ASSIGNMENT_INACTIVE"),
+        ({"ends_at": NOW.isoformat()}, "ASSIGNMENT_INACTIVE"),
+        ({"starts_at": (NOW + timedelta(hours=1)).isoformat()}, "ASSIGNMENT_INACTIVE"),
+        ({"product_id": str(uuid4())}, "ASSIGNMENT_MISSING"),
+        ({"metadata": {"customer_project_id": str(uuid4())}}, "ASSIGNMENT_UNVERIFIED"),
+        ({"id": "invalid-slot"}, "ASSIGNMENT_UNVERIFIED"),
+    ],
+)
+def test_assignment_issues_take_precedence_over_a_comment_only_profile(candidate, changes, expected):
+    store, product, project, play, rows = candidate
+    key, slot = rows["campaign_slot"]
+    store.put("campaign_slot", str(key), {**slot, **changes})
+    assert group_sender_binding(store, product, project, 1234, NOW) == expected
+    assert find_group_draft_scope(store, product, play, now=NOW) is None
+
+
+def test_ambiguous_and_foreign_assignments_reveal_no_sender_privileges(candidate):
+    store, product, project, play, rows = candidate
+    extra = str(uuid4())
+    slot = {**rows["campaign_slot"][1], "id": extra}
+    store.put("campaign_slot", extra, slot)
+    assert group_sender_binding(store, product, project, 1234, NOW) == "ASSIGNMENT_AMBIGUOUS"
+    assert find_group_draft_scope(store, product, play, now=NOW) is None
+    store.put("campaign_slot", extra, {**slot, "product_id": str(uuid4())})
+    assert group_sender_binding(store, product, project, 1234, NOW) == "ASSIGNMENT_UNVERIFIED"
+    assert group_sender_binding(store, product, uuid4(), 1234, NOW) == "ASSIGNMENT_MISSING"
+    assert group_sender_binding(store, product, project, 4321, NOW) == "ASSIGNMENT_MISSING"
+
+
+def test_group_format_and_sender_in_the_current_plan_are_separate(candidate):
+    store, product, project, _, rows = candidate
+    key, identity = rows["distribution_identity"]
+    blocked = GroupReviewResolution("GROUP_IDENTITY_REQUIRED", planned_senders=frozenset({None}))
+    mismatch = GroupReviewResolution("GROUP_IDENTITY_REQUIRED", planned_senders=frozenset({uuid4()}))
+    store.put("distribution_identity", str(key), {**identity, "eligibility": {"allowed_actions": ["REPLY"]}})
+    restricted = group_sender_binding(store, product, project, 1234, NOW)
+    assert blocked.sender_reason(restricted) == "GROUP_FORMAT_NOT_ALLOWED"
+    # Empty allowlists match the selector. Never infer a channel-only grant
+    # from the historical rollout label when the current eligibility differs.
+    store.put("distribution_identity", str(key), {
+        **identity, "eligibility": {},
+        "profile_config": {**identity["profile_config"], "rollout_scope": "CHANNEL_COMMENT_ONLY"},
+    })
+    current = group_sender_binding(store, product, project, 1234, NOW)
+    assert blocked.sender_reason(current) == "PLAN_SENDER_MISSING"
+    assert mismatch.sender_reason(current) == "PLAN_SENDER_MISMATCH"
+    assert blocked.assignment is mismatch.assignment is None
 
 
 @pytest.mark.parametrize(

@@ -586,7 +586,7 @@
   };
 
   window.PartizanChannels = {
-    reviewBlocker(code) { return reviewBlockers[code]; },
+    reviewBlocker,
     refreshDrafts() { scheduleReviewRead(); },
     actionDestinationName(action, projectId) {
       return action && projectId === currentProjectId() ? actionDestinationName(action) : null;
@@ -728,14 +728,63 @@
       help: ['Sending needs a fresh access check for this group and sender.', 'Нужна актуальная проверка доступа к этой группе для выбранного отправителя.'],
     },
   };
+  // Telegram write access and the sender's assignment in Partizan are separate.
+  // Only describe the assignment if the current account check still matches.
+  const groupAssignments = {
+    CHANNEL_COMMENTS_ONLY: {
+      title: ['Channel comments only', 'Только комментарии в каналах'],
+      help: ['Partizan can use this account only for comments on channel posts. Sending a standalone group message is unavailable.',
+        'В Partizan этому аккаунту разрешены только комментарии к постам в каналах. Отправка отдельного сообщения в группу недоступна.'],
+    },
+    GROUP_FORMAT_NOT_ALLOWED: {
+      title: ['Group messages unavailable', 'Сообщения в группы недоступны'],
+      help: ['The current Partizan settings for this account exclude standalone messages to groups.',
+        'В настройках Partizan для этого аккаунта нет разрешения на отдельные сообщения в группы.'],
+    },
+    ASSIGNMENT_MISSING: {
+      title: ['No active assignment', 'Нет действующего назначения'],
+      help: ['This account has no active assignment to this project in Partizan.',
+        'В Partizan этот аккаунт не назначен на текущий проект.'],
+    },
+    ASSIGNMENT_AMBIGUOUS: {
+      title: ['Conflicting assignments', 'Назначения пересекаются'],
+      help: ['Partizan found multiple assignments for this account and could not verify which one applies.',
+        'Partizan нашёл несколько назначений аккаунта и не смог определить, какое из них действует.'],
+    },
+    ASSIGNMENT_INACTIVE: {
+      title: ['Inactive assignment', 'Назначение не действует'],
+      help: ['The assignment for this account is currently inactive. A new group access check will not reactivate it.',
+        'Назначение аккаунта сейчас не действует. Проверка доступа к группе его не возобновит.'],
+    },
+    ASSIGNMENT_UNVERIFIED: {
+      title: ['Assignment not verified', 'Назначение не подтверждено'],
+      help: ['Partizan could not verify this account’s assignment for the group message.',
+        'Partizan не смог подтвердить назначение аккаунта для этого сообщения в группу.'],
+    },
+    PLAN_SENDER_MISMATCH: {
+      title: ['Different sender in plan', 'В плане другой отправитель'],
+      help: ['The sender in the current plan differs from the account used to prepare this group message.',
+        'В текущем плане указан другой отправитель. Этот текст подготовлен для исходного аккаунта.'],
+    },
+    PLAN_SENDER_MISSING: {
+      title: ['No group sender in plan', 'В плане нет отправителя для группы'],
+      help: ['The account assignment is valid, but the current plan has no sender for this group message.',
+        'Назначение аккаунта действует, но в текущем плане для этого сообщения в группу не выбран отправитель.'],
+    },
+  };
+  function reviewBlocker(code, reason) {
+    if (code === 'GROUP_IDENTITY_REQUIRED' && Object.hasOwn(groupAssignments, reason)) return groupAssignments[reason];
+    return Object.hasOwn(reviewBlockers, code) ? reviewBlockers[code] : null;
+  }
   const reviewAccount = action => {
     if (action.platform !== 'TELEGRAM' || !isPendingDraft(action) || isSavedOnlyDraft(action)) return action;
     const account = connectionState.get('TELEGRAM');
     const id = action.review_sender_account_id;
     let code = action.review_blocker_code;
-    if (!reviewBlockers[code]?.account && 'review_sender_account_id' in action) {
+    const groupDetails = code === 'GROUP_IDENTITY_REQUIRED' && (action.review_group_reason || action.review_preview_only);
+    if (!reviewBlockers[code]?.account && ('review_sender_account_id' in action || groupDetails)) {
       if (id != null && account?.telegram_user_id != null && id !== account.telegram_user_id) code = 'TELEGRAM_ACCOUNT_CHANGED';
-      else if (action.review_publish_allowed && (!Number.isSafeInteger(id) || id <= 0 || account?.telegram_user_id !== id
+      else if ((action.review_publish_allowed || groupDetails) && (!Number.isSafeInteger(id) || id <= 0 || account?.telegram_user_id !== id
           || account.status !== 'ACTIVE' || selectedModeFor(action.platform) !== 'CLIENT_OWNED' || channelDetailsReadFailed)) {
         code = 'TELEGRAM_ACCOUNT_UNVERIFIED';
       }
@@ -744,7 +793,11 @@
     const label = blocked || id === null ? null : action.review_sender_label || account?.account_label
       || (account?.username ? '@' + account.username : account?.display_name);
     return {...action, review_sender_label:label, review_blocker_code:code,
-      review_publish_allowed:code ? false : action.review_publish_allowed};
+      review_group_reason:code === 'GROUP_IDENTITY_REQUIRED' ? action.review_group_reason : null,
+      review_preview_only:code === 'GROUP_IDENTITY_REQUIRED' && action.review_preview_only === true,
+      review_access_status:blocked ? null : action.review_access_status,
+      review_access_checked_at:blocked ? null : action.review_access_checked_at,
+      review_publish_allowed:code || action.review_preview_only ? false : action.review_publish_allowed};
   };
   const hasPreviousPlanBlocker = (action) =>
     /^This saved action belongs to a previous plan\./.test(action.review_publish_blocker ?? '');
@@ -786,7 +839,7 @@
 
   const actionStatusLabel = (action) => {
     if (isPreviousPlanDraft(action)) return 'Saved draft · Previous plan';
-    const blocker = reviewBlockers[action.review_blocker_code];
+    const blocker = reviewBlocker(action.review_blocker_code, action.review_group_reason);
     if (isPendingDraft(action) && blocker) return tr(...blocker.title);
     if (usesHistoryDraftPreview(action)) return 'Saved draft';
     return ({
@@ -1015,6 +1068,7 @@
     action.action_id, action.action_status, action.platform, action.action_type,
     action.target_url, action.content_text, action.context_text, action.review_sender_label, action.review_destination_title,
     action.review_sender_account_id, action.review_blocker_code, action.review_publish_allowed,
+    action.review_group_reason, action.review_preview_only,
     action.review_edit_allowed, action.review_queue_eligible, action.saved_from_previous_plan,
   ]);
   const reconcileOpenReview = actions => {
@@ -1033,6 +1087,11 @@
     $('community-action-confirm').checked = false;
     $('community-action-confirm').disabled = true;
     $('community-action-sender')?.remove();
+    $('community-action-access')?.remove();
+    if (previous.review_group_reason || previous.review_preview_only) {
+      $('community-action-review-label').textContent = 'Telegram';
+      $('community-action-title').textContent = tr('Reopen this draft', 'Откройте черновик снова');
+    }
     for (const id of ['confirm-label','publish','save','skip','setup','checks']) $('community-action-' + id).hidden = true;
     $('community-action-publish').disabled = true;
     $('community-action-policy-note').textContent = tr(
@@ -1065,14 +1124,15 @@
     $('community-action-policy-note').hidden = false;
     const standalone = action.action_type === 'STANDALONE_POST';
     const comment = action.action_type === 'COMMENT';
-    $('community-action-title').textContent = savedOnly ? 'View draft' : comment ? 'Review comment' : 'Review message';
+    $('community-action-title').textContent = savedOnly ? 'View draft' : action.review_preview_only
+      ? tr('Group message preview', 'Предпросмотр сообщения в группу') : comment ? 'Review comment' : 'Review message';
     const targetUrl = safeActionTarget(action);
     const target = targetUrl
       ? `<a href="${escapeHtml(targetUrl.href)}" target="_blank" rel="noopener noreferrer">${standalone
         && action.platform === 'TELEGRAM' ? tr('Open group in Telegram ↗', 'Открыть группу в Telegram ↗')
         : escapeHtml(targetUrl.href)}</a>`
       : '<em>No target URL stored</em>';
-    const blocker = reviewBlockers[action.review_blocker_code];
+    const blocker = reviewBlocker(action.review_blocker_code, action.review_group_reason);
     const waitingForAccess = action.review_blocker_code === 'WAITING_FOR_GROUP_ACCESS'
       || (action.action_type === 'STANDALONE_POST' && action.review_only === true && !canPublish
         && !action.review_blocker_code && !action.review_publish_blocker);
@@ -1089,7 +1149,7 @@
     const checkLabel = action.review_access_status === 'READY'
       ? tr('Writing allowed at last check:', 'Право писать подтверждено при проверке:')
       : tr('Last recorded access check:', 'Последняя сохранённая проверка доступа:');
-    const checked = checkedAt && Number.isFinite(checkedAt.getTime()) ? `<p>${checkLabel} <time datetime="${escapeHtml(checkedAt.toISOString())}">${escapeHtml(checkedAt.toLocaleString(tr('en-GB', 'ru-RU'), {
+    const checked = checkedAt && Number.isFinite(checkedAt.getTime()) ? `<p id="community-action-access">${checkLabel} <time datetime="${escapeHtml(checkedAt.toISOString())}">${escapeHtml(checkedAt.toLocaleString(tr('en-GB', 'ru-RU'), {
       day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow',
     }))} ${tr('MSK', 'МСК')}</time></p>` : action.review_blocker_code === 'WAITING_FOR_GROUP_ACCESS'
       ? `<p>${tr('No access check recorded for this group and account.', 'Для этой группы и аккаунта проверка доступа не зафиксирована.')}</p>` : '';
@@ -1132,8 +1192,9 @@
       $('community-action-publish').disabled = true;
       $('community-action-save').disabled = !draftTextChanged() || !editor.value.trim();
       latestChecks.disabled = draftTextChanged();
-      $('community-action-edit-tip').textContent = draftTextChanged()
-        ? 'Save the new text before confirming publication.' : '';
+      $('community-action-edit-tip').textContent = !draftTextChanged() ? '' : canPublish
+        ? 'Save the new text before confirming publication.'
+        : tr('Saving changes the draft only.', 'Изменится только текст черновика.');
     });
     modal.classList.remove('hidden');
     fitDraftText(editor);

@@ -375,7 +375,7 @@
       setText(recentCopy, 'Published messages will appear in Activity.');
     }
     document.querySelector('.ws-recent-check').hidden = !published;
-    $('home-review-tools').hidden = !choice || Boolean(actionRead.items.length);
+    $('home-review-tools').hidden = !choice || actionRead.items.some(action => !isPreview(action));
     syncGrowth();
     const select = $('project-switcher');
     const projectName = growthData?.project?.project_id === select.value && growthData.project.name;
@@ -516,8 +516,7 @@
     const current = Boolean(projectId && actionProject === projectId);
     const loaded = current && actionRead.state === 'ready';
     const drafts = loaded ? actionRead.items.filter(action => action.platform === 'TELEGRAM') : [];
-    const ready = drafts.filter(action => action.review_publish_allowed === true).length;
-    const waiting = drafts.length - ready;
+    const {ready, waiting, preview} = draftCounts(drafts);
     const message = loaded
       ? drafts.length ? [
         ready ? reviewText(
@@ -527,6 +526,10 @@
         waiting ? reviewText(
           `${waiting} Telegram ${waiting === 1 ? 'draft cannot' : 'drafts cannot'} be sent. See the reason in the queue.`,
           `Пока нельзя отправить: ${waiting}. Причины указаны в очереди.`,
+        ) : '',
+        preview ? reviewText(
+          `For preview only: ${preview}.`,
+          `Только для просмотра: ${preview}.`,
         ) : '',
       ].filter(Boolean).join(' ') : 'No Telegram drafts need review right now.'
       : current && actionRead.state === 'unavailable' ? 'The current Review queue could not be read.' : '';
@@ -539,13 +542,24 @@
   };
   window.addEventListener('partizan:telegram-search-rendered', syncTelegramReview);
   const reviewText = (en, ru) => window.PartizanLocale?.t(en, ru) ?? en;
-  const canReviewNow = action => action.review_publish_allowed === true;
+  const isPreview = action => action.review_preview_only === true;
+  const canReviewNow = action => !isPreview(action) && action.review_publish_allowed === true;
+  const draftState = action => canReviewNow(action) ? 'ready' : isPreview(action) ? 'preview' : 'waiting';
+  const draftCounts = drafts => {
+    const counts = {ready:0, waiting:0, preview:0};
+    for (const draft of drafts) counts[draftState(draft)]++;
+    return counts;
+  };
+  const draftBlocker = action => window.PartizanChannels?.reviewBlocker(action.review_blocker_code, action.review_group_reason);
+  const draftButton = action => canReviewNow(action) ? reviewText('Review draft','Проверить текст')
+    : isPreview(action) ? reviewText('Open draft','Открыть черновик') : reviewText('What blocks sending?','Что мешает отправке');
   const queueTitle = action => action.review_destination_title
     || (action.opportunity_title !== action.target_url && action.opportunity_title)
     || reviewText('Saved draft', 'Сохранённый черновик');
   const queueState = action => {
     if (canReviewNow(action)) return ['Ready for your confirmation', 'Можно подтвердить отправку'];
-    const blocker = window.PartizanChannels?.reviewBlocker(action.review_blocker_code);
+    if (isPreview(action)) return ['Preview only', 'Только для просмотра'];
+    const blocker = draftBlocker(action);
     if (blocker) return blocker.title;
     if (!action.review_blocker_code && !action.review_publish_blocker && action.review_only === true) {
       return ['Waiting for group access check', 'Ожидает проверки доступа к группе'];
@@ -585,44 +599,49 @@
   const draftCard = action => {
     const ready = canReviewNow(action);
     const [state, translated] = queueState(action);
-    const blocker = window.PartizanChannels?.reviewBlocker(action.review_blocker_code);
+    const blocker = draftBlocker(action);
     const sender = blocker?.account ? '' : action.review_sender_label;
     const stamp = draftStamp(action);
     const type = action.action_type === 'STANDALONE_POST' ? reviewText('Group message','Сообщение в группу')
       : action.action_type === 'REPLY' ? reviewText('Reply','Ответ') : reviewText('Comment','Комментарий');
     const reason = blocker ? reviewText(...blocker.help) : reviewText(state, translated);
-    return `<article class="task-queue-row" data-draft-state="${ready ? 'ready' : 'waiting'}">
+    return `<article class="task-queue-row" data-draft-state="${draftState(action)}">
       <div class="v5-draft-meta"><span data-i18n="${escapeHtml(translated)}">${escapeHtml(state)}</span><small>${escapeHtml(stamp)}</small></div>
       <div><strong data-i18n-ignore>${escapeHtml(queueTitle(action))}</strong><small>${action.platform === 'TELEGRAM' ? 'Telegram' : 'Reddit'} · ${type}</small></div>
       <blockquote data-i18n-ignore>${escapeHtml(action.content_text || reviewText('Text unavailable','Текст недоступен'))}</blockquote>
       <small>${reviewText('Sender','Отправитель')} · <b data-i18n-ignore>${escapeHtml(sender || reviewText('Not confirmed','Не подтверждён'))}</b></small>
       ${!ready && reason !== reviewText(state,translated) ? `<p>${escapeHtml(reason)}</p>` : ''}
-      <button class="button ${ready ? 'button-primary' : 'button-secondary'}" type="button" data-review-community-action="${escapeHtml(action.action_id)}">${ready ? reviewText('Review draft','Проверить текст') : reviewText('What blocks sending?','Что мешает отправке')}</button>
+      <button class="button ${ready ? 'button-primary' : 'button-secondary'}" type="button" data-review-community-action="${escapeHtml(action.action_id)}">${draftButton(action)}</button>
     </article>`;
   };
   const renderReviewQueue = () => {
-    const rows = [...actionRead.items].sort((a, b) => Number(canReviewNow(b)) - Number(canReviewNow(a))
+    const priority = {ready:0, waiting:1, preview:2};
+    const rows = [...actionRead.items].sort((a, b) => priority[draftState(a)] - priority[draftState(b)]
       || String(b.prepared_at || '').localeCompare(String(a.prepared_at || '')));
     const badge = $('task-review-badge');
-    const readyCount = rows.filter(canReviewNow).length;
-    const waitingCount = rows.length - readyCount;
-    badge.hidden = !readyCount; setText(badge, readyCount ? String(readyCount) : '');
+    const {ready, waiting, preview} = draftCounts(rows);
+    const previewFilter = toolbar.querySelector('[data-review-filter=preview]');
+    if (previewFilter) previewFilter.hidden = !preview;
+    if (!preview && reviewFilter === 'preview') reviewFilter = 'all';
+    badge.hidden = !ready; setText(badge, ready ? String(ready) : '');
     toolbar.hidden = $('review-footer').hidden = !rows.length;
     toolbar.querySelector('[data-task-channel]').hidden = !rows.some(row => row.platform === 'TELEGRAM');
     for (const [key,label] of Object.entries({
       all:reviewText('All','Все'),
-      ready:reviewText('Ready','Готовы') + ' · ' + readyCount,
-      waiting:reviewText('Waiting','На проверке') + ' · ' + waitingCount,
+      ready:reviewText('Ready','Готовы') + ' · ' + ready,
+      waiting:reviewText('Waiting','На проверке') + ' · ' + waiting,
+      preview:preview ? reviewText('Preview only','Для просмотра') + ' · ' + preview : '',
     })) setText(toolbar.querySelector(`[data-review-filter="${key}"]`), label);
     badge.title = rows.length ? reviewText(
-      `${readyCount} ready, ${rows.length - readyCount} waiting`,
-      `Готовы: ${readyCount}, ожидают: ${rows.length - readyCount}`,
+      `${ready} ready, ${waiting} waiting` + (preview ? `, ${preview} for preview only` : ''),
+      `Готовы: ${ready}, ожидают: ${waiting}` + (preview ? `, для просмотра: ${preview}` : ''),
     ) : '';
     homeReview.hidden = !rows.length;
     const first = rows[0], context = action => (action.platform === 'TELEGRAM' ? 'Telegram' : 'Reddit')
       + ' · ' + (action.action_type === 'STANDALONE_POST' ? reviewText('Standalone group message','Сообщение в группу')
         : action.action_type === 'REPLY' ? reviewText('Reply','Ответ') : reviewText('Comment','Комментарий'))
-      + (canReviewNow(action) ? reviewText(' · Not sent',' · Не отправлено') : reviewText(' · Confirmation unavailable',' · Согласование недоступно'));
+      + (isPreview(action) && draftBlocker(action) ? ' · ' + reviewText(...draftBlocker(action).title)
+        : canReviewNow(action) ? reviewText(' · Not sent',' · Не отправлено') : reviewText(' · Confirmation unavailable',' · Согласование недоступно'));
     const button = $('workspace-next-review-open');
     if (first) {
       const state = canReviewNow(first) ? reviewText('Needs your review', 'На согласование') : reviewText(...queueState(first));
@@ -631,7 +650,7 @@
       setText($('workspace-next-review-label'), state);
       setText($('workspace-next-review-title'), queueTitle(first));
       setText($('workspace-next-review-context'), context(first));
-      setText(button, canReviewNow(first) ? 'Review draft' : reviewText('What blocks sending?', 'Что мешает отправке'));
+      setText(button, draftButton(first));
       button.dataset.reviewCommunityAction = first.action_id;
     } else {
       delete homeReview.dataset.reviewReady;

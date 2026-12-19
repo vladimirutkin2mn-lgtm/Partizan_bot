@@ -1008,6 +1008,7 @@ body.workspace-task-layout #design-budget #balance-available { font:700 35px/1.2
 .v5-draft-meta { display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:space-between; }
 .v5-draft-meta span { padding:6px 10px; font-size:12px; font-weight:600; color:#82550b; background:#fff3d8; border-radius:20px; }
 [data-draft-state="ready"] .v5-draft-meta span { color:#076448; background:#e4f4e9; }
+[data-draft-state="preview"] .v5-draft-meta span { color:#455568; background:#ecf0f5; }
 #workspace-review-queue blockquote {
   margin:0;
   padding:15px 16px;
