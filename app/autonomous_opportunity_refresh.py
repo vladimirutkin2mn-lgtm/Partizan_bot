@@ -43,7 +43,9 @@ from app.telegram_discovery_strategy import (
     MAX_ADAPTIVE_DISCOVERY_ROUNDS,
     TARGET_READY_TELEGRAM_OPPORTUNITIES,
 )
-from app.telegram_group_draft_history import pending_group_review_scopes
+from app.telegram_group_discovery import choose_manual_group_targets, explain_group_drafts
+from app.telegram_group_draft_history import group_is_reserved, pending_group_review_scopes
+from app.telegram_group_format import latest_group_message
 from app.telegram_opportunity_preflight import (
     TelegramOpportunityPreflightResult,
     TelegramOpportunityPreflightService,
@@ -132,11 +134,14 @@ class _RefreshPreflight:
     checked: dict[str, tuple[TelegramOpportunityPreflightResult, str]] = field(default_factory=dict)
     current: dict[str, TelegramOpportunityPreflightResult] = field(default_factory=dict)
     selection: TelegramTargetSelection | None = None
+    contextual_replies: dict[str, str] = field(default_factory=dict)
+    checked_messages: dict[str, tuple[int, str]] = field(default_factory=dict)
 
     def bind(self, publisher: tuple[UUID, str, str] | None) -> None:
         if self.publisher != publisher:
             self.publisher = publisher
             self.checked.clear()
+            self.checked_messages.clear()
             self.current.clear()
             self.selection = None
 
@@ -250,10 +255,7 @@ class AutonomousOpportunityRefreshService:
                 }
                 preflight = _RefreshPreflight()
                 if project_id is not None:
-                    await self._preflight_live_comment_targets(project_id, preflight)
-                    distribution = await self._apply_comment_preflight_to_distribution(
-                        project_id, distribution, preflight,
-                    )
+                    distribution = await self._check_round(project_id, candidate, distribution, preflight)
                     draftable_count = self._draftable_count(
                         product, candidate, distribution, preflight, planning_inputs,
                     )
@@ -316,10 +318,7 @@ class AutonomousOpportunityRefreshService:
                             attempted_hints.add(attempted)
                         adaptive_rounds = next_round
 
-                        await self._preflight_live_comment_targets(project_id, preflight)
-                        distribution = await self._apply_comment_preflight_to_distribution(
-                            project_id, distribution, preflight,
-                        )
+                        distribution = await self._check_round(project_id, candidate, distribution, preflight)
 
                         draftable_count = self._draftable_count(
                             product, candidate, distribution, preflight, planning_inputs,
@@ -424,6 +423,9 @@ class AutonomousOpportunityRefreshService:
             # Neither matching URLs nor nearby timestamps prove draft provenance.
             if project_id is not None:
                 if preflight.selection is not None:
+                    explain_group_drafts(
+                        self._store, candidate.product_id, plays, preflight.selection, record,
+                    )
                     record["telegram_target_selection"] = preflight.selection.model_dump(mode="json")
                 record["telegram_round_ids"] = telegram_rounds
                 record["telegram_play_ids"] = [
@@ -694,7 +696,7 @@ class AutonomousOpportunityRefreshService:
                 row.reason = "AUDIENCE_UNCONFIRMED"
             elif observed is not None and observed.status == "READY":
                 qualified.append(opportunity)
-                targets[opportunity.id] = (target, telegram_target_keys(mode, url, peer), row)
+                targets[opportunity.id] = (target, telegram_target_keys(mode, url, peer), row, peer)
                 continue
             elif observed is None and meta.get(f"native_{_CAPABILITY_BY_MODE[mode]}_surface") != "AVAILABLE":
                 row.reason = "TARGET_UNVERIFIED"
@@ -704,7 +706,7 @@ class AutonomousOpportunityRefreshService:
             current = distribution.model_copy(update={"opportunities": qualified})
             plays = distribution_play_service.plan(product, current, **planning_inputs)
             self._record_plan_decisions(product.id, mandate, plays, targets, planning_inputs)
-            for target, _, row in targets.values():
+            for target, _, row, _ in targets.values():
                 trace.include(target, row)
 
         # A live target can be checked but absent from the final distribution.
@@ -721,7 +723,7 @@ class AutonomousOpportunityRefreshService:
         reserved_groups = pending_group_review_scopes(self._store, product_id)
         profiles = {item.id: item.profile_config for item in planning_inputs["identities"]}
         for play in plays:
-            target, matching, row = targets[play.opportunity_id]
+            target, matching, row, peer = targets[play.opportunity_id]
             if _LIVE_MODE_BY_KIND.get(play.action_type) != target[0] or row.reason == "ELIGIBLE":
                 continue
             if play.status != "READY":
@@ -734,12 +736,12 @@ class AutonomousOpportunityRefreshService:
             if identity is None:
                 row.reason = "SENDER_UNAVAILABLE"
                 continue
-            if target[0] == "STANDALONE_POST" and reserved_groups:
+            if target[0] in {"STANDALONE_POST", "GROUP_REPLY"} and reserved_groups:
                 profile = profiles.get(identity) or {}
-                group_scope = (
-                    profile.get("customer_project_id"), str(profile.get("telegram_user_id")), target[1],
-                )
-                if group_scope in reserved_groups:
+                if group_is_reserved(
+                    reserved_groups, profile.get("customer_project_id"), profile.get("telegram_user_id"),
+                    f"https://t.me/{row.handle}" if row.handle else None, peer,
+                ):
                     row.reason = "PENDING"
                     continue
             if identity not in used_by_identity:
@@ -759,6 +761,21 @@ class AutonomousOpportunityRefreshService:
         preflight_by_url: dict[str, TelegramOpportunityPreflightResult],
     ) -> int:
         return sum(item.status == "READY" for item in preflight_by_url.values())
+
+    async def _check_round(self, project_id, mandate, distribution, preflight):
+        preflight.bind(self._publisher_scope(project_id))
+        # An adaptive search can merge a fresh standalone template into the
+        # message we just checked. Keep a failed reply closed for this refresh.
+        failed = {}
+        for handle, url in preflight.contextual_replies.items():
+            observed = preflight.checked.get(self._preflight_key(url, "GROUP_REPLY"))
+            if observed and not observed[0].execution_ready:
+                failed[handle] = url
+        distribution, preflight.contextual_replies = choose_manual_group_targets(
+            self._store, project_id, mandate, distribution, self._restrictions, failed=failed,
+        )
+        await self._preflight_live_comment_targets(project_id, preflight)
+        return await self._apply_comment_preflight_to_distribution(project_id, distribution, preflight)
 
     async def _preflight_live_comment_targets(
         self,
@@ -780,6 +797,10 @@ class AutonomousOpportunityRefreshService:
             if mode is None:
                 continue
             target_url = str(opportunity.url)
+            if (mode in {"STANDALONE_POST", "GROUP_REPLY"}
+                    and telegram_handle(target_url) in preflight.contextual_replies):
+                # Check only the selected message in the distribution below.
+                continue
             key = self._preflight_key(target_url, mode)
             if key not in preflight.current:
                 await self._observe_target(project_id, target_url, mode, preflight)
@@ -828,8 +849,14 @@ class AutonomousOpportunityRefreshService:
             native_surface = str(capabilities.get(capability) or "").upper()
             metadata[f"native_{capability}_surface"] = native_surface or "UNKNOWN"
 
+            expected = None
+            if (mode == "GROUP_REPLY"
+                    and preflight.contextual_replies.get(telegram_handle(target_url)) == target_url):
+                message = latest_group_message(metadata, str(opportunity.url)) or {}
+                expected = metadata.get("telegram_entity_id"), message.get("text")
             observed = await self._observe_target(
                 project_id, target_url, mode, preflight, check_if_new=native_surface == "AVAILABLE",
+                expected_group_message=expected,
             )
             if observed is None:
                 result = TelegramOpportunityPreflightResult(
@@ -943,14 +970,21 @@ class AutonomousOpportunityRefreshService:
 
     async def _observe_target(
         self, project_id: UUID, target_url: str, mode: str, preflight: _RefreshPreflight,
-        *, check_if_new: bool = True,
+        *, check_if_new: bool = True, expected_group_message: tuple[int, str] | None = None,
     ) -> tuple[TelegramOpportunityPreflightResult, str] | None:
         publisher = self._publisher_scope(project_id)
         preflight.bind(publisher)
         key = self._preflight_key(target_url, mode)
         observed = preflight.checked.get(key)
+        contextual = mode == "GROUP_REPLY" and target_url == preflight.contextual_replies.get(
+            telegram_handle(target_url)
+        )
+        if (contextual and observed and observed[0].execution_ready
+                and preflight.checked_messages.get(key) != expected_group_message):
+            observed = None
         if publisher is not None and observed is not None and (
-            key in preflight.current or self._cached_target_still_applies(project_id, target_url, observed)
+            key in preflight.current or (contextual and not observed[0].execution_ready)
+            or self._cached_target_still_applies(project_id, target_url, observed)
         ):
             if key not in preflight.current:
                 # A discovery pass can recreate a live card from research-only data.
@@ -960,7 +994,13 @@ class AutonomousOpportunityRefreshService:
             return observed
         if not check_if_new:
             return None
-        result = await self._preflight_target(project_id, target_url, mode)
+        if contextual:
+            result = await self._telegram_preflight.check_target(
+                project_id, target_url, mode, require_latest=True,
+                expected_group_message=expected_group_message,
+            )
+        else:
+            result = await self._preflight_target(project_id, target_url, mode)
         checked_at = datetime.now(UTC).isoformat()
         current_publisher = self._publisher_scope(project_id)
         if publisher != current_publisher:
@@ -970,6 +1010,8 @@ class AutonomousOpportunityRefreshService:
             )
             # The replacement account has not checked this target.
             return result, checked_at
+        if contextual and expected_group_message:
+            preflight.checked_messages[key] = expected_group_message
         preflight.checked[key] = result, checked_at
         preflight.current[key] = result
         self._persist_live_preflight(project_id, target_url, result, mode=mode, checked_at=checked_at)

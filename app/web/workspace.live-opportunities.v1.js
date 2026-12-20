@@ -260,6 +260,10 @@
   const targetReasons = {
     ...accessRestrictions,
     ELIGIBLE: ['Eligible for a draft', 'Подходит для подготовки текста'],
+    GROUP_DRAFT_AVAILABLE: ['Eligible for a preview draft only. Sending is unavailable.',
+      'Можно подготовить черновик для просмотра. Отправка недоступна.'],
+    GROUP_DRAFT_PENDING: ['This group already had a draft awaiting review.',
+      'Для этой группы уже был черновик на рассмотрении.'],
     AUDIENCE_UNCONFIRMED: ['Audience match unconfirmed', 'Соответствие аудитории не подтверждено'],
     TARGET_UNVERIFIED: ['Destination unverified', 'Площадка или пост не подтверждены'],
     ACCESS_UNVERIFIED: ['Write access unverified', 'Право писать не подтверждено'],
@@ -292,11 +296,25 @@
     const list = selection?.targets;
     const known = Array.isArray(list) && isCount(selection.total) && list.length <= selection.total
       && (!isCount(count) || count <= selection.total);
-    const summary = known && selection.total > 0
+    let summary = known && selection.total > 0
       ? tr(`Distinct targets eligible for drafting · ${count} of ${selection.total}`,
           `Уникальные цели для подготовки текста · ${count} из ${selection.total}`)
       : tr(`Distinct targets eligible for drafting at the end of this search · ${count}`,
           `Отдельных площадок или постов для подготовки текста по итогам поиска · ${count}`);
+    if (known) {
+      const previews = list.filter(item => item?.reason === 'GROUP_DRAFT_AVAILABLE').length;
+      const pending = list.filter(item => item?.reason === 'GROUP_DRAFT_PENDING').length;
+      if (previews || pending) {
+        const partial = selection.partial || list.length < selection.total;
+        summary = [
+          tr(`Eligible with an assigned sender · ${count} of ${selection.total}`,
+            `Цели с подходящим отправителем · ${count} из ${selection.total}`),
+          partial ? tr('See group draft details below', 'Подробности по групповым черновикам ниже') : '',
+          !partial && previews ? tr(`Eligible for preview only · ${previews}`, `Только для просмотра · ${previews}`) : '',
+          !partial && pending ? tr(`Groups with an open draft · ${pending}`, `Группы с черновиком · ${pending}`) : '',
+        ].filter(Boolean).join('. ');
+      }
+    }
     setOptionalText(result.querySelector('[data-latest-search-targets]'), isCount(count) ? summary : '');
     const node = result.querySelector('[data-target-selection]');
     let markup = '';

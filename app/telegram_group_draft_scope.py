@@ -1,7 +1,8 @@
-"""Read retained evidence for drafting a group post that cannot be executed."""
+"""Check retained evidence before drafting a group message or a reply for review."""
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Literal
 from uuid import UUID
 
@@ -15,6 +16,8 @@ from app.product_revisions import require_current_result
 from app.runtime_store import RuntimeStateStore
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
+from app.telegram_group_format import GROUP_REPLY_WINDOW, latest_group_message
+from app.telegram_public_post_links import canonical_public_post
 from app.telegram_review_policy import telegram_review_policy
 
 
@@ -27,6 +30,9 @@ class TelegramGroupDraftScope:
     target_url: str
     mandate_id: UUID
     mandate_version: int
+    # Compare peer and message again when the writer returns.
+    peer_id: int | None = None
+    reply_context_hash: str | None = None
 
 
 GroupReviewBlocker = Literal[
@@ -109,12 +115,37 @@ def current_group_draft_opportunity(
     return target
 
 
-def _group_target(store, product_id, play, *, executable=False):
+def _reply_target(metadata, group, group_url, now):
+    """The exact checked message must still be the latest observation of this peer."""
+    if metadata.get("action_target_specific") is not True:
+        return None
+    latest = latest_group_message(metadata, group_url)
+    saved = latest_group_message(group, group_url)
+    if not latest or not saved or latest["message_id"] != saved["message_id"]:
+        return None
+    published = timestamp(latest.get("published_at"))
+    checked = timestamp(metadata["publisher_participation_preflight"].get("checked_at"))
+    if (
+        not published or timestamp(saved.get("published_at")) != published
+        or not checked or not published <= checked <= now or now - published >= GROUP_REPLY_WINDOW
+    ):
+        return None
+    text = latest.get("text")
+    if not isinstance(text, str) or not text.strip() or saved.get("text") != text:
+        return None
+    target = f"{group_url}/{latest['message_id']}"
+    if str(metadata.get("action_target_url") or "").casefold() != target:
+        return None
+    return target, sha256(text.encode()).hexdigest()
+
+
+def _group_target(store, product_id, play, now, *, executable=False):
+    reply = play.action_type == "REPLY"
     if not (
         play.product_id == product_id
         and play.platform == "TELEGRAM"
         and play.opportunity_kind == "GROUP"
-        and play.action_type == "STANDALONE_POST"
+        and (play.action_type == "STANDALONE_POST" or (reply and not executable))
         and play.tactic_class == "COMMUNITY"
         and play.identity_required
     ):
@@ -135,36 +166,44 @@ def _group_target(store, product_id, play, *, executable=False):
         row = current_group_draft_opportunity(store, product_id, play)
     except (KeyError, ValueError):
         return None
-    target_url = _public_group(row.url)
+    group_url = _public_group(row.url)
     metadata = row.metadata
     capabilities = metadata.get("surface_capabilities")
     preflight = metadata.get("publisher_participation_preflight")
     if not (
-        target_url
-        and _public_group(metadata.get("action_target_url")) == target_url
-        and metadata.get("action_target_mode") == "STANDALONE_POST"
+        group_url
+        and metadata.get("action_target_mode") == ("GROUP_REPLY" if reply else "STANDALONE_POST")
         and metadata.get("native_research_status") == "VERIFIED"
         and isinstance(capabilities, dict)
-        and capabilities.get("standalone_post") == "AVAILABLE"
+        and capabilities.get("reply" if reply else "standalone_post") == "AVAILABLE"
         and isinstance(preflight, dict)
     ):
         return None
     registry = TelegramCommunityRegistry(store)
     groups = [
-        row for row in registry.list_for_product(product_id) if _public_group(row.get("url")) == target_url
+        row for row in registry.list_for_product(product_id) if _public_group(row.get("url")) == group_url
     ]
     if len(groups) != 1 or groups[0].get("kind") != "GROUP":
         return None
     group = registry.hydrate_metadata(groups[0])
     if group.get("audience_decision") != "CONFIRMED":
         return None
-    if executable and str(group.get("telegram_entity_id")) != str(metadata.get("telegram_entity_id")):
+    # Older standalone records can lack a native ID on both sides. A reply
+    # always requires positive native IDs on both records.
+    peer, saved_peer = metadata.get("telegram_entity_id"), group.get("telegram_entity_id")
+    if reply or peer is not None or saved_peer is not None:
+        if type(peer) is not int or peer <= 0 or type(saved_peer) is not int or saved_peer != peer:
+            return None
+    if reply:
+        target = _reply_target(metadata, group, group_url, now)
+        return (target[0], preflight, peer, target[1]) if target else None
+    if _public_group(metadata.get("action_target_url")) != group_url:
         return None
-    return target_url, preflight
+    return group_url, preflight, peer, None
 
 
 def group_sender_binding(
-    store, product_id, project_id, user_id, now,
+    store, product_id, project_id, user_id, now, *, action_type="STANDALONE_POST",
 ) -> GroupSenderBinding | GroupSenderReason:
     """Inspect this project's connected sender without changing a slot or its permissions."""
     if type(user_id) is not int or user_id <= 0:
@@ -228,7 +267,7 @@ def group_sender_binding(
     kinds = {str(kind).upper() for kind in kinds}
     actions = {str(action).upper() for action in actions}
     # An empty allowlist in DistributionIdentitySelector means unrestricted.
-    can_post = (not kinds or "GROUP" in kinds) and (not actions or "STANDALONE_POST" in actions)
+    can_post = (not kinds or "GROUP" in kinds) and (not actions or action_type in actions)
     restriction = None
     if not can_post:
         restriction = (
@@ -245,23 +284,33 @@ def _in_window(record, now, start_key, end_key):
     )
 
 
-def _checked_for_connection(store, project_id, product_id, connection, target, preflight, now):
-    handle = target.removeprefix("https://t.me/")
-    live_id = CustomerLiveOpportunityService.canonical_opportunity_id("TELEGRAM", target)
-    live = store.get("customer_live_opportunities", f"{project_id}:{live_id}")
-    if live and (
-        live.get("project_id") != str(project_id)
-        or live.get("status") in {"DISMISSED", "STALE"}
-        or not _in_window(live, now, "discovered_at", "expires_at")
-    ):
+def _checked_for_connection(
+    store, project_id, product_id, connection, target, preflight, now, *, refresh=None,
+):
+    handle, _, message = target.removeprefix("https://t.me/").partition("/")
+    post_id = preflight.get("post_id")
+    if message:
+        if type(post_id) is not int or post_id != int(message):
+            return False
+    elif post_id is not None:
         return False
+    # The exact message cannot re-open a group dismissed by the owner.
+    for url in (target, target.rsplit("/", 1)[0]) if message else (target,):
+        live_id = CustomerLiveOpportunityService.canonical_opportunity_id("TELEGRAM", url)
+        live = store.get("customer_live_opportunities", f"{project_id}:{live_id}")
+        if live and (
+            live.get("project_id") != str(project_id)
+            or live.get("status") in {"DISMISSED", "STALE"}
+            or (message and live.get("status") != "ACTIVE")
+            or not _in_window(live, now, "discovered_at", "expires_at")
+        ):
+            return False
     memory = TelegramCommunityRestrictionMemory(store)
     access = memory.latest_access(project_id, handle) or {}
     if not (
         preflight.get("status") == "READY"
-        and preflight.get("action_target_mode") == "STANDALONE_POST"
+        and preflight.get("action_target_mode") == ("GROUP_REPLY" if message else "STANDALONE_POST")
         and str(preflight.get("handle") or "").casefold() == handle
-        and preflight.get("post_id") is None
         and access.get("status") == "READY"
         and access.get("project_id") == str(project_id)
         and access.get("community_handle") == handle
@@ -270,7 +319,10 @@ def _checked_for_connection(store, project_id, product_id, connection, target, p
         return False
     # The retained target verdict has no account identifier. Bind it to a completed
     # search of this project, during one uninterrupted connection for that account.
-    refresh = store.get("autonomous_opportunity_refresh", str(product_id)) or {}
+    if refresh is None:
+        refresh = store.get("autonomous_opportunity_refresh", str(product_id)) or {}
+    elif refresh.get("product_id") != str(product_id):
+        return False
     if refresh.get("status") != "REFRESHED" or refresh.get("telegram_preflight_project_id") != str(
         project_id
     ):
@@ -293,18 +345,24 @@ def find_group_draft_scope(
     *,
     now: datetime | None = None,
     executable: bool = False,
+    refresh: dict | None = None,
 ) -> TelegramGroupDraftScope | None:
-    """Return the exact customer account, target and mandate eligible for preparation only."""
-    result = _resolve_scope(store, product_id, play, now or datetime.now(UTC), executable=executable)
+    """Read the saved scope or project it for diagnostics before a refresh is persisted."""
+    if executable and refresh is not None:
+        return None
+    result = _resolve_scope(
+        store, product_id, play, now or datetime.now(UTC), executable=executable, refresh=refresh,
+    )
     return result if isinstance(result, TelegramGroupDraftScope) else None
 
 
 def _resolve_scope(
-    store, product_id, play, now, *, executable,
+    store, product_id, play, now, *, executable, refresh=None,
 ) -> TelegramGroupDraftScope | GroupReviewBlocker:
-    target = _group_target(store, product_id, play, executable=executable)
+    target = _group_target(store, product_id, play, now, executable=executable)
     if target is None:
         return "GROUP_PLAN_REQUIRED"
+    target_url, preflight, peer, reply_context_hash = target
     projects = [
         p
         for p in store.list_namespace("customer_acquisition_projects")
@@ -325,7 +383,7 @@ def _resolve_scope(
         and mandate.get("status") == "ACTIVE"
         and mandate.get("autonomous_prepare") is True
         and "TELEGRAM" in (mandate.get("allowed_platforms") or [])
-        and "STANDALONE_POST" in (mandate.get("allowed_actions") or [])
+        and play.action_type in (mandate.get("allowed_actions") or [])
         and type(mandate.get("version")) is int
         and mandate["version"] > 0
         and _in_window(mandate, now, "effective_from", "effective_until")
@@ -344,15 +402,18 @@ def _resolve_scope(
         and user_id > 0
     ):
         return "TELEGRAM_ACCOUNT_REQUIRED"
-    if not _checked_for_connection(store, project_id, product_id, connection, *target, now):
+    if not _checked_for_connection(
+        store, project_id, product_id, connection, target_url, preflight, now, refresh=refresh,
+    ):
         return "WAITING_FOR_GROUP_ACCESS"
-    binding = group_sender_binding(store, product_id, project_id, user_id, now)
+    binding = group_sender_binding(store, product_id, project_id, user_id, now, action_type=play.action_type)
     if isinstance(binding, str) or (binding.format_blocker is None) != executable:
         return "GROUP_IDENTITY_REQUIRED"
     if executable and play.selected_identity_id != binding.identity_id:
         return "GROUP_IDENTITY_REQUIRED"
     return TelegramGroupDraftScope(
-        project_id, binding.identity_id, binding.slot_id, user_id, target[0], mandate_id, mandate["version"]
+        project_id, binding.identity_id, binding.slot_id, user_id, target_url, mandate_id, mandate["version"],
+        peer, reply_context_hash,
     )
 
 
@@ -365,9 +426,10 @@ def resolve_group_review(store, product_id, project_id, action) -> GroupReviewRe
     """Match saved text to the same Telegram peer and account in the active, fresh plan."""
     meta = action.operational_metadata
     bound = bool(meta.get("telegram_group_review_previous_play"))
+    reply = action.action_type == "REPLY"
     if (
         action.status not in {"PREPARED", "APPROVED"}
-        or action.action_type != "STANDALONE_POST"
+        or (action.action_type != "STANDALONE_POST" and not (reply and not bound))
         or action.platform != "TELEGRAM"
         or not (bound or meta.get("telegram_group_review_only") is True)
         or meta.get("customer_project_id") != str(project_id)
@@ -376,6 +438,11 @@ def resolve_group_review(store, product_id, project_id, action) -> GroupReviewRe
     if not meta.get("telegram_draft_account_id"):
         return GroupReviewResolution("TELEGRAM_ACCOUNT_UNVERIFIED")
     target_url = _public_group(action.target_url)
+    if reply:
+        post = canonical_public_post(action.target_url)
+        if not post or str(action.target_url).casefold() != post or not meta.get("telegram_draft_entity_id"):
+            return GroupReviewResolution("GROUP_TARGET_UNVERIFIED")
+        target_url = post.rsplit("/", 1)[0]
     original_entity = meta.get("telegram_draft_entity_id")
     if original_entity is None:
         # Legacy drafts can establish the original peer via their archived opportunity.
@@ -422,8 +489,22 @@ def resolve_group_review(store, product_id, project_id, action) -> GroupReviewRe
     for play in generation.plays:
         if (
             str(play.opportunity_id) not in target_ids
-            or play.action_type != "STANDALONE_POST" or play.platform != "TELEGRAM"
+            or play.action_type != action.action_type or play.platform != "TELEGRAM"
         ):
+            continue
+        if reply:
+            # No binding or promotion for a reply preview, even if the account
+            # later gains permission. A new executable plan must stand on its own.
+            scope = _resolve_scope(store, product_id, play, datetime.now(UTC), executable=False)
+            if isinstance(scope, str):
+                reasons.add(scope)
+            elif scope.project_id != project_id or scope.target_url != post:
+                reasons.add("GROUP_TARGET_CHANGED")
+            elif str(scope.telegram_user_id) != str(meta["telegram_draft_account_id"]):
+                reasons.add("TELEGRAM_ACCOUNT_CHANGED")
+            else:
+                reasons.add("GROUP_IDENTITY_REQUIRED")
+                planned_senders.add(None)
             continue
         if play.status != "READY":
             if play.status == "BLOCKED" and play.blockers == [DISTRIBUTION_IDENTITY_REQUIRED]:

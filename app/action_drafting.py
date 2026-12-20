@@ -880,6 +880,7 @@ class DistributionActionDraftingService:
         play: DistributionPlayView,
         target: SelectedActionTarget,
         opportunity: DistributionOpportunityView | None = None,
+        review_scope: TelegramGroupDraftScope | None = None,
     ) -> None:
         """Block duplicate target drafts before any LLM or execution state mutation."""
         if (
@@ -895,8 +896,11 @@ class DistributionActionDraftingService:
 
         peer = telegram_target_peer(opportunity.metadata) if opportunity is not None else None
         keys = telegram_target_keys(play.action_type, target.url, peer)
+        # A preview has no execution identity. Check the connected author's
+        # own history while keeping the draft unbound.
+        identity_id = review_scope.identity_id if review_scope is not None else play.selected_identity_id
         if keys.intersection(processed_telegram_target_keys(
-            distribution_execution_service._store, product.id, identity_id=play.selected_identity_id,
+            distribution_execution_service._store, product.id, identity_id=identity_id,
         )):
             raise ValueError(
                 "Telegram target already has a prepared, attempted, skipped or executed "
@@ -957,12 +961,12 @@ class DistributionActionDraftingService:
         project_id: UUID | None,
         voice_version_id: UUID | None,
         *,
-        review_target: str | None = None,
+        review_scope: TelegramGroupDraftScope | None = None,
     ) -> tuple[SelectedActionTarget, DistributionContentDraft]:
         target = self._selector.select(play, opportunity)
-        if review_target is not None and str(target.url or "").rstrip("/").casefold() != review_target:
+        if review_scope and str(target.url or "").rstrip("/").casefold() != review_scope.target_url:
             raise TelegramGroupReviewChanged("Telegram group draft target changed")
-        self._require_unprocessed_telegram_target(product, play, target, opportunity)
+        self._require_unprocessed_telegram_target(product, play, target, opportunity, review_scope)
         policy = self._applied_policy(play, opportunity)
         selected_project = self._voice_project_for_draft(
             product.id, play.platform, project_id=project_id
@@ -1040,7 +1044,7 @@ class DistributionActionDraftingService:
     ) -> DistributionExecutionPlanView:
         if (
             play.platform == DistributionPlatform.TELEGRAM
-            and play.action_type == DistributionActionType.STANDALONE_POST
+            and play.action_type in {DistributionActionType.STANDALONE_POST, DistributionActionType.REPLY}
             and str(play.opportunity_id)
             in pending_group_review_opportunities(self._publisher_access.store, product.id)
         ):
@@ -1062,7 +1066,7 @@ class DistributionActionDraftingService:
             return previous
         opportunity = current_group_draft_opportunity(self._publisher_access.store, product.id, play)
         target, draft = await self._compose_single(
-            product, play, opportunity, scope.project_id, None, review_target=scope.target_url,
+            product, play, opportunity, scope.project_id, None, review_scope=scope,
         )
         return self._save_single(product, play, target, draft, telegram_group_review=scope)
 

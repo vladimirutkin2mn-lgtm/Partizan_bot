@@ -7,7 +7,6 @@ import pytest
 
 import app.autonomous_growth as growth
 from app.autonomy_schemas import AutonomyDecision
-from app.distribution_play_service import InMemoryDistributionPlayService
 from app.distribution_types import DistributionActionType, DistributionPlatform
 from app.runtime_store import MemoryRuntimeStateStore
 from app.telegram_group_draft_history import TelegramGroupReviewChanged, telegram_group_review_already_handled
@@ -68,9 +67,6 @@ def worker(monkeypatch):
     mandate = SimpleNamespace(id=uuid4(), product_id=product.id, version=1)
     group, scope = scoped_group(product.id)
     other, _ = scoped_group(product.id)
-    plays = [group, other]
-    monkeypatch.setattr(InMemoryDistributionPlayService, "get",
-                        lambda self, pid: SimpleNamespace(plays=plays))
     monkeypatch.setattr("app.telegram_group_draft_scope.find_group_draft_scope", lambda *args: scope)
     plan = SimpleNamespace(action=SimpleNamespace(id=uuid4()), experiment=SimpleNamespace(id=uuid4()))
     draft = AsyncMock(return_value=plan)
@@ -99,15 +95,15 @@ def worker(monkeypatch):
     )
 
 
-async def run_worker(worker, *, pending=()):
+async def run_worker(worker, *, selected=None):
     return await worker.service._prepare_group_for_review(
-        uuid4(), worker.mandate, worker.product, set(pending), set(),
+        uuid4(), worker.mandate, worker.product, selected or worker.group,
     )
 
 
 @pytest.mark.asyncio
-async def test_worker_selects_only_one_unreserved_draft_and_stops_before_execution(worker):
-    result = await run_worker(worker, pending=[worker.group.id])
+async def test_worker_uses_only_the_ranked_draft_and_stops_before_execution(worker):
+    result = await run_worker(worker, selected=worker.other)
     worker.draft.assert_awaited_once_with(product=worker.product, play=worker.other, scope=worker.scope)
     request = worker.mandates.evaluate.call_args.args[1]
     assert request.requires_prepare and not request.requires_approval and not request.requests_paid_activation

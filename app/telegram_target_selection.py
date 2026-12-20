@@ -23,7 +23,8 @@ _Access = Literal[
 # For the same target in several segments, prefer the path that got furthest.
 # A blocked duplicate must never hide a viable path or count as another target.
 _Reason = Literal[
-    "ELIGIBLE", "PENDING", "PROCESSED", "SENDER_UNAVAILABLE", "ACTION_NOT_ALLOWED", "POLICY_BLOCKED",
+    "ELIGIBLE", "GROUP_DRAFT_PENDING", "GROUP_DRAFT_AVAILABLE", "PENDING", "PROCESSED",
+    "SENDER_UNAVAILABLE", "ACTION_NOT_ALLOWED", "POLICY_BLOCKED",
     "PLAN_BLOCKED", "NOT_IN_PLAN", "JOIN_REQUIRED", "NO_WRITE_ACCESS", "NO_DISCUSSION", "PRECHECK_FAILED",
     "ACCESS_UNVERIFIED", "TARGET_UNVERIFIED", "AUDIENCE_UNCONFIRMED",
 ]
@@ -65,8 +66,13 @@ class TelegramTargetSelection(BaseModel):
         shown = sum(row.reason == "ELIGIBLE" for row in result.targets)
         if not shown <= eligible <= shown + result.total - len(result.targets):
             return None
-        if any(row.reason == "ELIGIBLE" and row.access != "READY" for row in result.targets):
-            return None
+        for row in result.targets:
+            if row.reason == "ELIGIBLE" and row.access != "READY":
+                return None
+            if row.reason in {"GROUP_DRAFT_AVAILABLE", "GROUP_DRAFT_PENDING"} and (
+                row.mode not in {"GROUP_REPLY", "STANDALONE_POST"} or row.access != "READY"
+            ):
+                return None
         return result
 
 
