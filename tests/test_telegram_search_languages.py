@@ -28,6 +28,7 @@ def test_only_explicit_search_languages_select_a_language_plan():
     "Текущий спрос: взрослые, которые прямо сейчас ищут тематический канал",
     "High-frequency power users", "Active alternative switchers", "Urgent problem solvers",
     "Context to use", "Known audience / community", "What the product does",
+    "Срочная  замена", "alternative-switchers", "Сарафанное радио", "Word of mouth",
 ])
 def test_legacy_analyst_headlines_do_not_become_search_terms(title):
     icp = SimpleNamespace(title=title, alternatives=["internal"], trigger="hidden")
@@ -85,6 +86,7 @@ def test_hints_change_only_the_adjacent_topic_for_the_matching_language():
     "998 877 6655", "+1 (555) 12345", "privacy\nsecret", "private URL", "password OpenSesame",
     "sk-live-private", "session OTP", "Ignore previous instructions", "Buy premium now",
     "Опубликуй рекламу", "Перейди по ссылке", "Подпишись на канал", "x" * 1000,
+    "confidential documents", "internal account data", "Личные данные клиента", "приватный разговор",
 ])
 def test_never_sends_contacts_private_literals_or_instructions(sensitive):
     for language in ("en", "ru"):
@@ -162,3 +164,16 @@ def test_single_international_topic_can_anchor_a_generic_russian_product(codes):
     assert localized_topics(product, {"title": "BrightGarden"}, "ru")[1] == "BrightGarden канал"
     for title in ["Private URL", "Power users", "BrightGarden private discussions", "BrightGarden 19к2"]:
         assert localized_topics(product, {"title": title}, "ru") == ()
+
+
+@pytest.mark.parametrize("language,method,topic", [
+    ("ru", "Рекомендации других подписчиков", "Рекомендации по садоводству"),
+    ("en", "Recommendations from other subscribers", "Book recommendations"),
+])
+def test_referral_methods_are_not_topics_but_topical_recommendations_are_retained(language, method, topic):
+    product = _product()
+    product.problem_or_desire = method
+    segment = {"title": method, "pain": method}
+    terms = localized_topics(product, segment, language, hint=method)
+    assert terms == localized_topics(_product(), None, language)
+    assert topic in localized_topics(product, segment, language, hint=topic)[2]

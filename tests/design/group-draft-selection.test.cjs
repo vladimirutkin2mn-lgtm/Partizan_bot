@@ -7,7 +7,7 @@ const {JSDOM} = require('jsdom');
 const read = file => fs.readFileSync(path.join(__dirname, '../../app/web', file), 'utf8');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-test('group previews and reserved drafts stay separate from eligible senders in search and pool', async t => {
+async function showSearch(t, targets) {
   const {window: w} = new JSDOM(read('workspace.v1.html'), {
     url: 'https://partizan.test/workspace?project=sample', runScripts: 'outside-only',
   });
@@ -16,14 +16,10 @@ test('group previews and reserved drafts stay separate from eligible senders in 
   d.getElementById('workspace').classList.remove('hidden');
   w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
   w.HTMLDialogElement.prototype.close = function () { this.open = false; };
-  const targets = [
-    {handle:'first_group', mode:'GROUP_REPLY', access:'READY', reason:'GROUP_DRAFT_AVAILABLE'},
-    {handle:'second_group', mode:'STANDALONE_POST', access:'READY', reason:'GROUP_DRAFT_PENDING'},
-  ];
-  const selection = {total:2, partial:false, targets};
+  const selection = {total:targets.length, partial:false, targets};
   const latest = {
     completed_at:'2026-12-19T16:45:00Z', draftable_targets:0, drafts_prepared:0, target_selection:selection,
-    access:{checked:2, ready:2, join_required:0, excluded:0},
+    access:{checked:targets.length, ready:targets.length, join_required:0, excluded:0},
   };
   const allocation = {
     status:'NEED_DATA', enabled:false, draft_only:true,
@@ -41,6 +37,15 @@ test('group previews and reserved drafts stay separate from eligible senders in 
   await tick();
   const details = d.querySelector('[data-target-selection]');
   const summary = d.querySelector('[data-latest-search-targets]');
+  t.after(() => assert.ok(methods.every(method => method === 'GET')));
+  return {w, d, details, summary};
+}
+
+test('group previews and reserved drafts stay separate from eligible senders in search and pool', async t => {
+  const {w, d, details, summary} = await showSearch(t, [
+    {handle:'first_group', mode:'GROUP_REPLY', access:'READY', reason:'GROUP_DRAFT_AVAILABLE'},
+    {handle:'second_group', mode:'STANDALONE_POST', access:'READY', reason:'GROUP_DRAFT_PENDING'},
+  ]);
   assert.match(summary.textContent, /assigned sender · 0 of 2.*preview only · 1.*open draft · 1/);
   assert.match(details.textContent, /Group reply.*preview draft only.*Sending is unavailable/s);
   assert.match(details.textContent, /Group message.*draft awaiting review/s);
@@ -57,5 +62,42 @@ test('group previews and reserved drafts stay separate from eligible senders in 
   const previous = d.querySelector('.pool-search');
   assert.match(previous.textContent, /отправителем · 0 из 2.*групповой черновик для просмотра.*на рассмотрении/s);
   assert.deepEqual([...previous.querySelectorAll('dd')].map(el => el.textContent), ['1','1']);
-  assert.ok(methods.every(method => method === 'GET'));
+});
+
+test('group search explains format and draft changes separately and links to the observed message', async t => {
+  const {w, d, details} = await showSearch(t, [
+    {handle:'first_group', mode:'GROUP_REPLY', access:'READY', reason:'GROUP_DRAFT_AVAILABLE',
+      format_reason:'REPLY_QUESTION', draft_reason:'REPLACE', latest_message_id:842, text:'PRIVATE'},
+    {handle:'second_group', mode:'STANDALONE_POST', access:'READY', reason:'GROUP_DRAFT_PENDING',
+      format_reason:'NO_CUE', draft_reason:'RECENT', latest_message_id:42},
+    {handle:'third_group', mode:'STANDALONE_POST', access:'READY', reason:'GROUP_DRAFT_PENDING',
+      format_reason:'NO_CONTEXT', draft_reason:'NO_FRESH_CONTEXT'},
+  ]);
+  const rows = () => [...details.querySelectorAll('li')].map(row => row.textContent);
+  assert.match(rows()[0], /Group reply.*asked a question.*preview draft only.*can be updated/s);
+  assert.match(rows()[1], /Group message.*No question or request.*draft awaiting review.*less than 24 hours/s);
+  assert.match(rows()[2], /could not be verified.*No fresh message/s);
+  const links = [...details.querySelectorAll('a')];
+  assert.deepEqual(links.map(a => a.href), ['https://t.me/first_group/842', 'https://t.me/second_group/42']);
+  assert.ok(links.every(a => a.target === '_blank' && a.rel === 'noopener noreferrer'));
+  assert.doesNotMatch(details.textContent, /PRIVATE|REPLACE|was replaced|was updated/);
+  d.documentElement.lang = 'ru';
+  w.dispatchEvent(new w.Event('partizan:languagechange'));
+  assert.match(rows()[0], /Ответ в группе.*был вопрос.*Открыть сообщение.*Черновик можно обновить/s);
+  assert.match(rows()[1], /Сообщение в группу.*просьбы не обнаружено.*меньше суток назад/s);
+  assert.match(rows()[2], /сообщение не удалось проверить.*Новой реплики/s);
+  assert.doesNotMatch(details.textContent, /PRIVATE|REPLY_QUESTION|Open message|обновили|заменили/);
+});
+
+test('group evidence rejects invalid message destinations, foreign fields and non-group rows', async t => {
+  const group = {handle:'valid_group', mode:'STANDALONE_POST', access:'READY', reason:'GROUP_DRAFT_PENDING',
+    latest_message_id:23, format_reason:'<img src=PRIVATE>', draft_reason:'__proto__', url:'https://private.test'};
+  const {details} = await showSearch(t, [
+    ...[null, '23', -1, 0, 3.5, 1e15, Number.MAX_SAFE_INTEGER + 1].map(id => ({...group, latest_message_id:id})),
+    ...['joinchat', 'invoice', 'proxy', 'valid_group/3', 'valid_group?text=PRIVATE',
+      'https://t.me/+PRIVATE', 'group_name" onclick="PRIVATE'].map(handle => ({...group, handle})),
+    {...group, mode:'CHANNEL_COMMENT', reason:'ELIGIBLE', format_reason:'NO_CUE', draft_reason:'REPLACE'},
+  ]);
+  assert.equal(details.querySelector('a, button, img, input'), null);
+  assert.doesNotMatch(details.innerHTML, /PRIVATE|private.test|invoice|__proto__|No question|can be updated/);
 });

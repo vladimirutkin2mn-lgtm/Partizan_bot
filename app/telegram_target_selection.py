@@ -8,6 +8,8 @@ from typing import Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.distribution_policy import DISTRIBUTION_IDENTITY_REQUIRED, TELEGRAM_SLOT_REQUIRED
+from app.telegram_group_draft_history import GroupReviewDecision
+from app.telegram_group_format import GroupFormatReason
 
 _MAX_ROWS = 50
 _HANDLE = re.compile(r"[a-z][a-z0-9_]{4,31}")
@@ -38,6 +40,32 @@ class TelegramSelectionRow(BaseModel):
     access: _Access
     reason: _Reason
     duplicates: int = Field(default=0, ge=0)
+    format_reason: GroupFormatReason | Literal["EXCLUDED"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    draft_reason: GroupReviewDecision | None = Field(default=None, exclude_if=lambda value: value is None)
+    latest_message_id: int | None = Field(
+        default=None, ge=1, le=999_999_999_999_999, exclude_if=lambda value: value is None,
+    )
+
+    def valid_group_evidence(self) -> bool:
+        if not (self.format_reason or self.draft_reason or self.latest_message_id):
+            return True  # Existing snapshots have no group evidence.
+        if not self.handle or self.mode not in {"STANDALONE_POST", "GROUP_REPLY"}:
+            return False
+        if self.format_reason and (self.format_reason.startswith("REPLY_") != (self.mode == "GROUP_REPLY")):
+            return False
+        if self.latest_message_id and self.format_reason in {
+            None, "EXCLUDED", "NO_CONTEXT", "FORMAT_UNAVAILABLE",
+        }:
+            return False
+        if self.draft_reason:
+            if self.access != "READY" or self.reason not in {
+                "GROUP_DRAFT_AVAILABLE", "GROUP_DRAFT_PENDING", "PROCESSED",
+            }:
+                return False
+            return (self.draft_reason in {"NEW", "REPLACE"}) == (self.reason == "GROUP_DRAFT_AVAILABLE")
+        return True
 
     @field_validator("handle")
     @classmethod
@@ -67,6 +95,8 @@ class TelegramTargetSelection(BaseModel):
         if not shown <= eligible <= shown + result.total - len(result.targets):
             return None
         for row in result.targets:
+            if not row.valid_group_evidence():
+                return None
             if row.reason == "ELIGIBLE" and row.access != "READY":
                 return None
             if row.reason in {"GROUP_DRAFT_AVAILABLE", "GROUP_DRAFT_PENDING"} and (

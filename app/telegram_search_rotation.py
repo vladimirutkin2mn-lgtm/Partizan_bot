@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from itertools import zip_longest
 
@@ -124,6 +124,23 @@ def localized_requests(product, icp, language, *, hints=()):
         ), hint)
         for i, topic, hint in pairs
     ]
+
+
+def native_requests(pairs):
+    """Let Telegram match titles without a literal chat/channel suffix.
+
+    Derive the short form only from the existing localized base plan, after
+    language and topic validation. Hints must retain their exact attribution.
+    The adapter still chooses a single query, sharing its history across languages.
+    """
+    if tuple(request.kind for request, _ in pairs) != _KINDS or any(hint for _, hint in pairs):
+        return pairs
+    first = pairs[0][0]
+    anchor = (first.topic or "").rpartition(" ")[0]
+    if len(anchor) < 3:
+        return pairs
+    short = replace(first, topic=anchor, discovery_query=DiscoveryQuery(SourceClass.COMMUNITY, anchor))
+    return [pairs[0], (short, None), *pairs[1:]]
 
 
 def web_requests(product, icp, languages, budget):

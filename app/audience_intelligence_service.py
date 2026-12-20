@@ -84,7 +84,7 @@ class InMemoryAudienceIntelligenceService:
     async def prospect_telegram(
         self, product: ProductProfileView, icp_result: ICPGenerationResponse,
     ) -> None:
-        """Stage new Telegram research leads after a scheduled run meets its writable target."""
+        """Stage new Telegram research leads when a scheduled run has no adaptive search pass."""
         assert_source_current(self._store, product)
         require_current_result(self._store, product.id, getattr(icp_result, "product_revision_id", None))
         engine = self._build_engine(get_search_provider())

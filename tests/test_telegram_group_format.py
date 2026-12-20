@@ -10,7 +10,13 @@ import pytest
 from app.community_first_telegram_adapter import CommunityFirstTelegramDiscoveryAdapter
 from app.runtime_store import MemoryRuntimeStateStore
 from app.telegram_community_registry import TelegramCommunityRegistry
-from app.telegram_group_format import choose_group_format, latest_group_message
+from app.telegram_group_format import (
+    choose_group_format,
+    choose_group_format_with_reason,
+    group_format_reason,
+    latest_group_message,
+    meaningful_group_message,
+)
 from app.telegram_research import TelethonTelegramResearchTransport
 
 NOW = datetime(2026, 12, 20, 12, tzinfo=UTC)
@@ -51,7 +57,9 @@ def test_native_group_snapshot_survives_registry_and_drives_single_exact_reply()
     row, = registry.list_for_product(product)
     meta = registry.hydrate_metadata(row)
     assert meta["action_target_mode"] == "STANDALONE_POST"
-    target = choose_group_format(meta, GROUP, now=NOW)
+    target, reason = choose_group_format_with_reason(meta, GROUP, now=NOW)
+    assert reason == "REPLY_QUESTION"
+    assert target == choose_group_format(meta, GROUP, now=NOW)
     assert target["action_target_url"] == GROUP + "/42"
     assert target["action_target_mode"] == "GROUP_REPLY"
     assert target["action_target_specific"] is True
@@ -76,6 +84,7 @@ def test_reply_uses_only_latest_message_and_needs_fresh_target_check(text, signa
     saved = deepcopy(original)
     result = choose_group_format(original, GROUP, now=NOW)
     assert result["conversation_signals"] == [signal]
+    assert group_format_reason(original, GROUP, now=NOW) == f"REPLY_{signal}"
     assert result["action_target_url"] == GROUP + "/42"
     assert result["actionability"] == "NEEDS_PREFLIGHT"
     assert result["surface_capabilities"]["publisher_permission_verified"] is False
@@ -114,6 +123,7 @@ def test_bad_latest_context_keeps_standalone_and_never_reaches_back(change):
 def test_ambiguous_group_message_does_not_select_a_reply(override):
     metadata = _saved(**override)
     assert latest_group_message(metadata, GROUP) is None
+    assert group_format_reason(metadata, GROUP, now=NOW) == "NO_CONTEXT"
     assert choose_group_format(metadata, GROUP, now=NOW) == metadata
 
 
@@ -130,3 +140,49 @@ def test_ambiguous_group_message_does_not_select_a_reply(override):
 def test_format_selection_does_not_override_unavailable_access_or_other_targets(override):
     metadata = _saved(**override)
     assert choose_group_format(metadata, GROUP, now=NOW) == metadata
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ({"text": "На встречу можно прийти в любой удобный день."}, "NO_CUE"),
+    ({"text": "The next meetup is on Friday evening."}, "NO_CUE"),
+    ({"published_at": NOW - timedelta(days=1)}, "STALE"),
+    ({"published_at": NOW - timedelta(days=1) + timedelta(seconds=1)}, "REPLY_QUESTION"),
+    ({"published_at": None}, "NO_CONTEXT"),
+    ({"published_at": NOW + timedelta(minutes=1)}, "NO_CONTEXT"),
+    ({"text": "Поделитесь опытом первой встречи"}, "REPLY_REQUEST"),
+    ({"text": "Contact me at @fixture_secret for more."}, "UNSUITABLE"),
+])
+def test_group_selection_and_reason_use_only_the_same_latest_message(change, reason):
+    original = _saved(group_format_reason="Untrusted prior reason")
+    latest = original["recent_context"][0]
+    original["recent_context"].append({**latest, "url": GROUP + "/41", "message_id": 41})
+    latest.update(change)
+    before = deepcopy(original)
+    selected, evidence = choose_group_format_with_reason(original, GROUP, now=NOW)
+    assert evidence == group_format_reason(original, GROUP, now=NOW) == reason
+    assert selected == choose_group_format(original, GROUP, now=NOW)
+    assert (selected is original) == (not reason.startswith("REPLY_"))
+    assert before == original
+
+
+@pytest.mark.parametrize("change", [
+    {"text": None}, {"text": ""}, {"text": "Кто?"}, {"text": "word word word?"},
+    {"text": "What do you think? https://example.org"}, {"text": "Buy tickets today"},
+    {"text_truncated": True}, {"is_service": True}, {"outgoing": True},
+    {"album_caption_source_id": 22}, {"linked_post_urls": [GROUP + "/33"]},
+])
+def test_unusable_message_cannot_trigger_either_contextual_reply_or_preview_refresh(change):
+    meta = _saved()
+    latest = meta["recent_context"][0]
+    assert meaningful_group_message(latest)
+    latest.update(change)
+    assert not meaningful_group_message(latest)
+    assert group_format_reason(meta, GROUP, now=NOW) == "UNSUITABLE"
+
+
+def test_message_quality_and_group_eligibility_are_separate():
+    meta = _saved(source_post_category="PROMOTIONAL")
+    assert meaningful_group_message(meta["recent_context"][0])
+    assert group_format_reason(meta, GROUP, now=NOW) == "UNSUITABLE"
+    meta["surface_capabilities"]["reply"] = "UNAVAILABLE"
+    assert group_format_reason(meta, GROUP, now=NOW) == "FORMAT_UNAVAILABLE"

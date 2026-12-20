@@ -2,6 +2,7 @@
 
 import re
 from datetime import datetime, timedelta
+from typing import Literal
 
 from app.customer_telegram_communities import public_telegram_url, timestamp
 from app.telegram_discovery_strategy import _PROMOTIONAL_PATTERNS
@@ -11,6 +12,9 @@ from app.telegram_public_post_links import canonical_public_post
 
 # A chat can move on quickly. An older question doesn't rule out addressing the group.
 GROUP_REPLY_WINDOW = timedelta(days=1)
+GroupFormatReason = Literal[
+    "REPLY_QUESTION", "REPLY_REQUEST", "NO_CUE", "STALE", "NO_CONTEXT", "UNSUITABLE", "FORMAT_UNAVAILABLE",
+]
 _REQUEST = re.compile(
     r"\b(?:подскажите|посоветуйте|помогите|порекомендуйте|поделитесь|кто знает|что думаете|"
     r"нуж(?:ен|на) (?:совет|помощь)|please (?:help|recommend|suggest|share|advise)|"
@@ -59,26 +63,24 @@ def latest_group_message(metadata: dict, group_url: str) -> dict | None:
     return matches[0]
 
 
-def _conversation_cue(message: dict) -> str | None:
+def meaningful_group_message(message: dict) -> bool:
+    """Check the text itself. Native identity, freshness and access are verified separately."""
     text = message.get("text")
     if not isinstance(text, str) or not precheck_telegram_target(text).eligible:
-        return None
+        return False
     if (
         message.get("linked_post_urls") or message.get("text_truncated") or message.get("is_service")
         or message.get("outgoing") or message.get("album_caption_source_id")
         or _NON_CONVERSATION.search(text) or any(pattern.search(text) for pattern in _PROMOTIONAL_PATTERNS)
     ):
-        return None
-    # Keep the same minimum readable context as the drafter. Punctuation alone isn't a question.
-    if len(text.strip()) < 10 or len(set(re.findall(r"[a-zа-яё]+", text.lower()))) < 3:
-        return None
-    if "?" in text or "？" in text:
-        return "QUESTION"
-    return "REQUEST" if _REQUEST.search(" ".join(text.split())) else None
+        return False
+    return len(text.strip()) >= 10 and len(set(re.findall(r"[a-zа-яё]+", text.lower()))) >= 3
 
 
-def choose_group_format(metadata: dict, group_url: str, *, now: datetime) -> dict:
-    """A direct question/request justifies a reply. Otherwise keep the native group target."""
+def choose_group_format_with_reason(
+    metadata: dict, group_url: str, *, now: datetime,
+) -> tuple[dict, GroupFormatReason]:
+    """Select the target once. Only the bounded reason is safe to expose as diagnostics."""
     caps = metadata.get("surface_capabilities")
     original = str(metadata.get("action_target_url") or "").rstrip("/").lower()
     signals = metadata.get("conversation_signals") or ()
@@ -94,23 +96,33 @@ def choose_group_format(metadata: dict, group_url: str, *, now: datetime) -> dic
         or not isinstance(caps, dict) or caps.get("standalone_post") != "AVAILABLE"
         or caps.get("reply") != "AVAILABLE"
         or metadata.get("native_reply_surface", "AVAILABLE") != "AVAILABLE"
-        or metadata.get("source_post_category") == "PROMOTIONAL"
-        or not isinstance(signals, (list, tuple)) or "PROMOTIONAL_POST" in signals
+        or not isinstance(signals, (list, tuple))
     ):
-        return metadata
+        return metadata, "FORMAT_UNAVAILABLE"
     for key in _ACCESS_FIELDS:
         old = metadata.get(key)
         if old is not None and (not isinstance(old, dict) or old.get("status") != "READY"):
-            return metadata
+            return metadata, "FORMAT_UNAVAILABLE"
     latest = latest_group_message(metadata, group_url)
     if latest is None:
-        return metadata
+        return metadata, "NO_CONTEXT"
     published = timestamp(latest.get("published_at"))
-    if not published or not timedelta(0) <= now - published < GROUP_REPLY_WINDOW:
-        return metadata
-    cue = _conversation_cue(latest)
-    if not cue:
-        return metadata
+    if not published or published > now:
+        return metadata, "NO_CONTEXT"
+    if now - published >= GROUP_REPLY_WINDOW:
+        return metadata, "STALE"
+    if (
+        metadata.get("source_post_category") == "PROMOTIONAL" or "PROMOTIONAL_POST" in signals
+        or not meaningful_group_message(latest)
+    ):
+        return metadata, "UNSUITABLE"
+    text = latest["text"]
+    if "?" in text or "？" in text:
+        cue = "QUESTION"
+    elif _REQUEST.search(" ".join(text.split())):
+        cue = "REQUEST"
+    else:
+        return metadata, "NO_CUE"
     target = TelegramParticipationTarget(
         mode=TelegramParticipationMode.GROUP_REPLY, target_url=latest["url"],
         target_specific=True, resolution="LATEST_COMMUNITY_TARGET",
@@ -122,4 +134,14 @@ def choose_group_format(metadata: dict, group_url: str, *, now: datetime) -> dic
         result.pop(key, None)
     result["surface_capabilities"] = {**caps, "publisher_permission_verified": False}
     result["conversation_signals"] = [cue]
-    return result
+    return result, "REPLY_QUESTION" if cue == "QUESTION" else "REPLY_REQUEST"
+
+
+def choose_group_format(metadata: dict, group_url: str, *, now: datetime) -> dict:
+    """A direct question/request justifies a reply. Otherwise keep the native group target."""
+    return choose_group_format_with_reason(metadata, group_url, now=now)[0]
+
+
+def group_format_reason(metadata: dict, group_url: str, *, now: datetime) -> GroupFormatReason:
+    """Explain the choice from the same original, pre-selection metadata."""
+    return choose_group_format_with_reason(metadata, group_url, now=now)[1]

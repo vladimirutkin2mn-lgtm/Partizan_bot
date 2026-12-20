@@ -12,11 +12,11 @@ from app.telegram_group_draft_history import (
     group_destination,
     group_is_reserved,
     group_peer_key,
+    group_review_decision,
     pending_group_review_scopes,
-    telegram_group_review_already_handled,
 )
 from app.telegram_group_draft_scope import find_group_draft_scope
-from app.telegram_group_format import choose_group_format, latest_group_message
+from app.telegram_group_format import choose_group_format_with_reason, latest_group_message
 from app.telegram_review_policy import telegram_review_policy
 
 
@@ -35,7 +35,7 @@ def _excluded(store, project_id, url, now):
     )
 
 
-def choose_manual_group_targets(store, project_id, mandate, distribution, restrictions, *, failed):
+def choose_manual_group_targets(store, project_id, mandate, distribution, restrictions, *, failed, evidence):
     """Do not broaden an automatic campaign or opt a project into a new action type."""
     project = store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
     if (
@@ -67,7 +67,11 @@ def choose_manual_group_targets(store, project_id, mandate, distribution, restri
                 },
             }
         elif meta.get("audience_decision") == "CONFIRMED" and meta.get("community_fit_pass") is True:
-            selected = choose_group_format(meta, url, now=now)
+            selected, reason = choose_group_format_with_reason(meta, url, now=now)
+            if meta.get("action_target_mode") == "STANDALONE_POST":
+                latest = latest_group_message(meta, url) or {}
+                number = None if reason in {"FORMAT_UNAVAILABLE", "NO_CONTEXT"} else latest.get("message_id")
+                evidence[item.id] = (reason, number)
             if selected is meta and not (
                 meta.get("action_target_mode") == "GROUP_REPLY" and meta.get("contextual_group_reply")
             ):
@@ -77,11 +81,17 @@ def choose_manual_group_targets(store, project_id, mandate, distribution, restri
                 or _excluded(store, project_id, url, now)
                 or _excluded(store, project_id, selected["action_target_url"], now)
             ):
+                if meta.get("action_target_mode") == "STANDALONE_POST":
+                    evidence[item.id] = ("EXCLUDED", None)
                 continue
         else:
             continue
         selected = {**selected, "contextual_group_reply": True}
         latest = latest_group_message(meta, url) or {}
+        if handle not in failed and latest and latest.get("url") == selected.get("action_target_url"):
+            signals = selected.get("conversation_signals")
+            if signals == ["QUESTION"] or signals == ["REQUEST"]:
+                evidence[item.id] = ("REPLY_" + signals[0], latest["message_id"])
         score = (handle in failed, latest.get("message_id", 0), item.relevance_score or 0)
         candidates.append((score, handle, item.model_copy(update={"metadata": selected})))
     if not candidates:
@@ -142,7 +152,8 @@ def explain_group_drafts(store, product_id, generation, selection, refresh):
         row = rows.get((telegram_handle(target), mode))
         if not row:
             continue
-        if not telegram_group_review_already_handled(store, play, scope):
+        row.draft_reason = group_review_decision(store, play, scope)
+        if row.draft_reason in {"NEW", "REPLACE"}:
             row.reason = "GROUP_DRAFT_AVAILABLE"
         elif group_is_reserved(pending, scope.project_id, scope.telegram_user_id, target, scope.peer_id):
             row.reason = "GROUP_DRAFT_PENDING"

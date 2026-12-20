@@ -15,7 +15,12 @@ from app.community_first_telegram_adapter import (
 from app.runtime_store import MemoryRuntimeStateStore
 from app.search import OpenAIWebSearchProvider
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
-from app.telegram_research import TelegramFloodWaitError, TelegramResearchConnector
+from app.telegram_research import (
+    TelegramCommunitySnapshot,
+    TelegramFloodWaitError,
+    TelegramResearchConnector,
+    TelegramSurfaceKind,
+)
 from app.telegram_search_rotation import saved_language_coverage, text_language
 
 NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
@@ -268,3 +273,87 @@ async def test_no_address_or_hint_can_substitute_for_missing_topic():
     assert native.queries == []
     assert ad.build_requests(product, icps[0]) == []
     assert not store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+
+
+@pytest.mark.asyncio
+async def test_generic_discovery_methods_do_not_spend_the_next_search_slot():
+    store, product, icps = example("ru", "en")
+    native = Native()
+    hints = ["Рекомендации других подписчиков", "Ручной поиск каналов", "Word of mouth", "Subscriber reviews"]
+    ad = adapter(store, native, adaptive_hints=hints)
+    await ad.replenish_native(product, icps, confirmed_count=None, now=NOW)
+    assert not native.queries
+    await ad.replenish_native(product, icps, confirmed_count=None, now=NOW, allow_topic_fallback=True)
+    assert native.queries == ["FemDom чат"]
+    state = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+    assert state["last_query_kind"] == "TOPIC"
+    assert state["last_query_hypothesis"] is None
+
+
+@pytest.mark.asyncio
+async def test_russian_hints_leave_the_english_search_turn_available_on_writable_deficit():
+    store, product, icps = example("ru", "en")
+    native = Native()
+    await adapter(store, native).replenish_native(product, icps, confirmed_count=0, now=NOW)
+    hints = ["практики согласия"]
+    for day in (1, 2):
+        await adapter(store, native, adaptive_hints=hints).replenish_native(
+            product, icps, confirmed_count=None, now=NOW+timedelta(days=day), allow_topic_fallback=True,
+        )
+        state = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+        assert state["last_query_language"] == ("en" if day == 1 else "ru")
+        assert state["last_query_hypothesis"] == (None if day == 1 else hints[0])
+    assert native.queries[:2] == ["FemDom чат", "FemDom chat"]
+    assert len(native.queries) == 3
+
+
+@pytest.mark.asyncio
+async def test_telegram_rotates_in_short_native_title_after_localized_queries_without_web_changes():
+    store, product, icps = example("ru", "en")
+
+    class Titles(Native):
+        async def discover_public(self, query, handles, **kwargs):
+            await super().discover_public(query, handles, **kwargs)
+            if query != "FemDom":
+                return []
+            return [TelegramCommunitySnapshot(
+                entity_id=752, username="fixture_readers", title="FemDom reading room",
+                kind=TelegramSurfaceKind.GROUP, url="https://t.me/fixture_readers",
+                source_checked_at=NOW+timedelta(days=2),
+            )]
+
+    native = Titles()
+    staged = []
+    for day in range(7):
+        staged.extend(await adapter(store, native).replenish_native(
+            product, icps[:1], confirmed_count=None, now=NOW+timedelta(days=day), prospect_only=True,
+        ))
+    [lead] = staged
+    assert lead.metadata["telegram_entity_id"] == 752
+    assert lead.metadata["actionability"] == "RESEARCH_ONLY"
+    assert lead.metadata["audience_decision"] == "UNKNOWN"
+    assert native.queries[:3] == ["FemDom чат", "FemDom chat", "FemDom"]
+    assert len(native.queries) == len(set(native.queries)) == 7
+    web = adapter(store, native).build_requests(product, icps[0])
+    assert [q.topic for q in web] == ["FemDom чат", "FemDom chat", "FemDom канал"]
+    assert all(q.discovery_query.query.startswith("site:t.me ") for q in web)
+
+
+@pytest.mark.asyncio
+async def test_default_to_bilingual_preserves_last_russian_attempt_and_english_gap():
+    store, product, icps = example()
+    product.language = ""
+    native = Native()
+    store.put(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id), {
+        "last_attempt_at": NOW.isoformat(), "last_query_language": "ru",
+        "last_query_hypothesis": "Рекомендации других подписчиков", "last_status": "NO_FIT_MATCH",
+    })
+    product.telegram_search_languages = ["ru", "en"]
+    for minutes in (1439, 1440, 1441):
+        await adapter(store, native).replenish_native(
+            product, icps, confirmed_count=6, language_coverage={"ru": 6, "en": 0},
+            now=NOW + timedelta(minutes=minutes),
+        )
+        assert native.queries == ([] if minutes < 1440 else ["FemDom chat"])
+    saved = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+    assert saved["last_query_language"] == "en" and saved["last_query_hypothesis"] is None

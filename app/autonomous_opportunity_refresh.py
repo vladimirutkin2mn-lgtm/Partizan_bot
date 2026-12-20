@@ -135,6 +135,7 @@ class _RefreshPreflight:
     current: dict[str, TelegramOpportunityPreflightResult] = field(default_factory=dict)
     selection: TelegramTargetSelection | None = None
     contextual_replies: dict[str, str] = field(default_factory=dict)
+    group_evidence: dict[UUID, tuple[str, int | None]] = field(default_factory=dict)
     checked_messages: dict[str, tuple[int, str]] = field(default_factory=dict)
 
     def bind(self, publisher: tuple[UUID, str, str] | None) -> None:
@@ -259,18 +260,6 @@ class AutonomousOpportunityRefreshService:
                     draftable_count = self._draftable_count(
                         product, candidate, distribution, preflight, planning_inputs,
                     )
-                    if (
-                        product_id is None and prospect_telegram and not force
-                        and draftable_count >= TARGET_READY_TELEGRAM_OPPORTUNITIES
-                    ):
-                        prospect = getattr(self._audience_service, "prospect_telegram", None)
-                        if callable(prospect):
-                            try:
-                                await prospect(product, icps)
-                            except Exception as exc:
-                                logging.getLogger(__name__).warning(
-                                    "Scheduled Telegram prospecting failed (%s)", type(exc).__name__
-                                )
                     adaptive_stop_reason = "TARGET_READY_REACHED"
 
                     discover_with_hints = getattr(
@@ -329,6 +318,19 @@ class AutonomousOpportunityRefreshService:
                         adaptive_stop_reason = "ROUND_BUDGET_EXHAUSTED"
                     elif not callable(discover_with_hints):
                         adaptive_stop_reason = "ADAPTIVE_DISCOVERY_UNAVAILABLE"
+
+                    # If the first pass found no new hints, a full registry can still
+                    # hide a shortage of writable posts. Use the same optional free
+                    # prospecting path as for a full plan, never after an adaptive pass.
+                    if product_id is None and prospect_telegram and not force and adaptive_rounds == 1:
+                        prospect = getattr(self._audience_service, "prospect_telegram", None)
+                        if callable(prospect):
+                            try:
+                                await prospect(product, icps)
+                            except Exception as exc:
+                                logging.getLogger(__name__).warning(
+                                    "Scheduled Telegram prospecting failed (%s)", type(exc).__name__
+                                )
 
                 plays = distribution_play_service.generate(
                     product,
@@ -692,6 +694,16 @@ class AutonomousOpportunityRefreshService:
                 decision is None and meta.get("community_fit_pass") is True
             )
             row = selection_row(mode, url, observed)
+            if (
+                confirmed and mode in {"STANDALONE_POST", "GROUP_REPLY"}
+                and row.handle and row.handle == telegram_handle(str(opportunity.url))
+                and opportunity.id in preflight.group_evidence
+            ):
+                reason, number = preflight.group_evidence[opportunity.id]
+                if reason.startswith("REPLY_") == (mode == "GROUP_REPLY"):
+                    row.format_reason = reason
+                    if number and number < 10**15:
+                        row.latest_message_id = number
             if not confirmed:
                 row.reason = "AUDIENCE_UNCONFIRMED"
             elif observed is not None and observed.status == "READY":
@@ -771,9 +783,24 @@ class AutonomousOpportunityRefreshService:
             observed = preflight.checked.get(self._preflight_key(url, "GROUP_REPLY"))
             if observed and not observed[0].execution_ready:
                 failed[handle] = url
+        # A failed reply keeps its original target across adaptive rounds.
+        # Carry its original explanation only when the exact same URL is retained.
+        prior = {
+            row.handle: (row.format_reason, row.latest_message_id)
+            for row in (preflight.selection.targets if preflight.selection else ())
+            if row.mode == "GROUP_REPLY" and row.format_reason and row.latest_message_id
+            and failed.get(row.handle) == f"https://t.me/{row.handle}/{row.latest_message_id}"
+        }
+        preflight.group_evidence.clear()
         distribution, preflight.contextual_replies = choose_manual_group_targets(
             self._store, project_id, mandate, distribution, self._restrictions, failed=failed,
+            evidence=preflight.group_evidence,
         )
+        if prior:
+            for item in distribution.opportunities:
+                handle = telegram_handle(str(item.url))
+                if handle in prior and item.metadata.get("action_target_url") == failed[handle]:
+                    preflight.group_evidence[item.id] = prior[handle]
         await self._preflight_live_comment_targets(project_id, preflight)
         return await self._apply_comment_preflight_to_distribution(project_id, distribution, preflight)
 

@@ -263,6 +263,25 @@ async def test_initial_ready_pool_stays_available_after_optional_prospecting(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scheduled,forced,scoped,calls", [
+    (True, False, False, 1), (False, False, False, 0), (True, True, False, 0), (True, False, True, 0),
+])
+async def test_no_new_hypotheses_still_allows_one_scheduled_free_search(
+    monkeypatch, adaptive_refresh, scheduled, forced, scoped, calls,
+):
+    service, audience, _, product_id = adaptive_refresh
+    monkeypatch.setattr(service, "_adaptive_discovery_hints", lambda **_: [])
+    audience.prospect_telegram = AsyncMock()
+    result, = await service.run_once(
+        product_id=product_id if scoped else None, force=forced, prospect_telegram=scheduled,
+    )
+    assert result["status"] == "REFRESHED"
+    assert result["adaptive_stop_reason"] == "NO_NEW_HYPOTHESES"
+    assert result["telegram_draftable_target_count"] == result["adaptive_hypothesis_count"] == 0
+    assert not audience.adaptive_calls and audience.prospect_telegram.await_count == calls
+
+
+@pytest.mark.asyncio
 async def test_processed_posts_cannot_fill_five_draftable_slots(monkeypatch, adaptive_refresh):
     service, audience, _, product_id = adaptive_refresh
     store = service._store

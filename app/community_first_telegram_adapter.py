@@ -53,6 +53,7 @@ from app.telegram_search_rotation import (
     assert_language_selection,
     language_order,
     localized_requests,
+    native_requests,
     web_requests,
 )
 
@@ -65,7 +66,7 @@ TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES = 3
 TELEGRAM_NATIVE_REPLENISH_COOLDOWN = timedelta(hours=24)
 TELEGRAM_NATIVE_QUERY_CACHE_TTL = timedelta(days=7)
 _POST_JOIN_REFRESH_WINDOW = timedelta(hours=24)
-_QUERY_POLICY = "topic-phrases-v2"
+_QUERY_POLICY = "topic-phrases-v3"
 
 
 def native_audience_scope(store, product, icps) -> list[str | None]:
@@ -726,7 +727,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             else:
                 pairs = [(request, None) for request in self.build_requests(product, icp)]
             segment_plans.append([
-                (request, request.topic, hint) for request, hint in pairs
+                (request, request.topic, hint) for request, hint in native_requests(pairs)
                 if request.topic and len(request.topic) <= 96
             ])
         plans = {}
@@ -820,10 +821,13 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             }
             hints = [hint for hint in hints if usable_hint(hint) and hint.strip().casefold() not in known]
         # Alternate when both ordinary and previously deferred adaptive searches
-        # are eligible. A currently hinted pass can use only its adaptive pool.
+        # are eligible. A hinted pass is strict unless it may resolve a
+        # writable-target deficit with an ordinary topic in the due language.
         pools = [[]]
         if self._adaptive_hints:
             pools = [hints] if hints else []
+            if allow_topic_fallback:
+                pools.append([])
         elif hints:
             pools = [[], hints] if state.get("last_query_hypothesis") else [hints, []]
         # One shared reservation per product. Rotate languages before angles
@@ -832,14 +836,6 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             languages, language_coverage if confirmed_count is not None else None,
             state.get("last_query_language"), TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES,
         ) if languages else [None]
-        # A full registry can still lack any writable target. Only that pass
-        # may substitute an ordinary topic for unusable related phrases.
-        if self._adaptive_hints and allow_topic_fallback and (
-            not hints or not any(
-                self._native_query_plan(product, icps, hints, language=code) for code in due_languages
-            )
-        ):
-            pools = [[]]
         checked_hashes = []
         for language, pool in cartesian_product(due_languages, pools):
             plans = self._native_query_plan(product, icps, pool, language=language)

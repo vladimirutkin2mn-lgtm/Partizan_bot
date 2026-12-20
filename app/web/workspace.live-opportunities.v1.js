@@ -53,6 +53,7 @@
       .telegram-search-result-title h3{margin:0;font-size:15px;line-height:1.4;font-weight:650}
       .telegram-search-result-title span,.telegram-search-result p{font-size:13px;line-height:1.45;color:var(--muted)}
       .telegram-search-result p{margin:6px 0 0;overflow-wrap:anywhere}
+      [data-target-selection] a{display:inline-block;line-height:1.9;color:var(--rd-green,var(--accent));text-decoration:underline;text-underline-offset:3px}
       .telegram-search-counts:not([hidden]){display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0 8px}
       .telegram-search-counts>div{border:1px solid var(--rd-line,var(--line));border-radius:8px;padding:8px 10px}
       .telegram-search-counts>div dt{font-size:12px;line-height:1.35;overflow-wrap:anywhere}
@@ -277,18 +278,50 @@
   };
   const targetLabel = (labels, code, fallback) => typeof code === 'string' && Object.hasOwn(labels, code)
     ? tr(...labels[code]) : fallback;
+  const groupFormatReasons = {
+    REPLY_QUESTION: ['The latest message asked a question.', 'В последнем сообщении был вопрос.'],
+    REPLY_REQUEST: ['The latest message contained a request.', 'В последнем сообщении была просьба.'],
+    NO_CUE: ['No question or request detected.', 'Вопроса или просьбы не обнаружено.'],
+    STALE: ['The latest message was at least 24 hours old.', 'С последней реплики прошли как минимум сутки.'],
+    NO_CONTEXT: ['The latest message could not be verified.', 'Последнее сообщение не удалось проверить.'],
+    UNSUITABLE: ['The latest message was unsuitable for a reply.', 'Последнее сообщение не подходило для ответа.'],
+    FORMAT_UNAVAILABLE: ['A direct reply was unavailable.', 'Ответ на конкретное сообщение был недоступен.'],
+    EXCLUDED: ['A reply was excluded from consideration.', 'Ответ на это сообщение исключён из отбора.'],
+  };
+  const groupDraftReasons = {
+    NEW: ['There was no open draft for this sender.', 'У этого автора не было черновика в группе.'],
+    REPLACE: ['The discussion changed. The draft can be updated.', 'Обсуждение изменилось. Черновик можно обновить.'],
+    RECENT: ['The draft was created or edited less than 24 hours ago.', 'Черновик создали или изменили меньше суток назад.'],
+    UNCHANGED: ['The discussion has not changed enough to update the draft.', 'Существенных изменений в обсуждении нет.'],
+    NO_FRESH_CONTEXT: ['No fresh message was verified for an update.', 'Новой реплики для обновления черновика не нашли.'],
+    PROTECTED: ['Automatic replacement is unavailable for this draft.', 'Автоматическая замена этого черновика недоступна.'],
+    HANDLED: ['This target has already been handled.', 'Эта цель уже обработана.'],
+  };
+  const reservedTelegramNames = new Set([
+    'joinchat', 'share', 'proxy', 'login', 'confirmphone', 'addstickers', 'addemoji', 'invoice',
+    'socks', 'resolve', 'addlist', 'boost', 'contact', 'setlanguage', 'privatepost', 'giftcode',
+  ]);
   const selectionRow = (item, index) => {
     const handle = item?.handle;
-    const name = tr('Target ', 'Цель ') + (index + 1)
-      + (typeof handle === 'string' && /^[a-z][a-z0-9_]{4,31}$/.test(handle) ? ' · @' + handle : '');
+    const validHandle = typeof handle === 'string' && /^[a-z][a-z0-9_]{4,31}$/.test(handle)
+      && !reservedTelegramNames.has(handle);
+    const name = tr('Target ', 'Цель ') + (index + 1) + (validHandle ? ' · @' + handle : '');
     const mode = targetLabel(targetModes, item?.mode, tr('Format unknown', 'Формат неизвестен'));
     const access = targetLabel(targetAccess, item?.access, tr('Access unknown', 'Нет данных о доступе'));
     const reason = targetLabel(targetReasons, item?.reason, tr('Decision not recorded', 'Нет данных о решении'));
     const duplicate = isCount(item?.duplicates) && item.duplicates
       ? tr('Duplicate records merged · ', 'Объединено повторных записей · ') + item.duplicates : '';
     const context = [mode, access === reason ? '' : access, duplicate].filter(Boolean).join(' · ');
+    const group = item?.mode === 'GROUP_REPLY' || item?.mode === 'STANDALONE_POST';
+    const format = group ? targetLabel(groupFormatReasons, item.format_reason, '') : '';
+    const draft = group ? targetLabel(groupDraftReasons, item.draft_reason, '') : '';
+    const id = item?.latest_message_id;
+    const link = group && validHandle && isCount(id) && id > 0 && id < 1e15
+      ? safeTelegramLink(`https://t.me/${handle}/${id}`, tr('Open message ↗', 'Открыть сообщение ↗')) : '';
+    const evidence = [escapeHtml(format), link].filter(Boolean).join(' ');
     return `<li><strong>${escapeHtml(name)}</strong><small>${escapeHtml(context)}</small>
-      <span>${escapeHtml(reason)}</span></li>`;
+      ${evidence ? `<span>${evidence}</span>` : ''}
+      <span>${escapeHtml(reason)}</span>${draft ? `<small>${escapeHtml(draft)}</small>` : ''}</li>`;
   };
   const renderSelection = (result, record) => {
     const count = record?.draftable_targets;
