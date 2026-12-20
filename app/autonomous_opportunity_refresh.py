@@ -58,6 +58,7 @@ from app.telegram_processed_targets import (
     telegram_target_keys,
     telegram_target_peer,
 )
+from app.telegram_search_languages import usable_hint
 from app.telegram_target_selection import SelectionTrace, TelegramTargetSelection, plan_blocker, selection_row
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 
@@ -289,7 +290,10 @@ class AutonomousOpportunityRefreshService:
                             adaptive_stop_reason = "NO_NEW_HYPOTHESES"
                             break
 
-                        selected_hints = hints[:4]
+                        # Apply the topic filter before the four-hint limit. If none
+                        # survive, the adapter can still try an ordinary topic for
+                        # this deficit without claiming an invalid hint as a query.
+                        selected_hints = ([hint for hint in hints if usable_hint(hint)] or hints)[:4]
                         proposed_hints.update(
                             self._normalized_hint(hint) for hint in selected_hints
                         )
@@ -670,6 +674,7 @@ class AutonomousOpportunityRefreshService:
         """Count writable, qualified targets the current mandate and selected identity can actually use."""
         trace = SelectionTrace()
         seen_checks = set()
+        selected_groups = set()
         qualified = []
         targets = {}
         for opportunity in getattr(distribution, "opportunities", ()):
@@ -699,6 +704,7 @@ class AutonomousOpportunityRefreshService:
                 and row.handle and row.handle == telegram_handle(str(opportunity.url))
                 and opportunity.id in preflight.group_evidence
             ):
+                selected_groups.add(row.handle)
                 reason, number = preflight.group_evidence[opportunity.id]
                 if reason.startswith("REPLY_") == (mode == "GROUP_REPLY"):
                     row.format_reason = reason
@@ -726,7 +732,12 @@ class AutonomousOpportunityRefreshService:
         for check, (observed, _) in preflight.checked.items():
             if check not in seen_checks:
                 mode, _, url = check.partition("|")
-                trace.include(telegram_target_key(mode, url), selection_row(mode, url, observed))
+                row = selection_row(mode, url, observed)
+                # A later round may have changed this chat's format or message.
+                # Retain the check in the counters, not as another conversation.
+                if mode in {"GROUP_REPLY", "STANDALONE_POST"} and row.handle in selected_groups:
+                    continue
+                trace.include(telegram_target_key(mode, url), row)
         preflight.selection = trace.snapshot()
         return trace.eligible_count
 

@@ -103,3 +103,21 @@ def test_selection_rejects_inconsistent_or_unbounded_evidence_and_keeps_legacy_r
     new = {**legacy, "format_reason": "NO_CUE", "draft_reason": "RECENT", "latest_message_id": 42}
     assert _read(new)
     assert _read({**new, **invalid}) is None
+
+
+@pytest.mark.parametrize("adaptive", [True, False])
+@pytest.mark.parametrize("previous", [None, STATEMENT])
+def test_duplicate_segment_with_no_message_cannot_hide_the_selected_excerpt(
+    mixed, monkeypatch, adaptive, previous,
+):
+    monkeypatch.setattr(get_settings(), "telegram_writer_v18_enabled", True)
+    if previous:
+        _old_preview(mixed, previous=previous)
+    row, _ = _refresh(mixed, monkeypatch, NEXT_STATEMENT, adaptive=adaptive, duplicate=True)
+    assert row["reason"] == "GROUP_DRAFT_AVAILABLE"
+    assert row["draft_reason"] == ("REPLACE" if previous else "NEW")
+    assert row["format_reason"] == "NO_CUE" and row["latest_message_id"] == 42
+    assert _read(row)
+    assert mixed.sweep().waiting_approval_count == 1
+    assert mixed.composer.await_args.kwargs["target"].group_register_excerpt == NEXT_STATEMENT
+    assert sum(not draft["review_archived"] for draft in mixed.queue()) == 1

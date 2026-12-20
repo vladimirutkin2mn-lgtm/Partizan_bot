@@ -58,6 +58,7 @@ def choose_manual_group_targets(store, project_id, mandate, distribution, restri
         handle = telegram_handle(url)
         if not handle:
             continue
+        latest = latest_group_message(meta, url) or {}
         if handle in failed:
             selected = {
                 **meta, "action_target_mode": "GROUP_REPLY", "action_target_specific": True,
@@ -69,9 +70,13 @@ def choose_manual_group_targets(store, project_id, mandate, distribution, restri
         elif meta.get("audience_decision") == "CONFIRMED" and meta.get("community_fit_pass") is True:
             selected, reason = choose_group_format_with_reason(meta, url, now=now)
             if meta.get("action_target_mode") == "STANDALONE_POST":
-                latest = latest_group_message(meta, url) or {}
                 number = None if reason in {"FORMAT_UNAVAILABLE", "NO_CONTEXT"} else latest.get("message_id")
                 evidence[item.id] = (reason, number)
+                # Select the same native message for ranking, reporting and writing.
+                # An empty copy of this group in another segment must not win by order.
+                if selected is meta and number:
+                    score = (False, number, False, item.relevance_score or 0)
+                    candidates.append((score, handle, item))
             if selected is meta and not (
                 meta.get("action_target_mode") == "GROUP_REPLY" and meta.get("contextual_group_reply")
             ):
@@ -87,12 +92,11 @@ def choose_manual_group_targets(store, project_id, mandate, distribution, restri
         else:
             continue
         selected = {**selected, "contextual_group_reply": True}
-        latest = latest_group_message(meta, url) or {}
         if handle not in failed and latest and latest.get("url") == selected.get("action_target_url"):
             signals = selected.get("conversation_signals")
             if signals == ["QUESTION"] or signals == ["REQUEST"]:
                 evidence[item.id] = ("REPLY_" + signals[0], latest["message_id"])
-        score = (handle in failed, latest.get("message_id", 0), item.relevance_score or 0)
+        score = (handle in failed, latest.get("message_id", 0), True, item.relevance_score or 0)
         candidates.append((score, handle, item.model_copy(update={"metadata": selected})))
     if not candidates:
         return distribution, replies
@@ -107,7 +111,8 @@ def choose_manual_group_targets(store, project_id, mandate, distribution, restri
         if handle in handles or peer in peers:
             continue
         winners[item.id] = item
-        replies[handle] = item.metadata["action_target_url"]
+        if item.metadata.get("action_target_mode") == "GROUP_REPLY":
+            replies[handle] = item.metadata["action_target_url"]
         handles.add(handle)
         if peer:
             peers.add(peer)
