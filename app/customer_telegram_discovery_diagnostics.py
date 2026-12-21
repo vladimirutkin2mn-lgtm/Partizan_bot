@@ -30,6 +30,7 @@ from app.telegram_discovery_stage_queue import (
     public_candidate_ref,
 )
 from app.telegram_discovery_strategy import MAX_ADAPTIVE_DISCOVERY_ROUNDS
+from app.telegram_search_requests import ManualSearchView, TelegramSearchRequests
 from app.telegram_target_selection import TelegramTargetSelection
 
 _STAGE_LABELS = {
@@ -129,6 +130,7 @@ class CustomerTelegramSearchAccessView(BaseModel):
 class CustomerTelegramSearchOutcomeView(BaseModel):
     started_at: datetime
     completed_at: datetime
+    manual: bool = False
     access: CustomerTelegramSearchAccessView | None = None
     membership: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
     rounds: list[CustomerTelegramProspectingView] = Field(default_factory=list)
@@ -147,6 +149,7 @@ class CustomerTelegramDiscoveryView(BaseModel):
     stages: list[CustomerTelegramDiscoveryStageView] = Field(default_factory=list)
     activity: CustomerTelegramActivityView | None = None
     latest_search: CustomerTelegramSearchOutcomeView | None = None
+    manual_search: ManualSearchView | None = None
     last_telegram_query: CustomerTelegramProspectingView | None = None
     additional_community_search: CustomerTelegramProspectingView | None = None
 
@@ -154,6 +157,7 @@ class CustomerTelegramDiscoveryView(BaseModel):
 class CustomerTelegramDiscoveryService:
     def __init__(self, store: RuntimeStateStore | None = None):
         self._store = store or get_runtime_store()
+        self.search_requests = TelegramSearchRequests(self._store)
 
     def for_project(self, project_id: UUID, *, now: datetime | None = None) -> CustomerTelegramDiscoveryView:
         current = now or datetime.now(UTC)
@@ -161,12 +165,14 @@ class CustomerTelegramDiscoveryService:
         project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
         if project.get("deleted_at"):
             return CustomerTelegramDiscoveryView(status="NOT_RUN")
+        manual_search = self.search_requests.view(project_id, now=current)
         raw_product_id = project.get("product_id")
         try:
             product_id = UUID(str(raw_product_id))
         except (TypeError, ValueError):
             return CustomerTelegramDiscoveryView(
-                status="NOT_RUN", activity=CustomerTelegramActivityService(self._store).for_project(
+                status="NOT_RUN", manual_search=manual_search,
+                activity=CustomerTelegramActivityService(self._store).for_project(
                     project_id, project, None, {}, None, now=current,
                 ),
             )
@@ -206,6 +212,7 @@ class CustomerTelegramDiscoveryService:
         if not snapshot:
             return CustomerTelegramDiscoveryView(
                 status="NOT_RUN",
+                manual_search=manual_search,
                 next_refresh_at=self._timestamp(refresh.get("next_attempt_at")),
                 next_refresh_reason=self._refresh_reason(refresh),
                 activity=activity,
@@ -215,6 +222,7 @@ class CustomerTelegramDiscoveryService:
 
         return CustomerTelegramDiscoveryView(
             status="COMPLETED" if snapshot.get("complete") else "IN_PROGRESS",
+            manual_search=manual_search,
             last_run_at=self._timestamp(snapshot.get("started_at")),
             last_run_complete=bool(snapshot.get("complete")),
             next_refresh_at=self._timestamp(refresh.get("next_attempt_at")),
@@ -292,7 +300,15 @@ class CustomerTelegramDiscoveryService:
         if not start or not end or not start <= end <= current:
             return None
         access = self._search_access(project_id, sole_project, saved)
-        view = CustomerTelegramSearchOutcomeView(started_at=start, completed_at=end, access=access)
+        # The latest request can still be waiting while the last completed run was scheduled.
+        manual = (
+            sole_project and saved.get("manual_search") is True
+            and saved.get("telegram_preflight_project_id") == str(project_id)
+            and saved.get("product_id") == refresh.get("product_id") == str(product_id)
+        )
+        view = CustomerTelegramSearchOutcomeView(
+            started_at=start, completed_at=end, access=access, manual=manual,
+        )
         if access is None or saved.get("telegram_preflight_project_id") != str(project_id):
             return view
         joins = saved.get("telegram_group_membership")

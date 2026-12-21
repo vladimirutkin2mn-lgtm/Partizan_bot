@@ -1244,6 +1244,44 @@ with sync_playwright() as p:
     pool.wait_for(state="hidden")
     assert pool.locator("input").count() == 0
 
+    # Use an intercepted, synthetic request. No customer account or live worker.
+    search = dict(state="IDLE", can_request=True, joins_allowed=True)
+    search_requests = []
+
+    def owner_search(req):
+        if req.request.method == "GET":
+            req.fulfill(json=dict(activity=activity, latest_search=latest_search, stages=[],
+                                  manual_search=search))
+            return
+        assert req.request.url.endswith("/telegram-discovery/requests")
+        assert req.request.method == "POST" and req.request.headers["x-partizan-manual-search"] == "1"
+        search_requests.append(req.request.post_data_json["request_id"])
+        search.update(state="QUEUED", can_request=False, request_id=search_requests[0])
+        req.fulfill(json=search)
+
+    data["autopilot"].update(autopilot_status="ACTIVE", blockers=[])
+    channels[0].update(mode="AUTO", connected=True)
+    activity.update(state="SCHEDULED", channel_mode="AUTO", connection_state="CONNECTED",
+                    next_at=(datetime.now(UTC) + timedelta(hours=2)).isoformat())
+    page.route("**/telegram-discovery", owner_search)
+    page.route("**/telegram-discovery/requests", owner_search)
+    page.set_viewport_size({"width": 1365, "height": 950})
+    page.goto("https://partizan.test/workspace?project=project-1#/overview?period=7")
+    page.reload()
+    page.locator("#partizan-ui-language").select_option("ru")
+    page.locator('[data-workspace-section="activity"]').click()
+    button = page.locator("[data-request-search]")
+    button.filter(has_text="Запустить поиск").wait_for()
+    schedule = page.locator("#discovery-activity-status .activity-v5-schedule")
+    schedule.screenshot(path=str(OUT / "86-extra-search-ru.png"))
+    page.set_viewport_size({"width": 320, "height": 760})
+    assert schedule.evaluate("node => node.scrollWidth <= node.clientWidth && node.offsetWidth <= innerWidth")
+    assert not search_requests
+    button.click()
+    button.filter(has_text="Поиск в очереди").wait_for()
+    assert button.is_disabled() and len(search_requests) == 1
+    schedule.screenshot(path=str(OUT / "87-extra-search-queued-320-ru.png"))
+
     assert requests == ["/customer/workspace/project-1/telegram/actions/demo-action/publish"], requests
     assert not errors, errors
     print(
@@ -1252,6 +1290,7 @@ with sync_playwright() as p:
                 "screenshots": len(list(OUT.glob("*.png"))),
                 "mobile_overflow": False,
                 "mock_publishes": 1,
+                "mock_search_requests": len(search_requests),
                 "other_mutations": 0,
                 "page_errors": errors,
             }

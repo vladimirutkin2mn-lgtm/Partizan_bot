@@ -25,9 +25,9 @@ def _aware(value: object) -> datetime | None:
 
 
 def research_flood_wait_until(
-    store: RuntimeStateStore, *, now: datetime | None = None
+    store: RuntimeStateStore, *, now: datetime | None = None, clear_expired: bool = True,
 ) -> datetime | None:
-    """Return the longest outstanding wait; clear only expired events."""
+    """Keep customer status reads free of writes, including expired-event cleanup."""
     checked = now or datetime.now(UTC)
     checked = checked.replace(tzinfo=UTC) if checked.tzinfo is None else checked.astimezone(UTC)
     longest = None
@@ -35,7 +35,7 @@ def research_flood_wait_until(
         until = _aware(row.get("blocked_until"))
         key = str(row.get("id") or "")
         if until is None or until <= checked:
-            if key:
+            if key and clear_expired:
                 store.delete(TELEGRAM_RESEARCH_FLOOD_WAIT_NAMESPACE, key)
             continue
         if longest is None or until > longest:
