@@ -6,8 +6,17 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+import telethon
 from telethon.errors import UserNotParticipantError
 from telethon.tl.functions.channels import GetParticipantRequest, JoinChannelRequest
+from telethon.tl.types import (
+    Channel,
+    ChatPhotoEmpty,
+    Message,
+    MessageActionChatAddUser,
+    MessageService,
+    PeerChannel,
+)
 from test_autonomous_opportunity_refresh_adaptive import _mandate
 from test_telegram_native_registry_replenishment import PaidSearchSpy
 from test_telegram_registered_native_refresh import _icp, _product, _snapshot, _stored
@@ -27,12 +36,14 @@ from app.telegram_autonomous_membership_recovery import TelegramAutonomousMember
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
+from app.telegram_group_suitability import group_language
 from app.telegram_opportunity_preflight import TelegramOpportunityPreflightService
 from app.telegram_publisher_access import TelegramPublisherAccessGate
 from app.telegram_research import (
     TelegramKnownCommunityInspection,
     TelegramRecentContext,
     TelegramResearchConnector,
+    TelethonTelegramResearchTransport,
 )
 from app.telegram_search_requests import TelegramSearchRequests
 
@@ -163,9 +174,43 @@ async def test_ordinary_discovery_has_no_join_side_effect_even_with_grant(monkey
     assert len(decisions) == 2 and not store.list_namespace("distribution_action")
 
 
+def _after_join_transport(monkeypatch, *, service_only):
+    """The newest event is a join. Prior history may be hidden from new members."""
+    now = datetime.now(UTC)
+    entity = Channel(
+        id=111, title="Founders", username="founders11", megagroup=True,
+        date=now - timedelta(days=60), photo=ChatPhotoEmpty(),
+    )
+    peer = PeerChannel(entity.id)
+    history = [
+        MessageService(id=12, peer_id=peer, date=now, action=MessageActionChatAddUser([42])),
+        Message(id=11, peer_id=peer, date=now - timedelta(minutes=1), message="Founders meet this week."),
+        Message(id=10, peer_id=peer, date=now - timedelta(minutes=10),
+                message="We can help you find the right community for your project"),
+    ]
+    if service_only:
+        history = history[:1]
+
+    async def get_messages(group, *, limit, offset_id=0):
+        assert group is entity
+        return [msg for msg in history if not offset_id or msg.id < offset_id][:limit]
+
+    client = AsyncMock(return_value=SimpleNamespace(full_chat=SimpleNamespace(id=111, participants_count=81)))
+    client.is_user_authorized.return_value = True
+    client.get_entity.return_value = client.get_input_entity.return_value = entity
+    client.get_messages.side_effect = get_messages
+    monkeypatch.setattr(telethon, "TelegramClient", lambda *args: client)
+    monkeypatch.setattr(telethon.sessions, "StringSession", lambda _: None)
+    return TelethonTelegramResearchTransport(api_id=1, api_hash="test", session_string="test")
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["saved", "native", "identity_change", "manual", "workspace"])
+@pytest.mark.parametrize("source", [
+    "saved", "native", "identity_change", "manual", "workspace", "workspace_service_only",
+])
 async def test_qualified_groups_join_and_reach_planning_in_the_same_search(monkeypatch, source):
+    workspace = source in {"workspace", "workspace_service_only"}
+    service_only = source == "workspace_service_only"
     store, project, product = MemoryRuntimeStateStore(), uuid4(), _product()
     product.name = "Founders"
     product.budget = 10
@@ -195,6 +240,10 @@ async def test_qualified_groups_join_and_reach_planning_in_the_same_search(monke
             return [rows[0].snapshot, replace(rows[1].snapshot, member_count=5)]
 
         async def inspect_known(self, handles, **kwargs):
+            if workspace and self.joined:
+                self.read.extend(handles)
+                transport = _after_join_transport(monkeypatch, service_only=service_only)
+                return await transport.inspect_known(handles, **kwargs)
             rows = await super().inspect_known(handles, **kwargs)
             if source == "identity_change" and self.joined:
                 return [replace(row, snapshot=replace(row.snapshot, entity_id=222)) for row in rows]
@@ -250,7 +299,7 @@ async def test_qualified_groups_join_and_reach_planning_in_the_same_search(monke
     monkeypatch.setattr(control + "list_campaign_slots", lambda: [slot])
     plans = InMemoryDistributionPlayService(store)
     monkeypatch.setattr(refresh + "distribution_play_service", plans)
-    if source == "workspace":
+    if workspace:
         bind_search_owner(store, project)
         timer = (datetime.now(UTC) + timedelta(hours=4)).isoformat()
         store.put("autonomous_opportunity_refresh", str(product.id), {
@@ -261,14 +310,14 @@ async def test_qualified_groups_join_and_reach_planning_in_the_same_search(monke
         queued = requests.enqueue(project, uuid4())
         assert queued.state == "QUEUED" and queued.joins_allowed and not client.joined
     row, = await service.run_once(
-        prepare_group_memberships=source != "manual", prospect_telegram=source == "workspace",
+        prepare_group_memberships=source != "manual", prospect_telegram=workspace,
     )
-    if source == "workspace":
+    if workspace:
         assert row.get("manual_search") is True and row["next_attempt_at"] == timer
         assert requests.view(project).state == "COMPLETED"
         result = CustomerTelegramDiscoveryService(store).for_project(project)
         assert result.latest_search.manual and result.latest_search.membership["joined_and_ready"] == 1
-        assert result.latest_search.draftable_targets == 1
+        assert result.latest_search.draftable_targets == (0 if service_only else 1)
     assert row["status"] == "REFRESHED", row
     assert not web.calls
     assert evaluations == ([] if source == "saved" else ["founders11"])
@@ -280,6 +329,18 @@ async def test_qualified_groups_join_and_reach_planning_in_the_same_search(monke
         "attempted": 1, "joined_and_ready": 1, "already_ready": 0, "blocked": 0,
     }
     assert client.read.count("founders11") == 2
+    if service_only:
+        registry = TelegramCommunityRegistry(store)
+        saved = next(
+            registry.hydrate_metadata(rec) for rec in registry.list_for_product(product.id)
+            if rec["url"] == "https://t.me/founders11"
+        )
+        assert saved["member_count"] == 81 and not saved["recent_context"]
+        assert group_language(saved, now=datetime.now(UTC)) == "en"
+        assert saved["group_suitability"] == "ACTIVITY_UNKNOWN" and saved["last_activity_at"] is None
+        assert not row["play_count"] and not row["telegram_preflight_ready"]
+        assert not store.list_namespace("distribution_action")
+        return
     if source == "identity_change":
         assert not row["play_count"] and not row["telegram_preflight_ready"]
         return
@@ -289,6 +350,11 @@ async def test_qualified_groups_join_and_reach_planning_in_the_same_search(monke
     assert plan.status == "READY", plan.blockers
     opportunity = audience.find_opportunity(plan.opportunity_id)
     assert opportunity.metadata["action_target_url"] == "https://t.me/founders11"
+    if workspace:
+        latest, = opportunity.metadata["recent_context"]
+        assert latest["message_id"] == 11 and latest["text"] == "Founders meet this week."
+        assert group_language(opportunity.metadata, now=datetime.now(UTC)) == "en"
+        assert opportunity.metadata["member_count"] == 81
     drafting = DistributionActionDraftingService(publisher_access_gate=adapter._publisher_access,
                                                composer=object())
     monkeypatch.setattr("app.action_drafting.audience_intelligence_service", audience)

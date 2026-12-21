@@ -72,13 +72,19 @@ test('group search explains format and draft changes separately and links to the
       format_reason:'NO_CUE', draft_reason:'RECENT', latest_message_id:42},
     {handle:'third_group', mode:'STANDALONE_POST', access:'READY', reason:'GROUP_DRAFT_PENDING',
       format_reason:'NO_CONTEXT', draft_reason:'NO_FRESH_CONTEXT'},
+    {handle:'fourth_group', mode:'STANDALONE_POST', access:'READY', reason:'GROUP_DRAFT_PENDING',
+      format_reason:'UNSUITABLE', draft_reason:'UNSUITABLE_CONTEXT', latest_message_id:43},
   ]);
   const rows = () => [...details.querySelectorAll('li')].map(row => row.textContent);
   assert.match(rows()[0], /Group reply.*asked a question.*preview draft only.*can be updated/s);
   assert.match(rows()[1], /Group message.*No question or request.*draft awaiting review.*less than 24 hours/s);
   assert.match(rows()[2], /could not be verified.*No fresh message/s);
+  assert.match(rows()[3], /new message was unsuitable for updating the draft.*current draft was kept/s);
+  assert.doesNotMatch(rows()[3], /No fresh message|UNSUITABLE_CONTEXT/);
   const links = [...details.querySelectorAll('a')];
-  assert.deepEqual(links.map(a => a.href), ['https://t.me/first_group/842', 'https://t.me/second_group/42']);
+  assert.deepEqual(links.map(a => a.href), [
+    'https://t.me/first_group/842', 'https://t.me/second_group/42', 'https://t.me/fourth_group/43',
+  ]);
   assert.ok(links.every(a => a.target === '_blank' && a.rel === 'noopener noreferrer'));
   assert.doesNotMatch(details.textContent, /PRIVATE|REPLACE|was replaced|was updated/);
   d.documentElement.lang = 'ru';
@@ -86,6 +92,8 @@ test('group search explains format and draft changes separately and links to the
   assert.match(rows()[0], /Ответ в группе.*был вопрос.*Открыть сообщение.*Черновик можно обновить/s);
   assert.match(rows()[1], /Сообщение в группу.*просьбы не обнаружено.*меньше суток назад/s);
   assert.match(rows()[2], /сообщение не удалось проверить.*Новой реплики/s);
+  assert.match(rows()[3], /Новая реплика не подошла для обновления черновика.*Прежний текст сохранён/s);
+  assert.doesNotMatch(rows()[3], /Новой реплики для обновления черновика не нашли|UNSUITABLE_CONTEXT/);
   assert.doesNotMatch(details.textContent, /PRIVATE|REPLY_QUESTION|Open message|обновили|заменили/);
 });
 

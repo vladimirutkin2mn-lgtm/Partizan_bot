@@ -88,6 +88,15 @@ def test_failed_reply_access_never_offers_a_draft(mixed, monkeypatch):
     assert _read(row)
 
 
+def test_unsuitable_message_is_a_verified_standalone_hold(mixed, monkeypatch):
+    _old_preview(mixed, days=20, previous=STATEMENT)
+    row, _ = _refresh(mixed, monkeypatch, "Приглашаем всех https://example.org", adaptive=True)
+    assert row["draft_reason"] == "UNSUITABLE_CONTEXT"
+    assert _read(row).model_dump(mode="json")["targets"] == [row]
+    assert _read({**row, "reason": "PROCESSED"}) is None
+    assert _read({**row, "mode": "GROUP_REPLY", "format_reason": "REPLY_REQUEST"}) is None
+
+
 @pytest.mark.parametrize("invalid", [
     {"handle": None}, {"handle": "joinchat"}, {"mode": "CHANNEL_COMMENT"},
     {"format_reason": "REPLY_REQUEST"}, {"format_reason": "NO_CONTEXT"},

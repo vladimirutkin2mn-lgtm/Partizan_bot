@@ -17,7 +17,7 @@ from app.telegram_client_publishing import customer_telegram_client_publish_serv
 from app.telegram_comment_access import _send_messages_blocked, preflight_comment_access
 from app.telegram_community_restrictions import telegram_community_restriction_memory
 from app.telegram_participation_target import TelegramParticipationMode
-from app.telegram_research import TelethonTelegramResearchTransport
+from app.telegram_research import TelethonTelegramResearchTransport, latest_group_entry
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,6 +402,9 @@ class TelegramOpportunityPreflightService:
                     return failed("TARGET_GROUP_CHANGED")
                 stage = "MESSAGE_LOOKUP_FAILED"
                 message = await self._post_for_check(client, entity, post_id, require_latest)
+                if expected_group_message is not None:
+                    # Skip a join notice, but keep the publisher's own post as a veto.
+                    message = await latest_group_entry(client, entity, peer, message, expected_id=post_id)
                 if message is None or int(getattr(message, "id", 0) or 0) != post_id:
                     return failed(
                         "TARGET_NO_LONGER_LATEST" if require_latest and message else "TARGET_NOT_FOUND"

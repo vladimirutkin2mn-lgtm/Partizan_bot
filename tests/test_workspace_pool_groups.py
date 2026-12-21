@@ -52,6 +52,37 @@ class Member(ReadOnlyClient):
         return [SimpleNamespace(id=entity.id - 56000 + 80, message=self.message, out=False)]
 
 
+@pytest.mark.parametrize("case", [
+    "joined", "own", "own_behind_notice", "newer", "edited", "forward", "same_id",
+])
+async def test_extra_sender_skips_only_newer_service_events(case):
+    client = Member(1002, QUERY)
+    post = SimpleNamespace(handle="fiction_0", peer_id=56000, message_id=80, excerpt=QUERY)
+    peer = types.PeerChannel(post.peer_id)
+    notice = types.MessageService(
+        id=80 if case == "same_id" else 82, peer_id=peer, date=datetime.now(UTC),
+        action=types.MessageActionChatAddUser([1001]),
+    )
+    original = SimpleNamespace(
+        id=80, peer_id=peer, message=STATEMENT if case == "edited" else QUERY, fwd_from=case == "forward",
+    )
+    own = SimpleNamespace(id=81, peer_id=peer, message=STATEMENT, out=True)
+    older = [original]
+    if case == "own_behind_notice":
+        older.insert(0, own)
+    elif case == "newer":
+        older.insert(0, SimpleNamespace(id=81, peer_id=peer, message=QUERY))
+    client.get_messages = AsyncMock(side_effect=[[own if case == "own" else notice], older])
+    restrictions = SimpleNamespace(get=lambda *_: None)
+    status = await targets._check_group(client, post, restrictions, UUID(int=5))
+    assert status == ("READY" if case == "joined" else "TARGET_CHANGED")
+    reads = [call.kwargs for call in client.get_messages.await_args_list]
+    expected = [{"limit": 1}]
+    if case not in {"own", "same_id"}:
+        expected.append({"limit": 3, "offset_id": 82})
+    assert reads == expected
+
+
 def setup_groups(e, monkeypatch, *, text=QUERY, count=2, size=100):
     pid, now = str(e.product), datetime.now(UTC)
     plan = e.store.get("distribution_play_generation", pid)

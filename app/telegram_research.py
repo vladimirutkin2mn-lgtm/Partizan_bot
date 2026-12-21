@@ -18,6 +18,42 @@ SAVED_TELEGRAM_POST_MAX_CHARS = 4096
 # Telegram albums contain up to ten media messages. Only inspect siblings
 # when the single newest native message declares a grouped_id.
 MAX_LATEST_ALBUM_SIBLINGS = 9
+# The ordinary check reads one entry. Only a service or outgoing entry
+# warrants a second request, within the usual four-entry group sample.
+MAX_GROUP_EVENT_LOOKBACK = 3
+
+
+async def latest_group_entry(client, peer, entity_id: int, newest, *, expected_id: int | None = None):
+    """Read through service events. A publisher's own post still vetoes an exact target."""
+    def skip(entry):
+        return (getattr(entry, "action", None) is not None
+                or (expected_id is None and getattr(entry, "out", False)))
+
+    source = getattr(newest, "peer_id", None)
+    if source is not None and getattr(source, "channel_id", None) != entity_id:
+        raise ValueError("Unexpected Telegram group")
+    if newest is None or not skip(newest):
+        return newest
+
+    def checked_id(entry):
+        mid = getattr(entry, "id", None)
+        if (type(mid) is not int or mid <= 0
+                or getattr(getattr(entry, "peer_id", None), "channel_id", None) != entity_id):
+            raise ValueError("Unverified Telegram group history")
+        return mid
+
+    cursor = checked_id(newest)
+    if expected_id is not None and cursor <= expected_id:
+        return None
+    older = await client.get_messages(peer, limit=MAX_GROUP_EVENT_LOOKBACK, offset_id=cursor)
+    for entry in (older or [])[:MAX_GROUP_EVENT_LOOKBACK]:
+        mid = checked_id(entry)
+        if mid >= cursor:
+            raise ValueError("Unordered Telegram group history")
+        cursor = mid
+        if not skip(entry):
+            return entry
+    return None
 
 
 class TelegramResearchError(RuntimeError):
@@ -82,6 +118,8 @@ class TelegramCommunitySnapshot:
     action_target_url: str | None = None
     recent_context: tuple[TelegramRecentContext, ...] = ()
     telegram_peer_type: Literal["CHANNEL"] | None = None
+    # Only used to retain a recent language observation. Never a reply target.
+    group_event_only_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,7 +197,7 @@ class TelegramResearchConnector:
         return await self._inspect_known(handles, recent_message_limit=self._recent_message_limit)
 
     async def inspect_latest_known(self, handles: list[str]) -> list[TelegramKnownCommunityInspection]:
-        """Audience already qualified: inspect only the newest message per peer."""
+        """For a qualified peer keep one post or one incoming group message."""
         return await self._inspect_known(handles, recent_message_limit=1)
 
     async def _inspect_known(
@@ -408,14 +446,22 @@ class TelethonTelegramResearchTransport:
                         continue
                     peer = await client.get_input_entity(entity)
                     full = await client(GetFullChannelRequest(peer))
-                    messages = await client.get_messages(peer, limit=recent_message_limit)
+                    messages = list(await client.get_messages(peer, limit=recent_message_limit) or [])
+                    inspect_album = recent_message_limit == 1
+                    if entity.megagroup and recent_message_limit == 1 and messages:
+                        latest = await latest_group_entry(client, peer, entity.id, messages[0])
+                        if latest is not None:
+                            messages = [latest]
+                        else:
+                            # Keep the event for language continuity only. Never read its media.
+                            inspect_album = False
                     # One visible album may have several Telegram message IDs.
                     # Never read other posts for ordinary latest-only targets.
                     companions = await self._latest_album_companions(
                         client,
                         peer,
-                        list(messages or []),
-                        latest_only=recent_message_limit == 1,
+                        messages,
+                        latest_only=inspect_album,
                     )
                     inspections.append(
                         TelegramKnownCommunityInspection(
@@ -424,7 +470,7 @@ class TelethonTelegramResearchTransport:
                             self._snapshot(
                                 entity,
                                 full,
-                                list(messages or []),
+                                messages,
                                 query="",
                                 album_companions=companions,
                                 public_name=handle.casefold() if handle.casefold() in names else names[0],
@@ -511,11 +557,19 @@ class TelethonTelegramResearchTransport:
         checked_at = datetime.now(UTC)
         terms = self._tokens(query)
         recent: list[TelegramRecentContext] = []
+        group_event_only_id = None
         if is_group:
             if getattr(full_chat, "id", entity.id) != entity.id:
                 raise ValueError("Telegram group identity changed during inspection")
             # Use only the bounded history already read for this peer. A join,
             # a pinned-message event or our own text is not audience activity.
+            if messages and all(
+                (getattr(msg, "action", None) is not None or getattr(msg, "out", False))
+                and getattr(getattr(msg, "peer_id", None), "channel_id", None) == entity.id
+                and type(getattr(msg, "id", None)) is int and msg.id > 0
+                for msg in messages
+            ):
+                group_event_only_id = messages[0].id
             messages = [msg for msg in messages if self._group_message(msg, entity.id)]
             album_companions = [
                 msg for msg in album_companions or () if self._group_message(msg, entity.id)
@@ -632,6 +686,7 @@ class TelethonTelegramResearchTransport:
             linked_discussion_id=(int(linked_discussion_id) if linked_discussion_id is not None else None),
             action_target_url=action_target_url,
             recent_context=tuple(recent),
+            group_event_only_id=group_event_only_id,
         )
 
     @staticmethod
