@@ -71,6 +71,7 @@ from app.telegram_message_cadence import (
 )
 from app.telegram_opportunity_preflight import public_join_aliases, telegram_opportunity_preflight_service
 from app.telegram_processed_targets import processed_telegram_target_keys, telegram_target_keys
+from app.telegram_research import latest_group_entry
 from app.telegram_saved_target_bridge import _MAX_NATIVE_CHECK_AGE, _actionable_latest, _utc
 from app.telegram_search_languages import search_languages
 from app.telegram_target_selection import selection_row
@@ -546,9 +547,11 @@ async def _check_group(client, post, restrictions, project):
     if status != "READY":
         return status
     messages = await client.get_messages(entity, limit=1)
-    latest = messages[0] if messages else None
+    latest = await latest_group_entry(
+        client, entity, entity.id, messages[0] if messages else None, expected_id=post.message_id,
+    )
     if (not latest or latest.id != post.message_id or getattr(latest, "out", False)
-            or getattr(latest, "action", None) or getattr(latest, "fwd_from", None)
+            or getattr(latest, "action", None) is not None or getattr(latest, "fwd_from", None)
             or str(getattr(latest, "message", "") or "").strip() != post.excerpt.strip()):
         return "TARGET_CHANGED"
     return "READY"

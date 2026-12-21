@@ -106,6 +106,39 @@ def test_one_short_message_cannot_reset_the_language_clock_or_transfer_a_verdict
     assert group_suitability(fresh, LANGUAGES, now=NOW) == "LANGUAGE_MISMATCH"
 
 
+def test_service_only_read_preserves_language_but_cannot_renew_it_or_supply_activity():
+    prior = _observation(RU, mid=10, now=NOW - timedelta(hours=20))
+    events = _observation(recent_context=[])
+    retain_group_language(prior, events, event_id=11, now=NOW)
+    assert group_language(events, now=NOW) == "ru" and RU not in str(events)
+    assert group_activity_at(events, now=NOW) is None
+    assert group_suitability(events, LANGUAGES, now=NOW) == "ACTIVITY_UNKNOWN"
+    later = NOW + timedelta(hours=3)
+    more = _observation(recent_context=[], now=later)
+    retain_group_language(events, more, event_id=12, now=later)
+    assert group_language(more, now=later) == "ru"
+    assert group_language(more, now=later + timedelta(hours=2)) is None
+    for text, language in (("Да", "ru"), (UK, "uk"), (EN, "en")):
+        current = _observation(text, mid=13, now=later)
+        retain_group_language(more, current, now=later)
+        assert group_language(current, now=later) == language
+        if text == "Да":
+            assert group_language(current, now=later + timedelta(hours=2)) is None
+
+
+@pytest.mark.parametrize(("event_id", "changes"), [
+    (None, {}), (9, {}), (10, {}), (11, {"telegram_entity_id": 101}), (11, {"handle": "another_chat"}),
+    (11, {"native_research_status": "RETRYABLE_FAILED"}), (11, {"group_evidence_version": None}),
+    (11, {"now": NOW - timedelta(hours=25)}),
+])
+def test_unknown_or_unrelated_history_cannot_reuse_a_language(event_id, changes):
+    prior = _observation(RU, mid=10)
+    current = _observation(recent_context=[], **changes)
+    retain_group_language(prior, current, event_id=event_id, now=NOW)
+    assert group_language(current, now=NOW) is None
+    assert "group_language_evidence" not in current
+
+
 @pytest.mark.asyncio
 async def test_saved_topical_match_is_suspended_and_can_recover_without_another_model_call():
     product, store = _product(), MemoryRuntimeStateStore()

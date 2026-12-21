@@ -108,7 +108,7 @@ def _refresh(
     return row, calls[0]
 
 
-def _old_preview(m, *, days=17, previous=None):
+def _old_preview(m, *, days=17, previous=None, legacy=False):
     group = m.group
     if previous:
         checked = datetime.now(UTC) - timedelta(days=days, minutes=4)
@@ -136,6 +136,11 @@ def _old_preview(m, *, days=17, previous=None):
     saved = updated.model_dump(mode="json")
     saved["prepared_at"] = (datetime.now(UTC) - timedelta(days=days, minutes=2)).isoformat()
     saved["operational_metadata"]["telegram_group_edited_at"] = saved["prepared_at"]
+    if legacy:
+        # A pre-marker preview still has its original native opportunity.
+        for field in ("telegram_draft_entity_id", "telegram_group_message_id",
+                      "telegram_group_message_hash", "telegram_group_excerpt_hash"):
+            saved["operational_metadata"].pop(field, None)
     m.store.put("distribution_action", key, saved)
     return key, updated.content_text
 
@@ -253,14 +258,9 @@ def _standalone_decision(m):
 def test_stale_standalone_can_follow_new_group_context_without_a_direct_question(mixed, monkeypatch, legacy):
     monkeypatch.setattr(get_settings(), "telegram_writer_v18_enabled", True)
     m = mixed
-    key, text = _old_preview(m, previous=None if legacy == "no_message" else STATEMENT)
-    if legacy == "archived_peer":
-        # A pre-marker preview still has its original native opportunity.
-        old = m.store.get("distribution_action", key)
-        for field in ("telegram_draft_entity_id", "telegram_group_message_id",
-                      "telegram_group_message_hash", "telegram_group_excerpt_hash"):
-            old["operational_metadata"].pop(field, None)
-        m.store.put("distribution_action", key, old)
+    key, text = _old_preview(
+        m, previous=None if legacy == "no_message" else STATEMENT, legacy=legacy == "archived_peer",
+    )
     row, call = _refresh(m, monkeypatch, NEXT_STATEMENT)
     assert call == ("STANDALONE_POST", GROUP_URL, False)
     assert row["reason"] == "GROUP_DRAFT_AVAILABLE"
@@ -285,8 +285,8 @@ def test_stale_standalone_can_follow_new_group_context_without_a_direct_question
 @pytest.mark.parametrize("previous, latest, expected", [
     (STATEMENT, STATEMENT.upper(), "UNCHANGED"),
     ((STATEMENT + " ") * 8 + "один", (STATEMENT + " ") * 8 + "два", "UNCHANGED"),
-    (STATEMENT, "Привет!", "NO_FRESH_CONTEXT"),
-    (STATEMENT, "Приглашаем всех https://example.org", "NO_FRESH_CONTEXT"),
+    (STATEMENT, "Привет!", "UNSUITABLE_CONTEXT"),
+    (STATEMENT, "Приглашаем всех https://example.org", "UNSUITABLE_CONTEXT"),
 ], ids=["same_text", "same_excerpt", "short", "link"])
 def test_refresh_needs_meaningful_new_writer_context(mixed, monkeypatch, previous, latest, expected):
     monkeypatch.setattr(get_settings(), "telegram_writer_v18_enabled", True)
@@ -297,6 +297,41 @@ def test_refresh_needs_meaningful_new_writer_context(mixed, monkeypatch, previou
     assert not mixed.sweep().waiting_approval_count
     [current] = mixed.queue()
     assert current["action_id"] == key and mixed.composer.await_count == 1
+
+
+@pytest.mark.parametrize("previous", ["legacy_standalone", "reply"])
+def test_fresh_noise_keeps_old_preview_until_a_useful_message_arrives(mixed, monkeypatch, previous):
+    monkeypatch.setattr(get_settings(), "telegram_writer_v18_enabled", True)
+    m = mixed
+    if previous == "legacy_standalone":
+        key, _ = _old_preview(m, days=20, previous=STATEMENT, legacy=True)
+        old = m.store.get("distribution_action", key)
+    else:
+        _refresh(m, monkeypatch, QUESTION, number=40)
+        assert m.sweep().waiting_approval_count == 1
+        [reply] = m.queue()
+        assert reply["action_type"] == "REPLY"
+        key = reply["action_id"]
+        old = m.store.get("distribution_action", key)
+        old["prepared_at"] = (datetime.now(UTC) - timedelta(days=2)).isoformat()
+        m.store.put("distribution_action", key, old)
+
+    row, _ = _refresh(m, monkeypatch, "Переходите по ссылке https://example.org")
+    assert row["mode"] == "STANDALONE_POST" and row["format_reason"] == "UNSUITABLE"
+    assert row["draft_reason"] == _standalone_decision(m) == "UNSUITABLE_CONTEXT"
+    assert row["reason"] == "GROUP_DRAFT_PENDING"
+    assert not m.sweep().waiting_approval_count and m.composer.await_count == 1
+    assert m.store.get("distribution_action", key) == old
+
+    row, _ = _refresh(m, monkeypatch, NEXT_STATEMENT, number=43)
+    assert row["draft_reason"] == _standalone_decision(m) == "REPLACE"
+    assert m.sweep().waiting_approval_count == 1
+    archive, current = sorted(m.queue(), key=lambda item: not item["review_archived"])
+    assert archive["review_archived"] and archive["action_id"] == key
+    assert archive["content_text"] == old["content_text"]
+    assert current["action_type"] == "STANDALONE_POST" and current["review_preview_only"]
+    assert not current["review_publish_allowed"]
+    assert not m.sweep().waiting_approval_count and m.composer.await_count == 2
 
 
 @pytest.mark.parametrize("blocker", [

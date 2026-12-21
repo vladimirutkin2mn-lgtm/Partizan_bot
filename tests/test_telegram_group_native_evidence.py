@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import pytest
 import telethon
+from telethon.errors import FloodWaitError
 from telethon.tl.functions.channels import GetFullChannelRequest
 from telethon.tl.functions.contacts import SearchRequest
 from telethon.tl.types import (
@@ -21,7 +22,11 @@ from telethon.tl.types import (
 from app.community_first_telegram_adapter import CommunityFirstTelegramDiscoveryAdapter
 from app.runtime_store import MemoryRuntimeStateStore
 from app.telegram_community_registry import TelegramCommunityRegistry
-from app.telegram_research import TelegramResearchConnector, TelethonTelegramResearchTransport
+from app.telegram_research import (
+    TelegramFloodWaitError,
+    TelegramResearchConnector,
+    TelethonTelegramResearchTransport,
+)
 
 
 @pytest.mark.asyncio
@@ -61,15 +66,19 @@ async def test_native_group_evidence_survives_join_required_and_refresh_without_
                 ],
             )
 
-        async def get_messages(self, peer, *, limit):
+        async def get_messages(self, peer, *, limit, offset_id=0):
             assert peer is entity
-            calls.append(limit)
-            return [
+            calls.append((limit, offset_id))
+            history = [
                 MessageService(id=14, peer_id=discussion, date=now, action=MessageActionChatAddUser([123])),
                 Message(id=13, peer_id=discussion, date=now, message="Our own message", out=True),
                 Message(id=12, peer_id=PeerChannel(95), date=now, message="Another chat"),
                 Message(id=11, peer_id=discussion, date=old, message=sample, from_id=PeerUser(9911)),
-            ][:limit]
+            ]
+            if offset_id:
+                # A new member may see nothing except their own entry and the join event.
+                return history[1:2]
+            return history[:limit]
 
     monkeypatch.setattr(telethon, "TelegramClient", lambda *args: Client())
     monkeypatch.setattr(telethon.sessions, "StringSession", lambda _: None)
@@ -79,9 +88,10 @@ async def test_native_group_evidence_survives_join_required_and_refresh_without_
     (found,) = await connector.discover(query="books club")
     (refreshed,) = await connector.inspect_known(["booksclub"])
     (latest,) = await connector.inspect_latest_known(["booksclub"])
-    assert calls == [4, 4, 1]
+    assert calls == [(4, 0), (4, 0), (1, 0), (3, 14)]
     assert refreshed.status == latest.status == "VERIFIED"
     assert not latest.snapshot.recent_context and latest.snapshot.last_activity_at is None
+    assert latest.snapshot.group_event_only_id == 14
 
     store, product_id = MemoryRuntimeStateStore(), uuid4()
     registry = TelegramCommunityRegistry(store)
@@ -118,6 +128,76 @@ async def test_native_group_evidence_survives_join_required_and_refresh_without_
     assert "group_evidence_version" not in updated and "group_language_evidence" not in updated
     assert updated["member_count"] is None and updated["last_activity_at"] is None
     assert updated["recent_context"] == []
+
+
+@pytest.mark.parametrize("case", [
+    "join", "outgoing", "real_post", "channel", "all_events", "foreign", "reordered", "flood", "own_album",
+])
+async def test_latest_read_never_promotes_an_older_topic_or_unverified_history(monkeypatch, case):
+    from unittest.mock import AsyncMock
+
+    now = datetime.now(UTC)
+    entity = Channel(
+        id=72, title="Books", date=now, photo=ChatPhotoEmpty(), username="booksclub",
+        megagroup=case != "channel", broadcast=case == "channel",
+    )
+    peer = PeerChannel(entity.id)
+    notice = MessageService(id=20, peer_id=peer, date=now, action=MessageActionChatAddUser([123]))
+    if case == "outgoing":
+        notice = Message(id=20, peer_id=peer, date=now, message="My message", out=True)
+    elif case == "own_album":
+        notice = Message(id=20, peer_id=peer, date=now, message="", out=True, grouped_id=789)
+    previous = now - timedelta(days=5)
+    text = "https://example.org" if case == "real_post" else "Anyone here read this book?"
+    reply = Message(id=18, peer_id=peer, date=previous, message=text)
+    older = Message(id=17, peer_id=peer, date=previous, message="Obsolete question?")
+    own = Message(id=19, peer_id=peer, date=now, message="Our message", out=True)
+    calls = []
+
+    async def history(group, *, limit, offset_id=0):
+        assert group is entity
+        calls.append((limit, offset_id))
+        if not offset_id:
+            return [reply if case == "real_post" else notice]
+        if case == "flood":
+            raise FloodWaitError(request=None, capture=123)
+        if case == "own_album":
+            return []
+        if case == "foreign":
+            reply.peer_id = PeerChannel(99)
+        if case == "reordered":
+            reply.id = 21
+        if case == "all_events":
+            return [MessageService(id=i, peer_id=peer, date=now, action=notice.action) for i in (19, 18, 17)]
+        return [own, reply, older]
+
+    client = AsyncMock(return_value=SimpleNamespace(full_chat=SimpleNamespace(id=72, participants_count=24)))
+    client.is_user_authorized.return_value = True
+    client.get_entity.return_value = client.get_input_entity.return_value = entity
+    client.get_messages.side_effect = history
+    monkeypatch.setattr(telethon, "TelegramClient", lambda *args: client)
+    monkeypatch.setattr(telethon.sessions, "StringSession", lambda _: None)
+    connector = TelegramResearchConnector(
+        TelethonTelegramResearchTransport(api_id=1, api_hash="test", session_string="test")
+    )
+    if case == "flood":
+        with pytest.raises(TelegramFloodWaitError) as error:
+            await connector.inspect_latest_known(["booksclub"])
+        assert error.value.seconds == 123
+        client.disconnect.assert_awaited_once()
+        return
+    result, = await connector.inspect_latest_known(["booksclub"])
+    assert calls == ([(1, 0)] if case in {"real_post", "channel"} else [(1, 0), (3, 20)])
+    if case in {"foreign", "reordered"}:
+        assert result.status == "RETRYABLE_FAILED" and result.snapshot is None
+        return
+    assert result.status == "VERIFIED"
+    if case in {"all_events", "own_album"}:
+        assert not result.snapshot.recent_context and result.snapshot.last_activity_at is None
+    elif case != "channel":
+        latest, = result.snapshot.recent_context
+        assert latest.message_id == 18 and latest.text == text
+        assert latest.published_at == result.snapshot.last_activity_at == previous
 
 
 @pytest.mark.parametrize("count,expected", [

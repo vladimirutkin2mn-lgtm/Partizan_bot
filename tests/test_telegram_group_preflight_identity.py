@@ -1,7 +1,7 @@
 """Only the verified publisher may establish that the candidate is still someone else's question."""
 
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, call
 from uuid import uuid4
 
 import pytest
@@ -38,6 +38,7 @@ def publisher():
     ({"message": TEXT.lower()}, "TARGET_MESSAGE_CHANGED"),
     ({"message": None}, "TARGET_MESSAGE_CHANGED"),
     ({"id": 43}, "TARGET_NO_LONGER_LATEST"),
+    ({"peer_id": SimpleNamespace(channel_id=PEER + 1)}, "MESSAGE_LOOKUP_FAILED"),
 ])
 async def test_contextual_reply_verifies_current_publisher_view(publisher, changes, reason):
     service, client, entity, message = publisher
@@ -66,6 +67,29 @@ async def test_reassigned_handle_fails_before_fetching_the_other_groups_messages
     )
     assert (result.status, result.reason) == ("PRECHECK_FAILED", "TARGET_GROUP_CHANGED")
     client.get_messages.assert_not_awaited()
+    client.disconnect.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({}, None),
+    ({"id": 43}, "TARGET_NO_LONGER_LATEST"),
+    ({"out": True}, "TARGET_IS_OWN_MESSAGE"),
+    ({"message": "Edited after discovery"}, "TARGET_MESSAGE_CHANGED"),
+    ({"peer_id": SimpleNamespace(channel_id=PEER + 1)}, "MESSAGE_LOOKUP_FAILED"),
+])
+async def test_join_notice_does_not_bypass_exact_reply_checks(publisher, changes, reason):
+    service, client, entity, message = publisher
+    notice = SimpleNamespace(id=44, peer_id=SimpleNamespace(channel_id=PEER), action=object())
+    message.peer_id = notice.peer_id
+    vars(message).update(changes)
+    client.get_messages.side_effect = [[notice], [message]]
+    result = await service.check_target(
+        uuid4(), TARGET, "GROUP_REPLY", require_latest=True, expected_group_message=(PEER, TEXT),
+    )
+    assert result.status == ("PRECHECK_FAILED" if reason else "READY")
+    assert result.reason == reason
+    assert client.get_messages.await_args_list == [call(entity, limit=1), call(entity, limit=3, offset_id=44)]
+    assert service._group_write_status.await_count == (0 if reason else 1)
     client.disconnect.assert_awaited_once()
 
 

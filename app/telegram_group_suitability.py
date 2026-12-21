@@ -66,51 +66,66 @@ def _observed_language(messages):
 
 
 def group_language(metadata: dict, *, now=None) -> str | None:
-    """Use recent speech only. A short follow-up may retain an earlier bounded observation."""
+    """A short reply or service-only inspection may retain an unexpired language observation."""
     now = now or datetime.now(UTC)
     recent = [row for row in _messages(metadata, now) if now - row[1] <= _ACTIVITY]
-    if not recent:
-        return None
     language = _observed_language(recent)
-    if language or len(recent) != 1:
+    if language or len(recent) > 1:
         return language
     sample = metadata.get("group_language_evidence")
     if not isinstance(sample, dict) or sample.get("language") not in ("en", "ru", "uk"):
         return None
+    if not recent and (metadata.get("recent_context") != [] or type(sample.get("event_id")) is not int):
+        return None
+    upper = recent[0][0] if recent else sample["event_id"] - 1
     stamp = _stamp(sample.get("observed_at"))
+    checked = _stamp(metadata.get("source_checked_at"))
     return sample["language"] if (
-        stamp and timedelta(0) <= now - stamp <= _MAX_CHECK_AGE
-        and stamp <= _stamp(metadata["source_checked_at"])
-        and type(sample.get("message_id")) is int and 0 < sample["message_id"] <= recent[0][0]
+        stamp and checked and stamp <= checked <= now and now - stamp <= _MAX_CHECK_AGE
+        and type(sample.get("message_id")) is int and 0 < sample["message_id"] <= upper
+        and type(sample.get("peer")) is int and sample["peer"] > 0
         and sample.get("peer") == metadata.get("telegram_entity_id")
     ) else None
 
 
-def retain_group_language(previous: dict, current: dict, *, now: datetime) -> None:
+def retain_group_language(
+    previous: dict, current: dict, *, now: datetime, event_id: int | None = None,
+) -> None:
     """A one-message refresh must not renew or transfer a previous language observation."""
     current.pop("group_language_evidence", None)
     peer = current.get("telegram_entity_id")
     if (
         type(peer) is not int or peer <= 0 or previous.get("telegram_entity_id") != peer
-        or previous.get("handle") != current.get("handle")
+        or not current.get("handle") or previous.get("handle") != current.get("handle")
         or previous.get("group_evidence_version") != GROUP_EVIDENCE_VERSION
-        or current.get("surface_kind") != "GROUP"
+        or current.get("group_evidence_version") != GROUP_EVIDENCE_VERSION
+        or previous.get("surface_kind") != "GROUP" or current.get("surface_kind") != "GROUP"
+        or current.get("native_research_status") != "VERIFIED"
     ):
         return
     fresh = _messages(current, now)
-    if len(fresh) != 1 or _observed_language(fresh):
+    only_events = type(event_id) is int and event_id > 0 and current.get("recent_context") == []
+    if not only_events and (len(fresh) != 1 or _observed_language(fresh)):
         return
     older = [row for row in _messages(previous, now) if now - row[1] <= _ACTIVITY]
-    if not older or older[0][0] > fresh[0][0]:
+    if older and fresh and older[0][0] > fresh[0][0]:
         return
-    if older[0][0] == fresh[0][0] and older[0][1:] != fresh[0][1:]:
+    if older and fresh and older[0][0] == fresh[0][0] and older[0][1:] != fresh[0][1:]:
         return
-    observed = _observed_language(older)
-    sample = {
-        "peer": peer, "language": observed, "message_id": older[0][0],
-        "observed_at": previous.get("source_checked_at"),
-    } if observed else previous.get("group_language_evidence")
-    if sample and group_language({**current, "group_language_evidence": sample}, now=now):
+    if not group_language(previous, now=now):
+        return
+    if observed := _observed_language(older):
+        sample = {
+            "peer": peer, "language": observed, "message_id": older[0][0],
+            "observed_at": previous.get("source_checked_at"),
+        }
+    else:
+        sample = dict(previous["group_language_evidence"])
+    if only_events:
+        sample["event_id"] = event_id
+    else:
+        sample.pop("event_id", None)
+    if group_language({**current, "group_language_evidence": sample}, now=now):
         current["group_language_evidence"] = sample
 
 
@@ -135,7 +150,7 @@ def group_suitability(metadata: dict, languages=(), *, now=None) -> GroupSuitabi
     activity = group_activity_at(metadata, now=now)
     if activity and now - activity > _ACTIVITY:
         return "INACTIVE"
-    observed = group_language(metadata, now=now) if languages else None
+    observed = group_language(metadata, now=now) if languages and messages else None
     if observed and observed not in languages:
         return "LANGUAGE_MISMATCH"
     version = metadata.get("group_evidence_version")

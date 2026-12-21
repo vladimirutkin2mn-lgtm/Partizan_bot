@@ -62,6 +62,10 @@ class TelegramSelectionRow(BaseModel):
         }:
             return False
         if self.draft_reason:
+            if self.draft_reason == "UNSUITABLE_CONTEXT" and (
+                self.mode != "STANDALONE_POST" or self.reason != "GROUP_DRAFT_PENDING"
+            ):
+                return False
             if self.access != "READY" or self.reason not in {
                 "GROUP_DRAFT_AVAILABLE", "GROUP_DRAFT_PENDING", "PROCESSED",
             }:

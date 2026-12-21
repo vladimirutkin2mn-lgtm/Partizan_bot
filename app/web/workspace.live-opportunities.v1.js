@@ -334,6 +334,10 @@
     RECENT: ['The draft was created or edited less than 24 hours ago.', 'Черновик создали или изменили меньше суток назад.'],
     UNCHANGED: ['The discussion has not changed enough to update the draft.', 'Существенных изменений в обсуждении нет.'],
     NO_FRESH_CONTEXT: ['No fresh message was verified for an update.', 'Новой реплики для обновления черновика не нашли.'],
+    UNSUITABLE_CONTEXT: [
+      'The new message was unsuitable for updating the draft. The current draft was kept.',
+      'Новая реплика не подошла для обновления черновика. Прежний текст сохранён.',
+    ],
     PROTECTED: ['Automatic replacement is unavailable for this draft.', 'Автоматическая замена этого черновика недоступна.'],
     HANDLED: ['This target has already been handled.', 'Эта цель уже обработана.'],
   };

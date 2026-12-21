@@ -691,7 +691,9 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     has_fit = False
                 observed = self._native_metadata(request, snapshot)
                 as_of = checked_at if now is not None else datetime.now(UTC)
-                retain_group_language(metadata, observed, now=as_of)
+                retain_group_language(
+                    metadata, observed, now=as_of, event_id=getattr(snapshot, "group_event_only_id", None),
+                )
                 metadata.pop("group_language_evidence", None)
                 if metadata.get("group_suitability") not in (None, "ELIGIBLE"):
                     metadata.pop("publisher_target_eligible", None)

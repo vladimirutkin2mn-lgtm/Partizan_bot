@@ -14,7 +14,8 @@ from app.telegram_writer_v18 import telegram_v18_enabled
 _GROUP_ACTIONS = {"STANDALONE_POST", "REPLY"}
 _REVIEW_CURSOR = "telegram_group_review_cursor_v1"
 GroupReviewDecision = Literal[
-    "NEW", "REPLACE", "RECENT", "UNCHANGED", "NO_FRESH_CONTEXT", "PROTECTED", "HANDLED",
+    "NEW", "REPLACE", "RECENT", "UNCHANGED", "NO_FRESH_CONTEXT", "UNSUITABLE_CONTEXT",
+    "PROTECTED", "HANDLED",
 ]
 
 
@@ -151,19 +152,21 @@ def _replacement_decision(store, play, scope, group_url, action, experiment, now
         or _text_key(latest) == old_hash
     ):
         return "UNCHANGED"
-    if play.action_type == action.get("action_type") == "STANDALONE_POST":
+    if play.action_type == "STANDALONE_POST":
+        # A link or promotion cannot displace a previous reply by changing the format.
         signals = current.metadata.get("conversation_signals") or ()
         if (
             not meaningful_group_message(latest)
             or current.metadata.get("source_post_category") == "PROMOTIONAL"
             or not isinstance(signals, (tuple, list)) or "PROMOTIONAL_POST" in signals
         ):
-            return "NO_FRESH_CONTEXT"
-        if _text_key(latest, excerpt=True) == old_excerpt:
-            return "UNCHANGED"
-        # The older standalone writer would not receive this new excerpt.
-        if not telegram_v18_enabled():
-            return "PROTECTED"
+            return "UNSUITABLE_CONTEXT"
+        if action.get("action_type") == "STANDALONE_POST":
+            if _text_key(latest, excerpt=True) == old_excerpt:
+                return "UNCHANGED"
+            # The older standalone writer would not receive this new excerpt.
+            if not telegram_v18_enabled():
+                return "PROTECTED"
     return "REPLACE"
 
 
