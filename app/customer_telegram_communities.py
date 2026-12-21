@@ -10,8 +10,10 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_access_failure import AccessFailure, access_failure_code
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
+from app.telegram_search_rotation import saved_message_language
 
 # Presentation only: the normal discovery cadence. Never grants execution permission.
 SNAPSHOT_DISPLAY_WINDOW = timedelta(hours=6)
@@ -55,6 +57,7 @@ class CustomerTelegramCommunityView(BaseModel):
     last_post_url: str | None = None
     standalone_target_url: str | None = None
     last_checked_at: datetime | None = None
+    last_message_language: Literal["ru", "en"] | None = None
     snapshot_state: Literal["CHECKED", "OLDER", "UNVERIFIED"] = "UNVERIFIED"
     source: Literal["SAVED_REGISTRY"] = "SAVED_REGISTRY"
     write_access_state: Literal[
@@ -62,6 +65,7 @@ class CustomerTelegramCommunityView(BaseModel):
     ] = "UNKNOWN"
     write_access_detail: str = "Writing access for the connected account has not been confirmed."
     write_access_checked_at: datetime | None = None
+    write_access_failure: AccessFailure | None = None
 
 
 class CustomerTelegramCommunityService:
@@ -93,6 +97,7 @@ class CustomerTelegramCommunityService:
         if not checked or checked > current:
             return {}
         state = access.get("status") or access.get("state")
+        failure = access_failure_code(access.get("reason")) if state == "PRECHECK_FAILED" else None
         if state == "READY" and current - checked <= SNAPSHOT_DISPLAY_WINDOW:
             state, detail = "READY", (
                 "The last saved check allowed this account to write. "
@@ -108,7 +113,10 @@ class CustomerTelegramCommunityService:
                 "Writing access needs a fresh check. "
                 "This is not a confirmed permanent ban or a publishing target."
             )
-        return dict(write_access_state=state, write_access_detail=detail, write_access_checked_at=checked)
+        return dict(
+            write_access_state=state, write_access_detail=detail,
+            write_access_checked_at=checked, write_access_failure=failure,
+        )
 
     def _rows(self, project_id: UUID) -> list[dict]:
         project = self._store.get("customer_acquisition_projects", str(project_id)) or {}
@@ -177,6 +185,16 @@ class CustomerTelegramCommunityService:
             checked = timestamp(metadata.get("source_checked_at"))
             if checked and checked > current:
                 checked = None
+            # A dated snapshot can describe one message even while the audience
+            # is pending. This is separate from eligible search coverage.
+            language = None
+            peer = metadata.get("telegram_entity_id")
+            if (
+                decision != "REJECTED" and checked and verified and handle
+                and str(metadata.get("handle") or "").casefold() == handle
+                and type(peer) is int and peer > 0
+            ):
+                language = saved_message_language(metadata, now=current)
             state = "UNVERIFIED"
             if (post or standalone) and checked and verified:
                 state = "CHECKED" if timedelta(0) <= current - checked <= SNAPSHOT_DISPLAY_WINDOW else "OLDER"
@@ -194,7 +212,7 @@ class CustomerTelegramCommunityService:
                 title=str(row.get("title") or "Saved Telegram community")[:300],
                 community_url=community_url, handle=handle, audience_decision=decision,
                 decision_detail=detail, last_post_url=post, standalone_target_url=standalone,
-                last_checked_at=checked,
+                last_checked_at=checked, last_message_language=language,
                 snapshot_state=state,
                 **self._write_access(project_id, handle, current),
             ))

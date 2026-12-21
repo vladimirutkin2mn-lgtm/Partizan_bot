@@ -86,6 +86,7 @@ _CAPABILITY_BY_MODE = {
 _COMPLETED_SEARCH_FIELDS = (
     "product_id",
     "telegram_target_selection",
+    "telegram_group_membership",
     "attempted_at",
     "last_success_at",
     "adaptive_stop_reason",
@@ -698,6 +699,13 @@ class AutonomousOpportunityRefreshService:
             confirmed = decision == "CONFIRMED" or (
                 decision is None and meta.get("community_fit_pass") is True
             )
+            # A later adaptive pass may have no native surface for this exact URL.
+            # Preserve its failed check in this search's report only. Never restore
+            # earlier READY evidence to the current plan or across publisher changes.
+            if observed is None and check in preflight.checked:
+                previous, _ = preflight.checked[check]
+                if previous.status == "PRECHECK_FAILED":
+                    observed = previous
             row = selection_row(mode, url, observed)
             if (
                 confirmed and mode in {"STANDALONE_POST", "GROUP_REPLY"}

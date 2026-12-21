@@ -144,21 +144,27 @@ def test_account_write_restriction_does_not_reject_audience_or_expose_account_id
     assert service.preflight_targets(project, [item]) == []
 
 
-def test_saved_transient_access_failure_is_not_presented_as_a_permanent_ban(monkeypatch):
+@pytest.mark.parametrize(('reason', 'code'), [
+    ('ChannelPrivateError', 'COMMUNITY_UNAVAILABLE'),
+    ('TimeoutError PRIVATE_PROVIDER_DATA', None),
+])
+def test_saved_transient_access_failure_is_not_presented_as_a_permanent_ban(monkeypatch, reason, code):
     store, project, product = fixture()
     now = datetime.now(UTC)
     seed(store, product, checked=now.isoformat())
     service = CustomerTelegramCommunityService(store)
     monkeypatch.setattr(service._restrictions, 'get', lambda *_: None)
     monkeypatch.setattr(service._restrictions, 'latest_access', lambda *_: {
-        'status': 'PRECHECK_FAILED', 'reason': 'ChannelPrivateError', 'checked_at': now.isoformat(),
+        'status': 'PRECHECK_FAILED', 'reason': reason, 'checked_at': now.isoformat(),
         'publisher_account_key': 'PRIVATE_ACCOUNT_HASH',
     })
     store.locked = True
     row = service.for_project(project, now=now)[0]
     assert row.audience_decision == 'CONFIRMED'
     assert row.write_access_state == 'RECHECK_REQUIRED'
+    assert row.write_access_failure == code
     assert 'not a confirmed permanent ban' in row.write_access_detail
+    assert reason not in row.model_dump_json()
     assert 'PRIVATE_' not in row.model_dump_json()
 
 
@@ -209,6 +215,56 @@ def seed_group_target(store, product, checked, *, kind='GROUP', **overrides):
         },
     )
     return url
+
+
+def test_pending_community_shows_language_of_saved_text_separate_from_newer_access_check(monkeypatch):
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    source = now - timedelta(hours=18)
+    seed_group_target(
+        store, product, source, audience_decision='UNKNOWN', community_fit_pass=False,
+        discovery_query='Книжный клуб', recent_context=[
+            {'message_id': 15, 'text': 'Where can we find the schedule for this weekend?',
+             'published_at': source.isoformat()},
+            {'message_id': 12, 'text': 'Кто из вас уже читал эту книгу?',
+             'published_at': (source - timedelta(hours=1)).isoformat()},
+        ],
+    )
+    service = CustomerTelegramCommunityService(store)
+    monkeypatch.setattr(service._restrictions, 'latest_access', lambda *_: {
+        'status': 'JOIN_REQUIRED', 'reason': 'TimeoutError', 'checked_at': now.isoformat(),
+    })
+    store.locked = True
+    row, = service.for_project(project, now=now)
+    assert row.last_message_language == 'en'
+    assert row.last_checked_at == source and row.write_access_checked_at == now
+    assert row.write_access_state == 'JOIN_REQUIRED' and row.write_access_failure is None
+    assert row.audience_decision == 'UNKNOWN' and row.snapshot_state == 'UNVERIFIED'
+    assert row.standalone_target_url is None and row.last_post_url is None
+    assert 'weekend' not in row.model_dump_json() and 'Книжный' not in row.model_dump_json()
+
+
+@pytest.mark.parametrize(('overrides', 'age', 'text', 'expected'), [
+    ({}, 0, 'Кто из вас уже читал эту книгу?', 'ru'),
+    ({}, 0, 'ok', None),
+    ({}, 15, 'Кто из вас уже читал эту книгу?', None),
+    ({}, -1, 'Кто из вас уже читал эту книгу?', None),
+    ({'native_research_status': 'NOT_CHECKED'}, 0, 'Кто из вас уже читал эту книгу?', None),
+    ({'handle': 'another_group'}, 0, 'Кто из вас уже читал эту книгу?', None),
+    ({'recent_context': True}, 0, 'Кто из вас уже читал эту книгу?', None),
+])
+def test_message_language_needs_recent_verified_text_at_this_address(overrides, age, text, expected):
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    params = {'recent_context': [
+        {'message_id': 10, 'published_at': now.isoformat(), 'text': 'Can we read this book in English?'},
+        {'message_id': 11, 'published_at': (now - timedelta(days=age)).isoformat(), 'text': text},
+    ], **overrides}
+    seed_group_target(store, product, now, **params)
+    store.locked = True
+    row, = CustomerTelegramCommunityService(store).for_project(project, now=now)
+    assert row.last_message_language == expected
+    assert row.audience_decision == 'CONFIRMED'
 
 
 def test_current_standalone_group_target_does_not_require_a_post_id(monkeypatch):

@@ -35,6 +35,7 @@ _INVALID = (ValueError, TypeError, ArithmeticError, AttributeError, KeyError, Ov
 @dataclass(frozen=True, slots=True)
 class PoolLimits:
     valid_until: datetime
+    primary_grant_revision: tuple[str, bool, int] | None = field(default=None, repr=False)
     project_limit: int | None = None
     confirmed_24h: int = 0
     drafts_24h: int = 0
@@ -253,12 +254,19 @@ def workspace_limits(
         or not authorized or authorized > now or auth.get("paused_at") or auth.get("revoked_at")
     ):
         blockers.append("telegram_authorization_missing")
-    if auth.get("allow_community_joins", False) is not False:
-        blockers.append("telegram_joins_enabled")
+    # The connected sender's membership scope is independent of the pool's
+    # private draft permission. Never pass that scope to a candidate account.
+    joins = auth.get("allow_community_joins", False)
+    if type(joins) is not bool:
+        blockers.append("telegram_authorization_missing")
     limit = auth.get("max_publishes_per_day")
     if type(limit) is not int or not 1 <= limit <= _MAX_PUBLISHES_PER_DAY:
         limit = None
         blockers.append("telegram_limit_unknown")
+    grant_revision = (
+        (authorized.isoformat(), joins, limit)
+        if authorized and type(joins) is bool and limit is not None else None
+    )
     mandate = read("growth_mandate", product) or {}
     start, end = (timestamp(mandate.get(k)) for k in ("effective_from", "effective_until"))
     if (
@@ -332,7 +340,8 @@ def workspace_limits(
         for a, at in first.items()
     }
     return PoolLimits(
-        valid_until=until, project_limit=limit, confirmed_24h=confirmed, unresolved=unresolved,
+        valid_until=until, primary_grant_revision=grant_revision,
+        project_limit=limit, confirmed_24h=confirmed, unresolved=unresolved,
         drafts_24h=drafts,
         spendable_usd=budget, execution_fee_usd=fee, price_usd=price, fixed_usd=fixed,
         budget_limit=budget_limit, fee_ceiling=fee_ceiling, allowed_actions=actions, slots=slots,

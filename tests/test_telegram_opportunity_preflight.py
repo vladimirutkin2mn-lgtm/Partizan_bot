@@ -137,3 +137,102 @@ async def test_live_draft_checks_the_actual_latest_message(mode, latest):
     assert result.reason == (None if latest == 794 else "TARGET_NO_LONGER_LATEST")
     assert client.get_messages.await_args.kwargs == {"limit": 1}
     assert not client.connected
+
+
+@pytest.mark.parametrize(("where", "error", "expected"), [
+    ("connect", "TimeoutError", "TELEGRAM_TIMEOUT"),
+    ("get_entity", "ChannelPrivateError", "COMMUNITY_UNAVAILABLE"),
+    ("get_entity", "ValueError", "COMMUNITY_LOOKUP_FAILED"),
+    ("get_messages", "FloodWaitError", "TELEGRAM_WAIT"),
+    ("get_messages", "PrivateError", "MESSAGE_LOOKUP_FAILED"),
+    ("discussion", "DISCUSSION_ACCESS_FLAGS_UNKNOWN", "DISCUSSION_ACCESS_FLAGS_UNKNOWN"),
+    ("discussion", "PrivateError", "DISCUSSION_LOOKUP_FAILED"),
+])
+async def test_incomplete_preflight_reports_only_known_failure_or_step(where, error, expected):
+    from unittest.mock import AsyncMock
+
+    from app.telegram_target_selection import selection_row
+
+    target = "https://t.me/public_post/42"
+    client = FakeClient(message=SimpleNamespace(id=42, replies=object()))
+    if where != "discussion":
+        setattr(client, where, AsyncMock(side_effect=type(error, (Exception,), {})("private message")))
+    service = TelegramOpportunityPreflightService(
+        session_provider=lambda _: "session", client_factory=lambda _: client,
+        access_checker=AsyncMock(return_value=SimpleNamespace(
+            status="PRECHECK_FAILED", error_type=error, linked_chat_id=1234567,
+        )),
+    )
+    result = await service.check_target(uuid4(), target, "CHANNEL_COMMENT")
+    row = selection_row("CHANNEL_COMMENT", target, result)
+    assert row.access == row.reason == "PRECHECK_FAILED"
+    assert row.access_failure == expected
+    assert not any(text in row.model_dump_json() for text in ("PrivateError", "private message", "1234567"))
+    assert not client.connected
+
+
+@pytest.mark.parametrize("mode", ["GROUP_REPLY", "CHANNEL_COMMENT"])
+@pytest.mark.parametrize("error", ["UserBannedInChannelError", "ChatWriteForbiddenError"])
+async def test_exact_target_write_denial_is_no_longer_a_retryable_failure(mode, error):
+    from unittest.mock import AsyncMock
+
+    from app.runtime_store import MemoryRuntimeStateStore
+    from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
+
+    project = uuid4()
+    store = MemoryRuntimeStateStore()
+    store.put("customer_telegram_connection", str(project), {"status": "ACTIVE", "telegram_user_id": 41})
+    memory = TelegramCommunityRestrictionMemory(store)
+    client = FakeClient(message=None)
+    client.get_entity = AsyncMock(side_effect=type(error, (Exception,), {})("private"))
+    service = TelegramOpportunityPreflightService(
+        session_provider=lambda _: "session", client_factory=lambda _: client, restriction_memory=memory,
+    )
+    result = await service.check_target(project, "https://t.me/public_peer/42", mode)
+    assert (result.status, result.reason) == ("NO_WRITE_ACCESS", error)
+    assert memory.get(project, "public_peer") is not None
+    assert not client.connected
+
+
+@pytest.mark.parametrize("participant,changes,expected", [
+    ("left", {}, "JOIN_REQUIRED"),
+    ("left", {"username": None}, "PRECHECK_FAILED"),
+    ("left", {"username": None, "usernames": [SimpleNamespace(active=True, username="alias")]},
+     "JOIN_REQUIRED"),
+    ("left", {"username": None, "usernames": [SimpleNamespace(active=False, username="alias")]},
+     "PRECHECK_FAILED"),
+    ("left", {"min": True}, "PRECHECK_FAILED"),
+    ("left", {"kicked": True}, "PRECHECK_FAILED"),
+    ("left", {"default_banned_rights": SimpleNamespace(send_plain=True)}, "NO_WRITE_ACCESS"),
+    ("not_joined", {"default_banned_rights": SimpleNamespace(send_messages=True)}, "NO_WRITE_ACCESS"),
+    ("not_joined", {"banned_rights": SimpleNamespace(view_messages=True)}, "NO_WRITE_ACCESS"),
+    ("banned", {}, "PRECHECK_FAILED"),
+    ("banned_left", {}, "PRECHECK_FAILED"),
+    ("unknown", {}, "PRECHECK_FAILED"),
+    ("missing", {}, "PRECHECK_FAILED"),
+])
+async def test_left_or_unknown_participant_never_grants_group_write_access(participant, changes, expected):
+    from unittest.mock import AsyncMock
+
+    from telethon.errors import UserNotParticipantError
+    from telethon.tl.functions.channels import GetParticipantRequest
+    from telethon.tl.types import ChannelParticipantBanned, ChannelParticipantLeft, PeerUser
+
+    entity = SimpleNamespace(**{"megagroup": True, "username": "public_group", **changes})
+    if participant == "not_joined":
+        client = AsyncMock(side_effect=UserNotParticipantError(request=None))
+    else:
+        if participant == "left":
+            member = ChannelParticipantLeft(peer=PeerUser(41))
+        elif participant.startswith("banned"):
+            member = ChannelParticipantBanned(
+                peer=PeerUser(41), left=participant.endswith("left"), date=None, kicked_by=42,
+                banned_rights=SimpleNamespace(),
+            )
+        else:
+            member = None if participant == "missing" else SimpleNamespace(left=True)
+        client = AsyncMock(return_value=SimpleNamespace(participant=member))
+    status, reason = await TelegramOpportunityPreflightService()._group_write_status(client, entity)
+    assert status == expected
+    assert reason
+    assert all(isinstance(call.args[0], GetParticipantRequest) for call in client.await_args_list)

@@ -49,12 +49,36 @@ def text_language(text: str) -> str | None:
     return None
 
 
-def _fresh(value, now, window):
+def _fresh_timestamp(value, now, window) -> datetime | None:
     try:
         stamp = datetime.fromisoformat(str(value))
-        return stamp.tzinfo is not None and timedelta(0) <= now - stamp <= window
+        if stamp.tzinfo is not None and timedelta(0) <= now - stamp <= window:
+            return stamp
     except (TypeError, ValueError, OverflowError):
-        return False
+        return None
+    return None
+
+
+def saved_message_language(
+    metadata: dict, *, now: datetime, checked_window: timedelta = timedelta(days=14),
+) -> str | None:
+    """Estimate only the newest saved message. Never fall back to a title or an older post."""
+    checked = _fresh_timestamp(metadata.get("source_checked_at"), now, checked_window)
+    context = metadata.get("recent_context")
+    if not checked or not isinstance(context, (list, tuple)):
+        return None
+    newest = max(
+        (item for item in context if isinstance(item, dict) and type(item.get("message_id")) is int),
+        key=lambda item: item["message_id"], default={},
+    )
+    text = newest.get("text")
+    published = _fresh_timestamp(newest.get("published_at"), now, timedelta(days=14))
+    if (
+        newest.get("message_id", 0) <= 0 or not isinstance(text, str)
+        or not published or published > checked
+    ):
+        return None
+    return text_language(text)
 
 
 def saved_language_coverage(languages, registered, *, now=None):
@@ -64,19 +88,9 @@ def saved_language_coverage(languages, registered, *, now=None):
     for candidate in registered:
         meta = candidate.metadata
         peer = meta.get("telegram_entity_id")
-        if (
-            type(peer) is not int or peer <= 0
-            or not _fresh(meta.get("source_checked_at"), now, timedelta(minutes=30))
-        ):
+        if type(peer) is not int or peer <= 0:
             continue
-        messages = [
-            item for item in meta.get("recent_context") or ()
-            if isinstance(item, dict) and type(item.get("message_id")) is int
-        ]
-        newest = max(messages, key=lambda item: item["message_id"], default={})
-        if not _fresh(newest.get("published_at"), now, timedelta(days=14)):
-            continue
-        language = text_language(str(newest.get("text") or ""))
+        language = saved_message_language(meta, now=now, checked_window=timedelta(minutes=30))
         if language in languages:
             peers.setdefault(peer, set()).add(language)
     return {lang: sum(found == {lang} for found in peers.values()) for lang in languages}
@@ -150,10 +164,12 @@ def web_requests(product, icp, languages, budget):
     ][:budget]
 
 
-def language_order(languages, coverage, last, minimum):
-    """First explore the smallest segment, then rotate across unmet languages."""
+def language_order(languages, coverage, last, minimum, *, previous=None):
+    """Prefer the largest gap. Rotate on ties and after two turns in a row."""
     due = [code for code in languages if coverage is None or coverage.get(code, 0) < minimum]
     if last in due:
         pivot = due.index(last) + 1
-        return due[pivot:] + due[:pivot]
+        due = due[pivot:] + due[:pivot]
+        if previous == last:
+            return due
     return sorted(due, key=lambda code: (coverage or {}).get(code, 0))

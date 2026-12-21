@@ -45,7 +45,9 @@ class Channel:
 
     def __init__(self):
         self.source = SimpleNamespace(id=106, broadcast=True, megagroup=False)
-        self.discussion = SimpleNamespace(id=704, megagroup=True, min=False, join_to_send=True)
+        self.discussion = SimpleNamespace(
+            id=704, megagroup=True, min=False, join_to_send=True, username="founders_public_chat",
+        )
         self.joined = []
         self.post_id = 14
         self.post_discussion = 704
@@ -299,7 +301,7 @@ async def test_ineligible_channel_costs_no_qualification_and_cannot_join(monkeyp
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["mapping", "latest", "revoked"])
+@pytest.mark.parametrize("change", ["mapping", "latest", "revoked", "private_discussion", "project_pause"])
 async def test_membership_revalidates_saved_community_and_latest_post(monkeypatch, change):
     c = setup_scenario(monkeypatch)
     await c.adapter.refresh_registered(c.product, [c.icp])
@@ -307,6 +309,13 @@ async def test_membership_revalidates_saved_community_and_latest_post(monkeypatc
         c.channel.discussion.id = c.channel.post_discussion = 705
     elif change == "latest":
         c.channel.post_id += 1
+    elif change == "private_discussion":
+        c.channel.discussion.username = None
+    elif change == "project_pause":
+        project = c.store.get("customer_acquisition_projects", str(c.project))
+        c.store.put("customer_acquisition_projects", str(c.project), {
+            **project, "autopilot_pause_reason": "CUSTOMER",
+        })
     else:
         c.store.put(
             "customer_telegram_automation_authorization",
@@ -318,6 +327,21 @@ async def test_membership_revalidates_saved_community_and_latest_post(monkeypatc
             project_id=c.project,
             product_id=c.product.id,
             target_url=c.channel.url + "/14",
+        )
+    assert not c.channel.joined and not c.store.list_namespace(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("primary", [None, "founders_public_chat"])
+async def test_membership_checks_restrictions_on_active_discussion_aliases(monkeypatch, primary):
+    c = setup_scenario(monkeypatch)
+    await c.adapter.refresh_registered(c.product, [c.icp])
+    c.channel.discussion.username = primary
+    c.channel.discussion.usernames = [SimpleNamespace(active=True, username="Restricted_Alias")]
+    c.recovery.restriction_checker = lambda _, name: {} if name == "restricted_alias" else None
+    with pytest.raises(TelegramAutonomousJoinBlocked, match="KNOWN_ACCOUNT_COMMUNITY_RESTRICTION"):
+        await c.recovery.prepare_discussion_for_review(
+            project_id=c.project, product_id=c.product.id, target_url=c.channel.url + "/14",
         )
     assert not c.channel.joined and not c.store.list_namespace(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS)
 

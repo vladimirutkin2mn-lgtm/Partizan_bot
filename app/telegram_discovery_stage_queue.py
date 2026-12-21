@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from uuid import uuid4
 
 from app.runtime_store import RuntimeStateStore, get_runtime_store
@@ -49,8 +51,25 @@ def capture_telegram_rounds(product_id: object, rounds: list[str]) -> Iterator[N
         _refresh_rounds.reset(token)
 
 
+def public_candidate_ref(product_id, peer, handle, url) -> str | None:
+    """Bind evidence to an exact public registry entry without copying names or IDs to diagnostics."""
+    if (type(peer) is int and peer > 0 and isinstance(handle, str)
+            and re.fullmatch("[a-z][a-z0-9_]{4,31}", handle)
+            and handle not in {"joinchat", "share", "proxy", "login", "contact", "resolve"}
+            and str(url or "").lower().rstrip("/") in {f"https://t.me/{handle}", f"https://telegram.me/{handle}"}):
+        return sha256(f"{product_id}:{peer}:{handle}".encode()).hexdigest()
+    return None
+
+
 def inspection_diagnostics(stage: str, status: str, query: object, data: object) -> dict:
-    """Counts after connector exclusions, before qualification. Never expose IDs or raw results."""
+    """Only bounded counts. No IDs, messages or invitation URLs."""
+    if stage == "registry" and isinstance(data, dict):
+        batch = data.get("registry_batch")
+        if not isinstance(batch, dict) or set(batch) != {"verified", "unavailable", "retry"}:
+            return {}
+        if not all(type(n) is int and n >= 0 for n in batch.values()) or not 0 < sum(batch.values()) <= 3:
+            return {}
+        return {"registry_batch": batch}
     if (stage != "native" or status not in _QUERY_ATTEMPTS
             or not isinstance(query, str) or not query.strip() or not isinstance(data, dict)):
         return {}
@@ -259,7 +278,9 @@ class TelegramDiscoveryStageQueue:
         row = self._store.get(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, self._key(stage))
         if row is None:
             raise RuntimeError("Missing Telegram discovery stage checkpoint")
-        for key in ("inspected_count", "unseen_count", "inspection_partial"):
+        for key in (
+            "inspected_count", "unseen_count", "inspection_partial", "candidate_refs", "registry_batch",
+        ):
             row.pop(key, None)
         row.update(
             {
@@ -277,6 +298,11 @@ class TelegramDiscoveryStageQueue:
                 "gate": str(gate or "")[:100] or None,
             }
         )
+        refs = (inspection or {}).get("candidate_refs") if isinstance(inspection, dict) else None
+        if (stage == "native" and status in {"COMPLETED", "STAGED_UNVERIFIED"} and isinstance(refs, list)
+                and 0 < len(refs) <= min(10, row.get("unseen_count", 0))
+                and all(isinstance(ref, str) and re.fullmatch("[a-f0-9]{64}", ref) for ref in refs)):
+            row["candidate_refs"] = list(dict.fromkeys(refs))
         self._store.put(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, self._key(stage), row)
         if self._supplemental and stage == "paid":
             self._record_prospecting()

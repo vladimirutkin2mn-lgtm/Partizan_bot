@@ -409,6 +409,13 @@ async def test_completed_refresh_preserves_actual_search_before_cooldown_and_onl
     prepare(play.id)
     saved = store.get(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product_id))
     # An independent source check cannot orphan the previous completed search.
+    counts = {"attempted": 2, "joined_and_ready": 1, "already_ready": 0, "blocked": 1}
+    for report in ({**counts, "blocked": 2}, {**counts, "provider": "private"}, counts):
+        store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product_id),
+                  {**saved, "telegram_group_membership": report})
+        assert discovery.for_project(project_id).latest_search.membership == (
+            counts if report == counts else None
+        )
     TelegramDiscoveryStageQueue(store, product_id).start()
     payload = discovery.for_project(project_id)
     assert payload.latest_search.drafts_prepared == 1
@@ -701,3 +708,57 @@ def test_superseded_group_check_does_not_create_a_second_conversation(adaptive_r
     assert {row.handle: row.mode for row in preflight.selection.targets} == {
         "fixture_group": latest, "another_group": "GROUP_REPLY",
     }
+
+
+async def test_failed_checks_keep_their_own_reason_after_the_native_surface_disappears(
+    monkeypatch, adaptive_refresh,
+):
+    from app.customer_telegram_discovery_diagnostics import CustomerTelegramDiscoveryService
+
+    service, audience, project_id, _ = adaptive_refresh
+    reasons = {
+        "alpha": "ChannelPrivateError", "bravo": "FloodWaitError", "charlie": "TARGET_NOT_FOUND",
+        "delta": None, "echoo": None,
+    }
+    audience.live = lambda: [SimpleNamespace(url=f"https://t.me/{name}/1") for name in reasons]
+    original = audience.snapshot
+
+    def snapshot(product_id, hint=None):
+        view = original(product_id, hint)
+        if audience.adaptive_calls:
+            for item in view.opportunities:
+                item.metadata["surface_capabilities"] = {"comment": "UNAVAILABLE"}
+        return view
+
+    async def inspect(_, url, mode):
+        reason = reasons[url.split("/")[-2]]
+        return TelegramOpportunityPreflightResult(
+            status="PRECHECK_FAILED" if reason else "READY", reason=reason,
+            action_target_mode=mode, linked_chat_id=12345678,
+        )
+
+    monkeypatch.setattr(audience, "snapshot", snapshot)
+    monkeypatch.setattr(
+        "app.autonomous_opportunity_refresh.customer_live_opportunity_service.list_for_project", lambda _: [],
+    )
+    monkeypatch.setattr(service, "_preflight_target", AsyncMock(side_effect=inspect))
+    [result] = await service.run_once()
+    assert result["status"] == "REFRESHED" and result["adaptive_discovery_rounds"] == 3
+    assert service._preflight_target.await_count == 5
+    search = CustomerTelegramDiscoveryService(service._store).for_project(project_id).latest_search
+    assert (search.access.checked, search.access.ready, search.access.check_failed) == (5, 2, 3)
+    saved = result["telegram_target_selection"]
+    assert search.target_selection.model_dump(mode="json") == saved
+    assert {row.handle: row.access_failure for row in search.target_selection.targets} == {
+        "alpha": "COMMUNITY_UNAVAILABLE", "bravo": "TELEGRAM_WAIT", "charlie": "TARGET_NOT_FOUND",
+        "delta": None, "echoo": None,
+    }
+    assert all(key not in str(saved) for key in ("12345678", "ChannelPrivateError", "FloodWaitError"))
+    [failed, *rest] = sorted(saved["targets"], key=lambda row: row["handle"])
+    assert failed["access"] == "PRECHECK_FAILED"
+    for patch in (
+        {"access_failure": "private details"}, {"access_failure": {"reason": 1}},
+        {"access": "READY"}, {"reason": "PROCESSED"},
+    ):
+        invalid = {**saved, "targets": [{**failed, **patch}, *rest]}
+        assert TelegramTargetSelection.from_saved(invalid, search.draftable_targets) is None

@@ -95,6 +95,7 @@ class _Snapshot:
         # must still agree on every use. The private binding never grants P7 rights.
         return {
             "senders": _sender_versions(self.candidates),
+            "primary_grant_revision": list(self.limits.primary_grant_revision or ()),
             "keys": list(self.choice.extra_targets),
             "one": self.choice.one, "two": self.choice.two, "plays": list(self.play_ids),
             "targets": [t.snapshot_id for t in self.posts.targets if t.key in self.choice.extra_targets],
@@ -363,6 +364,7 @@ async def reconcile(store: RuntimeStateStore, settings: Settings):
         )
         snap = _capture(store, settings, owner, project, _now(), state)
     senders = _sender_versions(snap.candidates)
+    grant_revision = snap.limits.primary_grant_revision
     checks = [r for r in _access(state, snap.candidates) if r.valid_until > _now()]
     # Always establish the incumbent's baseline first. Do not open a second
     # session when quota, budget or the one remaining post makes uplift impossible.
@@ -377,7 +379,8 @@ async def reconcile(store: RuntimeStateStore, settings: Settings):
         )
         checks.extend(checked)
         snap = _capture(store, settings, owner, project, _now(), state, checks=checks)
-        if senders != _sender_versions(snap.candidates):
+        if (senders != _sender_versions(snap.candidates)
+                or snap.limits.primary_grant_revision != grant_revision):
             return
     now = _now()
     if now >= datetime.fromisoformat(leased["lease"]):

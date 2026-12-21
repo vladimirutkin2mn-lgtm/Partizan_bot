@@ -1122,6 +1122,39 @@ test('Telegram sources use registry decisions, preserve old snapshots and switch
   assert.deepEqual(ui.errors, []);
 });
 
+test('Telegram registry separates message language, source time and account access in both locales', async t => {
+  const item = {
+    community_id:'pending', title:'Книжный клуб', handle:'book_club', community_url:'https://t.me/book_club',
+    audience_decision:'UNKNOWN', snapshot_state:'UNVERIFIED', last_message_language:'en',
+    last_checked_at:'2026-12-20T16:56:00Z', write_access_checked_at:'2026-12-21T11:05:00Z',
+    write_access_state:'RECHECK_REQUIRED', write_access_failure:'COMMUNITY_UNAVAILABLE',
+  };
+  const rows = [item, {...item, community_id:'other', last_message_language:'<bad-code>',
+    write_access_checked_at:null, write_access_failure:'<bad-reason>'}];
+  const ui = await open('/workspace', { query:'?project=project-1',
+    respond:call => call.url.endsWith('/telegram-communities') ? rows : undefined,
+  }); t.after(ui.close);
+  const {d,w} = ui;
+  const card = d.querySelector('[data-community-id="pending"]');
+  const other = d.querySelector('[data-community-id="other"]');
+  assert.match(card.textContent, /Needs audience verification/);
+  assert.match(card.textContent, /Last source check · 20 Dec 2026.*19:56 MSK/);
+  assert.match(card.textContent, /Estimated language of the last saved message · EN/);
+  assert.match(card.textContent, /Last access check · 21 Dec 2026.*14:05 MSK/);
+  assert.match(card.textContent, /could not open the community or its discussion/);
+  assert.equal(card.querySelector('.tg-community-post a'), null);
+  assert.match(other.textContent, /last saved message · unknown/);
+  assert.doesNotMatch(other.innerHTML, /bad-code|bad-reason|Last access check/);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change', {bubbles:true})); await flush();
+  assert.match(card.textContent, /Последняя проверка источника · 20 дек.*19:56 МСК/);
+  assert.match(card.textContent, /Вероятный язык последнего сохранённого сообщения · EN/);
+  assert.match(card.textContent, /Последняя проверка доступа · 21 дек.*14:05 МСК/);
+  assert.match(card.textContent, /не смог открыть сообщество или обсуждение/);
+  assert.match(other.textContent, /последнего сохранённого сообщения · не определён/);
+  assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
+});
+
 test('a failing Telegram registry read never revives the previous contents as active sources', async t => {
   const ui = await open('/workspace', { query: '?project=project-1', fail: { '/customer/workspace/project-1/telegram-communities': 503 } }); t.after(ui.close);
   assert.match(ui.d.getElementById('tg-saved-list').textContent, /temporarily unavailable/);
@@ -1294,9 +1327,11 @@ test('Telegram search languages distinguish query intent from saved text evidenc
   const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture(), respond:call => {
     if (call.url.endsWith('/telegram-discovery')) return {
       activity, last_run_complete:true, stages:[
-        {stage:'registry', label:'Saved communities', status:'COMPLETED', candidate_count:3},
+        {stage:'registry', label:'Saved communities', status:'FAILED_RETRYABLE', candidate_count:13,
+         registry_batch:{verified:1, unavailable:1, retry:1}},
         {stage:'native', label:'Telegram search', status:'NO_FIT', search_query:'book club',
-          query_language:'en', language_coverage:{ru:3, en:0}, candidate_count:0},
+          query_language:'en', language_coverage:{ru:3, en:0}, candidate_count:2,
+          candidate_handles:['example_one','example_two','joinchat','+private','<script>']},
         {stage:'paid', label:'Web', status:'BLOCKED', candidate_count:0},
       ],
       additional_community_search:{started_at:activity.last_attempt_at, complete:true, stages:[
@@ -1307,8 +1342,13 @@ test('Telegram search languages distinguish query intent from saved text evidenc
   }}); t.after(ui.close);
   const {d, w} = ui;
   const labels = d.querySelectorAll('[data-stage-languages]');
+  const sourceList = d.querySelector('.tg-discovery-list');
+  assert.match(sourceList.textContent,/Selected this pass · 3.*Read · 1.*Unavailable · 1.*Retry · 1.*Saved records · 13/s);
+  assert.match(sourceList.textContent,/New public communities found · @example_one, @example_two/);
+  assert.doesNotMatch(sourceList.textContent,/joinchat|private|<script>/);
   assert.equal(labels.length, 1);
   assert.match(labels[0].textContent, /Query language · EN.*Saved communities by text language · RU 3 · EN 0/);
+  assert.match(labels[0].textContent, /suitable communities checked in the previous 30 minutes/);
   assert.match(d.querySelector('[data-additional-community-search]').textContent, /Query language · RU/);
   const picker = d.getElementById('partizan-ui-language');
   picker.value = 'ru'; picker.dispatchEvent(new w.Event('change', {bubbles:true})); await flush();
@@ -1324,6 +1364,7 @@ test('latest Telegram search separates access checks, source coverage and the cu
   const outcome = {
     started_at: activity.last_attempt_at, completed_at: activity.last_success_at,
     access: {checked:5, ready:1, join_required:1, excluded:3, blocked:2, check_failed:1, other:0},
+    membership:{attempted:3, joined_and_ready:1, already_ready:0, blocked:2},
     drafts_prepared:null,
   };
   const current = {action_id:'current-draft', platform:'TELEGRAM', action_type:'COMMENT', action_status:'PREPARED',
@@ -1349,6 +1390,7 @@ test('latest Telegram search separates access checks, source coverage and the cu
   assert.equal(d.getElementById('design-page-title').textContent, 'Activity');
   assert.match(summary.textContent, /Access checks.*5.*Write access confirmed.*1.*Join needed.*1.*Not ready after access check.*3/s);
   assert.match(summary.querySelector('[data-latest-search-drafts]').textContent, /Drafts are prepared separately.*Review queue/);
+  assert.match(summary.textContent, /Membership checks before search · 3.*Joined and verified · 1.*Access unconfirmed · 2/);
   assert.equal(d.querySelector('.discovery-source-details').open, false);
   const review = d.querySelector('#discovery-activity-status [data-latest-search-review]');
   assert.match(review.textContent, /1 Telegram draft needs review now/);
@@ -4108,9 +4150,11 @@ test('Telegram search shows earlier inspected candidates, a later cooldown and o
   assert.match(summary.querySelector('.telegram-publishing-status').textContent,/Каждое сообщение в Telegram/);
   assert.match(summary.querySelector('[data-latest-search-drafts]').textContent,/подготовлено черновиков · 1/);
   result.rounds = [result.rounds[1]];
+  pass.detail = 'Audience fit or access was unconfirmed at the time of this search';
   w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
   assert.equal(detail.querySelectorAll('.tg-discovery-row').length,2);
   assert.match(detail.textContent,/Последняя сохранённая попытка запроса в Telegram.*books <script>/s);
+  assert.match(detail.textContent,/На момент поиска аудитория или доступ ещё не были подтверждены/);
   assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
 });
 
@@ -4291,7 +4335,7 @@ test('pool compares shared draft capacity and only explicit clicks toggle auto-s
   t.after(ui.close);
   const dialog = await openPool(ui);
   assert.deepEqual(headers, ['1']);
-  assert.match(dialog.textContent, /No joining, sending or profile changes/);
+  assert.match(dialog.textContent, /The second account cannot join groups, send messages or change its profile/);
   assert.match(dialog.textContent, /@first_author.*Candidate @other_author.*24 hours/s);
   assert.match(dialog.textContent, /placement price unknown/);
   assert.doesNotMatch(dialog.textContent, /remain unassigned|Budget limit in placements|<script>/);
@@ -4300,6 +4344,7 @@ test('pool compares shared draft capacity and only explicit clicks toggle auto-s
   const enable = dialog.querySelector('.pool-toggle');
   enable.click(); enable.click(); await flush();
   assert.match(dialog.textContent, /assigned to drafts.*Assigned @other_author.*<script>example.*previous draft/s);
+  assert.match(dialog.textContent, /The second account cannot join groups/);
   assert.equal(dialog.querySelectorAll('.pool-draft').length, 2);
   assert.equal(dialog.querySelector('.pool-history .pool-draft').textContent.includes('previous draft'),true);
   assert.equal(dialog.querySelector('.pool-plan script,.pool-plan a,.pool-plan input'), null);

@@ -291,7 +291,9 @@ class ReadOnlyClient:
                 raise errors.UserNotParticipantError(request)
             if self.case == "denied":
                 raise errors.UserBannedInChannelError(request)
-            return SimpleNamespace()
+            if self.case == "missing_participant":
+                return SimpleNamespace()
+            return SimpleNamespace(participant=SimpleNamespace(banned_rights=None))
         pytest.fail("unexpected Telegram request")
 
 
@@ -356,6 +358,7 @@ async def test_opt_in_check_binds_real_sender_and_post_without_changing_storage(
     ("account", "ACCOUNT_CHANGED"), ("peer", "TARGET_CHANGED"), ("discussion", "TARGET_CHANGED"),
     ("post", "TARGET_CHANGED"), ("edited", "TARGET_CHANGED"), ("join", "JOIN_REQUIRED"),
     ("denied", "NO_WRITE_ACCESS"), ("offline", "PRECHECK_FAILED"), ("flood", "FLOOD_WAIT"),
+    ("missing_participant", "PRECHECK_FAILED"),
 ])
 async def test_remote_failure_cannot_give_access_or_leak_provider_details(live, case, status):
     live.client.case = case

@@ -118,9 +118,9 @@
     ['STALE', 'Refresh the list for a new comparison.', 'Обновите список для нового сравнения.'],
     ['PROJECT_PAUSED PROJECT_INACTIVE PROJECT_STOPPED', 'The project is paused or inactive.', 'Проект на паузе или отключён.'],
     ['TELEGRAM_CHANNEL_INACTIVE', 'Telegram is off for this project.', 'Telegram для проекта выключен.'],
-    ['TELEGRAM_MANUAL_REVIEW_REQUIRED TELEGRAM_JOINS_ENABLED',
-      'This mode requires manual review and automatic joining turned off.',
-      'Для этого режима нужно согласовывать каждую отправку и отключить автовступления.'],
+    ['TELEGRAM_MANUAL_REVIEW_REQUIRED',
+      'Auto-selection requires manual approval of each message.',
+      'Для автоподбора нужно согласовывать каждую отправку.'],
     ['TELEGRAM_DRAFTS_DISABLED TELEGRAM_MANDATE_INACTIVE TELEGRAM_AUTHORIZATION_MISSING',
       'Check permission to prepare Telegram drafts.', 'Проверьте разрешение на подготовку черновиков в Telegram.'],
     ['NO_CURRENT CURRENT_SENDER_UNAVAILABLE', 'Check the current sender in Channels.', 'Проверьте основного отправителя в разделе «Каналы».'],
@@ -324,11 +324,11 @@
   function scopeDescription(plan) {
     if (!plan) return registrationScope();
     if (plan.enabled) return tr(
-      'Auto-selection on · Channel comment drafts only. No joining, sending or profile changes.',
-      'Автоподбор включён для черновиков комментариев в каналах. Без вступлений, отправки и изменений профиля.');
+      'Auto-selection on · Channel comment drafts only. The second account cannot join groups, send messages or change its profile.',
+      'Автоподбор включён для черновиков комментариев в каналах. Второй аккаунт не вступает в группы, не отправляет сообщения и не меняет профиль.');
     return tr(
-      'At the next scheduled check, auto-selection verifies access and assigns another account to channel comment drafts if needed. No joining, sending or profile changes.',
-      'При следующей проверке автоподбор оценит доступ к каналам и при необходимости подключит второй аккаунт к черновикам. Без вступлений, отправки и изменений профиля.');
+      'The next scheduled check can assign a second account to channel comment drafts if needed. The second account cannot join groups, send messages or change its profile.',
+      'При следующей проверке автоподбор оценит доступ к каналам и при необходимости подключит второй аккаунт к черновикам. Второй аккаунт не вступает в группы, не отправляет сообщения и не меняет профиль.');
   }
   function renderList() {
     clearBody();

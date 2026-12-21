@@ -174,9 +174,10 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             self.last_legacy_reuse = legacy_reuse
             # Stage references before the observed post can be replaced by a fresh native snapshot.
             linked_count = stage_linked_community_leads(self._store, product.id)
-            registered = await telegram_adapter.refresh_registered(product, icps)
+            batch_report = {}
+            registered = await telegram_adapter.refresh_registered(product, icps, batch_report=batch_report)
             if queue is not None:
-                self._record_registry_stage(queue, registered)
+                self._record_registry_stage(queue, registered, batch_report)
             confirmed = [
                 candidate for candidate in registered
                 if candidate.metadata.get("community_fit_pass") is True
@@ -332,7 +333,9 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         return self._coverage_first_limit(collapsed, max_opportunities)
 
     @staticmethod
-    def _record_registry_stage(queue: TelegramDiscoveryStageQueue, registered: list) -> None:
+    def _record_registry_stage(
+        queue: TelegramDiscoveryStageQueue, registered: list, batch_report: dict,
+    ) -> None:
         attempted = [
             item for item in registered
             if item.metadata.get("registry_refresh_attempted") is True
@@ -341,7 +344,13 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             str(item.metadata.get("registry_refresh_status") or "")
             for item in registered
         }
-        if not registered:
+        batch = batch_report.get("registry_batch")
+        if batch:
+            if batch["retry"]:
+                status, reason = "FAILED_RETRYABLE", "NATIVE_PEER_INSPECTION_FAILED"
+            else:
+                status, reason = "COMPLETED", "PEER_INSPECTION_COMPLETED"
+        elif not registered:
             status, reason = "SKIPPED_NO_CANDIDATES", "EMPTY_REGISTRY"
         elif "DEFERRED_FLOOD_WAIT" in statuses:
             status, reason = "DEFERRED_RATE_LIMIT", "TELEGRAM_FLOOD_WAIT"
@@ -362,6 +371,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         queue.mark(
             "registry", status, reason=reason,
             candidate_count=len(registered), next_attempt_at=next_attempt,
+            inspection=batch_report,
             source="REGISTRY_NATIVE_REFRESH", gate="PUBLIC_HANDLES_ONLY",
         )
 
