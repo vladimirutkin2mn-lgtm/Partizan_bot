@@ -175,7 +175,10 @@ class CustomerAccountService:
     def read_project_for_session(self, *, session_token: str | None, project_id: UUID) -> dict:
         """Read an owned, live project without building a workspace or mutating session state."""
         account = self.account_for_session(session_token, cleanup_expired=False)
-        account_id = UUID(str(account["id"]))
+        return self.read_owned_project(account_id=UUID(str(account["id"])), project_id=project_id)
+
+    def read_owned_project(self, *, account_id: UUID, project_id: UUID) -> dict:
+        """Verify the current project grant for an authenticated owner or an existing queued intent."""
         project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
         if not project or project.get("deleted_at"):
             raise CustomerProjectNotFoundError(project_id)

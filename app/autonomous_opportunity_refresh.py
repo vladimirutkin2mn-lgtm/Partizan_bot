@@ -23,6 +23,7 @@ from app.customer_telegram_communities import (
     telegram_handle,
     timestamp,
 )
+from app.database_advisory_lock import runtime_advisory_lock
 from app.distribution_control_plane_service import distribution_control_plane_service
 from app.distribution_play_service import distribution_play_service
 from app.distribution_types import DistributionActionType, DistributionPlatform, OpportunityKind
@@ -63,10 +64,17 @@ from app.telegram_processed_targets import (
 )
 from app.telegram_public_post_links import canonical_public_post
 from app.telegram_search_languages import search_languages, usable_hint
+from app.telegram_search_requests import (
+    RECEIPT_NAMESPACE,
+    REFRESH_NAMESPACE,
+    REQUEST_NAMESPACE,
+    SEARCH_LOCK,
+    TelegramSearchRequests,
+)
 from app.telegram_target_selection import SelectionTrace, TelegramTargetSelection, plan_blocker, selection_row
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 
-AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE = "autonomous_opportunity_refresh"
+AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE = REFRESH_NAMESPACE
 DISTRIBUTION_LEARNING_NAMESPACE = "distribution_learning_entry"
 DEFAULT_AUTONOMOUS_DISCOVERY_INTERVAL_SECONDS = 6 * 60 * 60
 MIN_AUTONOMOUS_DISCOVERY_INTERVAL_SECONDS = 15 * 60
@@ -88,6 +96,7 @@ _CAPABILITY_BY_MODE = {
 }
 
 _COMPLETED_SEARCH_FIELDS = (
+    "manual_search",
     "product_id",
     "telegram_target_selection",
     "telegram_group_membership",
@@ -200,28 +209,43 @@ class AutonomousOpportunityRefreshService:
                 "autonomous opportunity refresh interval must be at least 900 seconds"
             )
 
-        now = datetime.now(UTC)
         results: list[dict] = []
+        recurring = product_id is None and not force
         for candidate in self._candidate_mandates(product_id):
-            previous = self._store.get(
-                AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
-                str(candidate.product_id),
-            )
-            if not self._due(previous, now=now, interval_seconds=interval_seconds, force=force):
-                results.append(
-                    {
-                        "product_id": str(candidate.product_id),
-                        "status": "NOT_DUE",
-                        "reason": "PERSISTENT_RETRY_BACKOFF" if previous and previous.get(
-                            "status"
-                        ) == "FAILED" else "NORMAL_DISCOVERY_INTERVAL",
-                        "next_attempt_at": (
-                            previous.get("next_attempt_at") if previous else None
-                        ),
-                        "last_success_at": previous.get("last_success_at") if previous else None,
-                    }
-                )
-                continue
+            results.append(await self._refresh_product(
+                candidate, interval_seconds=interval_seconds, force=force,
+                prepare_group_memberships=recurring and prepare_group_memberships,
+                prospect_telegram=recurring and prospect_telegram,
+            ))
+        return results
+
+    async def _refresh_product(
+        self, candidate: GrowthMandateView, *, interval_seconds: int, force: bool,
+        prepare_group_memberships: bool, prospect_telegram: bool,
+    ) -> dict:
+        key = str(candidate.product_id)
+        requests = TelegramSearchRequests(self._store)
+        with runtime_advisory_lock(self._store, SEARCH_LOCK, key) as acquired:
+            if not acquired:
+                return {"product_id": key, "status": "NOT_DUE", "reason": "SEARCH_IN_PROGRESS"}
+            now = datetime.now(UTC)
+            previous = self._store.get(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, key)
+            due = self._due(previous, now=now, interval_seconds=interval_seconds, force=force)
+            # Only the ordinary recurring worker may consume a workspace request.
+            # When the timer has fired, one regular pass satisfies both triggers.
+            consume_requests = prepare_group_memberships and prospect_telegram
+            request = requests.claim(candidate, now) if consume_requests else None
+            if not due and not request:
+                return {
+                    "product_id": key, "status": "NOT_DUE",
+                    "reason": "PERSISTENT_RETRY_BACKOFF" if previous.get(
+                        "status"
+                    ) == "FAILED" else "NORMAL_DISCOVERY_INTERVAL",
+                    "next_attempt_at": previous.get("next_attempt_at"),
+                    "last_success_at": previous.get("last_success_at"),
+                }
+            if not due:
+                prepare_group_memberships = request["binding"]["joins"]
 
             started_at = datetime.now(UTC)
             adaptive_rounds = 1
@@ -236,10 +260,11 @@ class AutonomousOpportunityRefreshService:
                 product = product_intake_service.get_product(candidate.product_id)
                 icps = icp_service.get(candidate.product_id)
                 project_id = self._project_id_for_product(candidate.product_id)
+                if not due and str(project_id) != request["binding"]["project_id"]:
+                    requests.finish(key, request, "CANCELLED", datetime.now(UTC))
+                    return {"product_id": key, "status": "NOT_DUE", "reason": "PROJECT_CHANGED"}
                 if (
                     prepare_group_memberships
-                    and not force
-                    and product_id is None
                     and project_id is not None
                     and candidate.autonomous_prepare
                     and {DistributionActionType.STANDALONE_POST, DistributionActionType.COMMENT}.intersection(
@@ -342,7 +367,7 @@ class AutonomousOpportunityRefreshService:
                     # If the first pass found no new hints, a full registry can still
                     # hide a shortage of writable posts. Use the same optional free
                     # prospecting path as for a full plan, never after an adaptive pass.
-                    if product_id is None and prospect_telegram and not force and adaptive_rounds == 1:
+                    if prospect_telegram and adaptive_rounds == 1:
                         prospect = getattr(self._audience_service, "prospect_telegram", None)
                         if callable(prospect):
                             try:
@@ -386,13 +411,16 @@ class AutonomousOpportunityRefreshService:
                     record["telegram_group_membership"] = membership
                 if last_completed := completed_refresh_evidence(previous):
                     record["last_completed_search"] = last_completed
-                self._store.put(
-                    AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
-                    str(candidate.product_id),
-                    record,
-                )
-                results.append(record)
-                continue
+                if request:
+                    # An extra failure has its own cooldown. Keep the last good
+                    # plan, evidence and regular timer intact in that case.
+                    requests.finish(key, request, "FAILED", failed_at,
+                                    refresh=record if due else None, previous=previous)
+                    if not due:
+                        record.update(manual_search=True, next_attempt_at=previous.get("next_attempt_at"))
+                else:
+                    self._store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, key, record)
+                return record
 
             completed_at = datetime.now(UTC)
             statuses = [result.status for result, _ in preflight.checked.values()]
@@ -460,13 +488,19 @@ class AutonomousOpportunityRefreshService:
                         DistributionActionType.STANDALONE_POST,
                     }
                 ]
-            self._store.put(
-                AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE,
-                str(candidate.product_id),
-                record,
-            )
-            results.append(record)
-        return results
+            if not due:
+                # A legacy row without an explicit timestamp still has a cadence.
+                scheduled_at = timestamp(previous.get("next_attempt_at")) or (
+                    timestamp(previous["last_success_at"]) + timedelta(seconds=interval_seconds)
+                )
+                record.update(manual_search=True, next_attempt_at=scheduled_at.isoformat(),
+                              next_attempt_reason="NORMAL_DISCOVERY_INTERVAL")
+            if request:
+                requests.finish(key, request, "COMPLETED", completed_at, refresh=record,
+                                previous=previous, source_retry_at=source_retry_at)
+            else:
+                self._store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, key, record)
+            return record
 
     async def _join_newly_checked_groups(
         self, project_id: UUID, mandate: GrowthMandateView, started_at: datetime,
@@ -1366,7 +1400,8 @@ class AutonomousOpportunityRefreshService:
 
     def reset(self) -> None:
         if self._store.ephemeral:
-            self._store.clear_namespace(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE)
+            for ns in (AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, REQUEST_NAMESPACE, RECEIPT_NAMESPACE):
+                self._store.clear_namespace(ns)
 
 
 autonomous_opportunity_refresh_service = AutonomousOpportunityRefreshService()

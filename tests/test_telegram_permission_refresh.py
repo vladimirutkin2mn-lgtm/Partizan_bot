@@ -11,6 +11,7 @@ from telethon.tl.functions.channels import GetParticipantRequest, JoinChannelReq
 from test_autonomous_opportunity_refresh_adaptive import _mandate
 from test_telegram_native_registry_replenishment import PaidSearchSpy
 from test_telegram_registered_native_refresh import _icp, _product, _snapshot, _stored
+from test_telegram_search_requests import bind_search_owner
 
 from app.action_drafting import DistributionActionDraftingService
 from app.audience_intelligence_service import InMemoryAudienceIntelligenceService
@@ -33,6 +34,7 @@ from app.telegram_research import (
     TelegramRecentContext,
     TelegramResearchConnector,
 )
+from app.telegram_search_requests import TelegramSearchRequests
 
 
 class Groups:
@@ -162,7 +164,7 @@ async def test_ordinary_discovery_has_no_join_side_effect_even_with_grant(monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["saved", "native", "identity_change", "manual"])
+@pytest.mark.parametrize("source", ["saved", "native", "identity_change", "manual", "workspace"])
 async def test_qualified_groups_join_and_reach_planning_in_the_same_search(monkeypatch, source):
     store, project, product = MemoryRuntimeStateStore(), uuid4(), _product()
     product.name = "Founders"
@@ -248,7 +250,25 @@ async def test_qualified_groups_join_and_reach_planning_in_the_same_search(monke
     monkeypatch.setattr(control + "list_campaign_slots", lambda: [slot])
     plans = InMemoryDistributionPlayService(store)
     monkeypatch.setattr(refresh + "distribution_play_service", plans)
-    row, = await service.run_once(prepare_group_memberships=source != "manual")
+    if source == "workspace":
+        bind_search_owner(store, project)
+        timer = (datetime.now(UTC) + timedelta(hours=4)).isoformat()
+        store.put("autonomous_opportunity_refresh", str(product.id), {
+            "product_id": str(product.id), "status": "REFRESHED",
+            "next_attempt_at": timer, "next_attempt_reason": "NORMAL_DISCOVERY_INTERVAL",
+        })
+        requests = TelegramSearchRequests(store)
+        queued = requests.enqueue(project, uuid4())
+        assert queued.state == "QUEUED" and queued.joins_allowed and not client.joined
+    row, = await service.run_once(
+        prepare_group_memberships=source != "manual", prospect_telegram=source == "workspace",
+    )
+    if source == "workspace":
+        assert row.get("manual_search") is True and row["next_attempt_at"] == timer
+        assert requests.view(project).state == "COMPLETED"
+        result = CustomerTelegramDiscoveryService(store).for_project(project)
+        assert result.latest_search.manual and result.latest_search.membership["joined_and_ready"] == 1
+        assert result.latest_search.draftable_targets == 1
     assert row["status"] == "REFRESHED", row
     assert not web.calls
     assert evaluations == ([] if source == "saved" else ["founders11"])

@@ -13,6 +13,8 @@
   let targetsSnapshot = null;
   let workspaceSnapshot = null;
   let discoveryReadState = null;
+  let manualAttempt = null;
+  let manualTimer = null;
 
   const escapeHtml = (value) => String(value == null ? '' : value).replace(/[&<>'"]/g, (char) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;',
@@ -154,6 +156,16 @@
       const top = root.querySelector('.telegram-activity-top');
       top.firstElementChild.textContent = 'Telegram';
       schedule.append(top, root.querySelector('.telegram-activity-heading'));
+
+      const manual = document.createElement('div');
+      manual.dataset.manualSearch = '';
+      manual.dataset.i18nIgnore = '';
+      manual.hidden = true;
+      manual.innerHTML = `<button type="button" class="button button-primary" data-request-search
+        aria-describedby="manual-search-note" disabled></button>
+        <p role="status" data-manual-status hidden></p><p id="manual-search-note"></p>`;
+      manual.querySelector('button').addEventListener('click', requestManualSearch);
+      schedule.append(manual);
 
       const result = document.createElement('section');
       result.className = 'telegram-search-result'; result.dataset.latestSearchResult = '';
@@ -398,6 +410,9 @@
   const renderSearchResult = (root, cached, value, readState) => {
     const record = cached?.latestSearch;
     const recordedCompletion = scheduleLabel(record?.completed_at);
+    const heading = recordedCompletion && record.manual === true
+      ? tr('Last completed search · manual', 'Последний завершённый поиск · внеплановый')
+      : tr('Last completed search', 'Последний завершённый поиск');
     const completed = recordedCompletion || scheduleLabel(value?.last_success_at);
     const access = recordedCompletion ? accessCounts(record.access) : null;
     const overview = root.querySelector('.task-latest-search');
@@ -405,10 +420,11 @@
       const accessSummary = access ? (access.checked
         ? tr(`${countText(access.checked, 'access check')}, ${access.ready} confirmed`,`Проверок доступа · ${access.checked}, право писать подтверждено · ${access.ready}`)
         : tr('No targets checked for write access','Право писать ни на одной площадке не проверялось')) : tr('Result details not recorded','Подробности результата не сохранены');
-      setOptionalText(overview, completed ? tr(`Last completed search · ${completed} MSK · ${accessSummary}`,`Последний завершённый поиск · ${completed} МСК · ${accessSummary}`) : '');
+      setOptionalText(overview, completed ? `${heading} · ${completed} ${tr('MSK','МСК')} · ${accessSummary}` : '');
     }
     const result = root.querySelector('[data-latest-search-result]');
     if (!result) return;
+    setText(result.querySelector('[data-latest-search-heading]'), heading);
     const prospect = cached?.additionalCommunitySearch;
     const time = scheduleLabel(prospect?.started_at);
     const sources = Array.isArray(prospect?.stages) ? prospect.stages : [];
@@ -462,6 +478,59 @@
     place(outcome, showCheck ? notice : details);
     place(publishing, showLimit ? notice : details);
     notice.hidden = !showCheck && !showLimit;
+  };
+
+  const manualBusy = run => ['QUEUED','RUNNING'].includes(run?.state);
+  const renderManualSearch = (root, run, activityState, readState) => {
+    const box = root.querySelector('[data-manual-search]');
+    if (!box) return;
+    box.hidden = !run;
+    const button = box.querySelector('button');
+    if (!run) {
+      button.disabled = true;
+      setOptionalText(box.querySelector('[data-manual-status]'), '');
+      setText(box.querySelector('#manual-search-note'), '');
+      return;
+    }
+    const attempt = manualAttempt?.projectId === currentProjectId() ? manualAttempt : null;
+    const posting = attempt?.posting;
+    const busy = manualBusy(run);
+    const blocked = ({PAUSED:'PAUSED', OFF:'INACTIVE', RESEARCH_ONLY:'INACTIVE',
+      ACTION_REQUIRED:'SETUP_REQUIRED', SEARCHING:'SEARCH_IN_PROGRESS'})[activityState] || run.reason;
+    button.disabled = Boolean(posting || busy || blocked || readState !== 'READY' || run.can_request !== true);
+    setText(button, posting ? tr('Requesting…','Отправляем запрос…')
+      : run.state === 'QUEUED' ? tr('Search queued','Поиск в очереди')
+      : run.state === 'RUNNING' ? tr('Searching…','Поиск идёт…')
+      : tr('Start search','Запустить поиск'));
+    const status = ({
+      QUEUED: tr('Usually starts within 5 minutes.', 'Обычно поиск начинается в течение 5 минут.'),
+      RUNNING: tr('Checking Telegram communities.', 'Проверяем сообщества в Telegram.'),
+      COMPLETED: tr('Search request completed', 'Запрос выполнен'),
+      CANCELLED: tr('Manual search cancelled', 'Внеплановый поиск отменён'),
+      EXPIRED: tr('Manual search request expired', 'Срок запроса на поиск истёк'),
+      FAILED: tr('Manual search failed', 'Внеплановый поиск не удался'),
+    })[run.state];
+    const retry = statusTime(run.retry_at);
+    const reason = ({
+      PAUSED: tr('Resume Partizan to search.', 'Для поиска возобновите работу проекта.'),
+      INACTIVE: tr('Telegram acquisition is off.', 'Привлечение через Telegram выключено.'),
+      SETUP_REQUIRED: tr('Check your Telegram settings.', 'Проверьте настройки Telegram.'),
+      SEARCH_IN_PROGRESS: tr('A search is already running.', 'Поиск уже идёт.'),
+      RETRY: tr('Waiting for a retry.', 'Ожидаем повторной проверки.'),
+      FLOOD_WAIT: tr('Telegram requested a pause.', 'Telegram запросил паузу.'),
+      COOLDOWN: tr('Wait before starting another search.', 'Между запусками нужна пауза.'),
+    })[blocked];
+    const limits = tr('The schedule and limits stay the same.', 'Расписание и лимиты сохраняются.');
+    const joins = run.joins_allowed === true
+      ? tr('Partizan may join eligible groups.', 'Партизан может вступить в подходящие группы.')
+      : tr('Auto-join is off.', 'Автовступления выключены.');
+    const message = posting ? '' : attempt?.failed && !busy && !blocked
+      ? tr('Could not confirm the request. Please try again.', 'Не удалось подтвердить запуск. Попробуйте ещё раз.')
+      : status ? [status, !busy && statusTime(run.completed_at)].filter(Boolean).join(' · ') : '';
+    setOptionalText(box.querySelector('[data-manual-status]'), message);
+    const unavailable = reason || tr('Search is unavailable.', 'Поиск пока недоступен.');
+    setText(box.querySelector('#manual-search-note'), busy || posting || (run.can_request === true && !blocked)
+      ? `${limits} ${joins}` : [unavailable, retry && tr(`Try after ${retry}.`, `Повторить можно после ${retry}.`)].filter(Boolean).join(' '));
   };
 
   const renderActivityStatus = () => {
@@ -527,6 +596,7 @@
         prefix === 'discovery-run' && state === 'SCHEDULED';
       put('last', scheduleLabel(value?.last_success_at) || 'Not available');
       renderSearchResult(root, cached, value, readState);
+      renderManualSearch(root, cached?.discovery?.manual_search, state, readState);
       put('publication', scheduleLabel(value?.last_publication_at) || 'Not available');
       put('nextLabel', state === 'SEARCHING' ? 'Current search' : state === 'RETRY_SCHEDULED' ? 'Next attempt' : 'Next search');
       put('next', next);
@@ -1124,23 +1194,94 @@
     }
   };
 
-  const loadDiscovery = async (projectId) => {
+  const searchRequestId = () => {
+    if (window.crypto.randomUUID) return window.crypto.randomUUID();
+    const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    return Array.from(bytes, (n, i) => ([4,6,8,10].includes(i) ? '-' : '') + n.toString(16).padStart(2,'0')).join('');
+  };
+
+  const clearDiscovery = projectId => {
+    discoveryReadState = {projectId, status:'FAILED'};
+    manualAttempt = null;
+    window.clearTimeout(manualTimer);
+    activitySnapshot = null; workspaceSnapshot = null; renderActivityStatus();
+  };
+
+  const pollManualSearch = (projectId, delay = 10000) => {
+    window.clearTimeout(manualTimer);
+    manualTimer = window.setTimeout(() => {
+      if (currentProjectId() !== projectId) return;
+      if (document.visibilityState === 'hidden') pollManualSearch(projectId);
+      else loadDiscovery(projectId, {polling:true});
+    }, delay);
+  };
+
+  const requestManualSearch = async event => {
+    const projectId = currentProjectId();
+    const run = activitySnapshot?.discovery?.manual_search;
+    if (event.currentTarget.disabled || !projectId || activitySnapshot?.projectId !== projectId ||
+        discoveryReadState?.status !== 'READY' || run?.can_request !== true || manualBusy(run) ||
+        manualAttempt?.posting) return;
+    // An unconfirmed request may already be in the queue. Reuse its ID on explicit retry.
+    const attempt = {projectId, posting:true, id:manualAttempt?.projectId === projectId ? manualAttempt.id : null};
+    manualAttempt = attempt;
+    ++discoveryGeneration;
+    window.clearTimeout(manualTimer);
+    renderActivityStatus();
+    const current = () => manualAttempt === attempt && currentProjectId() === projectId;
+    try {
+      attempt.id ||= searchRequestId();
+      const response = await fetch(`/customer/workspace/${encodeURIComponent(projectId)}/telegram-discovery/requests`, {
+        method:'POST', credentials:'same-origin', signal:window.AbortSignal.timeout?.(15000),
+        headers:{Accept:'application/json','Content-Type':'application/json','X-Partizan-Manual-Search':'1'},
+        body:JSON.stringify({request_id:attempt.id}),
+      });
+      if (!current()) return;
+      if ([401,403,404].includes(response.status)) {
+        document.getElementById(DISCOVERY_PANEL_ID)?.classList.add('hidden');
+        return clearDiscovery(projectId);
+      }
+      if (!response.ok) throw new Error('Search request not confirmed');
+      const result = await response.json();
+      if (!current()) return;
+      if (!result?.state) throw new Error('Missing search status');
+      manualAttempt = null;
+      activitySnapshot.discovery.manual_search = result;
+      renderActivityStatus();
+      if (manualBusy(result) || result.reason === 'SEARCH_IN_PROGRESS') pollManualSearch(projectId);
+      else if (result.state === 'COMPLETED') await load();
+      else await loadDiscovery(projectId);
+    } catch {
+      if (!current()) return;
+      attempt.posting = false;
+      attempt.failed = true;
+      await loadDiscovery(projectId);
+    }
+  };
+
+  const loadDiscovery = async (projectId, {polling = false, targetsLoading = false} = {}) => {
     const panel = ensureDiscoveryPanel();
-    if (!panel) return;
+    if (!panel || (manualAttempt?.projectId === projectId && manualAttempt.posting)) return;
+    window.clearTimeout(manualTimer);
+    const previous = activitySnapshot?.projectId === projectId ? activitySnapshot.discovery?.manual_search : null;
     const generation = ++discoveryGeneration;
     let hasNoSearchHistory = null;
-    discoveryReadState = { projectId, status: 'LOADING' }; renderActivityStatus();
+    if (!polling) {
+      discoveryReadState = { projectId, status: 'LOADING' }; renderActivityStatus();
+    }
     try {
       const response = await fetch(`/customer/workspace/${encodeURIComponent(projectId)}/telegram-discovery`, {
         credentials: 'same-origin',
+        cache: 'no-store', signal:window.AbortSignal.timeout?.(15000),
         headers: { Accept: 'application/json' },
       });
       if (currentProjectId() !== projectId) return;
       if (generation !== discoveryGeneration) return;
       if (response.status === 401 || response.status === 403 || response.status === 404) {
         panel.classList.add('hidden');
-        discoveryReadState = { projectId, status: 'FAILED' };
-        activitySnapshot = null; workspaceSnapshot = null; renderActivityStatus();
+        clearDiscovery(projectId);
         return;
       }
       if (!response.ok) throw new Error(`Telegram discovery unavailable (${response.status})`);
@@ -1150,10 +1291,25 @@
       discoveryReadState = { projectId, status: 'READY' };
       hasNoSearchHistory = payload?.status === 'NOT_RUN' && !payload.latest_search && !payload.last_run_at
         && !payload.additional_community_search && !payload.last_telegram_query && !['SEARCHING','SCHEDULED','RETRY_SCHEDULED'].includes(payload.activity?.state);
+      const run = payload?.manual_search;
+      if (manualBusy(run) || (run?.request_id && manualAttempt?.id === run.request_id)) manualAttempt = null;
+      if (manualBusy(run)) {
+        pollManualSearch(projectId);
+        if (polling && previous?.state === run.state && previous.request_id === run.request_id &&
+            activitySnapshot?.data?.state === payload.activity?.state) return;
+      } else if (run?.retry_at && !run.can_request) {
+        // The server decides whether a new request is allowed, even after a known wait.
+        const remaining = Date.parse(run.retry_at) - (Date.parse(payload.activity?.as_of) || Date.now());
+        if (remaining > 0) pollManualSearch(projectId, Math.min(remaining + 500, 2147483647));
+      }
       renderDiscovery(payload);
+      if (!targetsLoading && (manualBusy(previous) || (polling && !previous)) && !manualBusy(run)) {
+        await loadTargets(projectId);
+      }
     } catch (error) {
       if (currentProjectId() !== projectId) return;
       if (generation !== discoveryGeneration) return;
+      if (polling || manualBusy(previous)) pollManualSearch(projectId);
       discoveryReadState = { projectId, status: 'FAILED' };
       activitySnapshot = null; renderActivityStatus();
       renderError(panel, 'Telegram discovery progress is temporarily unavailable.');
@@ -1165,18 +1321,24 @@
     }
   };
 
+  const loadTargets = projectId => {
+    const generation = ++loadGeneration;
+    return Promise.allSettled([loadLive(projectId, generation), loadResearch(projectId), loadCommunities(projectId, generation)]);
+  };
+
   const load = async () => {
     const projectId = currentProjectId();
     if (!projectId) return;
     if (projectId !== lastProjectId) {
+      manualAttempt = null;
+      window.clearTimeout(manualTimer);
       communitiesTab = 'saved';
       targetsSnapshot = null;
       activitySnapshot = null; workspaceSnapshot = null; renderActivityStatus();
       [PANEL_ID, RESEARCH_PANEL_ID, DISCOVERY_PANEL_ID, COMMUNITIES_PANEL_ID].forEach(id => document.getElementById(id)?.classList.add('hidden'));
     }
     lastProjectId = projectId;
-    const generation = ++loadGeneration;
-    await Promise.allSettled([loadLive(projectId, generation), loadResearch(projectId), loadDiscovery(projectId), loadCommunities(projectId, generation)]);
+    await Promise.allSettled([loadTargets(projectId), loadDiscovery(projectId, {targetsLoading:true})]);
   };
 
   const refreshIfProjectChanged = () => {
@@ -1229,6 +1391,7 @@
 
   window.addEventListener('beforeunload', () => {
     if (refreshTimer) window.clearInterval(refreshTimer);
+    window.clearTimeout(manualTimer);
   });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot, { once: true });
   else boot();

@@ -1370,6 +1370,157 @@ const activityWorkspace = () => {
 const activityChannels = () => [{ ...channels[0], mode: 'AUTO', publisher_mode: 'CLIENT_OWNED',
   publisher_modes: [{ mode: 'CLIENT_OWNED', available: true }], connected: true }];
 
+const manualUrl = '/customer/workspace/project-1/telegram-discovery/requests';
+const manualIdle = {state:'IDLE', can_request:true, joins_allowed:true, request_id:null};
+
+test('manual Telegram search queues once, polls only the report and refreshes communities on completion', async t => {
+  const activity = activityExample();
+  const view = {activity, manual_search:manualIdle, stages:[]};
+  let poll, release, retry;
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:activityWorkspace(), beforeScripts:w => {
+    const timeout = w.setTimeout.bind(w);
+    w.setTimeout = (fn, ms, ...args) => {
+      if (ms === 600500) { retry = fn; return -2; }
+      if (ms !== 10000) return timeout(fn, ms, ...args);
+      poll = fn; return -1;
+    };
+    w.crypto.randomUUID = undefined;
+  }, respond:call => {
+    if (call.url.endsWith('/telegram-discovery')) return view;
+    if (call.url === manualUrl) return new Promise(resolve => { release = resolve; });
+  }}); t.after(ui.close);
+  const {d,w} = ui;
+  d.querySelector('.ws-nav [data-tab="activity"]').click(); await flush();
+  const box = d.querySelector('#discovery-activity-status .activity-v5-schedule [data-manual-search]');
+  const button = box.querySelector('button');
+  const schedule = d.getElementById('discovery-run-title').textContent;
+  assert.equal(d.querySelectorAll('[data-request-search]').length, 1);
+  assert.equal(button.textContent, 'Start search');
+  assert.match(box.textContent, /schedule and limits.*may join/);
+  assert.deepEqual(mutations(ui), []);
+  button.click(); button.click(); await flush();
+  const [post] = mutations(ui);
+  assert.equal(mutations(ui).length, 1); assert.equal(post.url, manualUrl);
+  assert.equal(post.method, 'POST'); assert.equal(post.credentials, 'same-origin');
+  assert.deepEqual(Object.keys(post.body), ['request_id']);
+  assert.match(post.body.request_id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.ok(button.disabled);
+  view.manual_search = {state:'QUEUED', request_id:post.body.request_id, can_request:false, joins_allowed:true};
+  release(view.manual_search); await flush();
+  assert.match(box.textContent,/Search queued.*within 5 minutes/s);
+  const before = ui.calls.length;
+  poll(); await flush();
+  assert.deepEqual(ui.calls.slice(before).map(c => c.url), [manualUrl.replace('/requests','')]);
+  view.manual_search.state = 'RUNNING'; poll(); await flush();
+  assert.ok(button.disabled); assert.match(box.textContent,/Checking Telegram communities/);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.match(box.textContent,/Поиск идёт.*Проверяем сообщества/s);
+  const now = new Date().toISOString();
+  view.latest_search = {completed_at:now, manual:true, access:{checked:3, ready:2, join_required:0, excluded:1}};
+  Object.assign(view.manual_search, {state:'COMPLETED', completed_at:now, reason:'COOLDOWN',
+    retry_at:new Date(Date.parse(activity.as_of) + 600000).toISOString()});
+  const finish = poll; poll = null;
+  finish(); await flush(); await flush();
+  assert.equal(poll,null);
+  assert.equal(ui.calls.slice(before).filter(c => c.url.endsWith('/telegram-communities')).length, 1);
+  assert.match(box.textContent,/Запрос выполнен.*Повторить можно после.*МСК/s);
+  assert.match(d.querySelector('[data-latest-search-heading]').textContent,/внеплановый/);
+  assert.equal(d.querySelector('[data-access-count="ready"]').textContent, '2');
+  assert.match(d.querySelector('[data-latest-search-drafts]').textContent,/готовит тексты отдельно/);
+  assert.ok(button.disabled);
+  retry(); await flush();
+  assert.ok(button.disabled);
+  Object.assign(view.manual_search, {reason:null, retry_at:null, can_request:true});
+  retry(); await flush();
+  assert.equal(button.disabled,false); assert.equal(button.textContent,'Запустить поиск');
+  picker.value = 'en'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.equal(d.getElementById('discovery-run-title').textContent,schedule);
+  assert.equal(mutations(ui).length,1); assert.deepEqual(ui.errors,[]);
+});
+
+test('manual Telegram search polls through a failed read and keeps a scheduled result distinct', async t => {
+  const data = {activity:activityExample(), stages:[], manual_search:{state:'RUNNING', can_request:false, request_id:'saved'}};
+  const fail = {};
+  let poll;
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:activityWorkspace(), fail, beforeScripts:w => {
+    const timeout = w.setTimeout.bind(w);
+    w.setTimeout = (fn, ms, ...args) => {
+      if (ms !== 10000) return timeout(fn, ms, ...args);
+      poll = fn; return -1;
+    };
+  }, respond:call => call.url.endsWith('/telegram-discovery') ? data : undefined}); t.after(ui.close);
+  const box = ui.d.querySelector('[data-manual-search]');
+  fail[manualUrl.replace('/requests','')] = 503;
+  const read = poll; poll = null; read(); await flush();
+  assert.ok(box.hidden); assert.ok(box.querySelector('button').disabled);
+  delete fail[manualUrl.replace('/requests','')];
+  data.latest_search = {manual:false, completed_at:data.activity.last_success_at};
+  data.manual_search = {state:'COMPLETED', completed_at:data.activity.last_success_at, can_request:true};
+  const count = ui.calls.filter(c => c.url.endsWith('/telegram-communities')).length;
+  poll(); await flush(); await flush();
+  assert.equal(box.hidden,false);
+  assert.match(box.textContent,/Search request completed/);
+  assert.equal(ui.d.querySelector('[data-latest-search-heading]').textContent,'Last completed search');
+  assert.equal(ui.calls.filter(c => c.url.endsWith('/telegram-communities')).length,count+1);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('manual Telegram search resumes from saved state, honours blocks and hides on old responses', async t => {
+  const data = {activity:activityExample(), stages:[], manual_search:{state:'QUEUED', can_request:false, request_id:'stored'}};
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:activityWorkspace(), respond:call =>
+    call.url.endsWith('/telegram-discovery') ? data : undefined}); t.after(ui.close);
+  const {d,w} = ui, box = d.querySelector('[data-manual-search]'), button = box.querySelector('button');
+  assert.match(box.textContent,/Search queued/); assert.ok(button.disabled);
+  const reload = async () => {w.dispatchEvent(new w.CustomEvent('partizan:workspace-ready')); await flush();};
+  for (const [reason, wording] of [['PAUSED',/Resume Partizan/], ['SETUP_REQUIRED', /Check your Telegram/],
+    ['FLOOD_WAIT', /Telegram requested/], ['RETRY', /Waiting for a retry/], ['INACTIVE', /acquisition is off/],
+    ['SEARCH_IN_PROGRESS', /already running/]]) {
+    data.manual_search = {state:'FAILED',can_request:false,reason}; await reload();
+    assert.match(box.textContent,wording); assert.ok(button.disabled); button.click();
+  }
+  data.manual_search = null; await reload();
+  assert.ok(box.hidden); button.click();
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('manual Telegram search retries an ambiguous request with the same ID and re-reads the queue on conflict', async t => {
+  const view = {activity:activityExample(), stages:[], manual_search:{...manualIdle,joins_allowed:false}};
+  const fail = {[manualUrl]:503};
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:activityWorkspace(), fail, respond:call =>
+    call.url.endsWith('/telegram-discovery') ? view : undefined}); t.after(ui.close);
+  const box = ui.d.querySelector('[data-manual-search]'), button = box.querySelector('button');
+  assert.match(box.textContent,/Auto-join is off/);
+  button.click(); await flush(); await flush();
+  assert.match(box.textContent,/Could not confirm/); assert.equal(button.disabled,false);
+  fail[manualUrl] = 409;
+  view.manual_search = {state:'RUNNING', request_id:'another-request', can_request:false};
+  button.click(); await flush(); await flush();
+  const posts = mutations(ui);
+  assert.equal(posts.length,2); assert.equal(posts[0].body.request_id,posts[1].body.request_id);
+  assert.ok(button.disabled); assert.match(box.textContent,/Searching/);
+  assert.doesNotMatch(box.textContent,/confirm|409|503/); assert.deepEqual(ui.errors,[]);
+});
+
+test('manual Telegram search ignores late responses across projects and does not post after session loss', async t => {
+  const fail = {};
+  let finish;
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:activityWorkspace(), fail, respond:call => {
+    if (call.url.endsWith('/telegram-discovery')) return {activity:activityExample(),stages:[],manual_search:manualIdle};
+    if (call.url === manualUrl) return new Promise(resolve => {finish = resolve;});
+  }}); t.after(ui.close);
+  const {w,d} = ui, box = d.querySelector('[data-manual-search]'), button = box.querySelector('button');
+  button.click(); await flush();
+  w.history.replaceState({},'', '/workspace?project=other'); w.dispatchEvent(new w.PopStateEvent('popstate'));
+  await flush(); await flush();
+  finish({state:'QUEUED', request_id:'earlier-project',can_request:false}); await flush();
+  assert.equal(button.disabled,false); assert.doesNotMatch(box.textContent,/queued/);
+  fail[manualUrl.replace('project-1','other')] = 403;
+  button.click(); await flush();
+  assert.ok(box.hidden); button.click();
+  assert.equal(mutations(ui).length,2); assert.deepEqual(ui.errors,[]);
+});
+
 test('Telegram search languages distinguish query intent from saved text evidence in both locales', async t => {
   const activity = activityExample();
   const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture(), respond:call => {

@@ -783,6 +783,32 @@ body.workspace-task-layout #design-budget #balance-available { font:700 35px/1.2
 #discovery-activity-status .telegram-activity-controls:has([data-activity-actions]:empty) {
   display: none;
 }
+#discovery-activity-status [data-manual-search]:not([hidden]) {
+  display: grid;
+  gap: 6px;
+  margin-top: 14px;
+}
+#discovery-activity-status [data-request-search] {
+  justify-self: start;
+  min-height: 42px;
+  max-width: 100%;
+  white-space: normal;
+}
+#discovery-activity-status [data-request-search]:disabled {
+  background: #eaf2ee;
+  color: #355f50;
+  opacity: 1;
+  cursor: default;
+}
+#discovery-activity-status [data-manual-search] p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+}
+#discovery-activity-status #manual-search-note {
+  color: var(--rd-muted);
+  font-size: 12px;
+}
 #discovery-activity-status .telegram-search-result-title {
   justify-content: space-between;
   row-gap: 4px;
@@ -944,7 +970,8 @@ body.workspace-task-layout #design-budget #balance-available { font:700 35px/1.2
   #discovery-activity-status .telegram-activity-heading h2 {
     font-size: 18px;
   }
-  #discovery-activity-status .activity-v5-review .button {
+  #discovery-activity-status .activity-v5-review .button,
+  #discovery-activity-status [data-request-search] {
     width: 100%;
   }
 }
