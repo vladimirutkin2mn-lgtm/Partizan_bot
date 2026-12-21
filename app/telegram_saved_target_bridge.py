@@ -17,7 +17,9 @@ from pydantic import ValidationError
 from app.distribution_schemas import AudienceDistributionMapView
 from app.distribution_types import DistributionPlatform, OpportunityKind
 from app.runtime_store import RuntimeStateStore
+from app.telegram_group_suitability import group_suitability
 from app.telegram_opportunity_identity import community_entity
+from app.telegram_search_languages import search_languages
 
 _MAP_NS = "audience_distribution_map"
 _OPPORTUNITY_NS = "audience_distribution_opportunity"
@@ -27,6 +29,7 @@ _LINK = re.compile(r"^https://t\.me/([a-zA-Z][a-zA-Z0-9_]{4,31})/(\d+)$")
 _NATIVE_KEYS = {
     "telegram_entity_id", "handle", "native_research_status", "source_checked_at",
     "last_activity_at", "member_count", "about", "recent_context",
+    "group_evidence_version", "group_language_evidence", "group_suitability", "telegram_peer_type",
     "surface_capabilities", "linked_discussion_id", "surface_kind",
     "source_post_category", "conversation_signals",
     "community_fit_reason", "community_fit_pass", "community_fit_terms",
@@ -209,6 +212,13 @@ def sync_verified_telegram_opportunity(
         else "REVIEW_REQUIRED"
     )
     can_act = _actionable_latest(observed, handle, candidate_kind, timestamp)
+    if candidate_kind == OpportunityKind.GROUP:
+        # A legacy opportunity can retain a terminal audience verdict while
+        # the newly inspected group has gone quiet or changed language.
+        intake = store.get("product_intake", str(product_id)) or {}
+        languages = search_languages(intake.get("product"))
+        new["group_suitability"] = group_suitability(observed, languages, now=timestamp)
+        can_act = can_act and new["group_suitability"] == "ELIGIBLE"
     if can_act:
         new["action_target_url"] = str(observed["action_target_url"])
         new["action_target_specific"] = (
@@ -221,7 +231,9 @@ def sync_verified_telegram_opportunity(
         new["action_target_specific"] = False
         new["actionability"] = "RESEARCH_ONLY"
         new["community_only_reason"] = (
-            "AUDIENCE_FIT_UNCONFIRMED"
+            "GROUP_" + new["group_suitability"]
+            if candidate_kind == OpportunityKind.GROUP and new["group_suitability"] != "ELIGIBLE"
+            else "AUDIENCE_FIT_UNCONFIRMED"
             if observed.get("community_fit_pass") is not True
             else "LATEST_NATIVE_TARGET_NOT_ELIGIBLE"
         )

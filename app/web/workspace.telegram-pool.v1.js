@@ -138,17 +138,18 @@
       'The available balance needs verification.', 'Нужно сверить доступный остаток бюджета.'],
     ['TELEGRAM_HISTORY_INVALID TELEGRAM_OUTCOME_UNKNOWN TELEGRAM_LIMIT_UNKNOWN',
       'The remaining limit needs verification.', 'Пока не удалось подтвердить остаток лимита.'],
-    ['NO_ACTIVE_PLAN', 'No eligible posts in the active plan.', 'В действующем плане пока нет подходящих постов.'],
+    ['NO_ACTIVE_PLAN', 'No eligible discussions in the active plan.', 'В действующем плане пока нет подходящих обсуждений.'],
     ['FLOOD_WAIT', 'Waiting for Telegram to allow another check.', 'Ждём, когда Telegram разрешит следующую проверку.'],
     ['ACCOUNT_CHANGED', 'The sender needs to be verified again.', 'Нужно заново проверить отправителя.'],
-    ['JOIN_REQUIRED', 'Commenting requires membership.', 'Для комментариев нужно вступить в сообщество.'],
-    ['NO_WRITE_ACCESS NO_DISCUSSION', 'Commenting unavailable.', 'В этих обсуждениях нельзя комментировать.'],
-    ['NO_FRESH_TARGETS', 'Waiting for fresh posts from the next search.', 'Ждём свежих постов из следующего поиска.'],
+    ['JOIN_REQUIRED', 'Writing requires membership.', 'Чтобы писать, нужно вступить в сообщество.'],
+    ['NO_WRITE_ACCESS NO_DISCUSSION', 'Posting is unavailable.', 'В этих обсуждениях нельзя писать.'],
+    ['GROUP_UNAVAILABLE', 'No fresh, eligible group conversation was verified.', 'Не удалось подтвердить свежее обсуждение в подходящей группе.'],
+    ['NO_FRESH_TARGETS', 'Waiting for fresh posts or group messages from the next search.', 'Ждём свежих постов или сообщений в группах из следующего поиска.'],
     ['ACCESS_UNVERIFIED PRECHECK_FAILED', 'Access to discussions is unconfirmed.', 'Доступ к обсуждениям ещё не подтверждён.'],
     ['CADENCE', 'Waiting for the interval between messages.', 'Действует интервал между сообщениями.'],
-    ['FORMAT_UNAVAILABLE', 'No eligible channel posts for comments.', 'Пока нет подходящих постов для комментариев.'],
+    ['FORMAT_UNAVAILABLE', 'No eligible channel or group drafts.', 'Пока нет доступных черновиков для каналов или групп.'],
     ['ALREADY_HANDLED', 'These discussions are already covered.', 'Эти обсуждения уже обработаны.'],
-    ['TARGET_CHANGED TARGET_UNVERIFIED TARGET_CONFLICT TARGET_STALE', 'The posts need a fresh check.', 'Нужно заново проверить посты.'],
+    ['TARGET_CHANGED TARGET_UNVERIFIED TARGET_CONFLICT TARGET_STALE', 'The discussions need a fresh check.', 'Нужно заново проверить обсуждения.'],
     ['RESTRICTED', 'Community restrictions apply.', 'Действуют ограничения сообщества.'],
     ['DRAFT_PENDING', 'Waiting for the next draft.', 'Ожидаем черновик.'],
     ['UNIQUE_TARGETS_EXHAUSTED', 'The current account covers all eligible discussions.',
@@ -286,8 +287,8 @@
     }
     const detail = el('details');
     detail.append(el('summary', tr('How this was calculated', 'Как считали')));
-    detail.append(el('p', tr('Only eligible comments on channel posts count. When enabled, auto-selection runs with the next scheduled planning cycle.',
-      'Учитываем только разрешённые комментарии к постам каналов. Если автоподбор включён, планировщик проверит доступ при следующем запуске.')));
+    detail.append(el('p', tr('We count channel discussions and groups with verified writing access. A reply and a standalone message in one group count once.',
+      'Учитываем обсуждения каналов и группы с подтверждённым доступом. Ответ и отдельное сообщение в одной группе считаем один раз.')));
     const stats = el('dl', '', 'pool-limits');
     const add = (label, value) => {
       const row = el('div');
@@ -324,11 +325,11 @@
   function scopeDescription(plan) {
     if (!plan) return registrationScope();
     if (plan.enabled) return tr(
-      'Auto-selection on · Channel comment drafts only. The second account cannot join groups, send messages or change its profile.',
-      'Автоподбор включён для черновиков комментариев в каналах. Второй аккаунт не вступает в группы, не отправляет сообщения и не меняет профиль.');
+      'Auto-selection on · Channel and group drafts only. The second account cannot join groups, send messages or change its profile.',
+      'Автоподбор включён для черновиков в каналах и группах. Второй аккаунт не вступает в группы, не отправляет сообщения и не меняет профиль.');
     return tr(
-      'The next scheduled check can assign a second account to channel comment drafts if needed. The second account cannot join groups, send messages or change its profile.',
-      'При следующей проверке автоподбор оценит доступ к каналам и при необходимости подключит второй аккаунт к черновикам. Второй аккаунт не вступает в группы, не отправляет сообщения и не меняет профиль.');
+      'The next scheduled check can assign a second account to channel and group drafts if needed. The second account cannot join groups, send messages or change its profile.',
+      'При следующей проверке автоподбор оценит доступ к каналам и группам и при необходимости подключит второй аккаунт к черновикам. Второй аккаунт не вступает в группы, не отправляет сообщения и не меняет профиль.');
   }
   function renderList() {
     clearBody();

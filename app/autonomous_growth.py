@@ -669,6 +669,18 @@ class AutonomousGrowthSweepService:
             return self._record(**fields, outcome=AutonomousGrowthOutcome.BLOCKED, reasons=check.reasons)
         try:
             with scheduled_workspace_llm_cost_context(self._store, product.id):
+                # This turn already passed the manual group scope and mandate.
+                # A pool assignment can only produce a non-executable preview.
+                preview = await route_pool_draft(self._store, product=product, play=play, mandate=mandate)
+                if preview is not None:
+                    ready = preview == "READY"
+                    return self._record(
+                        **fields, outcome=(
+                            AutonomousGrowthOutcome.SKIPPED if ready else AutonomousGrowthOutcome.BLOCKED
+                        ),
+                        reasons=["Saved an account pool preview without a publication action"
+                                 if ready else "Telegram pool preview unavailable for this target"],
+                    )
                 plan = await self._drafting_service.prepare_telegram_group_review(
                     product=product, play=play, scope=scope,
                 )

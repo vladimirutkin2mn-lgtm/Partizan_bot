@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from uuid import UUID
 
 from app.audience_intelligence_service import (
@@ -46,6 +47,8 @@ from app.telegram_discovery_strategy import (
 from app.telegram_group_discovery import choose_manual_group_targets, explain_group_drafts
 from app.telegram_group_draft_history import group_is_reserved, pending_group_review_scopes
 from app.telegram_group_format import latest_group_message
+from app.telegram_group_suitability import group_suitability
+from app.telegram_native_flood_wait import research_flood_wait_until
 from app.telegram_opportunity_preflight import (
     TelegramOpportunityPreflightResult,
     TelegramOpportunityPreflightService,
@@ -58,7 +61,8 @@ from app.telegram_processed_targets import (
     telegram_target_keys,
     telegram_target_peer,
 )
-from app.telegram_search_languages import usable_hint
+from app.telegram_public_post_links import canonical_public_post
+from app.telegram_search_languages import search_languages, usable_hint
 from app.telegram_target_selection import SelectionTrace, TelegramTargetSelection, plan_blocker, selection_row
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 
@@ -139,6 +143,7 @@ class _RefreshPreflight:
     contextual_replies: dict[str, str] = field(default_factory=dict)
     group_evidence: dict[UUID, tuple[str, int | None]] = field(default_factory=dict)
     checked_messages: dict[str, tuple[int, str]] = field(default_factory=dict)
+    channel_posts: dict[str, str | None] = field(default_factory=dict)
 
     def bind(self, publisher: tuple[UUID, str, str] | None) -> None:
         if self.publisher != publisher:
@@ -154,7 +159,7 @@ class AutonomousOpportunityRefreshService:
 
     Discovery reads public evidence and refreshes Distribution Plays. Ordinary calls do
     not mutate Telegram. The recurring worker may explicitly request a separate,
-    opted-in group membership step before discovery. This service never sends content.
+    opted-in membership check before and during discovery. This service never sends content.
 
     The refresh is adaptive: after the first discovery pass it checks explicit Telegram
     participation targets with the connected customer account. If fewer than the target
@@ -226,12 +231,14 @@ class AutonomousOpportunityRefreshService:
             telegram_rounds: list[str] = []
             draftable_count = 0
             membership: dict[str, int] | None = None
+            discovery_options = {}
             try:
                 product = product_intake_service.get_product(candidate.product_id)
                 icps = icp_service.get(candidate.product_id)
                 project_id = self._project_id_for_product(candidate.product_id)
                 if (
                     prepare_group_memberships
+                    and not force
                     and product_id is None
                     and project_id is not None
                     and candidate.autonomous_prepare
@@ -239,14 +246,21 @@ class AutonomousOpportunityRefreshService:
                         candidate.allowed_actions
                     )
                 ):
+                    visited: set[str] = set()
                     membership = await self._prepare_saved_memberships_for_review(
-                        project_id, candidate.product_id, candidate.allowed_actions,
-                    )
+                        project_id, candidate.product_id, candidate.allowed_actions, seen=visited,
+                    ) or {}
+                    if (DistributionActionType.STANDALONE_POST in candidate.allowed_actions
+                            and isinstance(self._audience_service, InMemoryAudienceIntelligenceService)):
+                        discovery_options["prepare_telegram_groups"] = partial(
+                            self._join_newly_checked_groups, project_id, candidate,
+                            started_at, visited, membership,
+                        )
                 with (
                     scheduled_workspace_llm_cost_context(self._store, product.id),
                     capture_telegram_rounds(product.id, telegram_rounds),
                 ):
-                    distribution = await self._audience_service.discover(product, icps)
+                    distribution = await self._audience_service.discover(product, icps, **discovery_options)
 
                 if attempted := self._attempted_hypothesis(distribution):
                     attempted_hints.add(attempted)
@@ -307,6 +321,7 @@ class AutonomousOpportunityRefreshService:
                                 icps,
                                 telegram_hints=selected_hints,
                                 merge_existing=True,
+                                **discovery_options,
                             )
                         if attempted := self._attempted_hypothesis(distribution):
                             attempted_hints.add(attempted)
@@ -340,6 +355,7 @@ class AutonomousOpportunityRefreshService:
                 plays = distribution_play_service.generate(
                     product,
                     distribution,
+                    allow_empty_refresh=project_id is not None,
                     **planning_inputs,
                 )
             except Exception as exc:
@@ -366,7 +382,7 @@ class AutonomousOpportunityRefreshService:
                     "last_success_at": previous.get("last_success_at") if previous else None,
                     "updated_at": failed_at.isoformat(),
                 }
-                if membership is not None:
+                if membership:
                     record["telegram_group_membership"] = membership
                 if last_completed := completed_refresh_evidence(previous):
                     record["last_completed_search"] = last_completed
@@ -386,7 +402,7 @@ class AutonomousOpportunityRefreshService:
             source_retry_at = (
                 self._next_source_retry(candidate.product_id, after=started_at, now=completed_at)
                 if distribution.opportunity_count == 0
-                and plays.ready_count == 0
+                and (plays is None or plays.ready_count == 0)
                 and not statuses
                 else None
             )
@@ -402,8 +418,8 @@ class AutonomousOpportunityRefreshService:
                     "AWAITING_SOURCE_RETRY" if source_retry_at else "NORMAL_DISCOVERY_INTERVAL"
                 ),
                 "opportunity_count": distribution.opportunity_count,
-                "play_count": plays.play_count,
-                "ready_play_count": plays.ready_count,
+                "play_count": plays.play_count if plays else 0,
+                "ready_play_count": plays.ready_count if plays else 0,
                 "telegram_preflight_project_id": str(project_id) if project_id else None,
                 "telegram_preflight_checked": len(statuses),
                 "telegram_preflight_ready": statuses.count("READY"),
@@ -423,7 +439,7 @@ class AutonomousOpportunityRefreshService:
                 "last_success_at": completed_at.isoformat(),
                 "updated_at": completed_at.isoformat(),
             }
-            if membership is not None:
+            if membership:
                 record["telegram_group_membership"] = membership
             # Store only references to the exact source rounds and this generation's
             # Telegram plans. A later sweep can reuse a target or rebind an old draft.
@@ -452,18 +468,39 @@ class AutonomousOpportunityRefreshService:
             results.append(record)
         return results
 
+    async def _join_newly_checked_groups(
+        self, project_id: UUID, mandate: GrowthMandateView, started_at: datetime,
+        visited: set[str], report: dict[str, int],
+    ) -> set[str]:
+        """Share a per-search ledger across all rounds, including failed checks."""
+        joined: set[str] = set()
+        counts = await self._prepare_saved_memberships_for_review(
+            project_id, mandate.product_id, mandate.allowed_actions,
+            seen=visited, checked_since=started_at, newly_joined=joined,
+        )
+        for key, count in (counts or {}).items():
+            report[key] = report.get(key, 0) + count
+        return joined
+
     async def _prepare_saved_memberships_for_review(
-        self, project_id: UUID, product_id: UUID, allowed_actions,
+        self, project_id: UUID, product_id: UUID, allowed_actions, *,
+        seen: set[str] | None = None, checked_since: datetime | None = None,
+        newly_joined: set[str] | None = None,
     ) -> dict[str, int] | None:
         project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
         authorization = self._store.get(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project_id)) or {}
         if (
             project.get("deleted_at")
+            or project.get("archived_at")
+            or project.get("autopilot_pause_reason")
+            or project.get("status") in {"PAUSED", "ARCHIVED", "DELETED"}
             or str(project.get("product_id")) != str(product_id)
             or (project.get("channel_preferences") or {}).get("TELEGRAM") != "AUTO"
             or (project.get("channel_publisher_modes") or {}).get("TELEGRAM") != "CLIENT_OWNED"
             or authorization.get("status") != TelegramAutomationStatus.ENABLED.value
             or authorization.get("allow_community_joins") is not True
+            or authorization.get("paused_at") or authorization.get("revoked_at")
+            or research_flood_wait_until(self._store, now=datetime.now(UTC)) is not None
         ):
             return None
         restrictions = TelegramCommunityRestrictionMemory(self._store)
@@ -472,9 +509,13 @@ class AutonomousOpportunityRefreshService:
 
         registry = TelegramCommunityRegistry(self._store)
         counts = {"attempted": 0, "joined_and_ready": 0, "already_ready": 0, "blocked": 0}
-        seen = set()
+        seen = seen if seen is not None else set()
+        intake = self._store.get("product_intake", str(product_id)) or {}
+        languages = search_languages(intake.get("product"))
         for row in registry.list_for_product(product_id):
             channel = row.get("kind") == OpportunityKind.CHANNEL.value
+            if channel and checked_since is not None:
+                continue
             action = DistributionActionType.COMMENT if channel else DistributionActionType.STANDALONE_POST
             if (row.get("kind") not in {OpportunityKind.CHANNEL.value, OpportunityKind.GROUP.value}
                     or action not in allowed_actions):
@@ -483,8 +524,13 @@ class AutonomousOpportunityRefreshService:
             if (
                 metadata.get("audience_decision") != "CONFIRMED"
                 or metadata.get("native_research_status") != "VERIFIED"
+                or (not channel and group_suitability(metadata, languages) != "ELIGIBLE")
             ):
                 continue
+            if checked_since is not None:
+                checked = timestamp(metadata.get("source_checked_at"))
+                if not checked or checked < checked_since:
+                    continue
             url = public_telegram_url(row.get("url"))
             handle = telegram_handle(url)
             if not handle or url.lower() != f"https://t.me/{handle}" or handle in seen:
@@ -514,6 +560,8 @@ class AutonomousOpportunityRefreshService:
             else:
                 if result == "JOINED_AND_READY":
                     counts["joined_and_ready"] += 1
+                    if newly_joined is not None:
+                        newly_joined.add(handle)
                 elif result == "READY":
                     counts["already_ready"] += 1
                 else:
@@ -834,7 +882,9 @@ class AutonomousOpportunityRefreshService:
         preflight.current.clear()
         candidates = customer_live_opportunity_service.list_for_project(project_id)
         sources = CustomerTelegramCommunityService(self._store)
-        for opportunity in sources.preflight_targets(project_id, candidates):
+        for opportunity in sources.preflight_targets(
+            project_id, candidates, channel_posts=preflight.channel_posts,
+        ):
             if opportunity.status != "ACTIVE" or opportunity.freshness == "STALE":
                 continue
             if opportunity.platform != "TELEGRAM":
@@ -893,6 +943,13 @@ class AutonomousOpportunityRefreshService:
                 else {}
             )
             native_surface = str(capabilities.get(capability) or "").upper()
+            channel = telegram_handle(target_url)
+            registered = preflight.channel_posts
+            stale_post = mode == "CHANNEL_COMMENT" and channel in registered and (
+                not registered[channel] or registered[channel] != canonical_public_post(target_url)
+            )
+            if stale_post:
+                native_surface = "UNKNOWN"
             metadata[f"native_{capability}_surface"] = native_surface or "UNKNOWN"
 
             expected = None
@@ -900,16 +957,17 @@ class AutonomousOpportunityRefreshService:
                     and preflight.contextual_replies.get(telegram_handle(target_url)) == target_url):
                 message = latest_group_message(metadata, str(opportunity.url)) or {}
                 expected = metadata.get("telegram_entity_id"), message.get("text")
-            observed = await self._observe_target(
+            observed = None if stale_post else await self._observe_target(
                 project_id, target_url, mode, preflight, check_if_new=native_surface == "AVAILABLE",
                 expected_group_message=expected,
             )
             if observed is None:
                 result = TelegramOpportunityPreflightResult(
-                    status="NO_DISCUSSION" if mode == TelegramParticipationMode.CHANNEL_COMMENT.value
+                    status="NO_DISCUSSION" if mode == "CHANNEL_COMMENT" and not stale_post
                     else "PRECHECK_FAILED",
                     handle=str(metadata.get("handle") or "") or None,
-                    reason=f"NATIVE_{capability.upper()}_SURFACE_UNAVAILABLE",
+                    reason="CHANNEL_POST_NEEDS_REFRESH" if stale_post
+                    else f"NATIVE_{capability.upper()}_SURFACE_UNAVAILABLE",
                     action_target_mode=mode,
                 )
                 preflight_payload = result.public_dict()
@@ -1070,6 +1128,11 @@ class AutonomousOpportunityRefreshService:
         mode: str,
     ) -> TelegramOpportunityPreflightResult:
         check_target = getattr(self._telegram_preflight, "check_target", None)
+        if (mode == TelegramParticipationMode.CHANNEL_COMMENT.value
+                and isinstance(self._telegram_preflight, TelegramOpportunityPreflightService)):
+            # Compare the selected ID with the single latest post. Never
+            # change a saved target to the new post without fresh research.
+            return await check_target(project_id, target_url, mode, require_latest=True)
         if callable(check_target):
             return await check_target(project_id, target_url, mode)
         if mode == TelegramParticipationMode.CHANNEL_COMMENT.value:

@@ -22,11 +22,12 @@ from app.telegram_research import (
     TelegramResearchConnector,
     TelegramSurfaceKind,
 )
-from app.telegram_search_rotation import saved_language_coverage, text_language
+from app.telegram_search_rotation import has_ukrainian_signal, saved_language_coverage, text_language
 
 NOW = datetime(2026, 12, 18, 9, 0, tzinfo=UTC)
 RU = "Это сообщение для участников нашего сообщества о встрече в субботу"
 EN = "Where can we find the schedule for this weekend?"
+UK = "У нас сьогодні буде зустріч для всіх учасників групи"
 
 
 def example(*codes):
@@ -72,12 +73,27 @@ def observed(peer, text, *, check=NOW, published=NOW, now_id=8):
 
 @pytest.mark.parametrize(("sample", "expected"), [
     (EN, "en"), (RU, "ru"), (RU + " " + EN, None), ("English", None),
+    (UK, "uk"), ("У нас завтра буде дуже багато гостей", "uk"),
+    ("Де можна побачити програму на цей тиждень?", "uk"),
+    ("Кто будет в Киеве на следующей неделе?", "ru"),
+    ("Наш клуб завтра в парке на закате", None),
+    (RU + " " + UK, None), ("Привіт", None), ("Вы видели этот пост о Києві?", None),
     ("https://t.me/here_is_a_long_english_handle @the_handle #what", None),
     ("Dove sono le informazioni per questa settimana?", None),
     ("Please", None), ("English only", None),
 ])
 def test_language_is_a_text_signal_and_can_be_unknown(sample, expected):
     assert text_language(sample) == expected
+
+
+@pytest.mark.parametrize(("sample", "expected"), [
+    ("Дякую всім!", True), ("Що це?", True), ("Привіт світ!", True),
+    ("Дякую, дякую!", False), ("Дякую...", False), ("Спасибо всем!", False),
+    ("Что це?", False), ("Как в Києві?", False), ("#Дякую @всім!", False),
+])
+def test_short_ukrainian_signal_needs_distinct_markers_without_opposite_evidence(sample, expected):
+    assert text_language(sample) is None
+    assert has_ukrainian_signal(sample) is expected
 
 
 def test_counts_unique_recent_peers_not_the_query_language():
@@ -89,6 +105,28 @@ def test_counts_unique_recent_peers_not_the_query_language():
         observed(6, RU), observed(6, EN), observed(7, RU, check=NOW+timedelta(hours=1)),
     ]
     assert saved_language_coverage(("ru", "en"), rows, now=NOW) == {"ru": 2, "en": 1}
+
+
+def test_unusable_groups_and_other_languages_cannot_hide_english_gap():
+    def group(peer, text=EN, **fields):
+        row = observed(peer, text)
+        row.metadata.update({
+            "surface_kind": "GROUP", "group_evidence_version": 1,
+            "member_count": 35, "last_activity_at": NOW.isoformat(),
+            "audience_decision": "CONFIRMED", **fields,
+        })
+        return row
+
+    groups = [
+        group(1), group(1), group(2, UK), group(3, member_count=5),
+        group(4, source_checked_at=(NOW - timedelta(minutes=31)).isoformat(), recent_context=[
+            {"message_id": 7, "text": EN, "published_at": (NOW - timedelta(hours=1)).isoformat()},
+        ]),
+        group(5, publisher_target_eligible=False), group(6, access_state="JOIN_REQUIRED"),
+        group(7, native_research_status="UNKNOWN"), group(8, community_fit_pass=False),
+        group(9, "ok"), group(10, RU),
+    ]
+    assert saved_language_coverage(("ru", "en"), groups, now=NOW) == {"ru": 1, "en": 1}
 
 
 @pytest.mark.asyncio
@@ -155,6 +193,26 @@ async def test_checked_gap_allows_one_more_search_after_12h_across_workers_and_m
 
 
 @pytest.mark.asyncio
+async def test_english_shortfall_rotates_past_ambiguous_chat_titles_without_more_slots():
+    store, product, icps = example("ru", "en")
+    product.name = "IrisLab"
+    icps[1].title = "Клуб DIY"
+    native = Native()
+    for hour in range(0, 73, 6):
+        await adapter(store, native).replenish_native(
+            product, icps, confirmed_count=1, language_coverage={"ru": 1, "en": 0},
+            now=NOW + timedelta(hours=hour),
+        )
+    assert native.queries == [
+        "IrisLab chat", "IrisLab DIY chat", "IrisLab чат", "IrisLab English",
+        "IrisLab DIY English", "IrisLab Клуб DIY чат", "IrisLab discussion",
+    ]
+    assert len(store.list_namespace(TELEGRAM_NATIVE_REPLENISH_NAMESPACE)) == 1
+    for query in (native.queries[3], native.queries[6]):
+        assert CommunityFirstTelegramDiscoveryAdapter._semantic_terms(query) == {"irislab"}
+
+
+@pytest.mark.asyncio
 async def test_extra_slot_needs_current_gap_and_same_scope_and_is_not_for_background_prospecting():
     store, product, icps = example("ru", "en")
     native = Native()
@@ -199,10 +257,10 @@ async def test_gap_cannot_bypass_a_failed_query_or_weekly_history():
     assert (await attempt(0))["status"] == "DEFERRED_RATE_LIMIT"
     native.error = None
     assert (await attempt(12))["next_attempt_at"] == (NOW + timedelta(days=1)).isoformat()
-    for hour in (24, 36, 48, 60):
+    for hour in (24, 36, 48, 60, 72, 84):
         assert (await attempt(hour))["status"] == "NO_FIT"
-    assert (await attempt(72))["reason"] == "NATIVE_QUERY_HISTORY"
-    assert len(native.queries) == 5 and len(set(native.queries)) == 4
+    assert (await attempt(96))["reason"] == "NATIVE_QUERY_HISTORY"
+    assert len(native.queries) == 7 and len(set(native.queries)) == 6
     assert (await attempt(24 + 7 * 24))["query"] == native.queries[1]
 
 

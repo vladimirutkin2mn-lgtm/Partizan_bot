@@ -174,6 +174,7 @@ def test_verified_group_can_target_community_without_reply_to_last_message():
     candidate = _candidate(now)
     candidate.kind = OpportunityKind.GROUP
     candidate.metadata.update({
+        "surface_kind": "GROUP", "group_evidence_version": 1, "member_count": 120,
         "action_target_mode": "STANDALONE_POST",
         "action_target_specific": False,
         "action_target_url": "https://t.me/a_sfera",
@@ -193,8 +194,41 @@ def test_verified_group_can_target_community_without_reply_to_last_message():
     assert saved.metadata["action_target_mode"] == "STANDALONE_POST"
     assert saved.metadata["action_target_specific"] is False
     assert saved.metadata["actionability"] == "NEEDS_PREFLIGHT"
+    assert saved.metadata["group_evidence_version"] == 1 and saved.metadata["member_count"] == 120
 
     candidate.metadata["surface_capabilities"]["standalone_post"] = "UNAVAILABLE"
     blocked = sync_verified_telegram_opportunity(store, pid, candidate, now=now)
     assert blocked["action_target_url"] is None
     assert blocked["actionability"] == "RESEARCH_ONLY"
+
+
+def test_group_refresh_cannot_restore_a_stale_or_out_of_scope_target_from_an_old_map():
+    now = datetime.now(UTC)
+    store = MemoryRuntimeStateStore()
+    pid, _ = _seed(store)
+    store.put("product_intake", str(pid), {"product": {"telegram_search_languages": ["en"]}})
+    candidate = _candidate(now)
+    candidate.kind = OpportunityKind.GROUP
+    sample = {"language": "en", "peer": 1642699396, "message_id": 2116, "observed_at": now.isoformat()}
+    candidate.metadata.update(
+        surface_kind="GROUP", group_evidence_version=1, member_count=120,
+        group_language_evidence=sample, action_target_mode="GROUP_REPLY",
+        surface_capabilities={"reply": "AVAILABLE"}, recent_context=candidate.metadata["recent_context"][:1],
+    )
+    result = sync_verified_telegram_opportunity(store, pid, candidate, now=now)
+    assert result["actionability"] == "NEEDS_PREFLIGHT"
+    assert _saved(store, pid).metadata["group_language_evidence"] == sample
+    candidate.metadata.pop("group_language_evidence")
+    candidate.metadata["recent_context"][0]["text"] = "Чи є у вас час і чи можна мені взяти участь?"
+    result = sync_verified_telegram_opportunity(store, pid, candidate, now=now)
+    assert result["action_target_url"] is None
+    assert _saved(store, pid).metadata["community_only_reason"] == "GROUP_LANGUAGE_MISMATCH"
+    assert "group_language_evidence" not in _saved(store, pid).metadata
+    candidate.metadata["recent_context"][0]["text"] = "When are we meeting for the next session?"
+    for count, age, reason in [(5, 0, "GROUP_TOO_SMALL"), (120, 40, "GROUP_INACTIVE")]:
+        candidate.metadata["member_count"] = count
+        candidate.metadata["recent_context"][0]["published_at"] = (now - timedelta(days=age)).isoformat()
+        result = sync_verified_telegram_opportunity(store, pid, candidate, now=now)
+        assert result["action_target_url"] is None
+        assert result["actionability"] == "RESEARCH_ONLY"
+        assert _saved(store, pid).metadata["community_only_reason"] == reason

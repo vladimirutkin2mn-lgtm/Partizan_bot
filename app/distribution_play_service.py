@@ -33,7 +33,8 @@ class InMemoryDistributionPlayService:
         identities: list[DistributionIdentityView] | None = None,
         community_policies: list[CommunityPolicyView] | None = None,
         campaign_slots: list[CampaignSlotView] | None = None,
-    ) -> DistributionPlayGenerationResponse:
+        allow_empty_refresh: bool = False,
+    ) -> DistributionPlayGenerationResponse | None:
         revision = assert_source_current(self._store, product)
         require_current_result(self._store, product.id, distribution_map.product_revision_id)
         planned = self.plan(
@@ -41,8 +42,18 @@ class InMemoryDistributionPlayService:
             community_policies=community_policies, campaign_slots=campaign_slots,
         )
         planned = [play.model_copy(update={"product_revision_id": revision}) for play in planned]
-        outreach = self._persisted_outreach_plays(product.id)
+        previous = self._store.get(DISTRIBUTION_PLAY_NAMESPACE, str(product.id))
+        outreach = self._persisted_outreach_plays(product.id, previous)
         plays = planned + [play for play in outreach if play.id not in {item.id for item in planned}]
+        if (allow_empty_refresh and not plays and distribution_map.opportunity_count == 0
+                and not distribution_map.opportunities):
+            # A successful but empty refresh retires the old plan. Do not remove an
+            # outreach play registered by another worker while this one was planning.
+            if previous is not None and not self._store.replace_snapshots([
+                (DISTRIBUTION_PLAY_NAMESPACE, str(product.id), previous, None),
+            ]):
+                raise RuntimeError("Distribution portfolio changed during empty refresh")
+            return None
         if not plays:
             raise RuntimeError("Distribution play planning produced no MVP tactics")
 
@@ -169,8 +180,7 @@ class InMemoryDistributionPlayService:
             return distribution_map
         return distribution_map.model_copy(update={"opportunities": updated})
 
-    def _persisted_outreach_plays(self, product_id: UUID) -> list[DistributionPlayView]:
-        payload = self._store.get(DISTRIBUTION_PLAY_NAMESPACE, str(product_id))
+    def _persisted_outreach_plays(self, product_id: UUID, payload: dict | None) -> list[DistributionPlayView]:
         if payload is None:
             return []
         current = DistributionPlayGenerationResponse.model_validate(payload)

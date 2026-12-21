@@ -1,12 +1,14 @@
 """Public Telegram posts already handled for a product and publishing identity."""
 
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid5
 
-from app.customer_telegram_communities import public_telegram_url
+from app.customer_telegram_communities import public_telegram_url, timestamp
 from app.runtime_store import RuntimeStateStore
 from app.telegram_public_post_links import canonical_public_post
 
 POOL_DRAFTS = "workspace_pool_comment_drafts_v1"
+MIN_GROUP_DRAFT_AGE = timedelta(days=1)
 _ALL_IDENTITIES = object()
 _POST_MODES = {"COMMENT": "CHANNEL_COMMENT", "REPLY": "GROUP_REPLY"}
 _HANDLED = {"PREPARED", "APPROVED", "EXECUTED", "FAILED"}
@@ -35,13 +37,35 @@ def telegram_target_keys(mode: str, url: object, entity_id: int | None) -> set[t
     return {telegram_target_key(mode, url, entity_id), telegram_target_key(mode, url)}
 
 
+def pool_group_pending(row, now):
+    """A new message in a group may be considered a day after a successful preview."""
+    if row.get("action_type") not in {"REPLY", "STANDALONE_POST"}:
+        return False
+    if row.get("status") in {"RESERVED", "UNKNOWN"}:
+        return True
+    at = timestamp(row.get("created_at"))
+    return row.get("status") == "READY" and (not at or now - at < MIN_GROUP_DRAFT_AGE)
+
+
 def _target_history(store: RuntimeStateStore, product_id: UUID, identity_id):
     # Private draft reservations are product-wide. A new author or an expired
     # allocation is not a reason to pay for the same comment again.
     for row in store.list_namespace(POOL_DRAFTS, match={"product_id": str(product_id)}):
         if row.get("status") not in {"RESERVED", "READY", "UNKNOWN"}:
             continue
-        for key in telegram_target_keys("COMMENT", row["target_url"], row["peer_id"]):
+        action_type = row.get("action_type", "COMMENT")
+        if action_type in {"REPLY", "STANDALONE_POST"}:
+            # The latest message supplied the context for either group format.
+            # Keep its key even if the next plan chooses the other format.
+            for key in telegram_target_keys("REPLY", row["context_url"], row["peer_id"]):
+                yield "*", key, row["id"], True, "PROCESSED"
+            if not pool_group_pending(row, datetime.now(UTC)):
+                continue
+            action_type = "STANDALONE_POST"
+            url = row["context_url"].rsplit("/", 1)[0]
+        else:
+            url = row["target_url"]
+        for key in telegram_target_keys(action_type, url, row["peer_id"]):
             yield "*", key, row["id"], True, "PROCESSED"
     for experiment in store.list_namespace("distribution_experiment", match={"product_id": str(product_id)}):
         action_id = str(experiment.get("action_id"))

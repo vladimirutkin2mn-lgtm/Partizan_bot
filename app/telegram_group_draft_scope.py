@@ -17,8 +17,10 @@ from app.runtime_store import RuntimeStateStore
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
 from app.telegram_group_format import GROUP_REPLY_WINDOW, latest_group_message
+from app.telegram_group_suitability import group_suitability
 from app.telegram_public_post_links import canonical_public_post
 from app.telegram_review_policy import telegram_review_policy
+from app.telegram_search_languages import search_languages
 
 
 @dataclass(frozen=True)
@@ -198,7 +200,9 @@ def _group_target(store, product_id, play, now, *, executable=False, refresh=Non
     if len(groups) != 1 or groups[0].get("kind") != "GROUP":
         return None
     group = registry.hydrate_metadata(groups[0])
-    if group.get("audience_decision") != "CONFIRMED":
+    product = (store.get("product_intake", str(product_id)) or {}).get("product")
+    if (group.get("audience_decision") != "CONFIRMED"
+            or group_suitability(group, search_languages(product), now=now) != "ELIGIBLE"):
         return None
     # Older standalone records can lack a native ID on both sides. A reply
     # always requires positive native IDs on both records.

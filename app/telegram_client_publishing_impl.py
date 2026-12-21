@@ -39,6 +39,8 @@ from app.provider_secret_store import (
     provider_secret_store,
 )
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_group_suitability import MIN_GROUP_MEMBERS
+from app.telegram_group_target_guard import group_target_allowed
 from app.telegram_message_cadence import (
     CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE,
     TELEGRAM_ACCOUNT_MESSAGE_INTERVAL,
@@ -687,6 +689,10 @@ class TelethonClientPublishTransport:
                 and entity.id != target.expected_source_community_id
             ):
                 raise TelegramClientPublishTransportError("COMMUNITY_TARGET_CHANGED")
+            if action_type in {DistributionActionType.REPLY, DistributionActionType.STANDALONE_POST}:
+                count = getattr(entity, "participants_count", None)
+                if type(count) is int and count < MIN_GROUP_MEMBERS:
+                    raise TelegramClientPublishTransportError("GROUP_TOO_SMALL")
             await self._require_latest_reply_target(client, entity, action_type, target)
             send_options = self._send_message_thread_kwargs(action_type, target)
             if target.literal_review_text:
@@ -1488,6 +1494,14 @@ class CustomerTelegramClientPublishService:
                         "The reviewed Telegram group changed. Review the draft again."
                     )
 
+            if action.action_type in {DistributionActionType.REPLY, DistributionActionType.STANDALONE_POST}:
+                bound_peer = saved_group.get("telegram_target_entity_id")
+                if (bound_peer is not None and (type(bound_peer) is not int or bound_peer != source_id)) or (
+                    not group_target_allowed(self._store, experiment.product_id, target.username, source_id)
+                ):
+                    raise CustomerTelegramClientPublishError(
+                        "Telegram group needs a current suitability check before publishing."
+                    )
             target = self._cadence_target(account_id, target, action.action_type, source_id=source_id)
             self._enforce_publish_guard(project_id, fingerprint)
             in_progress = TelegramClientPublishReceipt(

@@ -15,6 +15,12 @@ START = NOW - timedelta(minutes=4)
 CHECK = START + timedelta(seconds=2)
 END = START + timedelta(seconds=8)
 GROUP = "https://t.me/example_group"
+OBSERVATION = {
+    "member_count": 80, "surface_kind": "GROUP", "group_evidence_version": 1,
+    "native_research_status": "VERIFIED", "source_checked_at": CHECK.isoformat(),
+    "recent_context": [{"message_id": 10, "text": "The meeting is at our regular venue",
+                        "published_at": (CHECK - timedelta(hours=1)).isoformat()}],
+}
 
 
 @pytest.fixture
@@ -101,6 +107,7 @@ def candidate():
                         "canonical_key": "telegram:example_group:community",
                         "title": "Example group",
                         "metadata": {
+                            **OBSERVATION,
                             "native_research_status": "VERIFIED",
                             "action_target_url": GROUP,
                             "action_target_mode": "STANDALONE_POST",
@@ -123,7 +130,7 @@ def candidate():
                 "kind": "GROUP",
                 "url": GROUP,
                 "audience_fit": {"status": "CONFIRMED"},
-                "metadata": {"native_research_status": "VERIFIED"},
+                "metadata": {**OBSERVATION},
             },
         ),
         "autonomous_opportunity_refresh": (

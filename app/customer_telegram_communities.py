@@ -9,10 +9,22 @@ from uuid import UUID
 
 from pydantic import BaseModel
 
+from app.community_first_live_opportunities import RECHECK_INTERVAL
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.telegram_access_failure import AccessFailure, access_failure_code
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
+from app.telegram_group_suitability import (
+    GROUP_ACTIVITY_DAYS,
+    MIN_GROUP_MEMBERS,
+    GroupSuitability,
+    group_activity_at,
+    group_language,
+    group_suitability,
+)
+from app.telegram_participation_target import outdated_channel_post
+from app.telegram_public_post_links import canonical_public_post
+from app.telegram_search_languages import search_languages
 from app.telegram_search_rotation import saved_message_language
 
 # Presentation only: the normal discovery cadence. Never grants execution permission.
@@ -43,7 +55,7 @@ def timestamp(value: object) -> datetime | None:
     try:
         parsed = datetime.fromisoformat(str(value))
         return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -57,7 +69,14 @@ class CustomerTelegramCommunityView(BaseModel):
     last_post_url: str | None = None
     standalone_target_url: str | None = None
     last_checked_at: datetime | None = None
-    last_message_language: Literal["ru", "en"] | None = None
+    last_message_language: Literal["ru", "en", "uk"] | None = None
+    member_count: int | None = None
+    last_activity_at: datetime | None = None
+    group_language: Literal["ru", "en", "uk"] | None = None
+    group_language_matches: bool | None = None
+    group_suitability: GroupSuitability | None = None
+    group_min_members: int | None = None
+    group_activity_days: int | None = None
     snapshot_state: Literal["CHECKED", "OLDER", "UNVERIFIED"] = "UNVERIFIED"
     source: Literal["SAVED_REGISTRY"] = "SAVED_REGISTRY"
     write_access_state: Literal[
@@ -124,27 +143,89 @@ class CustomerTelegramCommunityService:
             return []
         return self._registry.list_for_product(project["product_id"])
 
-    def preflight_targets(self, project_id: UUID, items: list) -> list:
-        """Reject settled negative decisions and superseded targets, without a new TTL gate."""
+    def _group_languages(self, project_id: UUID) -> tuple[str, ...]:
+        project = self._store.get("customer_acquisition_projects", str(project_id)) or {}
+        if project.get("deleted_at") or not project.get("product_id"):
+            return ()
+        intake = self._store.get("product_intake", str(project["product_id"])) or {}
+        return search_languages(intake.get("product"))
+
+    @staticmethod
+    def _group_evidence(metadata, languages, current):
+        # Reading a snapshot never requires joining the community. A historical
+        # observation can still explain an exclusion even if its target expired.
+        count = metadata.get("member_count")
+        language = group_language(metadata, now=current)
+        reason = group_suitability(metadata, languages, now=current)
+        return dict(
+            member_count=count if type(count) is int and 0 <= count < 2**31 else None,
+            last_activity_at=group_activity_at(metadata, now=current),
+            group_language=language,
+            group_language_matches=language in languages if language and languages else None,
+            group_suitability=reason,
+            group_min_members=MIN_GROUP_MEMBERS if reason == "TOO_SMALL" else None,
+            group_activity_days=GROUP_ACTIVITY_DAYS if reason == "INACTIVE" else None,
+        )
+
+    def _channel_post(self, project_id, handle, metadata, now):
+        """An old card cannot restore a post after its source or access stopped matching."""
+        target = canonical_public_post(metadata.get("action_target_url"))
+        checked = timestamp(metadata.get("source_checked_at"))
+        if (not handle or not target or telegram_handle(target) != handle
+                or metadata.get("native_research_status") != "VERIFIED"
+                or metadata.get("audience_decision") != "CONFIRMED"
+                or not checked or not timedelta(0) <= now - checked < RECHECK_INTERVAL
+                or outdated_channel_post(metadata, target, now)):
+            return None
+        latest = self._restrictions.latest_access(project_id, handle) or {}
+        observed = timestamp(latest.get("checked_at"))
+        same_target = latest.get("post_id") in (None, int(target.rsplit("/", 1)[1]))
+        if (observed and observed >= checked and same_target
+                and latest.get("status") in {"PRECHECK_FAILED", "NO_DISCUSSION", "NO_WRITE_ACCESS"}):
+            # The regular registry rotation may read this channel again. An
+            # unavailable message is not a durable community or account ban.
+            return None
+        return target
+
+    def preflight_targets(
+        self, project_id: UUID, items: list, *, channel_posts: dict[str, str | None] | None = None,
+    ) -> list:
+        """Use the same registry verdict for live cards and the adaptive distribution."""
         known = {}
+        current = datetime.now(UTC)
+        languages = self._group_languages(project_id)
+        posts = {} if channel_posts is None else channel_posts
+        posts.clear()
         for row in self._rows(project_id):
             metadata = self._registry.hydrate_metadata(row)
-            keys = {telegram_handle(row.get("url")) or str(row.get("url") or "").rstrip("/")}
+            handle = telegram_handle(row.get("url"))
+            keys = {handle or str(row.get("url") or "").rstrip("/")}
             keys.update(str(alias)[7:] for alias in row.get("aliases", [])
                         if str(alias).startswith("handle:"))
+            kind = row.get("kind")
+            if kind == "CHANNEL":
+                post = self._channel_post(project_id, handle, metadata, current)
+                for key in keys:
+                    posts[key] = post if key == handle else None
             for key in keys:
-                known[key] = metadata
+                known[key] = metadata, kind
         result = []
         for item in items:
             if item.platform == "TELEGRAM":
                 url = str(item.url).rstrip("/")
-                metadata = known.get(telegram_handle(url) or url, {})
+                key = telegram_handle(url) or url
+                metadata, kind = known.get(key, ({}, None))
                 if metadata.get("audience_decision") == "REJECTED":
+                    continue
+                if kind == "GROUP" and group_suitability(metadata, languages, now=current) != "ELIGIBLE":
                     continue
                 if self._restrictions.get(project_id, telegram_handle(url) or ""):
                     continue
                 latest = str(metadata.get("action_target_url") or "").rstrip("/")
-                if (metadata.get("audience_decision") == "CONFIRMED"
+                if kind == "CHANNEL":
+                    if not posts[key] or posts[key] != canonical_public_post(url):
+                        continue
+                elif (metadata.get("audience_decision") == "CONFIRMED"
                         and metadata.get("native_research_status") == "VERIFIED"
                         and latest and latest != url):
                     continue
@@ -155,6 +236,7 @@ class CustomerTelegramCommunityService:
         self, project_id: UUID, *, now: datetime | None = None,
     ) -> list[CustomerTelegramCommunityView]:
         current = now or datetime.now(UTC)
+        languages = self._group_languages(project_id)
         result = []
         for row in self._rows(project_id):
             metadata = self._registry.hydrate_metadata(row)
@@ -188,6 +270,7 @@ class CustomerTelegramCommunityService:
             # A dated snapshot can describe one message even while the audience
             # is pending. This is separate from eligible search coverage.
             language = None
+            group = {}
             peer = metadata.get("telegram_entity_id")
             if (
                 decision != "REJECTED" and checked and verified and handle
@@ -195,6 +278,12 @@ class CustomerTelegramCommunityService:
                 and type(peer) is int and peer > 0
             ):
                 language = saved_message_language(metadata, now=current)
+                if row.get("kind") == "GROUP" and metadata.get("surface_kind") in (None, "GROUP"):
+                    group = self._group_evidence(metadata, languages, current)
+            if row.get("kind") == "GROUP" and group.get("group_suitability") != "ELIGIBLE":
+                post = standalone = None
+                if handle and decision != "REJECTED":
+                    group.setdefault("group_suitability", "RECHECK_REQUIRED")
             state = "UNVERIFIED"
             if (post or standalone) and checked and verified:
                 state = "CHECKED" if timedelta(0) <= current - checked <= SNAPSHOT_DISPLAY_WINDOW else "OLDER"
@@ -214,6 +303,7 @@ class CustomerTelegramCommunityService:
                 decision_detail=detail, last_post_url=post, standalone_target_url=standalone,
                 last_checked_at=checked, last_message_language=language,
                 snapshot_state=state,
+                **group,
                 **self._write_access(project_id, handle, current),
             ))
         return sorted(result, key=lambda item: (item.title.casefold(), item.community_id))

@@ -1,3 +1,4 @@
+from collections.abc import Awaitable, Callable
 from uuid import UUID, uuid4
 
 from app import customer_live_opportunities as _customer_live_opportunities
@@ -42,6 +43,8 @@ class InMemoryAudienceIntelligenceService:
         product: ProductProfileView,
         icp_result: ICPGenerationResponse,
         top_icp_count: int | None = None,
+        *,
+        prepare_telegram_groups: Callable[[], Awaitable[set[str]]] | None = None,
     ) -> AudienceDistributionMapView:
         """Run discovery only on platforms enabled by the product's active mandate."""
         engine = self._build_engine(get_search_provider())
@@ -51,6 +54,7 @@ class InMemoryAudienceIntelligenceService:
             engine=engine,
             top_icp_count=top_icp_count,
             merge_existing=False,
+            prepare_telegram_groups=prepare_telegram_groups,
         )
 
     async def discover_with_hints(
@@ -61,6 +65,7 @@ class InMemoryAudienceIntelligenceService:
         telegram_hints: list[str],
         top_icp_count: int | None = None,
         merge_existing: bool = True,
+        prepare_telegram_groups: Callable[[], Awaitable[set[str]]] | None = None,
     ) -> AudienceDistributionMapView:
         """Run a Telegram-only adaptive pass and merge it into the current map.
 
@@ -79,6 +84,7 @@ class InMemoryAudienceIntelligenceService:
             engine=engine,
             top_icp_count=top_icp_count,
             merge_existing=merge_existing,
+            prepare_telegram_groups=prepare_telegram_groups,
         )
 
     async def prospect_telegram(
@@ -109,6 +115,7 @@ class InMemoryAudienceIntelligenceService:
         engine: AudienceIntelligenceEngine,
         top_icp_count: int | None,
         merge_existing: bool,
+        prepare_telegram_groups: Callable[[], Awaitable[set[str]]] | None = None,
     ) -> AudienceDistributionMapView:
         revision = assert_source_current(self._store, product)
         require_current_result(self._store, product.id, getattr(icp_result, "product_revision_id", None))
@@ -118,8 +125,11 @@ class InMemoryAudienceIntelligenceService:
         if not top_icps:
             raise ValueError("ICP generation must contain at least one segment")
 
+        # Only the recurring worker supplies a scoped callback for opted-in
+        # memberships. Ordinary discovery and background prospecting stay read-only.
+        options = {"prepare_telegram_groups": prepare_telegram_groups} if prepare_telegram_groups else {}
         with openai_usage_context("audience_discovery", product.id):
-            seeds = await engine.discover(product=product, icps=top_icps)
+            seeds = await engine.discover(product=product, icps=top_icps, **options)
         discovered = [
             DistributionOpportunityView(id=uuid4(), **seed.model_dump())
             for seed in seeds
@@ -227,6 +237,17 @@ class InMemoryAudienceIntelligenceService:
                 evidence.append(item)
 
             metadata = dict(current.metadata)
+            if incoming.platform == "TELEGRAM" and "action_target_url" in incoming.metadata:
+                # An explicit empty target and an empty native message list
+                # supersede prior evidence. Never transfer an old preflight
+                # to a replaced post, even when the older score wins.
+                for field in (
+                    "action_target_mode", "action_target_url", "action_target_specific",
+                    "publisher_participation_preflight", "publisher_comment_preflight",
+                    "autonomous_join_recoverable", "surface_capabilities", "target_published_at",
+                    "recent_context",
+                ):
+                    metadata.pop(field, None)
             for field, value in incoming.metadata.items():
                 if value not in (None, "", [], {}):
                     metadata[field] = value

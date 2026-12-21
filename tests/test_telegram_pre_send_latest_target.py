@@ -132,6 +132,26 @@ async def test_publisher_fails_closed_if_latest_cannot_be_verified(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "action_type", [DistributionActionType.REPLY, DistributionActionType.STANDALONE_POST],
+)
+async def test_publisher_stops_when_telegram_reports_group_shrank(monkeypatch, action_type):
+    monkeypatch.setattr(FakeChannel, "participants_count", 5, raising=False)
+    client = FakeTelegramClient(latest_id=147)
+    transport = _transport(monkeypatch, client)
+    message = 147 if action_type == DistributionActionType.REPLY else None
+    with pytest.raises(TelegramClientPublishTransportError, match="GROUP_TOO_SMALL"):
+        await transport.publish(
+            session="unused",
+            target=TelegramPublishTarget("community", message, expected_source_community_id=42),
+            action_type=action_type,
+            text="prepared message",
+        )
+    assert client.read_count == client.send_count == 0
+    assert client.connected is False
+
+
+@pytest.mark.asyncio
 async def test_standalone_group_post_never_requires_a_latest_message(monkeypatch):
     client = FakeTelegramClient(read_error=True)
     transport = _transport(monkeypatch, client)

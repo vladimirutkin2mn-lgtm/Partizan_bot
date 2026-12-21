@@ -209,12 +209,103 @@ def seed_group_target(store, product, checked, *, kind='GROUP', **overrides):
             'handle': 'example_group', 'telegram_entity_id': 123,
             'audience_decision': 'CONFIRMED', 'community_fit_pass': True,
             'native_research_status': 'VERIFIED', 'source_checked_at': checked.isoformat(),
+            'surface_kind': kind, 'group_evidence_version': 1, 'member_count': 57,
+            'recent_context': [
+                {'message_id': 34, 'published_at': checked.isoformat(),
+                 'text': 'Can we read this book in English?'},
+            ],
             'action_target_mode': 'STANDALONE_POST', 'action_target_url': url,
             'action_target_specific': False, 'surface_capabilities': {'standalone_post': 'AVAILABLE'},
             **overrides,
         },
     )
     return url
+
+
+@pytest.mark.parametrize(('size', 'expected'), [(5, 'TOO_SMALL'), (120, 'LANGUAGE_MISMATCH')])
+def test_group_evidence_survives_join_requirement_and_uses_product_languages(monkeypatch, size, expected):
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    store.put('product_intake', str(product), {'product': {'telegram_search_languages': ['ru', 'en']}})
+    activity = now - timedelta(hours=3)
+    seed_group_target(store, product, now, member_count=size, recent_context=[
+        {'message_id': 35, 'published_at': activity.isoformat(),
+         'text': 'Чи можна приєднатися до нашої наступної зустрічі?'},
+        {'message_id': 36, 'published_at': now.isoformat(), 'text': ''},
+    ], last_activity_at=now.isoformat())
+    service = CustomerTelegramCommunityService(store)
+    monkeypatch.setattr(service._restrictions, 'latest_access', lambda *_: {
+        'status': 'JOIN_REQUIRED', 'checked_at': now.isoformat(),
+    })
+    store.locked = True
+    row, = service.for_project(project, now=now)
+    assert row.group_suitability == expected and row.member_count == size
+    assert row.group_min_members == (20 if size == 5 else None)
+    assert row.group_language == 'uk' and row.group_language_matches is False
+    assert row.last_message_language is None
+    assert row.last_activity_at == activity and row.last_checked_at == now
+    assert row.write_access_state == 'JOIN_REQUIRED' and row.audience_decision == 'CONFIRMED'
+    assert row.standalone_target_url is None and row.snapshot_state == 'UNVERIFIED'
+    assert 'зустрічі' not in row.model_dump_json()
+
+
+def test_legacy_group_evidence_is_informational_and_cannot_refresh_a_live_target(monkeypatch):
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    url = seed_group_target(store, product, now, group_evidence_version=None)
+    item = CustomerLiveOpportunityService(store).upsert(project, CustomerLiveOpportunityUpsert(
+        platform='TELEGRAM', kind='STANDALONE_POST', title='Group', url=url,
+        rationale='Saved', recommended_action='Review', discovered_at=now, publishability='READY',
+    ))
+    service = CustomerTelegramCommunityService(store)
+    monkeypatch.setattr(service._restrictions, 'latest_access', lambda *_: {
+        'status': 'READY', 'checked_at': now.isoformat(),
+    })
+    store.locked = True
+    row, = service.for_project(project, now=now)
+    assert row.group_suitability == 'RECHECK_REQUIRED' and row.write_access_state == 'READY'
+    assert row.last_activity_at == now and row.member_count == 57 and row.group_language == 'en'
+    assert row.standalone_target_url is None
+    assert service.preflight_targets(project, [item]) == []
+    assert service.live_for_project(project, [item])[0].status == 'STALE'
+
+
+def test_blocked_group_retains_old_activity_date_even_if_the_source_was_checked_today(monkeypatch):
+    store, project, product = fixture()
+    now, active = datetime.now(UTC), datetime(2023, 2, 14, tzinfo=UTC)
+    seed_group_target(store, product, now, group_evidence_version=None,
+                      recent_context=[], last_activity_at=active.isoformat())
+    service = CustomerTelegramCommunityService(store)
+    monkeypatch.setattr(service._restrictions, 'get', lambda *_: {'reason': 'WRITE_FORBIDDEN'})
+    store.locked = True
+    row, = service.for_project(project, now=now)
+    assert row.write_access_state == 'BLOCKED' and row.group_suitability == 'INACTIVE'
+    assert row.last_activity_at == active and row.group_activity_days == 14
+    assert row.member_count == 57 and row.last_checked_at == now
+    assert row.standalone_target_url is None and row.last_post_url is None
+
+
+@pytest.mark.parametrize(('overrides', 'expected'), [
+    ({'member_count': True}, 'SIZE_UNKNOWN'),
+    ({'member_count': -1}, 'SIZE_UNKNOWN'),
+    ({'member_count': None}, 'SIZE_UNKNOWN'),
+    ({'member_count': 2**31}, 'SIZE_UNKNOWN'),
+    ({'handle': 'another_peer'}, 'RECHECK_REQUIRED'),
+    ({'telegram_entity_id': None}, 'RECHECK_REQUIRED'),
+    ({'native_research_status': 'NOT_CHECKED'}, 'RECHECK_REQUIRED'),
+    ({'kind': 'CHANNEL'}, None),
+])
+def test_unverified_or_missing_group_evidence_is_not_inferred(overrides, expected):
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    seed_group_target(store, product, now, recent_context=[],
+                      last_activity_at=(now + timedelta(hours=1)).isoformat(), **overrides)
+    store.locked = True
+    row, = CustomerTelegramCommunityService(store).for_project(project, now=now)
+    assert row.group_suitability == expected
+    assert row.member_count is None and row.last_activity_at is None
+    assert row.group_language is None and row.group_language_matches is None
+    assert row.standalone_target_url is None
 
 
 def test_pending_community_shows_language_of_saved_text_separate_from_newer_access_check(monkeypatch):

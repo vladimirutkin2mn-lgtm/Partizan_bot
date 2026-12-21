@@ -1,10 +1,12 @@
 """Publisher-account gates for customer discovery and drafting; never sends or joins."""
 
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from app.runtime_store import get_runtime_store
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
 from app.telegram_group_format import latest_group_message
+from app.telegram_group_target_guard import group_target_allowed
 
 
 class TelegramPublisherAccessError(ValueError):
@@ -88,10 +90,15 @@ class TelegramPublisherAccessGate:
         metadata = opportunity.metadata or {}
         target = str(metadata.get("action_target_url") or getattr(opportunity, "url", None) or "")
         handle = str(metadata.get("handle") or "").strip().lstrip("@").casefold()
-        if not handle:
-            from urllib.parse import urlsplit
-
-            handle = urlsplit(target).path.strip("/").split("/")[0]
+        target_handle = urlsplit(target).path.strip("/").split("/")[0].casefold()
+        handle = handle or target_handle
+        if mode in {"GROUP_REPLY", "STANDALONE_POST"} and (
+            handle != target_handle
+            or not group_target_allowed(self.store, product_id, handle, metadata.get("telegram_entity_id"))
+        ):
+            raise TelegramPublisherAccessError(
+                "Telegram group needs a current suitability check before drafting."
+            )
         access = await self._service().check_community(selected, handle)
         if access.status != "READY":
             raise TelegramPublisherAccessError(

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -73,7 +72,9 @@ def _stored(store, product_id, handle, entity_id, *, invite=False):
     )
 
 
-def _snapshot(handle, entity_id):
+def _snapshot(handle, entity_id, *, checked_at=None, recent_message_limit=1):
+    checked = checked_at or datetime.now(UTC)
+    latest = checked - timedelta(minutes=5)
     return TelegramCommunitySnapshot(
         entity_id=entity_id,
         username=handle,
@@ -81,16 +82,28 @@ def _snapshot(handle, entity_id):
         kind=TelegramSurfaceKind.GROUP,
         url=f"https://t.me/{handle}",
         about="Community for founders",
-        source_checked_at=datetime(2026, 10, 18, tzinfo=UTC),
+        source_checked_at=checked,
+        member_count=120,
+        last_activity_at=latest,
+        recent_context=tuple(
+            TelegramRecentContext(
+                message_id=501 - index,
+                text="We are meeting other founders at the library this week.",
+                published_at=latest - timedelta(minutes=index),
+                url=f"https://t.me/{handle}/{501 - index}",
+            )
+            for index in range(recent_message_limit)
+        ),
         reply_surface=SurfaceAvailability.AVAILABLE,
         standalone_post_surface=SurfaceAvailability.AVAILABLE,
     )
 
 
 class FakeKnownPeerConnector:
-    def __init__(self, *, failed_handle=None):
+    def __init__(self, *, failed_handle=None, checked_at=None):
         self.calls = []
         self.failed_handle = failed_handle
+        self.checked_at = checked_at
 
     async def inspect_known(self, handles):
         self.calls.append(tuple(handles))
@@ -98,7 +111,9 @@ class FakeKnownPeerConnector:
             TelegramKnownCommunityInspection(
                 handle,
                 "RETRYABLE_FAILED" if handle == self.failed_handle else "VERIFIED",
-                None if handle == self.failed_handle else _snapshot(handle, 100 + int(handle[-1])),
+                None if handle == self.failed_handle else _snapshot(
+                    handle, 100 + int(handle[-1]), checked_at=self.checked_at,
+                ),
             )
             for handle in handles
         ]
@@ -113,13 +128,14 @@ async def test_registry_rotates_seven_peers_without_research_search_calls():
     product = _product()
     for i in range(7):
         _stored(store, product.id, f"founders{i}", 100 + i)
-    native = FakeKnownPeerConnector(failed_handle="founders3")
+    now = datetime(2026, 10, 18, tzinfo=UTC)
+    native = FakeKnownPeerConnector(failed_handle="founders3", checked_at=now)
     adapter = CommunityFirstTelegramDiscoveryAdapter(
         research_connector=native, store=store
     )
     observed = []
     for _ in range(3):
-        current = await adapter.refresh_registered(product, [_icp()])
+        current = await adapter.refresh_registered(product, [_icp()], now=now)
         assert len(current) == 7
         observed.extend(native.calls[-1])
         states = {item.metadata["handle"]: item.metadata for item in current}
@@ -178,16 +194,8 @@ def _joined_refresh_fixture():
         async def check_community(self, *_args):
             return SimpleNamespace(status="READY", public_dict=lambda: {"status": "READY"})
 
-    class Native(FakeKnownPeerConnector):
-        async def inspect_known(self, handles):
-            results = await super().inspect_known(handles)
-            return [
-                replace(item, snapshot=replace(item.snapshot, source_checked_at=now))
-                for item in results
-            ]
-
     gate = TelegramPublisherAccessGate(store, Preflight())
-    native = Native()
+    native = FakeKnownPeerConnector(checked_at=now)
     adapter = CommunityFirstTelegramDiscoveryAdapter(
         research_connector=native, store=store, publisher_access_gate=gate,
     )
@@ -450,26 +458,7 @@ class MixedBatchTransport:
         return [
             TelegramKnownCommunityInspection(
                 handle, "VERIFIED",
-                TelegramCommunitySnapshot(
-                    entity_id=100 + int(handle[-1]),
-                    username=handle,
-                    title=f"Founders {handle}",
-                    kind=TelegramSurfaceKind.GROUP,
-                    url=f"https://t.me/{handle}",
-                    about="Community for founders",
-                    reply_surface=SurfaceAvailability.AVAILABLE,
-                    standalone_post_surface=SurfaceAvailability.AVAILABLE,
-                    source_checked_at=datetime(2026, 10, 19, tzinfo=UTC),
-                    recent_context=tuple(
-                        TelegramRecentContext(
-                            message_id=501 - index,
-                            text=f"Post {501 - index} from {handle}",
-                            published_at=datetime(2026, 10, 19, tzinfo=UTC),
-                            url=f"https://t.me/{handle}/{501 - index}",
-                        )
-                        for index in range(recent_message_limit)
-                    ),
-                ),
+                _snapshot(handle, 100 + int(handle[-1]), recent_message_limit=recent_message_limit),
             )
             for handle in handles
         ]

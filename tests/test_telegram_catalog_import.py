@@ -19,6 +19,7 @@ from app.telegram_community_registry import (
 from app.telegram_research import (
     TelegramCommunitySnapshot,
     TelegramKnownCommunityInspection,
+    TelegramRecentContext,
     TelegramSurfaceKind,
 )
 
@@ -129,6 +130,7 @@ class FakeInspector:
     async def inspect_known(self, handles):
         self.calls.append(tuple(handles))
         title = "FemDom BDSM discussion" if self.related else "Antique camera trading"
+        checked = datetime.now(UTC)
         return [
             TelegramKnownCommunityInspection(
                 handle,
@@ -140,7 +142,12 @@ class FakeInspector:
                     kind=TelegramSurfaceKind.GROUP,
                     url=f"https://t.me/{handle}",
                     about=title,
-                    source_checked_at=datetime.now(UTC),
+                    member_count=85,
+                    recent_context=(TelegramRecentContext(
+                        message_id=10, text="The group is meeting here on Sunday",
+                        published_at=checked, url=f"https://t.me/{handle}/10",
+                    ),),
+                    source_checked_at=checked,
                 ),
             )
             for handle in handles

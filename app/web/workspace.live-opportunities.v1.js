@@ -161,7 +161,7 @@
         <dl class="telegram-search-counts" data-latest-search-counts hidden>
           <div><dt data-i18n="Проверок доступа">Access checks</dt><dd data-access-count="checked"></dd></div>
           <div><dt data-i18n="Право писать подтверждено">Write access confirmed</dt><dd data-access-count="ready"></dd></div>
-          <div><dt>Join needed</dt><dd data-access-count="join_required"></dd></div>
+          <div><dt data-i18n="Требуют вступления (из проверенных)">Join needed among checked targets</dt><dd data-access-count="join_required"></dd></div>
           <div><dt data-i18n="Нет подтверждения доступа">Not ready after access check</dt><dd data-access-count="excluded"></dd></div>
         </dl>
         <p data-latest-search-access-note hidden></p>
@@ -443,8 +443,8 @@
       joins.already_ready, joins.blocked].every(isCount) && joins.attempted > 0
       && joins.attempted === joins.joined_and_ready + joins.already_ready + joins.blocked;
     setOptionalText(result.querySelector('[data-latest-search-membership]'), verified ? tr(
-      `Membership checks before search · ${joins.attempted}. Joined and verified · ${joins.joined_and_ready}. Already had access · ${joins.already_ready}. Access unconfirmed · ${joins.blocked}.`,
-      `Проверки участия до поиска · ${joins.attempted}. Вступили и подтвердили доступ · ${joins.joined_and_ready}. Уже был доступ · ${joins.already_ready}. Доступ не подтверждён · ${joins.blocked}.`
+      `Membership checks during search · ${joins.attempted}. Joined and verified · ${joins.joined_and_ready}. Already had access · ${joins.already_ready}. Access unconfirmed · ${joins.blocked}.`,
+      `Проверки участия за весь поиск · ${joins.attempted}. Вступили и подтвердили доступ · ${joins.joined_and_ready}. Уже был доступ · ${joins.already_ready}. Доступ не подтверждён · ${joins.blocked}.`
     ) : '');
     result.querySelector('.activity-v5-search-details').hidden = !completed && !prospectText;
   };
@@ -949,12 +949,42 @@
   window.addEventListener('partizan:workspace-ready', syncCommunitiesRunState);
 
   const communityCheckTime = (value, en, ru) => {
-    const when = value ? new Date(value) : null;
+    const when = typeof value === 'string' && value ? new Date(value) : null;
     if (!when || !Number.isFinite(when.getTime())) return '';
     const options = {day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit', timeZone:'Europe/Moscow'};
     const text = en + ' · ' + when.toLocaleString('en-GB', options) + ' MSK';
     const translation = ru + ' · ' + when.toLocaleString('ru-RU', options) + ' МСК';
     return `<small class="tg-community-note" data-i18n="${escapeHtml(translation)}">${escapeHtml(text)}</small>`;
+  };
+
+  const groupEvidence = item => {
+    const members = isCount(item.member_count) ? item.member_count : null;
+    const minimum = isCount(item.group_min_members) ? item.group_min_members : null;
+    const days = isCount(item.group_activity_days) ? item.group_activity_days : null;
+    const languages = {ru:['Russian','русский'], en:['English','английский'], uk:['Ukrainian','украинский']};
+    const [en,ru] = Object.hasOwn(languages, item.group_language)
+      ? languages[item.group_language] : ['unknown','не определён'];
+    const reasons = {
+      TOO_SMALL: minimum ? [`Fewer than ${minimum} members.`, `В группе меньше ${minimum} участников.`]
+        : ['This group is too small.', 'В группе слишком мало участников.'],
+      INACTIVE: days ? [`No meaningful messages in the last ${days} days.`, `За последние ${days} дней в группе нет содержательных сообщений.`]
+        : ['No recent meaningful messages.', 'В группе давно нет содержательных сообщений.'],
+      LANGUAGE_MISMATCH: ['The discussion language is outside the project selection.', 'Язык обсуждения не входит в выбранные языки проекта.'],
+      SIZE_UNKNOWN: ['Waiting for a verified member count.', 'Ждём подтверждения числа участников.'],
+      ACTIVITY_UNKNOWN: ['The last message date is unverified.', 'Дата последнего сообщения не подтверждена.'],
+      LANGUAGE_UNKNOWN: ['More messages are needed to identify the discussion language.', 'Пока мало данных для определения языка обсуждения.'],
+      RECHECK_REQUIRED: ['The group needs a fresh check.', 'Группу нужно проверить повторно.'],
+    };
+    const notes = [];
+    if (item.group_suitability !== 'ELIGIBLE') {
+      notes.push(Object.hasOwn(reasons, item.group_suitability) ? reasons[item.group_suitability] : reasons.RECHECK_REQUIRED);
+      if (item.group_language_matches === false && item.group_suitability !== 'LANGUAGE_MISMATCH') notes.push(reasons.LANGUAGE_MISMATCH);
+      notes.push(['Joining and messaging are on hold.', 'Пока не вступаем и не пишем.']);
+    }
+    const activity = communityCheckTime(item.last_activity_at, 'Last meaningful message', 'Последнее содержательное сообщение');
+    const warning = notes.length ? `<p class="tg-community-warning" data-i18n="${escapeHtml(notes.map(n => n[1]).join(' '))}">${escapeHtml(notes.map(n => n[0]).join(' '))}</p>` : '';
+    return `<small data-i18n="Участники · ${members ?? 'нет данных'} · Язык обсуждения · ${ru}">Members · ${members ?? 'unknown'} · Discussion language · ${en}</small>
+      ${activity || '<small data-i18n="Последнее содержательное сообщение · нет данных">Last meaningful message · unknown</small>'}${warning}`;
   };
 
   const renderCommunities = (items) => {
@@ -967,14 +997,16 @@
     const excluded = items.filter(item => item.audience_decision === 'REJECTED');
     const renderCommunity = item => {
       const confirmed = item.audience_decision === 'CONFIRMED';
-      const checked = item.snapshot_state === 'CHECKED' && confirmed;
+      const group = item.group_suitability != null;
+      const unsuitable = group && item.group_suitability !== 'ELIGIBLE';
+      const checked = item.snapshot_state === 'CHECKED' && confirmed && !unsuitable;
       const sourceTime = communityCheckTime(item.last_checked_at, 'Last source check', 'Последняя проверка источника');
       const accessTime = communityCheckTime(item.write_access_checked_at, 'Last access check', 'Последняя проверка доступа');
-      const language = sourceTime && ['ru', 'en'].includes(item.last_message_language) ? item.last_message_language.toUpperCase() : '';
+      const language = sourceTime && ['ru', 'en', 'uk'].includes(item.last_message_language) ? item.last_message_language.toUpperCase() : '';
       const estimate = `<small data-i18n="Вероятный язык последнего сохранённого сообщения · ${language || 'не определён'}">Estimated language of the last saved message · ${language || 'unknown'}</small>`;
       const rejected = item.audience_decision === 'REJECTED';
       const standalone = Boolean(item.standalone_target_url);
-      const accessUnavailable = ['BLOCKED','RECHECK_REQUIRED'].includes(item.write_access_state)
+      const accessUnavailable = unsuitable || ['BLOCKED','RECHECK_REQUIRED','JOIN_REQUIRED'].includes(item.write_access_state)
         || (standalone && item.write_access_state !== 'READY');
       const target = accessUnavailable ? '' : standalone
         ? safeTelegramLink(item.standalone_target_url, 'Open group') : safeTelegramLink(item.last_post_url);
@@ -990,14 +1022,16 @@
         ${accessTime ? `<div>${accessTime}</div>` : ''}${failure}
         <p class="tg-community-note" data-service-copy>${escapeHtml(accessDetail)}</p></div>`;
       const status = rejected ? 'Excluded' : confirmed ? 'Audience confirmed' : 'Needs audience verification';
+      const targetBlock = group && !target ? '' : `<span>${targetLabel}</span>
+        <div data-ui-copy>${target || (accessUnavailable || language ? 'No current publishing target' : 'No saved public post')}</div>`;
       const details = rejected
         ? `<p class="tg-community-detail">${escapeHtml(item.decision_detail || 'Excluded from the working pool')}</p>
            <p class="tg-community-note">Not used for new targets or recurring audience checks.</p>`
-        : `<div class="tg-community-post"><span>${targetLabel}</span>
-             <div data-ui-copy>${target || (accessUnavailable || language ? 'No current publishing target' : 'No saved public post')}</div>
+        : `<div class="tg-community-post">${targetBlock}
+             ${group ? groupEvidence(item) : ''}
              ${sourceTime || '<small data-i18n="Дата проверки источника не сохранена">Source check date not recorded</small>'}
-             ${estimate}
-             ${!checked ? '<p class="tg-community-warning">Freshness not confirmed. This saved snapshot is not a current publishing target.</p>'
+             ${!group || (language && item.last_message_language !== item.group_language) ? estimate : ''}
+             ${group && !target ? '' : !checked ? '<p class="tg-community-warning">Freshness not confirmed. This saved snapshot is not a current publishing target.</p>'
                : `<p class="tg-community-note">${snapshotNote} The connected account’s writing access is checked before analysis and drafting.</p>`}
            </div>${access}`;
       return `<article class="tg-community-card" data-community-id="${escapeHtml(item.community_id)}">
