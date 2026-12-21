@@ -30,7 +30,8 @@ class TelegramGroupDraftScope:
     target_url: str
     mandate_id: UUID
     mandate_version: int
-    # Compare peer and message again when the writer returns.
+    # A reply needs a checked message. For a standalone post the same evidence
+    # is optional, but needed before an earlier preview can be superseded.
     peer_id: int | None = None
     reply_context_hash: str | None = None
 
@@ -115,10 +116,8 @@ def current_group_draft_opportunity(
     return target
 
 
-def _reply_target(metadata, group, group_url, now):
-    """The exact checked message must still be the latest observation of this peer."""
-    if metadata.get("action_target_specific") is not True:
-        return None
+def _verified_message(metadata, group, group_url, now):
+    """Pin the exact latest native observation across the selection and completion of a draft."""
     latest = latest_group_message(metadata, group_url)
     saved = latest_group_message(group, group_url)
     if not latest or not saved or latest["message_id"] != saved["message_id"]:
@@ -133,13 +132,26 @@ def _reply_target(metadata, group, group_url, now):
     text = latest.get("text")
     if not isinstance(text, str) or not text.strip() or saved.get("text") != text:
         return None
-    target = f"{group_url}/{latest['message_id']}"
-    if str(metadata.get("action_target_url") or "").casefold() != target:
+    marker = f"{latest['message_id']}:{published.isoformat()}:{text}"
+    return f"{group_url}/{latest['message_id']}", sha256(marker.encode()).hexdigest()
+
+
+def _standalone_message_hash(store, product_id, metadata, group, group_url, now, refresh):
+    verified = _verified_message(metadata, group, group_url, now)
+    if not verified or metadata.get("registry_refresh_status") not in (None, "VERIFIED", "DEFERRED"):
         return None
-    return target, sha256(text.encode()).hexdigest()
+    # A later adaptive pass may defer this group after the first pass inspected it.
+    # Yesterday's saved native snapshot and today's access check cannot prove a change.
+    if refresh is None:
+        refresh = store.get("autonomous_opportunity_refresh", str(product_id)) or {}
+    start, end = timestamp(refresh.get("attempted_at")), timestamp(refresh.get("last_success_at"))
+    source = timestamp(metadata.get("source_checked_at"))
+    if not start or not end or not source or not start <= source <= end <= now:
+        return None
+    return verified[1]
 
 
-def _group_target(store, product_id, play, now, *, executable=False):
+def _group_target(store, product_id, play, now, *, executable=False, refresh=None):
     reply = play.action_type == "REPLY"
     if not (
         play.product_id == product_id
@@ -195,11 +207,18 @@ def _group_target(store, product_id, play, now, *, executable=False):
         if type(peer) is not int or peer <= 0 or type(saved_peer) is not int or saved_peer != peer:
             return None
     if reply:
-        target = _reply_target(metadata, group, group_url, now)
-        return (target[0], preflight, peer, target[1]) if target else None
+        if metadata.get("action_target_specific") is not True:
+            return None
+        target = _verified_message(metadata, group, group_url, now)
+        if not target or str(metadata.get("action_target_url") or "").casefold() != target[0]:
+            return None
+        return target[0], preflight, peer, target[1]
     if _public_group(metadata.get("action_target_url")) != group_url:
         return None
-    return group_url, preflight, peer, None
+    marker = None
+    if peer and not executable:
+        marker = _standalone_message_hash(store, product_id, metadata, group, group_url, now, refresh)
+    return group_url, preflight, peer, marker
 
 
 def group_sender_binding(
@@ -359,7 +378,7 @@ def find_group_draft_scope(
 def _resolve_scope(
     store, product_id, play, now, *, executable, refresh=None,
 ) -> TelegramGroupDraftScope | GroupReviewBlocker:
-    target = _group_target(store, product_id, play, now, executable=executable)
+    target = _group_target(store, product_id, play, now, executable=executable, refresh=refresh)
     if target is None:
         return "GROUP_PLAN_REQUIRED"
     target_url, preflight, peer, reply_context_hash = target

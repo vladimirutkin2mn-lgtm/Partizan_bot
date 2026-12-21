@@ -1,17 +1,22 @@
 """One pending group conversation per project and sending account, across both draft formats."""
 
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from app.action_preparation_basis import ACTION_BASIS_NAMESPACE, content_fingerprint
 from app.customer_telegram_communities import telegram_handle, timestamp
 from app.runtime_store import SnapshotChange
-from app.telegram_group_format import GROUP_REPLY_WINDOW, latest_group_message
+from app.telegram_group_format import GROUP_REPLY_WINDOW, latest_group_message, meaningful_group_message
 from app.telegram_public_post_links import canonical_public_post
+from app.telegram_writer_v18 import telegram_v18_enabled
 
 _GROUP_ACTIONS = {"STANDALONE_POST", "REPLY"}
 _REVIEW_CURSOR = "telegram_group_review_cursor_v1"
 # Do not spend another generation on every chat message. Time alone never expires a draft.
 MIN_GROUP_DRAFT_AGE = timedelta(days=1)
+GroupReviewDecision = Literal[
+    "NEW", "REPLACE", "RECENT", "UNCHANGED", "NO_FRESH_CONTEXT", "PROTECTED", "HANDLED",
+]
 
 
 class TelegramGroupReviewChanged(ValueError):
@@ -34,8 +39,10 @@ def group_is_reserved(reserved, project, account, url, peer) -> bool:
     )
 
 
-def _text_key(message):
-    text = " ".join(str(message.get("text") or "").casefold().split())
+def _text_key(message, *, excerpt=False):
+    raw = str(message.get("text") or "")
+    # Standalone v18 sees only the first 220 characters for the group's register.
+    text = " ".join((raw[:220] if excerpt else raw).casefold().split())
     return content_fingerprint(text) if text else None
 
 
@@ -44,11 +51,42 @@ def group_context_marker(opportunity) -> dict:
     message = latest_group_message(opportunity.metadata, str(opportunity.url))
     if message is None:
         return {}
-    return {"telegram_group_message_id": message["message_id"],
-            "telegram_group_message_hash": _text_key(message)}
+    return {
+        "telegram_group_message_id": message["message_id"],
+        "telegram_group_message_hash": _text_key(message),
+        "telegram_group_excerpt_hash": _text_key(message, excerpt=True),
+    }
 
 
-def _superseded(store, play, group_url, action, experiment, now) -> bool:
+def _original_context(store, action, group_url, prepared):
+    """Read legacy evidence without moving a draft to a new owner of its public handle."""
+    meta = action["operational_metadata"]
+    old_peer = meta.get("telegram_draft_entity_id")
+    old_id = meta.get("telegram_group_message_id")
+    old_hash = meta.get("telegram_group_message_hash")
+    old_excerpt = meta.get("telegram_group_excerpt_hash")
+    if old_peer is None or old_id is None or old_excerpt is None:
+        # A legacy preview may predate message markers. Its original opportunity,
+        # when retained, must be a snapshot taken no later than its preparation.
+        original = store.get("audience_distribution_opportunity", str(action["opportunity_id"])) or {}
+        old_meta = original.get("metadata") or {}
+        checked = timestamp(old_meta.get("source_checked_at"))
+        if (
+            group_destination(original.get("url")) == group_url and checked and checked <= prepared
+            and old_meta.get("native_research_status") == "VERIFIED"
+            and (old_peer is None or str(old_peer) == str(old_meta.get("telegram_entity_id")))
+        ):
+            if old_peer is None:
+                old_peer = old_meta.get("telegram_entity_id")
+            previous = latest_group_message(old_meta, group_url)
+            if previous and (old_id is None or previous["message_id"] == old_id):
+                old_id = previous["message_id"]
+                old_hash = old_hash or _text_key(previous)
+                old_excerpt = old_excerpt or _text_key(previous, excerpt=True)
+    return old_peer, old_id, old_hash, old_excerpt
+
+
+def _replacement_decision(store, play, scope, group_url, action, experiment, now) -> GroupReviewDecision:
     """Only an older, unbound preview of this exact peer may move into read-only history."""
     meta = action.get("operational_metadata") or {}
     prepared = timestamp(action.get("prepared_at"))
@@ -59,64 +97,76 @@ def _superseded(store, play, group_url, action, experiment, now) -> bool:
         or meta.get("telegram_group_review_previous_play") or meta.get("customer_execution_request_id")
         or action.get("distribution_identity_id") or action.get("campaign_slot_id")
         or not action.get("id") or str(experiment.get("action_id")) != str(action["id"])
-        or action.get("opportunity_id") != experiment.get("opportunity_id")
-        or not prepared or now - max(prepared, edited or prepared) < MIN_GROUP_DRAFT_AGE
+        or not action.get("opportunity_id") or action["opportunity_id"] != experiment.get("opportunity_id")
+        or not prepared or ("telegram_group_edited_at" in meta and not edited)
     ):
-        return False
+        return "PROTECTED"
+    last_touch = max(prepared, edited or prepared)
+    if now - last_touch < MIN_GROUP_DRAFT_AGE:
+        return "RECENT"
     from app.telegram_group_draft_scope import current_group_draft_opportunity
 
     try:
         current = current_group_draft_opportunity(store, play.product_id, play)
     except (KeyError, ValueError):
-        return False
+        return "PROTECTED"
     basis = store.get(ACTION_BASIS_NAMESPACE, str(action["id"])) or {}
     peer = current.metadata.get("telegram_entity_id")
-    old_peer = meta.get("telegram_draft_entity_id")
-    old_id = meta.get("telegram_group_message_id")
-    old_hash = meta.get("telegram_group_message_hash")
-    if old_peer is None or old_id is None:
-        original = store.get("audience_distribution_opportunity", str(action["opportunity_id"])) or {}
-        old_meta = original.get("metadata") or {}
-        checked = timestamp(old_meta.get("source_checked_at"))
-        if group_destination(original.get("url")) == group_url and checked and checked <= prepared:
-            old_peer = old_peer or old_meta.get("telegram_entity_id")
-            previous = latest_group_message(old_meta, group_url)
-            if previous and old_id is None:
-                old_id, old_hash = previous["message_id"], _text_key(previous)
+    old_peer, old_id, old_hash, old_excerpt = _original_context(store, action, group_url, prepared)
     if (
         type(peer) is not int or peer <= 0 or str(peer) != str(old_peer)
         or basis.get("product_id") != str(play.product_id)
         or basis.get("action_id") != str(action["id"])
         or basis.get("target_fingerprint") != content_fingerprint(action.get("target_url"))
     ):
-        return False
+        return "PROTECTED"
     latest = latest_group_message(current.metadata, group_url)
     published = timestamp(latest.get("published_at")) if latest else None
     checked = timestamp(current.metadata.get("source_checked_at"))
+    preflight = current.metadata.get("publisher_participation_preflight") or {}
+    access_at = timestamp(preflight.get("checked_at"))
+    # The scope pins the latest native message to the registry and the current map.
+    # A new access check for the group alone does not establish a change of topic.
     if (
-        not latest or not published or not checked or not prepared < published <= checked <= now
-        or now - published >= GROUP_REPLY_WINDOW
-        or (old_id is not None and (type(old_id) is not int or latest["message_id"] <= old_id))
-        or not _text_key(latest) or _text_key(latest) == old_hash
+        not getattr(scope, "reply_context_hash", None)
+        or not latest or not published or not checked or not last_touch < published <= checked <= now
+        or now - published >= GROUP_REPLY_WINDOW or not _text_key(latest)
+        or preflight.get("status") != "READY" or not access_at or not published <= access_at <= now
     ):
-        return False
-    # A new question has a concrete target. A reply whose thread has moved on is stale too.
-    # An evergreen introduction does not need rewriting for every new standalone chat line.
-    return play.action_type == "REPLY" or action.get("action_type") == "REPLY"
+        return "NO_FRESH_CONTEXT"
+    if (
+        (old_id is not None and (type(old_id) is not int or latest["message_id"] <= old_id))
+        or _text_key(latest) == old_hash
+    ):
+        return "UNCHANGED"
+    if play.action_type == action.get("action_type") == "STANDALONE_POST":
+        signals = current.metadata.get("conversation_signals") or ()
+        if (
+            not meaningful_group_message(latest)
+            or current.metadata.get("source_post_category") == "PROMOTIONAL"
+            or not isinstance(signals, (tuple, list)) or "PROMOTIONAL_POST" in signals
+        ):
+            return "NO_FRESH_CONTEXT"
+        if _text_key(latest, excerpt=True) == old_excerpt:
+            return "UNCHANGED"
+        # The older standalone writer would not receive this new excerpt.
+        if not telegram_v18_enabled():
+            return "PROTECTED"
+    return "REPLACE"
 
 
-def group_review_changes(store, play, scope, *, new_id=None) -> list[SnapshotChange] | None:
-    """Return CAS guards and archival changes. None means the target is already occupied.
-
-    Reads have no side effects. Persist this set ONLY with a successfully composed replacement.
-    """
+def _evaluate_review(
+    store, play, scope, new_id=None,
+) -> tuple[GroupReviewDecision, list[SnapshotChange] | None]:
+    """Use the same read-only verdict for the search report, ranking and the final atomic write."""
     group_url = group_destination(scope.target_url)
     if not group_url:
-        return None
+        return "PROTECTED", None
     peer = group_peer_key(getattr(scope, "peer_id", None))
     cursor_key = f"{play.product_id}:{scope.project_id}:{scope.telegram_user_id}:{peer or group_url}"
     cursor = store.get(_REVIEW_CURSOR, cursor_key) if new_id else None
     now = datetime.now(UTC)
+    decision: GroupReviewDecision = "NEW"
     changes = []
     for exp in store.list_namespace("distribution_experiment", match={"product_id": str(play.product_id)}):
         action = store.get("distribution_action", str(exp.get("action_id"))) or {}
@@ -138,20 +188,25 @@ def group_review_changes(store, play, scope, *, new_id=None) -> list[SnapshotCha
             # A renamed group keeps its reservation. Never move the pending text to another URL.
             prior = meta.get("telegram_draft_entity_id") or meta.get("telegram_target_entity_id")
             if peer and peer == group_peer_key(prior) and action.get("status") in {"PREPARED", "APPROVED"}:
-                return None
+                return "PROTECTED", None
             continue
         if action.get("opportunity_id") == str(play.opportunity_id):
-            return None
+            return "HANDLED", None
         if (
             play.action_type == "REPLY" and action.get("action_type") == "REPLY"
             and canonical_public_post(action.get("target_url")) == canonical_public_post(scope.target_url)
             and (action.get("status") in {"EXECUTED", "FAILED"} or meta.get("customer_skipped_target"))
         ):
-            return None
+            return "HANDLED", None
         if action.get("status") not in {"PREPARED", "APPROVED"}:
             continue
-        if changes or not _superseded(store, play, group_url, action, exp, now):
-            return None
+        if decision == "REPLACE":
+            return "PROTECTED", None
+        decision = _replacement_decision(store, play, scope, group_url, action, exp, now)
+        if decision != "REPLACE":
+            return decision, None
+        if new_id is None:
+            continue
         archived = {**action, "status": "SKIPPED", "operational_metadata": {
             **meta, "telegram_group_review_archived": True,
             "telegram_group_replaced_at": now.isoformat(), "telegram_group_replaced_by": str(new_id),
@@ -162,7 +217,17 @@ def group_review_changes(store, play, scope, *, new_id=None) -> list[SnapshotCha
         ])
     if new_id:
         changes.append((_REVIEW_CURSOR, cursor_key, cursor, {"action_id": str(new_id)}))
-    return changes
+    return decision, changes
+
+
+def group_review_decision(store, play, scope) -> GroupReviewDecision:
+    """Only NEW and REPLACE leave this verified group eligible for a draft."""
+    return _evaluate_review(store, play, scope)[0]
+
+
+def group_review_changes(store, play, scope, *, new_id=None) -> list[SnapshotChange] | None:
+    """Persist guards and archival changes only with a successfully composed replacement."""
+    return _evaluate_review(store, play, scope, new_id)[1]
 
 
 def telegram_group_review_already_handled(store, play, scope) -> bool:

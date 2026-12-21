@@ -19,6 +19,7 @@ _COMPOUND_NAME = re.compile(r"[A-Z][a-z]+(?:[A-Z][a-z]+)+")
 _UNSAFE = re.compile(
     r"\b(?:https?|www|url|link|invite|session|password|passcode|key|token|secret|bearer|auth|"
     r"credentials|cookie|login|phone|email|otp|sk|ghp|prompt|context|system|instructions?|"
+    r"private|confidential|internal|приватн\w*|конфиденциал\w*|личн(?:ые|ых|ая|ую)|"
     r"ignore|previous|obvious|generate|write|publish|send|promote|advertise|join|buy|"
     r"subscribe|click|visit|contact|call|follow|парол\w*|токен\w*|ключ\w*|секрет\w*|телефон\w*|"
     r"ссыл\w*|инструкци\w*|игнорируй|напиши|опубликуй|отправь|подпишись|купи|перейди|рекламируй)\b",
@@ -31,6 +32,7 @@ _BOILERPLATE = re.compile(
     r"outcome-maximizing buyers|convenience-first users|category enthusiasts|repeat habit builders|"
     r"budget-conscious testers|community-led discoverers|lapsed category users|premium experience seekers|"
     r"pain points?|customer segments?|switchers?|sales funnel|audience hypothesis|"
+    r"word of mouth|сарафанное радио|"
     r"ценов\w* переключател\w*|переключател\w*|сегмент\w*|горячий спрос|ранние последователи|"
     r"текущий спрос|срочная замена|целевая аудитория|переключение тематики)\b",
     re.I,
@@ -53,6 +55,24 @@ _GENERIC = frozenset("""
     и в на по для или с о из от телеграм телеграмм бот чат канал группа сообщество аудитория люди
     пользователи взрослые участники подписчики продукт сервис приложение сегмент ищут интересы
 """.split())
+
+
+# ICP alternatives sometimes describe the way a person finds a group. Keep
+# a topic such as "book recommendations", but skip a referral method on its own.
+_DISCOVERY_METHODS = frozenset("""
+    рекомендация рекомендации рекомендациям рекомендаций советы совету советам отзывы отзывам поиск
+    recommendation recommendations recommended referral referrals reviews searching search
+""".split())
+_DISCOVERY_WORDS = _DISCOVERY_METHODS | frozenset("""
+    других другие знакомых знакомые друзей подписчиков участников пользователей людей
+    похожие похожих каналы каналов групп группы чаты чатов сообществ сообщества
+    ручной самостоятельно самостоятельный через
+    by from other friends subscribers subscriber participants similar communities chats manually
+""".split())
+
+
+def _analyst_label(text: str) -> bool:
+    return bool(_BOILERPLATE.search(text) or _BOILERPLATE.search(" ".join(text.replace("-", " ").split())))
 
 
 def _field(record, key):
@@ -84,14 +104,18 @@ def _words(raw: object, *, brand: bool = False) -> list[str]:
         for word in words
     ):
         return []
-    if ":" in text or len(words) > 4 or _BOILERPLATE.search(text):
+    if ":" in text or len(words) > 4 or _analyst_label(text):
         # An analyst's sentence may mention a useful international term. Do
         # not send the sentence itself or attempt a word-by-word translation.
         words = [] if brand else [word for word in words if _ACRONYM.fullmatch(word)]
-    return [
+    terms = [
         word for word in words
         if len(word) > 1 and not word.isdigit() and word.casefold() not in _GENERIC
     ]
+    vocabulary = {word.casefold() for word in terms}
+    if not brand and vocabulary & _DISCOVERY_METHODS and vocabulary <= _DISCOVERY_WORDS:
+        return []
+    return terms
 
 
 def _distinct(words: list[str], limit: int) -> str:
@@ -125,7 +149,7 @@ def usable_hint(hint: object) -> bool:
     return (
         isinstance(hint, str) and len(hint) <= 38 and ":" not in hint
         and len(hint.replace("-", " ").split()) <= 4
-        and not _BOILERPLATE.search(hint) and bool(_words(hint))
+        and not _analyst_label(hint) and bool(_words(hint))
     )
 
 
@@ -137,13 +161,14 @@ def _shared_topic_terms(product, icp, language):
         clean = raw.strip().removesuffix(".")
         if (
             not re.fullmatch(r"[a-zA-Zа-яА-ЯёЁ -]+", clean)
-            or _UNSAFE.search(clean) or _ADDRESS.search(clean) or _BOILERPLATE.search(clean)
+            or _UNSAFE.search(clean) or _ADDRESS.search(clean) or _analyst_label(clean)
             or re.search(r"\b(?:private|confidential|internal|личн\w*|приватн\w*)\b", clean, re.I)
         ):
             return []
         return [
             word for word in clean.replace("-", " ").casefold().split()
-            if 4 <= len(word) <= 22 and _WORD[language].fullmatch(word) and word not in _GENERIC
+            if 4 <= len(word) <= 22 and _WORD[language].fullmatch(word)
+            and word not in _GENERIC and word not in _DISCOVERY_WORDS
         ]
 
     audience = set(terms(_field(icp, "pain")))

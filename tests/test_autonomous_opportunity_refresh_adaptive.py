@@ -263,6 +263,40 @@ async def test_initial_ready_pool_stays_available_after_optional_prospecting(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scheduled,forced,scoped,calls", [
+    (True, False, False, 1), (False, False, False, 0), (True, True, False, 0), (True, False, True, 0),
+])
+async def test_no_new_hypotheses_still_allows_one_scheduled_free_search(
+    monkeypatch, adaptive_refresh, scheduled, forced, scoped, calls,
+):
+    service, audience, _, product_id = adaptive_refresh
+    monkeypatch.setattr(service, "_adaptive_discovery_hints", lambda **_: [])
+    audience.prospect_telegram = AsyncMock()
+    result, = await service.run_once(
+        product_id=product_id if scoped else None, force=forced, prospect_telegram=scheduled,
+    )
+    assert result["status"] == "REFRESHED"
+    assert result["adaptive_stop_reason"] == "NO_NEW_HYPOTHESES"
+    assert result["telegram_draftable_target_count"] == result["adaptive_hypothesis_count"] == 0
+    assert not audience.adaptive_calls and audience.prospect_telegram.await_count == calls
+
+
+@pytest.mark.asyncio
+async def test_generic_alternatives_cannot_displace_fifth_valid_hint(monkeypatch, adaptive_refresh):
+    service, audience, _, _ = adaptive_refresh
+    audience.native_attempted = True
+    hints = ["Рекомендации других подписчиков", "Word of mouth", "Ручной поиск каналов",
+             "https://example.com", "книжные встречи"]
+    monkeypatch.setattr(service, "_adaptive_discovery_hints", lambda **kw: (
+        hints if kw["round_number"] == 2 else []
+    ))
+    result, = await service.run_once(prospect_telegram=True)
+    assert result["status"] == "REFRESHED"
+    assert audience.adaptive_calls == [["книжные встречи"]]
+    assert result["adaptive_hypothesis_count"] == result["adaptive_proposed_hypothesis_count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_processed_posts_cannot_fill_five_draftable_slots(monkeypatch, adaptive_refresh):
     service, audience, _, product_id = adaptive_refresh
     store = service._store
@@ -633,3 +667,37 @@ def test_selection_display_limit_cannot_cap_the_draftable_count(adaptive_refresh
         assert TelegramTargetSelection.from_saved({**saved, **overrides}, count) is None
     saved["targets"][0]["reason"] = "untrusted diagnostic"
     assert TelegramTargetSelection.from_saved(saved, count) is None
+
+
+@pytest.mark.parametrize("latest", ["STANDALONE_POST", "GROUP_REPLY"])
+def test_superseded_group_check_does_not_create_a_second_conversation(adaptive_refresh, latest):
+    service, audience, _, product_id = adaptive_refresh
+    preflight = _RefreshPreflight()
+    url = "https://t.me/fixture_group"
+    current = url if latest == "STANDALONE_POST" else f"{url}/43"
+    earlier = "GROUP_REPLY" if latest == "STANDALONE_POST" else "STANDALONE_POST"
+    audience.live = lambda: [SimpleNamespace(url=url)]
+    distribution = audience.snapshot(product_id)
+    [original] = distribution.opportunities
+    item = DistributionOpportunityView.model_validate({
+        **original.model_dump(), "kind": "GROUP", "url": url,
+    })
+    distribution.opportunities = [item]
+    item.metadata.update(action_target_url=current, action_target_mode=latest)
+    preflight.group_evidence[item.id] = ("NO_CUE" if latest == "STANDALONE_POST" else "REPLY_QUESTION", 43)
+    for mode, target in (
+        (earlier, f"{url}/42" if earlier == "GROUP_REPLY" else url),
+        (latest, current), ("GROUP_REPLY", "https://t.me/another_group/8"),
+    ):
+        key = service._preflight_key(target, mode)
+        result = TelegramOpportunityPreflightResult(status="NO_WRITE_ACCESS")
+        preflight.checked[key] = result, "checked"
+        if mode == latest and target == current:
+            preflight.current[key] = result
+    assert not service._draftable_count(
+        _product(product_id), _mandate(product_id), distribution, preflight, {},
+    )
+    assert len(preflight.checked) == 3 and preflight.selection.total == 2
+    assert {row.handle: row.mode for row in preflight.selection.targets} == {
+        "fixture_group": latest, "another_group": "GROUP_REPLY",
+    }

@@ -437,6 +437,7 @@ class DistributionActionComposer:
         voice_variant_id: VoiceVariantId = "adaptive",
         project_id: UUID | None = None,
         voice_version_id: UUID | None = None,
+        review_scope: TelegramGroupDraftScope | None = None,
     ) -> DistributionContentDraft:
         self._validate_ai_policy(policy)
         if voice_version_id is not None and not get_settings().persisted_voice_writer_enabled:
@@ -662,20 +663,32 @@ class DistributionActionComposer:
             )
             version_id = active_version.id if use_persisted_voice else None
             voice_hash = active_version.content_hash if use_persisted_voice else None
-            reservation = cache.reserve(
-                project_id=project_id, product_id=product.id,
-                voice_version_id=version_id, voice_content_hash=voice_hash,
-                system_prompt=system_prompt, user_context=user_context,
-                request_context=None if use_persisted_voice else {
+            request_context = None
+            if (
+                use_v18 and review_scope is not None
+                and play.action_type == DistributionActionType.STANDALONE_POST
+            ):
+                # Rediscovery creates a new opportunity ID even for the same preview.
+                # The exact prompt already covers the group URL and the member excerpt.
+                request_context = {
+                    "group_review_sender": review_scope.telegram_user_id,
+                    "group_review_peer": review_scope.peer_id,
+                    "provider_options": openai_task_options(get_settings().llm_model, task=task),
+                }
+            elif not use_persisted_voice:
+                request_context = {
                     "identity": str(getattr(play, "selected_identity_id", None)),
-                    # A new standalone opportunity can legitimately need new copy
-                    # in the same group with the same description.
+                    # Executable posts can need new copy in the same group.
                     "group_opportunity": (
                         str(getattr(opportunity, "id", None))
                         if play.action_type == DistributionActionType.STANDALONE_POST else None
                     ),
                     "provider_options": openai_task_options(get_settings().llm_model, task=task),
-                },
+                }
+            reservation = cache.reserve(
+                project_id=project_id, product_id=product.id,
+                voice_version_id=version_id, voice_content_hash=voice_hash,
+                system_prompt=system_prompt, user_context=user_context, request_context=request_context,
             )
             if reservation.cached_draft is not None:
                 cached = DistributionContentDraft.model_validate(
@@ -979,6 +992,7 @@ class DistributionActionDraftingService:
             policy=policy,
             project_id=selected_project,
             voice_version_id=voice_version_id,
+            review_scope=review_scope,
         )
         return target, draft
 
