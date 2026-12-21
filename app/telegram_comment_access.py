@@ -144,7 +144,15 @@ async def preflight_comment_access(client: Any, channel: Any) -> TelegramComment
         ),
         None,
     )
-    if linked_entity is None:
+    # Telegram may supply only a minimal discussion in the channel response.
+    # Resolve that exact group once. Never refresh away a denial or trust the
+    # source channel's flags as a substitute for the group's own rights.
+    if linked_entity is None or (
+        getattr(linked_entity, "min", False)
+        and type(linked_entity).__name__ != "ChannelForbidden"
+        and not getattr(linked_entity, "kicked", False)
+        and not _send_messages_blocked(linked_entity, None)
+    ):
         try:
             linked_entity = await client.get_entity(linked_chat_id)
         except Exception as exc:
@@ -153,6 +161,19 @@ async def preflight_comment_access(client: Any, channel: Any) -> TelegramComment
                 exc,
                 linked_chat_id=linked_chat_id,
             )
+
+    def incomplete(reason: str) -> TelegramCommentAccess:
+        return TelegramCommentAccess(
+            status=_PRECHECK_FAILED, linked_chat_id=linked_chat_id, error_type=reason,
+        )
+
+    if (
+        type(linked_entity).__name__ == "ChannelForbidden" or getattr(linked_entity, "kicked", False)
+        or getattr(linked_entity, "id", None) != linked_chat_id
+    ):
+        return incomplete("COMMUNITY_UNAVAILABLE")
+    if not getattr(linked_entity, "megagroup", False) or getattr(linked_entity, "min", False):
+        return incomplete("DISCUSSION_ACCESS_FLAGS_UNKNOWN")
 
     try:
         participant_result = await client(GetParticipantRequest(linked_entity, "me"))
@@ -165,15 +186,23 @@ async def preflight_comment_access(client: Any, channel: Any) -> TelegramComment
             linked_chat_id=linked_chat_id,
         )
 
-    participant = getattr(participant_result, "participant", participant_result)
+    participant = getattr(participant_result, "participant", None)
+    if participant is None:
+        return incomplete("MEMBERSHIP_LOOKUP_FAILED")
     if _send_messages_blocked(linked_entity, participant):
         return TelegramCommentAccess(
             status=_NO_WRITE_ACCESS,
             linked_chat_id=linked_chat_id,
             _linked_entity=linked_entity,
         )
-    if type(participant).__name__ == "ChannelParticipantLeft" or bool(getattr(participant, "left", False)):
+    # A restricted participant can carry left=True too. Only an explicit
+    # non-member result may use guest rights or lead to a membership request.
+    if type(participant).__name__ == "ChannelParticipantBanned" or getattr(participant, "kicked", False):
+        return incomplete("MEMBERSHIP_RESTRICTED")
+    if type(participant).__name__ == "ChannelParticipantLeft":
         return _nonmember_comment_access(linked_entity, linked_chat_id)
+    if getattr(participant, "left", False):
+        return incomplete("MEMBERSHIP_LOOKUP_FAILED")
     return TelegramCommentAccess(
         status=_READY,
         linked_chat_id=linked_chat_id,

@@ -813,6 +813,12 @@ async def test_native_diagnostics_count_inspected_peers_before_qualification_wit
     assert row["unseen_count"] == 1
     assert row["inspection_partial"] is True
     assert "example_new_group" not in str(row)
+    from app.customer_telegram_discovery_diagnostics import CustomerTelegramDiscoveryService
+
+    service = CustomerTelegramDiscoveryService(store)
+    assert service._candidate_handles(row, product.id) == ["example_new_group"]
+    assert service._candidate_handles(row, uuid4()) is None
+    assert service._candidate_handles({**row, "candidate_refs": ["fake_handle"]}, product.id) is None
     later = TelegramDiscoveryStageQueue(store, product.id)
     await adapter.replenish_native(product, [_icp()], confirmed_count=None, queue=later)
     assert later.snapshot()["stages"][1]["status"] == "DEFERRED_COOLDOWN"

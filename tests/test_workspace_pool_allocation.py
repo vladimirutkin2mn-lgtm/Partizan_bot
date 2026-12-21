@@ -69,10 +69,12 @@ def test_no_automatic_work_on_enrollment_or_view_and_no_manual_choice(ready):
     assert not e.probe.called and not e.state()
 
 
-def test_owner_to_worker_to_one_private_draft_and_history(ready, monkeypatch):
+@pytest.mark.parametrize("primary_joins", [False, True])
+def test_owner_to_worker_to_one_private_draft_and_history(ready, monkeypatch, primary_joins):
     e = ready
     old = e.store.get("customer_telegram_connection", e.project_id)
-    auth = e.store.get(AUTH, e.project_id)
+    auth = {**e.store.get(AUTH, e.project_id), "allow_community_joins": primary_joins}
+    e.store.put(AUTH, e.project_id, auth)
     path = e.path + "/allocation"
     response = e.client.post(path, json={"enabled": True})
     assert response.status_code == 200 and response.json()["allocation"]["enabled"]
@@ -111,7 +113,8 @@ def test_owner_to_worker_to_one_private_draft_and_history(ready, monkeypatch):
     assert e.store.get("customer_telegram_connection", e.project_id) == old
     assert e.store.get(AUTH, e.project_id) == auth
     assert len(e.store.list_namespace(POOL_DRAFTS)) == 1
-    for ns in ("customer_telegram_publish_receipt", "distribution_action", "distribution_experiment",
+    for ns in ("telegram_autonomous_join_attempts_v1", "customer_telegram_publish_receipt",
+               "distribution_action", "distribution_experiment",
                "customer_growth_balance_service_charges", "profile_bindings_v1"):
         assert not e.store.list_namespace(ns)
     assert e.client.post(path, json={"enabled": False}).json()["allocation"]["enabled"] is False
@@ -128,7 +131,7 @@ def test_revoke_does_not_restore_permission_when_reenrolled(ready):
     assert not pool.priority_ids(e.store, e.product)
 
 
-@pytest.mark.parametrize("case", ["paused", "limit", "changed", "old", "inactive", "wallet", "join"])
+@pytest.mark.parametrize("case", ["paused", "limit", "changed", "old", "inactive", "wallet"])
 def test_assignment_is_invalidated_before_work(ready, case):
     e = ready
     e.enable()
@@ -147,14 +150,33 @@ def test_assignment_is_invalidated_before_work(ready, case):
     elif case == "wallet":
         e.store.delete("customer_growth_balance_topups", e.project_id)
     else:
-        update = {"paused": {"status": "PAUSED"}, "limit": {"max_publishes_per_day": 1},
-                  "join": {"allow_community_joins": True}}[case]
+        update = {"paused": {"status": "PAUSED"}, "limit": {"max_publishes_per_day": 1}}[case]
         e.store.put(AUTH, e.project_id, {**e.store.get(AUTH, e.project_id), **update})
     assert e.view()["status"] != "ASSIGNED"
     assert not any(pool.draft_assignment(e.store, product_id=e.product, play=p, now=datetime.now(UTC))
                    for p in e.plays)
     e.tick()
     assert not e.state()["binding"] and not e.probe.called
+
+
+def test_changed_primary_grant_requires_new_draft_assignment(ready):
+    e = ready
+    e.enable()
+    e.tick()
+    for change in (
+        {"allow_community_joins": True},
+        {"authorized_at": datetime.now(UTC).isoformat()},
+        {"allow_community_joins": False},
+    ):
+        previous = e.state()["binding"]["id"]
+        e.store.put(AUTH, e.project_id, {**e.store.get(AUTH, e.project_id), **change})
+        assert e.view()["status"] == "ADD_SECOND"
+        assert not any(pool.draft_assignment(e.store, product_id=e.product, play=p, now=datetime.now(UTC))
+                       for p in e.plays)
+        e.tick()
+        assert e.view()["status"] == "ASSIGNED"
+        assert e.state()["binding"]["id"] != previous
+    assert not e.probe.called
 
 
 def test_independent_probes_only_if_useful_and_once_per_observation(ready, monkeypatch):

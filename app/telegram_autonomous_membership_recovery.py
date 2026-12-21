@@ -25,6 +25,7 @@ from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
 from app.telegram_opportunity_preflight import (
     TelegramOpportunityPreflightService,
+    public_join_aliases,
     telegram_opportunity_preflight_service,
 )
 from app.telegram_participation_target import latest_linked_comment_target
@@ -172,6 +173,9 @@ class TelegramAutonomousMembershipRecovery:
         if not (
             str(project.get("product_id") or "") == str(product_id)
             and not project.get("deleted_at")
+            and not project.get("archived_at")
+            and not project.get("autopilot_pause_reason")
+            and project.get("status") not in {"PAUSED", "ARCHIVED", "DELETED"}
             and (project.get("channel_preferences") or {}).get("TELEGRAM") == "AUTO"
             and (project.get("channel_publisher_modes") or {}).get("TELEGRAM") == "CLIENT_OWNED"
             and mandate.get("status") == "ACTIVE"
@@ -179,6 +183,7 @@ class TelegramAutonomousMembershipRecovery:
             and mandate.get("autonomous_prepare") is True
             and action in (mandate.get("allowed_actions") or [])
             and grant.get("status") == "ENABLED"
+            and not grant.get("paused_at") and not grant.get("revoked_at")
             and grant.get("allow_community_joins") is True
             and account
         ):
@@ -366,15 +371,8 @@ class TelegramAutonomousMembershipRecovery:
                 if join_entity is None or int(join_entity.id) != destination_id:
                     raise TelegramAutonomousJoinBlocked("LINKED_ENTITY_ID_CHANGED")
                 if recheck_authority:
-                    if (
-                        not getattr(entity, "broadcast", False)
-                        or not getattr(join_entity, "megagroup", False)
-                        or getattr(join_entity, "min", False)
-                    ):
+                    if not getattr(entity, "broadcast", False):
                         raise TelegramAutonomousJoinBlocked("LINKED_ENTITY_ID_CHANGED")
-                    destination_handle = getattr(join_entity, "username", None)
-                    if destination_handle and self.restriction_checker(project_id, destination_handle):
-                        raise TelegramAutonomousJoinBlocked("KNOWN_ACCOUNT_COMMUNITY_RESTRICTION")
                     post = TelegramOpportunityPreflightService.parse_comment_target(target)
                     message = await TelegramOpportunityPreflightService._post_for_check(
                         client, entity, post.post_id, True
@@ -398,10 +396,14 @@ class TelegramAutonomousMembershipRecovery:
                     raise TelegramAutonomousJoinBlocked("JOIN_NOT_CURRENTLY_REQUIRED")
                 join_entity = entity
 
+            aliases = public_join_aliases(join_entity)
             if recheck_authority:
                 recheck_authority()
-                if self.restriction_checker(project_id, handle) is not None:
-                    raise TelegramAutonomousJoinBlocked("KNOWN_ACCOUNT_COMMUNITY_RESTRICTION")
+                if not aliases or (mode != "CHANNEL_COMMENT" and handle not in aliases):
+                    raise TelegramAutonomousJoinBlocked("PUBLIC_MEMBERSHIP_TARGET_REQUIRED")
+            if any(self.restriction_checker(project_id, name) is not None
+                   for name in dict.fromkeys((handle, *aliases))):
+                raise TelegramAutonomousJoinBlocked("KNOWN_ACCOUNT_COMMUNITY_RESTRICTION")
             # Local checks and read-only Telegram calls cannot have joined the group.
             # Claim the write only once we are actually ready to send it.
             attempt_key = self._claim_join(project_id, destination_id, record)

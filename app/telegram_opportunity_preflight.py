@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -11,10 +12,12 @@ from telethon.sessions import StringSession
 from telethon.tl.functions.channels import GetParticipantRequest
 
 from app.config import get_settings
+from app.telegram_access_failure import AccessFailure, access_failure_code
 from app.telegram_client_publishing import customer_telegram_client_publish_service
 from app.telegram_comment_access import _send_messages_blocked, preflight_comment_access
 from app.telegram_community_restrictions import telegram_community_restriction_memory
 from app.telegram_participation_target import TelegramParticipationMode
+from app.telegram_research import TelethonTelegramResearchTransport
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +62,45 @@ AccessChecker = Callable[[Any, Any], Awaitable[Any]]
 SessionProvider = Callable[[UUID], str]
 ClientFactory = Callable[[str], Any]
 RestrictionChecker = Callable[[UUID, str], dict | None]
+
+
+def public_join_aliases(entity: object) -> tuple[str, ...]:
+    """Check native public aliases before a join, independently of guest access."""
+    if (
+        type(entity).__name__ == "ChannelForbidden" or not getattr(entity, "megagroup", False)
+        or getattr(entity, "min", False) or getattr(entity, "kicked", False)
+    ):
+        return ()
+    try:
+        names = TelethonTelegramResearchTransport._public_usernames(entity)
+    except (TypeError, AttributeError):
+        return ()
+    return names if any(re.fullmatch(r"[a-z][a-z0-9_]{4,31}", name) for name in names) else ()
+
+
+def _check_error(
+    exc: Exception, stage: AccessFailure, handle: str, post_id: int | None = None, mode: str | None = None,
+) -> TelegramOpportunityPreflightResult:
+    """Keep explicit write denials distinct from failures to inspect a peer or message."""
+    error = type(exc).__name__
+    denied = stage != "SESSION_UNAVAILABLE" and error in {
+        "UserBannedInChannelError", "ChatWriteForbiddenError",
+    }
+    return TelegramOpportunityPreflightResult(
+        status="NO_WRITE_ACCESS" if denied else "PRECHECK_FAILED",
+        handle=handle, post_id=post_id, action_target_mode=mode,
+        reason=error if denied else access_failure_code(error) or stage,
+    )
+
+
+def _discussion_result(access: Any) -> tuple[str, str | None]:
+    status = str(getattr(access, "status", "PRECHECK_FAILED"))
+    reason = getattr(access, "error_type", None)
+    if status == "PRECHECK_FAILED":
+        return status, access_failure_code(reason) or "DISCUSSION_LOOKUP_FAILED"
+    if status == "NO_WRITE_ACCESS" and not reason:
+        return status, "WRITE_ACCESS_RIGHTS_BLOCKED"
+    return status, str(reason) if reason else None
 
 
 class TelegramOpportunityPreflightService:
@@ -158,6 +200,7 @@ class TelegramOpportunityPreflightService:
         client, error = self._client_for_project(project_id, handle, None, None)
         if error is not None:
             return error
+        stage: AccessFailure = "SESSION_UNAVAILABLE"
         try:
             await client.connect()
             if not await client.is_user_authorized():
@@ -168,15 +211,15 @@ class TelegramOpportunityPreflightService:
                 return TelegramOpportunityPreflightResult(
                     status="PRECHECK_FAILED", handle=handle, reason="PUBLISHER_ACCOUNT_CHANGED"
                 )
+            stage = "COMMUNITY_LOOKUP_FAILED"
             entity = await client.get_entity(f"@{handle}")
             if bool(getattr(entity, "megagroup", False)):
+                stage = "MEMBERSHIP_LOOKUP_FAILED"
                 status, reason = await self._group_write_status(client, entity)
                 return TelegramOpportunityPreflightResult(status=status, handle=handle, reason=reason)
+            stage = "DISCUSSION_LOOKUP_FAILED"
             access = await self._access_checker(client, entity)
-            status = str(getattr(access, "status", "PRECHECK_FAILED"))
-            reason = str(getattr(access, "error_type", "") or "") or None
-            if status == "NO_WRITE_ACCESS" and reason is None:
-                reason = "WRITE_ACCESS_RIGHTS_BLOCKED"
+            status, reason = _discussion_result(access)
             return TelegramOpportunityPreflightResult(
                 status=status,
                 handle=handle,
@@ -184,14 +227,7 @@ class TelegramOpportunityPreflightService:
                 linked_chat_id=getattr(access, "linked_chat_id", None),
             )
         except Exception as exc:
-            error_type = type(exc).__name__
-            return TelegramOpportunityPreflightResult(
-                status="NO_WRITE_ACCESS"
-                if error_type in {"UserBannedInChannelError", "ChatWriteForbiddenError"}
-                else "PRECHECK_FAILED",
-                handle=handle,
-                reason=error_type,
-            )
+            return _check_error(exc, stage, handle)
         finally:
             await self._disconnect_safely(client)
 
@@ -226,6 +262,7 @@ class TelegramOpportunityPreflightService:
             return error
         assert client is not None
 
+        stage: AccessFailure = "SESSION_UNAVAILABLE"
         try:
             await client.connect()
             if not await client.is_user_authorized():
@@ -241,14 +278,16 @@ class TelegramOpportunityPreflightService:
                 return TelegramOpportunityPreflightResult(
                     status="PRECHECK_FAILED", handle=target.handle, reason="PUBLISHER_ACCOUNT_CHANGED"
                 )
+            stage = "COMMUNITY_LOOKUP_FAILED"
             entity = await client.get_entity(f"@{target.handle}")
+            stage = "MESSAGE_LOOKUP_FAILED"
             message = await self._post_for_check(client, entity, target.post_id, require_latest)
             if message is None or int(getattr(message, "id", 0) or 0) != target.post_id:
                 return TelegramOpportunityPreflightResult(
                     status="PRECHECK_FAILED",
                     handle=target.handle,
                     post_id=target.post_id,
-                    reason="TARGET_NO_LONGER_LATEST" if require_latest else "TARGET_NOT_FOUND",
+                    reason="TARGET_NO_LONGER_LATEST" if require_latest and message else "TARGET_NOT_FOUND",
                     action_target_mode=mode,
                 )
             replies = getattr(message, "replies", None)
@@ -261,6 +300,7 @@ class TelegramOpportunityPreflightService:
                     action_target_mode=mode,
                 )
 
+            stage = "DISCUSSION_LOOKUP_FAILED"
             access = await self._access_checker(client, entity)
             linked = getattr(access, "linked_chat_id", None)
             if linked and getattr(replies, "channel_id", None) not in {None, linked}:
@@ -268,25 +308,17 @@ class TelegramOpportunityPreflightService:
                     status="NO_DISCUSSION", handle=target.handle, post_id=target.post_id,
                     reason="TARGET_DISCUSSION_CHANGED", action_target_mode=mode,
                 )
+            status, reason = _discussion_result(access)
             return TelegramOpportunityPreflightResult(
-                status=str(getattr(access, "status", "PRECHECK_FAILED")),
+                status=status,
                 handle=target.handle,
                 post_id=target.post_id,
                 linked_chat_id=(int(getattr(access, "linked_chat_id", 0) or 0) or None),
-                reason=(
-                    str(getattr(access, "error_type", "") or "")
-                    or ("WRITE_ACCESS_RIGHTS_BLOCKED" if access.status == "NO_WRITE_ACCESS" else None)
-                ),
+                reason=reason,
                 action_target_mode=mode,
             )
         except Exception as exc:
-            return TelegramOpportunityPreflightResult(
-                status="PRECHECK_FAILED",
-                handle=target.handle,
-                post_id=target.post_id,
-                reason=type(exc).__name__,
-                action_target_mode=mode,
-            )
+            return _check_error(exc, stage, target.handle, target.post_id, mode)
         finally:
             await self._disconnect_safely(client)
 
@@ -345,6 +377,7 @@ class TelegramOpportunityPreflightService:
             return error
         assert client is not None
 
+        stage: AccessFailure = "SESSION_UNAVAILABLE"
         try:
             await client.connect()
             if not await client.is_user_authorized():
@@ -359,6 +392,7 @@ class TelegramOpportunityPreflightService:
                 return TelegramOpportunityPreflightResult(
                     status="PRECHECK_FAILED", handle=handle, reason="PUBLISHER_ACCOUNT_CHANGED"
                 )
+            stage = "COMMUNITY_LOOKUP_FAILED"
             entity = await client.get_entity(f"@{handle}")
             if not bool(getattr(entity, "megagroup", False)):
                 return failed("TARGET_IS_NOT_GROUP")
@@ -366,9 +400,12 @@ class TelegramOpportunityPreflightService:
             if require_message:
                 if expected_group_message is not None and getattr(entity, "id", None) != peer:
                     return failed("TARGET_GROUP_CHANGED")
+                stage = "MESSAGE_LOOKUP_FAILED"
                 message = await self._post_for_check(client, entity, post_id, require_latest)
                 if message is None or int(getattr(message, "id", 0) or 0) != post_id:
-                    return failed("TARGET_NO_LONGER_LATEST" if require_latest else "TARGET_NOT_FOUND")
+                    return failed(
+                        "TARGET_NO_LONGER_LATEST" if require_latest and message else "TARGET_NOT_FOUND"
+                    )
                 if expected_group_message is not None:
                     # Only the publisher's session can identify its own outgoing messages.
                     if getattr(message, "out", False):
@@ -377,6 +414,7 @@ class TelegramOpportunityPreflightService:
                     if not isinstance(actual, str) or actual.strip() != text.strip():
                         return failed("TARGET_MESSAGE_CHANGED")
 
+            stage = "MEMBERSHIP_LOOKUP_FAILED"
             status, reason = await self._group_write_status(client, entity)
             return TelegramOpportunityPreflightResult(
                 status=status,
@@ -386,38 +424,42 @@ class TelegramOpportunityPreflightService:
                 action_target_mode=mode,
             )
         except Exception as exc:
-            return TelegramOpportunityPreflightResult(
-                status="PRECHECK_FAILED",
-                handle=handle,
-                post_id=post_id,
-                reason=type(exc).__name__,
-                action_target_mode=mode,
-            )
+            return _check_error(exc, stage, handle, post_id, mode)
         finally:
             await self._disconnect_safely(client)
 
     async def _group_write_status(self, client: Any, entity: Any) -> tuple[str, str | None]:
+        if type(entity).__name__ == "ChannelForbidden" or getattr(entity, "kicked", False):
+            return "PRECHECK_FAILED", "COMMUNITY_UNAVAILABLE"
+        if getattr(entity, "min", False):
+            return "PRECHECK_FAILED", "MEMBERSHIP_LOOKUP_FAILED"
         try:
             participant_result = await client(GetParticipantRequest(entity, "me"))
         except Exception as exc:
             error_type = type(exc).__name__
             if error_type == "UserNotParticipantError":
-                return "JOIN_REQUIRED", "USER_NOT_PARTICIPANT"
-            if error_type in {"ChatWriteForbiddenError", "UserBannedInChannelError"}:
+                participant = None
+            elif error_type in {"ChatWriteForbiddenError", "UserBannedInChannelError"}:
                 return "NO_WRITE_ACCESS", error_type
-            return "PRECHECK_FAILED", error_type
+            else:
+                return "PRECHECK_FAILED", access_failure_code(error_type) or "MEMBERSHIP_LOOKUP_FAILED"
+        else:
+            participant = getattr(participant_result, "participant", None)
+            if participant is None:
+                return "PRECHECK_FAILED", "MEMBERSHIP_LOOKUP_FAILED"
 
-        participant = getattr(participant_result, "participant", participant_result)
+        # Joining cannot resolve an explicit write restriction. A partial peer or
+        # ambiguous participant cannot establish permission to write or to join.
         if _send_messages_blocked(entity, participant):
             return "NO_WRITE_ACCESS", "WRITE_ACCESS_RIGHTS_BLOCKED"
-        participant_name = type(participant).__name__
-        if participant_name not in {"ChannelParticipantCreator", "ChannelParticipantAdmin"}:
-            participant_rights = getattr(participant, "banned_rights", None)
-            if bool(getattr(participant_rights, "send_messages", False)):
-                return "NO_WRITE_ACCESS", "PARTICIPANT_SEND_MESSAGES_BLOCKED"
-            default_rights = getattr(entity, "default_banned_rights", None)
-            if bool(getattr(default_rights, "send_messages", False)):
-                return "NO_WRITE_ACCESS", "DEFAULT_SEND_MESSAGES_BLOCKED"
+        if type(participant).__name__ == "ChannelParticipantBanned" or getattr(participant, "kicked", False):
+            return "PRECHECK_FAILED", "MEMBERSHIP_RESTRICTED"
+        if participant is None or type(participant).__name__ == "ChannelParticipantLeft":
+            if not public_join_aliases(entity):
+                return "PRECHECK_FAILED", "PUBLIC_GROUP_UNVERIFIED"
+            return "JOIN_REQUIRED", "USER_NOT_PARTICIPANT"
+        if getattr(participant, "left", False):
+            return "PRECHECK_FAILED", "MEMBERSHIP_LOOKUP_FAILED"
         return "READY", None
 
     async def _publisher_account_matches(self, project_id, client):
@@ -442,13 +484,7 @@ class TelegramOpportunityPreflightService:
             session = self._session_provider(project_id)
             client = self._client_factory(session)
         except Exception as exc:
-            return None, TelegramOpportunityPreflightResult(
-                status="PRECHECK_FAILED",
-                handle=handle,
-                post_id=post_id,
-                reason=type(exc).__name__,
-                action_target_mode=mode,
-            )
+            return None, _check_error(exc, "SESSION_UNAVAILABLE", handle, post_id, mode)
         return client, None
 
     @staticmethod

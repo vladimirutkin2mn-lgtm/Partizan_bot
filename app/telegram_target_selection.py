@@ -8,6 +8,7 @@ from typing import Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.distribution_policy import DISTRIBUTION_IDENTITY_REQUIRED, TELEGRAM_SLOT_REQUIRED
+from app.telegram_access_failure import AccessFailure, access_failure_code
 from app.telegram_group_draft_history import GroupReviewDecision
 from app.telegram_group_format import GroupFormatReason
 
@@ -40,6 +41,7 @@ class TelegramSelectionRow(BaseModel):
     access: _Access
     reason: _Reason
     duplicates: int = Field(default=0, ge=0)
+    access_failure: AccessFailure | None = Field(default=None, exclude_if=lambda value: value is None)
     format_reason: GroupFormatReason | Literal["EXCLUDED"] | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
@@ -95,6 +97,11 @@ class TelegramTargetSelection(BaseModel):
         if not shown <= eligible <= shown + result.total - len(result.targets):
             return None
         for row in result.targets:
+            if row.access_failure and (
+                row.access != "PRECHECK_FAILED"
+                or row.reason not in {"PRECHECK_FAILED", "AUDIENCE_UNCONFIRMED"}
+            ):
+                return None
             if not row.valid_group_evidence():
                 return None
             if row.reason == "ELIGIBLE" and row.access != "READY":
@@ -123,6 +130,8 @@ def selection_row(mode, url, observed, *, reason=None) -> TelegramSelectionRow:
             reason = access
     return TelegramSelectionRow(
         handle=handle, mode=mode if mode in get_args(_Mode) else "UNKNOWN", access=access, reason=reason,
+        access_failure=access_failure_code(getattr(observed, "reason", None))
+        if access == "PRECHECK_FAILED" else None,
     )
 
 

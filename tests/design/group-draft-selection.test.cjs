@@ -101,3 +101,29 @@ test('group evidence rejects invalid message destinations, foreign fields and no
   assert.equal(details.querySelector('a, button, img, input'), null);
   assert.doesNotMatch(details.innerHTML, /PRIVATE|private.test|invoice|__proto__|No question|can be updated/);
 });
+
+test('access failures show a separate reason for each target in both languages', async t => {
+  const row = {handle:'public_peer', mode:'CHANNEL_COMMENT', access:'PRECHECK_FAILED', reason:'PRECHECK_FAILED'};
+  const {w, d, details} = await showSearch(t, [
+    {...row, access_failure:'COMMUNITY_UNAVAILABLE'},
+    {...row, access_failure:'DISCUSSION_ACCESS_FLAGS_UNKNOWN'},
+    {...row, handle:'public_chat', mode:'GROUP_REPLY', access_failure:'TARGET_NO_LONGER_LATEST',
+      format_reason:'REPLY_QUESTION', latest_message_id:42},
+    {...row, access_failure:'<img src=private>'},
+    {...row, access_failure:'__proto__'},
+    {...row, access:'READY', reason:'PENDING', access_failure:'TELEGRAM_WAIT'},
+  ]);
+  const rows = () => [...details.querySelectorAll('li')].map(node => node.textContent);
+  assert.match(rows()[0], /Access check incomplete.*could not open the community/s);
+  assert.match(rows()[1], /whether guests can comment/);
+  assert.match(rows()[2], /asked a question.*Access check incomplete.*different message was latest/s);
+  assert.equal(details.querySelector('a').href, 'https://t.me/public_chat/42');
+  assert.doesNotMatch(details.innerHTML, /private|__proto__|requested a pause|TARGET_NO_LONGER_LATEST/);
+  assert.equal(details.querySelector('button, img'), null);
+  d.documentElement.lang = 'ru';
+  w.dispatchEvent(new w.Event('partizan:languagechange'));
+  assert.match(rows()[0], /не смог открыть сообщество/);
+  assert.match(rows()[1], /могут ли гости комментировать/);
+  assert.match(rows()[2], /был вопрос.*Проверка доступа не завершена.*последним было другое сообщение/s);
+  assert.doesNotMatch(details.innerHTML, /private|__proto__|запросил паузу|Access check incomplete/);
+});

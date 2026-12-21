@@ -19,6 +19,7 @@ from app.autonomous_opportunity_refresh import (
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
 from app.customer_telegram_activity import CustomerTelegramActivityService, CustomerTelegramActivityView
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_discovery_stage_queue import (
     TELEGRAM_DISCOVERY_STAGE_NAMESPACE,
     TELEGRAM_DISCOVERY_STAGES,
@@ -26,6 +27,7 @@ from app.telegram_discovery_stage_queue import (
     TelegramDiscoveryStageQueue,
     inspection_diagnostics,
     language_diagnostics,
+    public_candidate_ref,
 )
 from app.telegram_discovery_strategy import MAX_ADAPTIVE_DISCOVERY_ROUNDS
 from app.telegram_target_selection import TelegramTargetSelection
@@ -50,19 +52,19 @@ _PUBLIC_REASON_TEXT = {
     "TELEGRAM_FLOOD_WAIT": "Telegram requested a pause",
     "VERIFIED_REGISTRY_COVERAGE": "Enough suitable saved communities",
     "NATIVE_CANDIDATES_FOUND": "Telegram returned community candidates",
-    "NATIVE_QUALIFICATION_PENDING": "New Telegram candidates still need audience or access checks",
+    "NATIVE_QUALIFICATION_PENDING": "Audience fit or access was unconfirmed at the time of this search",
     "NO_FIT_MATCH": "No community passed the relevance checks",
     "NATIVE_QUERY_ALREADY_ATTEMPTED": "Recent Telegram query is on cooldown",
     "NATIVE_RESEARCH_UNAVAILABLE": "Telegram research is unavailable",
     "NATIVE_QUERY_HISTORY": "Waiting for a recent search term to become eligible again",
-    "NATIVE_DAY_CLAIMED": "Today's Telegram search was already reserved",
+    "NATIVE_DAY_CLAIMED": "This Telegram search was already reserved",
     "PERIODIC_PROSPECTING": "Scheduled search for additional communities",
-    "NATIVE_LEADS_STAGED": "New Telegram communities await audience checks",
+    "NATIVE_LEADS_STAGED": "New Telegram communities were saved for audience checks",
     "NO_NEW_COMMUNITIES": "Telegram returned no new communities",
-    "LINKED_COMMUNITIES_STAGED": "New communities from saved Telegram links await verification",
-    "LEGACY_REGISTRY_LEADS_STAGED": "Previously found communities await verification",
+    "LINKED_COMMUNITIES_STAGED": "New communities from saved Telegram links were queued for verification",
+    "LEGACY_REGISTRY_LEADS_STAGED": "Previously found communities were queued for verification",
     "NATIVE_QUERY_NOT_PLANNED": "No new Telegram query was planned",
-    "STAGED_UNVERIFIED": "Catalog communities await Telegram verification",
+    "STAGED_UNVERIFIED": "Catalog communities were saved for Telegram verification",
     "NATIVE_COVERAGE": "Native search supplied sufficient coverage",
     "DISABLED": "This optional source is turned off",
     "NO_CATEGORY": "No suitable public catalog category",
@@ -102,6 +104,8 @@ class CustomerTelegramDiscoveryStageView(BaseModel):
     inspected_count: int | None = None
     unseen_count: int | None = None
     inspection_partial: bool | None = None
+    registry_batch: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
+    candidate_handles: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
     next_attempt_at: datetime | None = None
     linked_community_count: int | None = Field(default=None, ge=0)
 
@@ -126,6 +130,7 @@ class CustomerTelegramSearchOutcomeView(BaseModel):
     started_at: datetime
     completed_at: datetime
     access: CustomerTelegramSearchAccessView | None = None
+    membership: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
     rounds: list[CustomerTelegramProspectingView] = Field(default_factory=list)
     draftable_targets: int | None = None
     target_selection: TelegramTargetSelection | None = None
@@ -187,7 +192,7 @@ class CustomerTelegramDiscoveryService:
                 try:
                     last_query = CustomerTelegramProspectingView(
                         started_at=attempt["started_at"], complete=True,
-                        stages=self._public_stages({"stages": [attempt]}),
+                        stages=self._public_stages({"stages": [attempt]}, product_id=product_id),
                     )
                 except (TypeError, ValueError, OverflowError):
                     pass
@@ -214,13 +219,33 @@ class CustomerTelegramDiscoveryService:
             last_run_complete=bool(snapshot.get("complete")),
             next_refresh_at=self._timestamp(refresh.get("next_attempt_at")),
             next_refresh_reason=self._refresh_reason(refresh),
-            stages=self._public_stages(snapshot),
+            stages=self._public_stages(snapshot, product_id=product_id if sole_project else None),
             activity=activity,
             last_telegram_query=last_query,
             latest_search=latest_search, additional_community_search=supplemental,
         )
 
-    def _public_stages(self, snapshot: dict) -> list[CustomerTelegramDiscoveryStageView]:
+    def _candidate_handles(self, row, product_id):
+        """Resolve against the current product only. Never guess from matching timestamps."""
+        refs = row.get("candidate_refs")
+        if (not product_id or row.get("product_id") != str(product_id) or row.get("stage") != "native"
+                or row.get("source") != "TELETHON_NATIVE"
+                or row.get("status") not in {"COMPLETED", "STAGED_UNVERIFIED"}
+                or not isinstance(refs, list) or not 0 < len(refs) <= 10
+                or type(row.get("unseen_count")) is not int or len(refs) > row["unseen_count"]):
+            return None
+        names = set()
+        for saved in TelegramCommunityRegistry(self._store).list_for_product(product_id):
+            native = saved.get("native_snapshot") or {}
+            if not isinstance(native, dict) or native.get("native_research_status") != "VERIFIED":
+                continue
+            handle = str(native.get("handle") or "").lower()
+            ref = public_candidate_ref(product_id, native.get("telegram_entity_id"), handle, saved.get("url"))
+            if ref and ref in refs:
+                names.add(handle)
+        return sorted(names) or None
+
+    def _public_stages(self, snapshot: dict, *, product_id=None) -> list[CustomerTelegramDiscoveryStageView]:
         stages = []
         for row in snapshot.get("stages", []):
             stage = str(row.get("stage") or "")
@@ -243,6 +268,7 @@ class CustomerTelegramDiscoveryService:
                     detail=detail,
                     source=_PUBLIC_SOURCES.get(source_code),
                     search_query=query[:180] if query else None,
+                    candidate_handles=self._candidate_handles(row, product_id),
                     **language_diagnostics(
                         stage, stage_status, query, row.get("query_language"), row.get("language_coverage"),
                     ),
@@ -269,6 +295,15 @@ class CustomerTelegramDiscoveryService:
         view = CustomerTelegramSearchOutcomeView(started_at=start, completed_at=end, access=access)
         if access is None or saved.get("telegram_preflight_project_id") != str(project_id):
             return view
+        joins = saved.get("telegram_group_membership")
+        keys = {"attempted", "joined_and_ready", "already_ready", "blocked"}
+        if (sole_project and isinstance(joins, dict) and set(joins) == keys
+                and all(type(n) is int and 0 <= n < 2**53 for n in joins.values())
+                and joins["attempted"] > 0
+                and joins["attempted"] == (
+                    joins["joined_and_ready"] + joins["already_ready"] + joins["blocked"]
+                )):
+            view.membership = joins
         available = saved.get("telegram_draftable_target_count")
         if type(available) is int and 0 <= available <= access.ready:
             view.draftable_targets = available
@@ -279,12 +314,14 @@ class CustomerTelegramDiscoveryService:
                 view.target_selection = TelegramTargetSelection.from_saved(
                     saved["telegram_target_selection"], available,
                 )
-        view.rounds = self._search_rounds(product_id, saved.get("telegram_round_ids"), start, end)
+        view.rounds = self._search_rounds(
+            product_id, saved.get("telegram_round_ids"), start, end, include_handles=sole_project,
+        )
         view.drafts_prepared = self._linked_drafts(product_id, saved.get("telegram_play_ids"), start, current)
         return view
 
     def _search_rounds(
-        self, product_id: UUID, run_ids: object, start: datetime, end: datetime,
+        self, product_id: UUID, run_ids: object, start: datetime, end: datetime, *, include_handles=False,
     ) -> list[CustomerTelegramProspectingView]:
         """Keep actual earlier queries visible even if the last pass only recorded cooldown."""
         if not isinstance(run_ids, list) or len(run_ids) > MAX_ADAPTIVE_DISCOVERY_ROUNDS:
@@ -309,7 +346,9 @@ class CustomerTelegramDiscoveryService:
                 continue
             ordered = [by_stage[stage] for stage in TELEGRAM_DISCOVERY_STAGES]
             try:
-                stages = self._public_stages({"stages": ordered})
+                stages = self._public_stages(
+                    {"stages": ordered}, product_id=product_id if include_handles else None,
+                )
             except (TypeError, ValueError, OverflowError):
                 continue
             rounds.append(CustomerTelegramProspectingView(started_at=at, complete=True, stages=stages))

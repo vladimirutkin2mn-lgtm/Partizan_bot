@@ -36,7 +36,7 @@ NEXT_STATEMENT = "В новом клубе стало тише, можно по�
 
 def _refresh(
     m, monkeypatch, text=QUESTION, number=42, *, access="READY", adaptive=False, duplicate=False,
-    group_access="READY", refresh_status="VERIFIED", from_cache=False,
+    group_access="READY", refresh_status="VERIFIED", from_cache=False, access_reason=None,
 ):
     project = UUID(m.identity.profile_config["customer_project_id"])
     now = datetime.now(UTC)
@@ -81,6 +81,7 @@ def _refresh(
         result = TelegramOpportunityPreflightResult(
             status=access if mode == "GROUP_REPLY" else group_access, handle=HANDLE,
             post_id=number if mode == "GROUP_REPLY" else None,
+            reason=access_reason,
             action_target_mode=mode,
         )
         memory = TelegramCommunityRestrictionMemory(m.store)
@@ -208,9 +209,13 @@ def test_active_draft_survives_until_proven_context_change_and_successful_commit
 
 @pytest.mark.parametrize("adaptive,duplicate", [(True, False), (False, True), (True, True)])
 def test_denied_reply_has_no_standalone_fallback(mixed, monkeypatch, adaptive, duplicate):
-    row, call = _refresh(mixed, monkeypatch, access="PRECHECK_FAILED", adaptive=adaptive, duplicate=duplicate)
+    row, call = _refresh(
+        mixed, monkeypatch, access="PRECHECK_FAILED", adaptive=adaptive, duplicate=duplicate,
+        access_reason="TARGET_NO_LONGER_LATEST",
+    )
     assert call == ("GROUP_REPLY", f"{GROUP_URL}/42", True)
     assert row["access"] == "PRECHECK_FAILED"
+    assert row["access_failure"] == "TARGET_NO_LONGER_LATEST"
     assert row["format_reason"] == "REPLY_QUESTION" and row["latest_message_id"] == 42
     assert "draft_reason" not in row
     assert not mixed.sweep().waiting_approval_count

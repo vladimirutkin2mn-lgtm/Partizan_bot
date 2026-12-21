@@ -179,6 +179,26 @@ async def test_guest_write_restrictions_override_membership_setting(rights_field
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("returned_id,expected", [(222, "READY"), (333, "PRECHECK_FAILED")])
+async def test_minimal_discussion_requires_full_data_for_the_same_group(returned_id, expected):
+    class PartialClient(FakeClient):
+        reads = 0
+
+        async def get_entity(self, entity_id):
+            assert entity_id == 222
+            self.reads += 1
+            self.linked = SimpleNamespace(id=returned_id, min=False, megagroup=True, join_to_send=False)
+            return self.linked
+
+    client = PartialClient(member=False)
+    client.linked.min = True
+    result = await preflight_comment_access(client, SimpleNamespace(id=111))
+    assert result.status == expected
+    assert client.reads == 1 and not client.join_calls
+    assert client.participant_checks == int(returned_id == 222)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("incomplete", ["min", "join_to_send", "megagroup"])
 async def test_unknown_guest_access_is_not_ready_or_a_join_instruction(incomplete):
     client = FakeClient(member=False, join_to_send=False)
@@ -263,3 +283,42 @@ async def test_exact_post_guest_access_flows_through_opportunity_preflight(join_
     assert result.post_id == 8706
     assert client.connected is False
     assert client.join_calls == 0
+
+
+@pytest.mark.parametrize("join_to_send", [True, False])
+@pytest.mark.parametrize("case,reason", [
+    ("banned", "MEMBERSHIP_RESTRICTED"),
+    ("banned_left", "MEMBERSHIP_RESTRICTED"),
+    ("kicked", "MEMBERSHIP_RESTRICTED"),
+    ("peer_kicked", "COMMUNITY_UNAVAILABLE"),
+    ("wrong_peer", "COMMUNITY_UNAVAILABLE"),
+    ("ambiguous", "MEMBERSHIP_LOOKUP_FAILED"),
+    ("missing", "MEMBERSHIP_LOOKUP_FAILED"),
+])
+async def test_restricted_or_unknown_participant_cannot_be_treated_as_a_guest(case, reason, join_to_send):
+    from telethon.tl.types import ChannelParticipantBanned
+
+    class Unavailable(FakeClient):
+        async def __call__(self, request):
+            if not isinstance(request, GetParticipantRequest):
+                return await super().__call__(request)
+            if case.startswith("banned"):
+                return SimpleNamespace(participant=ChannelParticipantBanned(
+                    peer=PeerUser(42), kicked_by=43, date=None, banned_rights=SimpleNamespace(),
+                    left=case.endswith("left"),
+                ))
+            if case == "kicked":
+                return SimpleNamespace(participant=SimpleNamespace(kicked=True))
+            if case == "ambiguous":
+                return SimpleNamespace(participant=SimpleNamespace(left=True))
+            return SimpleNamespace()
+
+    client = Unavailable(member=False, join_to_send=join_to_send)
+    if case == "peer_kicked":
+        client.linked.kicked = True
+    if case == "wrong_peer":
+        client.linked.id += 1
+    access = await ensure_comment_access(client, SimpleNamespace(id=111), allow_join=True)
+    assert access.status == "PRECHECK_FAILED" and access.error_type == reason
+    assert access.linked_chat_id == 222 and access._linked_entity is None
+    assert not access.ready and client.join_calls == 0

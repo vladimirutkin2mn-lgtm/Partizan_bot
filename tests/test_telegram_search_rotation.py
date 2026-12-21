@@ -9,6 +9,7 @@ import pytest
 
 from app.community_first_audience_engine import CommunityFirstAudienceIntelligenceEngine
 from app.community_first_telegram_adapter import (
+    TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE,
     TELEGRAM_NATIVE_REPLENISH_NAMESPACE,
     CommunityFirstTelegramDiscoveryAdapter,
 )
@@ -129,6 +130,126 @@ async def test_registered_russian_coverage_does_not_hide_english_gap():
     assert stage["reason"] == "VERIFIED_REGISTRY_COVERAGE"
     assert len(native.queries) == 2
     assert not any(re.search("[а-яё]", q, re.I) for q in native.queries)
+
+
+@pytest.mark.asyncio
+async def test_checked_gap_allows_one_more_search_after_12h_across_workers_and_midnight():
+    store, product, icps = example("ru", "en")
+    native = Native()
+    turns = []
+    for hours in (0, 6, 12, 12, 18, 24, 30, 36):
+        now = NOW + timedelta(hours=hours)
+        queue = TelegramDiscoveryStageQueue(store, product.id, now=now)
+        await adapter(store, native).replenish_native(
+            product, icps, confirmed_count=2, language_coverage={"ru": 2, "en": 0}, now=now, queue=queue,
+        )
+        stage = queue.snapshot()["stages"][1]
+        if stage["query"]:
+            turns.append((hours, stage["query_language"]))
+        else:
+            assert stage["status"] == "DEFERRED_COOLDOWN"
+            assert stage["next_attempt_at"] == (NOW + timedelta(hours=turns[-1][0] + 12)).isoformat()
+    assert turns == [(0, "en"), (12, "en"), (24, "ru"), (36, "en")]
+    assert len(native.queries) == len(set(native.queries)) == 4
+    assert len(store.list_namespace(TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE)) == 4
+
+
+@pytest.mark.asyncio
+async def test_extra_slot_needs_current_gap_and_same_scope_and_is_not_for_background_prospecting():
+    store, product, icps = example("ru", "en")
+    native = Native()
+    gap = {"ru": 3, "en": 0}
+    await adapter(store, native).replenish_native(
+        product, icps, confirmed_count=3, language_coverage=gap, now=NOW,
+    )
+    later = NOW + timedelta(hours=12)
+    for coverage in (None, {"ru": 3}, {"ru": 3, "en": False}, {"ru": 3, "en": 3}):
+        await adapter(store, native).replenish_native(
+            product, icps, confirmed_count=None, language_coverage=coverage, now=later,
+        )
+    await adapter(store, native).replenish_native(
+        product, icps, confirmed_count=None, language_coverage=gap, prospect_only=True, now=later,
+    )
+    product.telegram_search_languages = ["en"]
+    await adapter(store, native).replenish_native(
+        product, icps, confirmed_count=0, language_coverage={"en": 0}, now=later,
+    )
+    assert native.queries == ["FemDom chat"]
+    product.telegram_search_languages = ["ru", "en"]
+    await adapter(store, native, adaptive_hints=["практики согласия"]).replenish_native(
+        product, icps, confirmed_count=None, language_coverage=gap, allow_topic_fallback=True, now=later,
+    )
+    assert native.queries == ["FemDom chat", "FemDom BDSM chat"]
+
+
+@pytest.mark.asyncio
+async def test_gap_cannot_bypass_a_failed_query_or_weekly_history():
+    store, product, icps = example("en")
+    native = Native()
+    native.error = TelegramFloodWaitError(3600)
+
+    async def attempt(hour):
+        now = NOW + timedelta(hours=hour)
+        queue = TelegramDiscoveryStageQueue(store, product.id, now=now)
+        await adapter(store, native).replenish_native(
+            product, icps[:1], confirmed_count=0, language_coverage={"en": 0}, now=now, queue=queue,
+        )
+        return queue.snapshot()["stages"][1]
+
+    assert (await attempt(0))["status"] == "DEFERRED_RATE_LIMIT"
+    native.error = None
+    assert (await attempt(12))["next_attempt_at"] == (NOW + timedelta(days=1)).isoformat()
+    for hour in (24, 36, 48, 60):
+        assert (await attempt(hour))["status"] == "NO_FIT"
+    assert (await attempt(72))["reason"] == "NATIVE_QUERY_HISTORY"
+    assert len(native.queries) == 5 and len(set(native.queries)) == 4
+    assert (await attempt(24 + 7 * 24))["query"] == native.queries[1]
+
+
+@pytest.mark.asyncio
+async def test_competing_reservation_across_utc_day_boundary_leaves_no_orphan_claim(monkeypatch):
+    store, product, icps = example("en")
+    native = Native()
+    reserve = store.replace_snapshots
+    midnight = NOW.replace(hour=0) + timedelta(days=1)
+
+    def concurrent_search(changes):
+        # A worker with a different UTC day key wins between the read and the reservation.
+        earlier = midnight - timedelta(seconds=1)
+        winner = {"last_attempt_at": earlier.isoformat(), "last_status": "STARTED"}
+        store.put(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id), winner)
+        return reserve(changes)
+
+    monkeypatch.setattr(store, "replace_snapshots", concurrent_search)
+    queue = TelegramDiscoveryStageQueue(store, product.id, now=midnight)
+    await adapter(store, native).replenish_native(
+        product, icps, confirmed_count=0, language_coverage={"en": 0}, now=midnight, queue=queue,
+    )
+    assert queue.snapshot()["stages"][1]["reason"] == "NATIVE_DAY_CLAIMED"
+    assert not store.list_namespace(TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE)
+    assert not native.queries
+
+
+@pytest.mark.asyncio
+async def test_late_result_cannot_rewind_next_worker_clock_or_query_history():
+    store, product, icps = example("en")
+    params = {"confirmed_count": 0, "language_coverage": {"en": 0}}
+    newer = Native()
+
+    class SlowNative(Native):
+        async def discover_public(self, query, handles, **kwargs):
+            await super().discover_public(query, handles, **kwargs)
+            for hour in (12, 24):
+                await adapter(store, newer).replenish_native(
+                    product, icps, now=NOW+timedelta(hours=hour), **params,
+                )
+            return []
+
+    await adapter(store, SlowNative()).replenish_native(product, icps, now=NOW, **params)
+    state = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+    assert state["last_attempt_at"] == (NOW+timedelta(days=1)).isoformat()
+    assert [state["last_query"]] == newer.queries
+    assert len(state["recent_queries"]) == 2
 
 
 @pytest.mark.asyncio

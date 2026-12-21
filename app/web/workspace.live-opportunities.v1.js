@@ -170,6 +170,7 @@
           <summary data-i18n="Подробности поиска">Search details</summary>
           <div data-target-selection data-i18n-ignore hidden></div>
           <p data-latest-search-drafts hidden></p>
+          <p data-latest-search-membership hidden></p>
           <p data-additional-community-search hidden></p>
         </details>`;
 
@@ -210,8 +211,8 @@
     if (counts.length) {
       parts.push(tr('Saved communities by text language', 'Сохранённые сообщества по языку текста')
         + ' · ' + counts.join(' · ') + '. ' + tr(
-          'Only recent checks count. Posting access is checked separately.',
-          'Учтены только недавние проверки. Право писать проверяется отдельно.'
+          'This count includes only suitable communities checked in the previous 30 minutes. Posting access is checked separately.',
+          'Учтены подходящие сообщества, проверенные за 30 минут до подсчёта. Право писать проверяется отдельно.'
         ));
     }
     return parts.join('. ');
@@ -278,6 +279,33 @@
   };
   const targetLabel = (labels, code, fallback) => typeof code === 'string' && Object.hasOwn(labels, code)
     ? tr(...labels[code]) : fallback;
+  const accessFailures = {
+    SESSION_UNAVAILABLE: ['Could not connect the sending account.', 'Не удалось подключить аккаунт отправителя.'],
+    SESSION_NOT_AUTHORIZED: ['The sending account is signed out of Telegram.', 'Аккаунт отправителя не авторизован в Telegram.'],
+    PUBLISHER_ACCOUNT_CHANGED: ['The sending account changed or did not match.', 'Аккаунт отправителя сменился или не совпал с выбранным.'],
+    INVALID_TARGET: ['Could not verify the address or message format.', 'Не удалось подтвердить адрес или формат сообщения.'],
+    INVALID_GROUP_MESSAGE_CONTEXT: ['Missing data to verify the message and its group.', 'Недостаточно данных для сверки сообщения и группы.'],
+    TARGET_IS_NOT_GROUP: ['The address did not resolve to a group.', 'По этому адресу не удалось найти группу.'],
+    TARGET_GROUP_CHANGED: ['The address now points to a different group.', 'По этому адресу теперь другая группа.'],
+    TARGET_IS_OWN_MESSAGE: ['The selected message was written by the sending account.', 'Выбранное сообщение написал сам отправитель.'],
+    TARGET_MESSAGE_CHANGED: ['The message text no longer matched the saved text.', 'Текст сообщения не совпал с сохранённым.'],
+    TARGET_NOT_FOUND: ['Telegram did not return the selected message.', 'Telegram не вернул выбранное сообщение.'],
+    TARGET_NO_LONGER_LATEST: ['A different message was latest at the time of the check.', 'На момент проверки последним было другое сообщение.'],
+    COMMUNITY_UNAVAILABLE: ['The connected account could not open the community or its discussion.', 'Подключённый аккаунт не смог открыть сообщество или обсуждение.'],
+    COMMUNITY_LOOKUP_FAILED: ['Could not find the community or discussion in Telegram.', 'Не удалось найти сообщество или обсуждение в Telegram.'],
+    MESSAGE_LOOKUP_FAILED: ['Could not read the selected message.', 'Не удалось прочитать выбранное сообщение.'],
+    DISCUSSION_ACCESS_FLAGS_UNKNOWN: ['Telegram did not confirm whether guests can comment.', 'Telegram не подтвердил, могут ли гости комментировать.'],
+    DISCUSSION_LOOKUP_FAILED: ['Could not verify access to the linked discussion.', 'Не удалось проверить доступ к обсуждению канала.'],
+    MEMBERSHIP_LOOKUP_FAILED: ['Could not verify group membership and permissions.', 'Не удалось проверить участие в группе и права в ней.'],
+    MEMBERSHIP_RESTRICTED: ['Telegram reported restrictions on this account in the group.', 'Telegram сообщил об ограничениях аккаунта в группе.'],
+    PUBLIC_GROUP_UNVERIFIED: ['Could not verify a public group address for joining.', 'Не удалось подтвердить публичный адрес группы для вступления.'],
+    TELEGRAM_WAIT: ['Telegram requested a pause.', 'Telegram запросил паузу.'],
+    TELEGRAM_TIMEOUT: ['Telegram did not respond in time.', 'Telegram не ответил вовремя.'],
+    TELEGRAM_CONNECTION_FAILED: ['Could not connect to Telegram.', 'Не удалось подключиться к Telegram.'],
+    PREFLIGHT_UNAVAILABLE: ['The access check was unavailable for this format.', 'Для этого формата проверка доступа была недоступна.'],
+  };
+  const accessFailureLabel = (code, localize = tr) => typeof code === 'string' && Object.hasOwn(accessFailures, code)
+    ? localize(...accessFailures[code]) : '';
   const groupFormatReasons = {
     REPLY_QUESTION: ['The latest message asked a question.', 'В последнем сообщении был вопрос.'],
     REPLY_REQUEST: ['The latest message contained a request.', 'В последнем сообщении была просьба.'],
@@ -308,6 +336,7 @@
     const name = tr('Target ', 'Цель ') + (index + 1) + (validHandle ? ' · @' + handle : '');
     const mode = targetLabel(targetModes, item?.mode, tr('Format unknown', 'Формат неизвестен'));
     const access = targetLabel(targetAccess, item?.access, tr('Access unknown', 'Нет данных о доступе'));
+    const failure = item?.access === 'PRECHECK_FAILED' ? accessFailureLabel(item.access_failure) : '';
     const reason = targetLabel(targetReasons, item?.reason, tr('Decision not recorded', 'Нет данных о решении'));
     const duplicate = isCount(item?.duplicates) && item.duplicates
       ? tr('Duplicate records merged · ', 'Объединено повторных записей · ') + item.duplicates : '';
@@ -321,7 +350,8 @@
     const evidence = [escapeHtml(format), link].filter(Boolean).join(' ');
     return `<li><strong>${escapeHtml(name)}</strong><small>${escapeHtml(context)}</small>
       ${evidence ? `<span>${evidence}</span>` : ''}
-      <span>${escapeHtml(reason)}</span>${draft ? `<small>${escapeHtml(draft)}</small>` : ''}</li>`;
+      <span>${escapeHtml(reason)}</span>${failure ? `<small>${escapeHtml(failure)}</small>` : ''}
+      ${draft ? `<small>${escapeHtml(draft)}</small>` : ''}</li>`;
   };
   const renderSelection = (result, record) => {
     const count = record?.draftable_targets;
@@ -390,7 +420,7 @@
         return [summary, searchLanguages(stage)].filter(Boolean).join(' · ').replace(/\.$/, '');
       });
     const links = sources.find(stage => stage.stage === 'registry')?.linked_community_count;
-    if (links > 0) detail.unshift(tr(`${countText(links, 'new community reference')} awaiting verification`,`Новых ссылок на сообщества для проверки: ${links}`));
+    if (links > 0) detail.unshift(tr(`${countText(links, 'new community reference')} saved for verification`,`На проверку добавлено ссылок на сообщества · ${links}`));
     const prospectText = time ? tr(`Additional community search · ${time} MSK. ${detail.join('. ')}`,`Дополнительный поиск сообществ · ${time} МСК. ${detail.join('. ')}`) : '';
     setOptionalText(result.querySelector('[data-additional-community-search]'), prospectText);
     const counts = result.querySelector('[data-latest-search-counts]');
@@ -408,6 +438,14 @@
       : prepared === 0 ? 'No drafts were prepared in this search.'
       : tr(`${countText(prepared, 'draft')} prepared from this search.`,`По результатам поиска подготовлено черновиков · ${prepared}.`);
     setOptionalText(result.querySelector('[data-latest-search-drafts]'), completed ? drafts : '');
+    const joins = record?.membership;
+    const verified = recordedCompletion && joins && [joins.attempted, joins.joined_and_ready,
+      joins.already_ready, joins.blocked].every(isCount) && joins.attempted > 0
+      && joins.attempted === joins.joined_and_ready + joins.already_ready + joins.blocked;
+    setOptionalText(result.querySelector('[data-latest-search-membership]'), verified ? tr(
+      `Membership checks before search · ${joins.attempted}. Joined and verified · ${joins.joined_and_ready}. Already had access · ${joins.already_ready}. Access unconfirmed · ${joins.blocked}.`,
+      `Проверки участия до поиска · ${joins.attempted}. Вступили и подтвердили доступ · ${joins.joined_and_ready}. Уже был доступ · ${joins.already_ready}. Доступ не подтверждён · ${joins.blocked}.`
+    ) : '');
     result.querySelector('.activity-v5-search-details').hidden = !completed && !prospectText;
   };
 
@@ -570,7 +608,7 @@
   const discoveryStatus = status => ({
     COMPLETED: tr('Checked','Проверено'),
     NO_FIT: tr('No match','Нет совпадений'),
-    STAGED_UNVERIFIED: tr('Needs verification','Нужна проверка'),
+    STAGED_UNVERIFIED: tr('Saved for verification','Сохранено для проверки'),
     FAILED_RETRYABLE: tr('Retry needed','Нужна повторная проверка'),
     DEFERRED_COOLDOWN: tr('Deferred','Запрос отложен'),
     DEFERRED_RATE_LIMIT: tr('Paused','На паузе'),
@@ -598,6 +636,14 @@
 
   const stageCounts = stage => {
     const parts = [];
+    const batch = stage.registry_batch;
+    if (stage.stage === 'registry' && batch && [batch.verified, batch.unavailable, batch.retry].every(isCount)) {
+      const size = batch.verified + batch.unavailable + batch.retry;
+      if (size > 0 && size <= 3) {
+        parts.push(tr(`Selected this pass · ${size}. Read · ${batch.verified}. Unavailable · ${batch.unavailable}. Retry · ${batch.retry}.`,
+          `В этом проходе выбрано · ${size}. Прочитано · ${batch.verified}. Недоступно · ${batch.unavailable}. Повторить · ${batch.retry}.`));
+      }
+    }
     if (isCount(stage.inspected_count)) {
       parts.push(tr('Communities inspected', 'Проверено сообществ') + ' · ' + stage.inspected_count);
       if (isCount(stage.unseen_count) && stage.unseen_count <= stage.inspected_count)
@@ -610,8 +656,14 @@
         ? tr('Saved records', 'Записей в базе') : tr('Candidates after filtering', 'Кандидатов после отбора');
       parts.push(label + ' · ' + stage.candidate_count);
     }
+    if (stage.stage === 'native' && Array.isArray(stage.candidate_handles)) {
+      const handles = stage.candidate_handles.slice(0, 10).filter(name =>
+        typeof name === 'string' && /^[a-z][a-z0-9_]{4,31}$/.test(name) && !reservedTelegramNames.has(name));
+      if (handles.length) parts.push(tr('New public communities found', 'Новые публичные сообщества')
+        + ' · ' + handles.map(name => '@' + name).join(', '));
+    }
     if (stage.linked_community_count > 0)
-      parts.push(tr('New community links awaiting checks', 'Новых ссылок на проверке') + ' · ' + stage.linked_community_count);
+      parts.push(tr('New community links found', 'Найдено новых ссылок на сообщества') + ' · ' + stage.linked_community_count);
     return parts.map(part => `<small>${escapeHtml(part)}</small>`).join('');
   };
 
@@ -896,6 +948,15 @@
   };
   window.addEventListener('partizan:workspace-ready', syncCommunitiesRunState);
 
+  const communityCheckTime = (value, en, ru) => {
+    const when = value ? new Date(value) : null;
+    if (!when || !Number.isFinite(when.getTime())) return '';
+    const options = {day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit', timeZone:'Europe/Moscow'};
+    const text = en + ' · ' + when.toLocaleString('en-GB', options) + ' MSK';
+    const translation = ru + ' · ' + when.toLocaleString('ru-RU', options) + ' МСК';
+    return `<small class="tg-community-note" data-i18n="${escapeHtml(translation)}">${escapeHtml(text)}</small>`;
+  };
+
   const renderCommunities = (items) => {
     const panel = ensureCommunitiesPanel();
     if (!panel) return;
@@ -907,8 +968,10 @@
     const renderCommunity = item => {
       const confirmed = item.audience_decision === 'CONFIRMED';
       const checked = item.snapshot_state === 'CHECKED' && confirmed;
-      const stamp = item.last_checked_at ? new Date(item.last_checked_at) : null;
-      const time = stamp && Number.isFinite(stamp.getTime()) ? stamp.toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone:'Europe/Moscow' })+' MSK' : 'Date not recorded';
+      const sourceTime = communityCheckTime(item.last_checked_at, 'Last source check', 'Последняя проверка источника');
+      const accessTime = communityCheckTime(item.write_access_checked_at, 'Last access check', 'Последняя проверка доступа');
+      const language = sourceTime && ['ru', 'en'].includes(item.last_message_language) ? item.last_message_language.toUpperCase() : '';
+      const estimate = `<small data-i18n="Вероятный язык последнего сохранённого сообщения · ${language || 'не определён'}">Estimated language of the last saved message · ${language || 'unknown'}</small>`;
       const rejected = item.audience_decision === 'REJECTED';
       const standalone = Boolean(item.standalone_target_url);
       const accessUnavailable = ['BLOCKED','RECHECK_REQUIRED'].includes(item.write_access_state)
@@ -919,8 +982,29 @@
       const snapshotNote = standalone ? 'This group can be addressed without replying to a post.' : 'Saved post snapshot.';
       const accessLabel = ({BLOCKED:'Writing blocked', RECHECK_REQUIRED:'Access needs review', JOIN_REQUIRED:'Join needed', READY:'Saved access check'})[item.write_access_state] || 'Access not confirmed';
       const accessDetail = item.write_access_detail || 'Writing access for the connected account has not been confirmed.';
-      const access = `<div class="tg-community-write-access" aria-label="Writing access"><strong>${escapeHtml(accessLabel)}</strong><p class="tg-community-note">${escapeHtml(accessDetail)}</p></div>`;
-      return `<article class="tg-community-card" data-community-id="${escapeHtml(item.community_id)}"><div class="tg-community-top"><div><strong>${escapeHtml(item.title)}</strong><small>${safeTelegramLink(item.community_url, item.handle ? '@' + item.handle : 'Open community') || 'Saved private community'}</small></div><span class="tg-community-status${confirmed ? ' is-confirmed' : ''}">${rejected ? 'Excluded' : confirmed ? 'Audience confirmed' : 'Needs audience verification'}</span></div>${rejected ? `<p class="tg-community-detail">${escapeHtml(item.decision_detail || 'Excluded from the working pool')}</p><p class="tg-community-note">Not used for new targets or recurring audience checks.</p>` : `<div class="tg-community-post"><span>${targetLabel}</span><div>${target || (accessUnavailable ? 'No current publishing target' : 'No saved public post')}</div><small>${checked ? 'Checked' : 'Last checked'} ${escapeHtml(time)}</small>${!checked ? '<p class="tg-community-warning">Freshness not confirmed. This saved snapshot is not a current publishing target.</p>' : `<p class="tg-community-note">${snapshotNote} The connected account’s writing access is checked before analysis and drafting.</p>`}</div>${access}`}</article>`;
+      const failure = item.write_access_state === 'RECHECK_REQUIRED'
+        ? accessFailureLabel(item.write_access_failure, (en, ru) =>
+          `<p class="tg-community-note" data-i18n="${escapeHtml(ru)}">${escapeHtml(en)}</p>`) : '';
+      const access = `<div class="tg-community-write-access" aria-label="Writing access">
+        <strong>${escapeHtml(accessLabel)}</strong>
+        ${accessTime ? `<div>${accessTime}</div>` : ''}${failure}
+        <p class="tg-community-note" data-service-copy>${escapeHtml(accessDetail)}</p></div>`;
+      const status = rejected ? 'Excluded' : confirmed ? 'Audience confirmed' : 'Needs audience verification';
+      const details = rejected
+        ? `<p class="tg-community-detail">${escapeHtml(item.decision_detail || 'Excluded from the working pool')}</p>
+           <p class="tg-community-note">Not used for new targets or recurring audience checks.</p>`
+        : `<div class="tg-community-post"><span>${targetLabel}</span>
+             <div data-ui-copy>${target || (accessUnavailable || language ? 'No current publishing target' : 'No saved public post')}</div>
+             ${sourceTime || '<small data-i18n="Дата проверки источника не сохранена">Source check date not recorded</small>'}
+             ${estimate}
+             ${!checked ? '<p class="tg-community-warning">Freshness not confirmed. This saved snapshot is not a current publishing target.</p>'
+               : `<p class="tg-community-note">${snapshotNote} The connected account’s writing access is checked before analysis and drafting.</p>`}
+           </div>${access}`;
+      return `<article class="tg-community-card" data-community-id="${escapeHtml(item.community_id)}">
+        <div class="tg-community-top"><div><strong>${escapeHtml(item.title)}</strong>
+          <small>${safeTelegramLink(item.community_url, item.handle ? '@' + item.handle : 'Open community') || 'Saved private community'}</small>
+        </div><span class="tg-community-status${confirmed ? ' is-confirmed' : ''}">${status}</span></div>
+        ${details}</article>`;
     };
     document.getElementById('tg-saved-list').innerHTML = '<p class="tg-community-intro">Audience fit and permission to write are separate. Partizan checks the connected account’s access before analysing a post or preparing a comment.</p>' + (saved.map(renderCommunity).join('') || '<p class="live-opportunities-empty">No saved Telegram communities yet.</p>') + '<p class="tg-community-note tg-community-footer">Nothing is sent from this list.</p>';
     document.getElementById('tg-excluded-list').innerHTML = '<p class="tg-community-intro">Excluded communities are kept out of the working pool.</p>' + (excluded.map(renderCommunity).join('') || '<p class="live-opportunities-empty">No excluded communities.</p>');

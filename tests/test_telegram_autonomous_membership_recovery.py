@@ -42,7 +42,7 @@ class FakeClient:
         self.joins = 0
         self.disconnected = False
         self.entity = SimpleNamespace(
-            id=channel_id, megagroup=mode != "CHANNEL_COMMENT",
+            id=channel_id, megagroup=mode != "CHANNEL_COMMENT", username="community",
             default_banned_rights=None,
         )
         self.linked = SimpleNamespace(id=linked_id, default_banned_rights=None)
@@ -202,6 +202,20 @@ async def test_manual_review_membership_joins_once_and_rechecks_exact_group():
     saved, = store.list_namespace(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS)
     assert (saved["status"], saved["handle"], saved["target_id"]) == ("JOINED_AND_READY", "community", 456)
     assert saved["ready_at"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("primary", ["community", "renamed_community", None])
+async def test_review_join_requires_same_public_handle_and_checks_other_active_aliases(primary):
+    store, recovery, kwargs, client, _ = review_group_fixture()
+    client.entity.username = primary
+    if primary == "community":
+        client.entity.usernames = [SimpleNamespace(active=True, username="old_group_name")]
+    recovery.restriction_checker = lambda _, name: {} if name == "old_group_name" else None
+    reason = "KNOWN_ACCOUNT_COMMUNITY_RESTRICTION" if primary == "community" else "PUBLIC_MEMBERSHIP_TARGET"
+    with pytest.raises(TelegramAutonomousJoinBlocked, match=reason):
+        await recovery.prepare_group_for_review(**kwargs)
+    assert client.joins == 0 and not store.list_namespace(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS)
 
 
 @pytest.mark.asyncio
