@@ -23,6 +23,8 @@ from app.telegram_comment_access import preflight_comment_access
 from app.telegram_community_promotion_rules import explicitly_prohibits_promotion
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
+from app.telegram_group_suitability import group_suitability
+from app.telegram_group_target_guard import group_target_allowed
 from app.telegram_opportunity_preflight import (
     TelegramOpportunityPreflightService,
     public_join_aliases,
@@ -30,6 +32,7 @@ from app.telegram_opportunity_preflight import (
 )
 from app.telegram_participation_target import latest_linked_comment_target
 from app.telegram_review_policy import telegram_review_policy
+from app.telegram_search_languages import search_languages
 
 AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS = "telegram_autonomous_join_attempts_v1"
 _AUTONOMOUS_MAX_JOINS_PER_DAY = 3
@@ -65,8 +68,21 @@ class TelegramAutonomousMembershipRecovery:
             DistributionActionType.STANDALONE_POST: "STANDALONE_POST",
         }.get(action_type, "")
 
-    def _verified_opportunity(self, product_id: UUID, action: DistributionActionView,
-                              mode: str) -> tuple[str, int, int | None]:
+    def _check_group_quality(self, product_id: UUID, metadata: dict, entity=None) -> None:
+        intake = self.store.get("product_intake", str(product_id)) or {}
+        languages = search_languages(intake.get("product"))
+        # A fresh count from the publisher can veto a previously adequate size.
+        # It cannot supply evidence missing from the original public inspection.
+        current_count = getattr(entity, "participants_count", None)
+        if (
+            group_suitability(metadata, languages) != "ELIGIBLE"
+            or (current_count is not None and group_suitability(
+                {**metadata, "member_count": current_count}, languages,
+            ) != "ELIGIBLE")
+        ):
+            raise TelegramAutonomousJoinBlocked("GROUP_SUITABILITY_NOT_VERIFIED")
+
+    def _mapped_metadata(self, product_id: UUID, action: DistributionActionView, mode: str) -> dict:
         raw = self.store.get("audience_distribution_map", str(product_id))
         if not isinstance(raw, dict):
             raise TelegramAutonomousJoinBlocked("AUDIENCE_MAP_MISSING")
@@ -79,7 +95,11 @@ class TelegramAutonomousMembershipRecovery:
             raise TelegramAutonomousJoinBlocked("OPPORTUNITY_KIND_MISMATCH")
         if mode != "CHANNEL_COMMENT" and opp.kind != OpportunityKind.GROUP:
             raise TelegramAutonomousJoinBlocked("OPPORTUNITY_KIND_MISMATCH")
-        meta = opp.metadata
+        return opp.metadata
+
+    def _verified_opportunity(self, product_id: UUID, action: DistributionActionView,
+                              mode: str) -> tuple[str, int, int | None]:
+        meta = self._mapped_metadata(product_id, action, mode)
         semantic = meta.get("semantic_audience_fit") or {}
         semantic_direct = (
             isinstance(semantic, dict)
@@ -148,7 +168,30 @@ class TelegramAutonomousMembershipRecovery:
             raise TelegramAutonomousJoinBlocked("ACTION_NOT_APPROVED_FOR_TELEGRAM")
         target = str(action.target_url or "")
         first = await self.preflight.check_target(project_id, target, mode)
+
+        def check_group(entity=None):
+            # A still-valid approved draft can outlive the active map. Its
+            # historical snapshot identifies the peer, never its current eligibility.
+            saved = None
+            if first.status == "READY":
+                saved = self.store.get("audience_distribution_opportunity", str(action.opportunity_id))
+            meta = (saved.get("metadata") or {}) if saved else self._mapped_metadata(product_id, action, mode)
+            peer = meta.get("telegram_entity_id")
+            bindings = ("telegram_target_entity_id", "telegram_draft_entity_id")
+            if (
+                str(meta.get("handle") or "").lstrip("@").casefold() != str(first.handle or "").casefold()
+                or meta.get("native_research_status") != "VERIFIED"
+                or not group_target_allowed(self.store, product_id, first.handle, peer)
+                or any(action.operational_metadata.get(key, peer) != peer for key in bindings)
+                or (entity is not None and getattr(entity, "id", None) != peer)
+            ):
+                raise TelegramAutonomousJoinBlocked("GROUP_SUITABILITY_NOT_VERIFIED")
+            if first.status == "JOIN_REQUIRED":
+                self._check_group_quality(product_id, meta, entity)
+
         if first.status == "READY":
+            if mode != "CHANNEL_COMMENT":
+                check_group()
             return "READY"
         if first.status != "JOIN_REQUIRED":
             raise TelegramAutonomousJoinBlocked(f"WRITE_PREFLIGHT_{first.status}")
@@ -156,11 +199,14 @@ class TelegramAutonomousMembershipRecovery:
             raise TelegramAutonomousJoinBlocked("AUTONOMOUS_JOIN_NOT_AUTHORIZED")
 
         handle, channel_id, linked = self._verified_opportunity(product_id, action, mode)
+        if mode != "CHANNEL_COMMENT":
+            check_group()
         if mode == "CHANNEL_COMMENT" and linked is not None and first.linked_chat_id != linked:
             raise TelegramAutonomousJoinBlocked("LINKED_DISCUSSION_CHANGED")
         return await self._join_and_recheck(
             project_id=project_id, target=target, mode=mode, first=first,
             handle=handle, channel_id=channel_id,
+            recheck_authority=check_group if mode != "CHANNEL_COMMENT" else None,
         )
 
     def _review_join_authority(
@@ -190,7 +236,9 @@ class TelegramAutonomousMembershipRecovery:
             raise TelegramAutonomousJoinBlocked("REVIEW_JOIN_NOT_AUTHORIZED")
         return grant, account, telegram_review_policy(project)
 
-    def _verified_review_source(self, product_id: UUID, handle: str, review_policy: str, kind: str) -> dict:
+    def _verified_review_source(
+        self, product_id: UUID, handle: str, review_policy: str, kind: str, entity=None,
+    ) -> dict:
         registry = TelegramCommunityRegistry(self.store)
         matching = [
             row for row in registry.list_for_product(product_id)
@@ -235,6 +283,8 @@ class TelegramAutonomousMembershipRecovery:
         entity_id = meta.get("telegram_entity_id")
         if type(entity_id) is not int or entity_id <= 0:
             raise TelegramAutonomousJoinBlocked("NATIVE_ENTITY_ID_MISSING")
+        if kind == "GROUP":
+            self._check_group_quality(product_id, meta, entity)
         return meta
 
     async def prepare_group_for_review(
@@ -264,8 +314,8 @@ class TelegramAutonomousMembershipRecovery:
         action, kind = ("COMMENT", "CHANNEL") if comment else ("STANDALONE_POST", "GROUP")
         grant, account, policy = self._review_join_authority(project_id, product_id, action)
 
-        def verified_ids():
-            meta = self._verified_review_source(product_id, handle, policy, kind)
+        def verified_ids(entity=None):
+            meta = self._verified_review_source(product_id, handle, policy, kind, entity)
             if comment and target != latest_linked_comment_target(meta, handle):
                 raise TelegramAutonomousJoinBlocked("LATEST_CHANNEL_POST_NOT_VERIFIED")
             return meta["telegram_entity_id"], meta.get("linked_discussion_id") if comment else None
@@ -274,10 +324,10 @@ class TelegramAutonomousMembershipRecovery:
         if self.restriction_checker(project_id, handle) is not None:
             raise TelegramAutonomousJoinBlocked("KNOWN_ACCOUNT_COMMUNITY_RESTRICTION")
 
-        def recheck_authority():
+        def recheck_authority(entity=None):
             if (grant, account, policy) != self._review_join_authority(project_id, product_id, action):
                 raise TelegramAutonomousJoinBlocked("REVIEW_JOIN_AUTHORIZATION_CHANGED")
-            if (channel_id, linked) != verified_ids():
+            if (channel_id, linked) != verified_ids(entity):
                 raise TelegramAutonomousJoinBlocked("NATIVE_ENTITY_ID_CHANGED")
 
         first = await self.preflight.check_target(
@@ -398,7 +448,7 @@ class TelegramAutonomousMembershipRecovery:
 
             aliases = public_join_aliases(join_entity)
             if recheck_authority:
-                recheck_authority()
+                recheck_authority(join_entity)
                 if not aliases or (mode != "CHANNEL_COMMENT" and handle not in aliases):
                     raise TelegramAutonomousJoinBlocked("PUBLIC_MEMBERSHIP_TARGET_REQUIRED")
             if any(self.restriction_checker(project_id, name) is not None

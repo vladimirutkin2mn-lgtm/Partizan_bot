@@ -32,20 +32,55 @@ _COMMON_WORDS = {
         "с к из об будет есть при да если можно вам всех все уже до без еще ещё только".split()
     ),
 }
+# The Cyrillic alphabet and a few short words are shared across languages.
+# A feature of one language must not turn an ambiguous message into a match.
+_UK_MARKERS = frozenset(
+    "що щоб коли як хто ми ви можна де якщо чи але або й ще дуже цей це ця якому буде будемо "
+    "який яка таке таку вже мене кожен дякую".split()
+)
+_RU_MARKERS = _COMMON_WORDS["ru"] - frozenset("я у в о по на до для при без не вам да".split())
+
+
+def _language_tokens(text: str) -> list[str]:
+    cleaned = re.sub(r"(?:https?://|www\.|t\.me/|@|#)\S+", " ", text[:4000], flags=re.I)
+    return re.findall(r"[^\W\d_]+", cleaned.casefold())
+
+
+def _dominant(tokens, pattern):
+    return sum(bool(re.fullmatch(pattern, token)) for token in tokens) * 5 >= 4 * len(tokens)
+
+
+def _cyrillic_language(words: set[str]) -> str | None:
+    ukrainian = {word for word in words if re.search("[іїєґ]", word)} | (words & _UK_MARKERS)
+    russian = {word for word in words if re.search("[эёъы]", word)} | (words & _RU_MARKERS)
+    if ukrainian:
+        if not russian and len(ukrainian) >= 2:
+            return "uk"
+        return None
+    if russian and len(words & _COMMON_WORDS["ru"]) >= 2:
+        return "ru"
+    return None
+
+
+def has_ukrainian_signal(text: str) -> bool:
+    """Two distinct markers can invalidate a previous language even in a short reply."""
+    tokens = _language_tokens(text)
+    return (
+        len(tokens) >= 2 and _dominant(tokens, "[а-яёіїєґ]+")
+        and _cyrillic_language(set(tokens)) == "uk"
+    )
 
 
 def text_language(text: str) -> str | None:
     """Abstain on short, mixed or unsupported text. Never infer posting rights."""
-    cleaned = re.sub(r"(?:https?://|www\.|t\.me/|@|#)\S+", " ", text[:4000], flags=re.I)
-    tokens = re.findall(r"[^\W\d_]+", cleaned.casefold())
+    tokens = _language_tokens(text)
     if len(tokens) < 6:
         return None
     words = set(tokens)
-    for code, pattern in (("en", "[a-z]+"), ("ru", "[а-яё]+")):
-        if len(words & _COMMON_WORDS[code]) >= 2 and (
-            sum(bool(re.fullmatch(pattern, token)) for token in tokens) * 5 >= 4 * len(tokens)
-        ):
-            return code
+    if len(words & _COMMON_WORDS["en"]) >= 2 and _dominant(tokens, "[a-z]+"):
+        return "en"
+    if _dominant(tokens, "[а-яёіїєґ]+"):
+        return _cyrillic_language(words)
     return None
 
 
@@ -83,14 +118,27 @@ def saved_message_language(
 
 def saved_language_coverage(languages, registered, *, now=None):
     """Count distinct, recently observed peers in the existing qualified set."""
+    from app.telegram_group_suitability import group_language, group_suitability
+
     now = now or datetime.now(UTC)
+    check_window = timedelta(minutes=30)
     peers = {}
     for candidate in registered:
         meta = candidate.metadata
         peer = meta.get("telegram_entity_id")
-        if type(peer) is not int or peer <= 0:
+        if (type(peer) is not int or peer <= 0
+                or meta.get("native_research_status") != "VERIFIED"
+                or meta.get("community_fit_pass") is not True
+                or meta.get("access_state") == "JOIN_REQUIRED"
+                or meta.get("publisher_target_eligible") is False
+                or not _fresh_timestamp(meta.get("source_checked_at"), now, check_window)):
             continue
-        language = saved_message_language(meta, now=now, checked_window=timedelta(minutes=30))
+        if meta.get("surface_kind") == "GROUP" or getattr(candidate, "kind", None) == OpportunityKind.GROUP:
+            if group_suitability(meta, languages, now=now) != "ELIGIBLE":
+                continue
+            language = group_language(meta, now=now)
+        else:
+            language = saved_message_language(meta, now=now, checked_window=check_window)
         if language in languages:
             peers.setdefault(peer, set()).add(language)
     return {lang: sum(found == {lang} for found in peers.values()) for lang in languages}
@@ -140,7 +188,7 @@ def localized_requests(product, icp, language, *, hints=()):
     ]
 
 
-def native_requests(pairs):
+def native_requests(pairs, *, english_variants=False):
     """Let Telegram match titles without a literal chat/channel suffix.
 
     Derive the short form only from the existing localized base plan, after
@@ -153,8 +201,20 @@ def native_requests(pairs):
     anchor = (first.topic or "").rpartition(" ")[0]
     if len(anchor) < 3:
         return pairs
-    short = replace(first, topic=anchor, discovery_query=DiscoveryQuery(SourceClass.COMMUNITY, anchor))
-    return [pairs[0], (short, None), *pairs[1:]]
+    # Chat, brand names and acronyms often occur verbatim in other languages.
+    # Try an explicit English title and a discussion term before the bare
+    # subject. Never add unrelated terms from a post, account or location.
+    titles = [anchor]
+    if english_variants and first.query_language == "en":
+        titles[:0] = [
+            f"{anchor} {word}" for word in ("English", "discussion")
+            if word.casefold() not in anchor.casefold().split()
+        ]
+    variants = [
+        (replace(first, topic=title, discovery_query=DiscoveryQuery(SourceClass.COMMUNITY, title)), None)
+        for title in titles
+    ]
+    return [pairs[0], *variants, *pairs[1:]]
 
 
 def web_requests(product, icp, languages, budget):

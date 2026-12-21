@@ -2,17 +2,25 @@
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from telethon.errors import UserNotParticipantError
 from telethon.tl.functions.channels import GetParticipantRequest, JoinChannelRequest
+from test_autonomous_opportunity_refresh_adaptive import _mandate
+from test_telegram_native_registry_replenishment import PaidSearchSpy
 from test_telegram_registered_native_refresh import _icp, _product, _snapshot, _stored
 
+from app.action_drafting import DistributionActionDraftingService
+from app.audience_intelligence_service import InMemoryAudienceIntelligenceService
 from app.autonomous_opportunity_refresh import AutonomousOpportunityRefreshService
 from app.community_first_audience_engine import CommunityFirstAudienceIntelligenceEngine
 from app.community_first_telegram_adapter import CommunityFirstTelegramDiscoveryAdapter
 from app.customer_telegram_discovery_diagnostics import CustomerTelegramDiscoveryService
+from app.distribution_play_schemas import DistributionTacticClass
+from app.distribution_play_service import InMemoryDistributionPlayService
+from app.distribution_schemas import AudienceDistributionMapView, CampaignSlotView, DistributionIdentityView
 from app.runtime_store import MemoryRuntimeStateStore
 from app.telegram_autonomous_membership_recovery import TelegramAutonomousMembershipRecovery
 from app.telegram_community_registry import TelegramCommunityRegistry
@@ -20,7 +28,11 @@ from app.telegram_community_restrictions import TelegramCommunityRestrictionMemo
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
 from app.telegram_opportunity_preflight import TelegramOpportunityPreflightService
 from app.telegram_publisher_access import TelegramPublisherAccessGate
-from app.telegram_research import TelegramKnownCommunityInspection
+from app.telegram_research import (
+    TelegramKnownCommunityInspection,
+    TelegramRecentContext,
+    TelegramResearchConnector,
+)
 
 
 class Groups:
@@ -53,19 +65,26 @@ class Groups:
         assert isinstance(request, JoinChannelRequest)
         self.joined.append(peer)
 
-    async def inspect_known(self, handles):
+    async def inspect_known(self, handles, *, recent_message_limit=4):
         result = []
         for handle in handles:
             self.read.append(handle)
             snapshot = _snapshot(handle, 100 + int(handle.removeprefix("founders")))
+            checked = datetime.now(UTC)
+            message = TelegramRecentContext(
+                message_id=10, text="We can help you find the right community for your project",
+                published_at=checked - timedelta(minutes=10), url=f"https://t.me/{handle}/10",
+            )
             result.append(TelegramKnownCommunityInspection(
-                handle, "VERIFIED", replace(snapshot, source_checked_at=datetime.now(UTC)),
+                handle, "VERIFIED",
+                replace(snapshot, source_checked_at=checked, member_count=80, recent_context=(message,),
+                        telegram_peer_type="CHANNEL"),
             ))
         return result
 
 
 @pytest.mark.asyncio
-async def test_grant_reaches_pending_groups_then_only_qualified_group_joins_on_next_sweep(monkeypatch):
+async def test_ordinary_discovery_has_no_join_side_effect_even_with_grant(monkeypatch):
     store, project, product, client = MemoryRuntimeStateStore(), uuid4(), _product(), Groups()
     store.put("customer_acquisition_projects", str(project), {
         "id": str(project), "product_id": str(product.id), "channel_preferences": {"TELEGRAM": "AUTO"},
@@ -140,6 +159,150 @@ async def test_grant_reaches_pending_groups_then_only_qualified_group_joins_on_n
     ] is True
     assert await prepare(project, product.id, ["STANDALONE_POST"]) is None
     assert len(decisions) == 2 and not store.list_namespace("distribution_action")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["saved", "native", "identity_change", "manual"])
+async def test_qualified_groups_join_and_reach_planning_in_the_same_search(monkeypatch, source):
+    store, project, product = MemoryRuntimeStateStore(), uuid4(), _product()
+    product.name = "Founders"
+    product.budget = 10
+    product.goal = "Find users"
+    product.status = "CONFIRMED"
+    product.known_audience = ["New founders"]
+    product.telegram_search_languages = ["en"]
+    icp = _icp()
+    icp.id, icp.description, icp.rank = uuid4(), "Founders", 1
+    mandate = _mandate(product.id).model_copy(update={"allowed_actions": ["STANDALONE_POST"]})
+    store.put("growth_mandate", str(product.id), mandate.model_dump(mode="json"))
+    store.put("customer_acquisition_projects", str(project), {
+        "id": str(project), "product_id": str(product.id), "channel_preferences": {"TELEGRAM": "AUTO"},
+        "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"}, "telegram_review_policy": "REQUIRE_APPROVAL",
+    })
+    store.put("customer_telegram_connection", str(project), {"status": "ACTIVE", "telegram_user_id": 42})
+    store.put("customer_telegram_automation_authorization", str(project), {
+        "status": "ENABLED", "allow_community_joins": True, "authorized_at": datetime.now(UTC).isoformat(),
+    })
+    store.put("product_intake", str(product.id), {"product": {**vars(product), "id": str(product.id)}})
+
+    class Native(Groups):
+        async def discover_public(self, *args, **kwargs):
+            if source == "saved":
+                return []
+            rows = await super().inspect_known(["founders11", "founders12"])
+            return [rows[0].snapshot, replace(rows[1].snapshot, member_count=5)]
+
+        async def inspect_known(self, handles, **kwargs):
+            rows = await super().inspect_known(handles, **kwargs)
+            if source == "identity_change" and self.joined:
+                return [replace(row, snapshot=replace(row.snapshot, entity_id=222)) for row in rows]
+            return rows
+
+    client = Native()
+    preflight = TelegramOpportunityPreflightService(
+        session_provider=lambda _: "test", client_factory=lambda _: client,
+        restriction_memory=TelegramCommunityRestrictionMemory(store),
+    )
+    if source == "saved":
+        _stored(store, product.id, "founders11", 111, invite=True)
+        await preflight.check_community(project, "founders11")
+    adapter = CommunityFirstTelegramDiscoveryAdapter(
+        research_connector=TelegramResearchConnector(client), store=store,
+        publisher_access_gate=TelegramPublisherAccessGate(store, preflight),
+    )
+    evaluations = []
+
+    async def evaluate(*, handle, cache_only=False, **kwargs):
+        if cache_only:
+            return {"status": "CACHE_MISS"}
+        evaluations.append(handle)
+        return {"status": "EVALUATED", "confidence": 0.98, "evidence": ["founders"],
+                "verdict": "DIRECT", "direct_fit": True}
+
+    monkeypatch.setattr(adapter._semantic_fit, "evaluate", evaluate)
+    audience = InMemoryAudienceIntelligenceService(store)
+    web = PaidSearchSpy()
+    engine = CommunityFirstAudienceIntelligenceEngine(web, store=store)
+    engine._all_adapters = [adapter]
+    monkeypatch.setattr(audience, "_build_engine", lambda *a, **kw: engine)
+    service = AutonomousOpportunityRefreshService(
+        store=store, audience_service=audience, telegram_preflight_service=preflight,
+    )
+    monkeypatch.setattr(service, "_adaptive_discovery_hints", lambda **kw: [])
+    refresh = "app.autonomous_opportunity_refresh."
+    monkeypatch.setattr(refresh + "product_intake_service.get_product", lambda p: product)
+    monkeypatch.setattr(refresh + "icp_service.get", lambda p: SimpleNamespace(icps=[icp]))
+    monkeypatch.setattr(refresh + "customer_live_opportunity_service.list_for_project", lambda p: [])
+    identity = DistributionIdentityView(
+        id=uuid4(), platform="TELEGRAM", language="English", theme="Founders",
+        public_positioning="Founders", status="ACTIVE",
+        profile_config={"publisher_mode": "CLIENT_OWNED", "customer_project_id": str(project)},
+    )
+    slot = CampaignSlotView(
+        id=uuid4(), product_id=product.id, distribution_identity_id=identity.id,
+        platform="TELEGRAM", status="ACTIVE",
+    )
+    control = refresh + "distribution_control_plane_service."
+    monkeypatch.setattr(control + "list_identities", lambda: [identity])
+    monkeypatch.setattr(control + "list_policies", lambda: [])
+    monkeypatch.setattr(control + "list_campaign_slots", lambda: [slot])
+    plans = InMemoryDistributionPlayService(store)
+    monkeypatch.setattr(refresh + "distribution_play_service", plans)
+    row, = await service.run_once(prepare_group_memberships=source != "manual")
+    assert row["status"] == "REFRESHED", row
+    assert not web.calls
+    assert evaluations == ([] if source == "saved" else ["founders11"])
+    if source == "manual":
+        assert not client.joined and "telegram_group_membership" not in row and not row["ready_play_count"]
+        return
+    assert client.joined == [111]
+    assert row["telegram_group_membership"] == {
+        "attempted": 1, "joined_and_ready": 1, "already_ready": 0, "blocked": 0,
+    }
+    assert client.read.count("founders11") == 2
+    if source == "identity_change":
+        assert not row["play_count"] and not row["telegram_preflight_ready"]
+        return
+    assert row["telegram_preflight_ready"] == 1
+    assert row["telegram_draftable_target_count"] == 1
+    plan, = [p for p in plans.get(product.id).plays if p.action_type == "STANDALONE_POST"]
+    assert plan.status == "READY", plan.blockers
+    opportunity = audience.find_opportunity(plan.opportunity_id)
+    assert opportunity.metadata["action_target_url"] == "https://t.me/founders11"
+    drafting = DistributionActionDraftingService(publisher_access_gate=adapter._publisher_access,
+                                               composer=object())
+    monkeypatch.setattr("app.action_drafting.audience_intelligence_service", audience)
+    monkeypatch.setattr("app.action_drafting.distribution_execution_service.require_active_slot",
+                        lambda *_: slot)
+    compose = AsyncMock(return_value=("target", "draft"))
+    monkeypatch.setattr(drafting, "_compose_single", compose)
+    assert await drafting._draft_single(product=product, play=plan, project_id=project) == ("target", "draft")
+    compose.assert_awaited_once()
+    assert not store.list_namespace("distribution_action")
+
+    # A subsequent, successful search with no usable targets must not leave
+    # the obsolete group in the execution portfolio. Preserve separate outreach.
+    if source == "saved":
+        outreach = plan.model_copy(update={"id": uuid4(), "tactic_class": DistributionTacticClass.OUTREACH})
+        plans.register(outreach)
+    empty = AudienceDistributionMapView(product_id=product.id, top_icp_count=1, opportunity_count=0)
+    monkeypatch.setattr(audience, "discover", AsyncMock(return_value=empty))
+    store.put("autonomous_opportunity_refresh", str(product.id),
+              {**row, "next_attempt_at": datetime.now(UTC).isoformat()})
+    next_row, = await service.run_once(prepare_group_memberships=True)
+    assert next_row["status"] == "REFRESHED"
+    with pytest.raises(KeyError):
+        plans.find(product.id, plan.id)
+    if source == "saved":
+        assert plans.get(product.id).plays == [outreach]
+    else:
+        assert next_row["play_count"] == 0 and not next_row["telegram_play_ids"]
+
+        # An inconsistent map must still surface a real planner error.
+        with pytest.raises(RuntimeError, match="no MVP tactics"):
+            invalid = empty.model_copy(update={"opportunity_count": 1})
+            plans.generate(product, invalid, allow_empty_refresh=True)
+    assert client.joined == [111]
 
 
 @pytest.mark.parametrize("retry", [0, 1])

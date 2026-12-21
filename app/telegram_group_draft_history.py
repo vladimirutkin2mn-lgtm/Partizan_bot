@@ -1,19 +1,18 @@
 """One pending group conversation per project and sending account, across both draft formats."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Literal
 
 from app.action_preparation_basis import ACTION_BASIS_NAMESPACE, content_fingerprint
 from app.customer_telegram_communities import telegram_handle, timestamp
 from app.runtime_store import SnapshotChange
 from app.telegram_group_format import GROUP_REPLY_WINDOW, latest_group_message, meaningful_group_message
+from app.telegram_processed_targets import MIN_GROUP_DRAFT_AGE, POOL_DRAFTS, pool_group_pending
 from app.telegram_public_post_links import canonical_public_post
 from app.telegram_writer_v18 import telegram_v18_enabled
 
 _GROUP_ACTIONS = {"STANDALONE_POST", "REPLY"}
 _REVIEW_CURSOR = "telegram_group_review_cursor_v1"
-# Do not spend another generation on every chat message. Time alone never expires a draft.
-MIN_GROUP_DRAFT_AGE = timedelta(days=1)
 GroupReviewDecision = Literal[
     "NEW", "REPLACE", "RECENT", "UNCHANGED", "NO_FRESH_CONTEXT", "PROTECTED", "HANDLED",
 ]
@@ -30,6 +29,19 @@ def group_destination(url) -> str | None:
 
 def group_peer_key(peer) -> str | None:
     return f"peer:{peer}" if type(peer) is int and peer > 0 else None
+
+
+def pool_group_holds(store, product_id, now):
+    """A preview on the other author reserves both group formats for one day.
+
+    Unknown outcomes stay reserved. Exact-message duplicates are also excluded
+    by processed_telegram_target_keys even after that interval.
+    """
+    return {
+        key for row in store.list_namespace(POOL_DRAFTS, match={"product_id": str(product_id)})
+        if pool_group_pending(row, now)
+        for key in (group_destination(row.get("target_url")), group_peer_key(row.get("peer_id"))) if key
+    }
 
 
 def group_is_reserved(reserved, project, account, url, peer) -> bool:
@@ -166,6 +178,8 @@ def _evaluate_review(
     cursor_key = f"{play.product_id}:{scope.project_id}:{scope.telegram_user_id}:{peer or group_url}"
     cursor = store.get(_REVIEW_CURSOR, cursor_key) if new_id else None
     now = datetime.now(UTC)
+    if {group_url, peer} & pool_group_holds(store, play.product_id, now):
+        return "HANDLED", None
     decision: GroupReviewDecision = "NEW"
     changes = []
     for exp in store.list_namespace("distribution_experiment", match={"product_id": str(play.product_id)}):
@@ -268,7 +282,8 @@ def pending_group_review_scopes(store, product_id):
 def pending_group_review_opportunities(store, product_id):
     """Map reserved group drafts to executable opportunities in the saved plan."""
     reserved = pending_group_review_scopes(store, product_id)
-    if not reserved:
+    pooled = pool_group_holds(store, product_id, datetime.now(UTC))
+    if not reserved and not pooled:
         return set()
     generation = store.get("distribution_play_generation", str(product_id)) or {}
     mapping = store.get("audience_distribution_map", str(product_id)) or {}
@@ -284,9 +299,10 @@ def pending_group_review_opportunities(store, product_id):
             continue
         identity = store.get("distribution_identity", str(play.get("selected_identity_id"))) or {}
         profile = identity.get("profile_config") or {}
-        if group_is_reserved(
+        peer = (target.get("metadata") or {}).get("telegram_entity_id")
+        if {group_destination(target.get("url")), group_peer_key(peer)} & pooled or group_is_reserved(
             reserved, profile.get("customer_project_id"), profile.get("telegram_user_id"),
-            target.get("url"), (target.get("metadata") or {}).get("telegram_entity_id"),
+            target.get("url"), peer,
         ):
             result.add(play["opportunity_id"])
     return result

@@ -70,6 +70,7 @@ class TelegramCommunityRestrictionMemory:
             return
         status = str(getattr(result, "status", "PRECHECK_FAILED"))
         reason = str(getattr(result, "reason", "") or "")
+        post_id = getattr(result, "post_id", None)
         self._store.put(
             TELEGRAM_PUBLISHER_ACCESS_NAMESPACE,
             self._key(project_id, handle),
@@ -78,6 +79,7 @@ class TelegramCommunityRestrictionMemory:
                 "community_handle": self._normalize_handle(handle),
                 "publisher_account_key": account_key,
                 "status": status,
+                "post_id": post_id if type(post_id) is int and post_id > 0 else None,
                 "reason": reason or None,
                 "checked_at": datetime.now(UTC).isoformat(),
             },

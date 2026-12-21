@@ -34,12 +34,14 @@ from app.telegram_community_registry import (
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue, public_candidate_ref
 from app.telegram_discovery_strategy import _PROMOTIONAL_PATTERNS, ExpandedTelegramDiscoveryAdapter
+from app.telegram_group_suitability import group_suitability, retain_group_language
 from app.telegram_native_flood_wait import record_research_flood_wait, research_flood_wait_until
 from app.telegram_participation_target import (
     latest_linked_comment_target,
     select_telegram_participation_target,
 )
 from app.telegram_research import (
+    GROUP_EVIDENCE_VERSION,
     PartialTelegramSnapshots,
     TelegramFloodWaitError,
     TelegramResearchConnector,
@@ -92,6 +94,7 @@ _SEMANTIC_UTILITY_TERMS = {
     "chat",
     "community",
     "discussion",
+    "english",
     "comments",
     "questions",
     "public",
@@ -157,6 +160,38 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         saved_icps = (self._store.get("icp_generation", str(self._product_id)) or {}).get("icps")
         self._fit_icp = audience_summary(saved_icps or [icp])
 
+    def _screen_group(self, metadata, kind, *, now=None) -> bool:
+        """A topical match cannot compensate for an unsuitable group."""
+        if kind != OpportunityKind.GROUP:
+            return True
+        result = group_suitability(metadata, search_languages(self._fit_product), now=now)
+        metadata["group_suitability"] = result
+        if result == "ELIGIBLE":
+            return True
+        # Keep the independently verified audience and access evidence. Do not
+        # persist a permanent rejection for a transient property of the chat.
+        reason = metadata.get("community_only_reason")
+        metadata.update(
+            publisher_target_eligible=False, actionability="RESEARCH_ONLY", action_target_url=None,
+            action_target_specific=False,
+            community_only_reason=(
+                reason if reason == "PUBLISHER_ACCESS_NO_WRITE_ACCESS" else "GROUP_" + result
+            ),
+        )
+        return False
+
+    def _defer_group(self, metadata, *, now):
+        """Avoid checking the same unsuitable peer on each rotation or new query."""
+        version = metadata.get("group_evidence_version")
+        if type(version) is not int or version != GROUP_EVIDENCE_VERSION:
+            return False
+        observed = self._replenishment_timestamp(metadata.get("source_checked_at"))
+        if not timedelta(0) <= now - observed < TELEGRAM_NATIVE_QUERY_CACHE_TTL:
+            return False
+        return group_suitability(metadata, search_languages(self._fit_product), now=now) in {
+            "TOO_SMALL", "INACTIVE", "LANGUAGE_MISMATCH",
+        }
+
     async def _reconcile_cached_direct_audiences(self, product, icp) -> int:
         """Persist prior validated DIRECT verdicts; never buy them again.
 
@@ -179,6 +214,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             if str(metadata.get("native_research_status") or "") != "VERIFIED":
                 continue
             if str(metadata.get("access_state") or "").upper() == "JOIN_REQUIRED":
+                continue
+            if not self._screen_group(metadata, row.get("kind")):
                 continue
             handle = str(metadata.get("handle") or "").strip().lstrip("@").casefold()
             if not handle:
@@ -300,8 +337,9 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
 
     async def refresh_registered(
         self, product, icps, *, now: datetime | None = None, batch_report: dict | None = None,
+        joined_only: set[str] | None = None,
     ) -> list[PlatformCandidate]:
-        """Rotate saved peers through native inspection; never run contacts.Search."""
+        """Rotate saved peers or re-read just the verified receipts without advancing the rotation."""
         self._product_id = getattr(product, "id", None)
         if self._product_id is None or not icps:
             return []
@@ -322,7 +360,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         # Semantic pilot results can be valid without being present in the
         # canonical audience flags. Reconcile validated cache hits first so
         # those peers take the one-latest-message refresh path, not 4 posts.
-        await self._reconcile_cached_direct_audiences(product, icps[0])
+        if joined_only is None:
+            await self._reconcile_cached_direct_audiences(product, icps[0])
         checked_at = now or datetime.now(UTC)
         checked_at = (
             checked_at.replace(tzinfo=UTC) if checked_at.tzinfo is None else checked_at.astimezone(UTC)
@@ -344,6 +383,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         joined: dict[str, tuple[str, datetime]] = {}
         project = self._publisher_access.project_id(self._product_id)
         account_key = self._publisher_access.restrictions.account_key(project) if project else None
+        languages = search_languages(product)
+        requalify = set()
         for row in rows:
             stored = self._registry.hydrate_metadata(row)
             original = row.get("metadata") or {}
@@ -351,6 +392,13 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             if not handle or handle in by_handle:
                 continue
             receipt = self._joined_source_for_refresh(project, account_key, row, stored, handle, checked_at)
+            if joined_only is not None and (handle not in joined_only or receipt is None):
+                continue
+            if row.get("kind") == "GROUP" and receipt is None:
+                if self._defer_group(stored, now=checked_at):
+                    continue
+                if languages and group_suitability(stored, languages, now=checked_at) != "ELIGIBLE":
+                    requalify.add(handle)
             if receipt is None and any(
                 str(source.get("access_state") or "").upper() == "JOIN_REQUIRED"
                 for source in (stored, original)
@@ -385,24 +433,34 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             handle for handle in handles
             if handle in joined and not (handle in previous_batch and last_attempt >= joined[handle][1])
         ][:batch_size]
-        # A new grant can unblock public groups outside the saved rotation.
+        # A new grant or an upgrade from a pre-screening snapshot can unblock
+        # public groups outside the saved rotation.
         # Use spare slots once and let the existing rotation keep moving.
         grant = self._store.get(
             "customer_telegram_automation_authorization", str(project),
         ) if project else None
-        if (grant and grant.get("allow_community_joins") is True and not cursor.get("blocked_until")
-                and last_attempt < self._replenishment_timestamp(grant.get("authorized_at")) <= checked_at):
+        if grant and grant.get("allow_community_joins") is True and not cursor.get("blocked_until"):
+            new_grant = last_attempt < self._replenishment_timestamp(grant.get("authorized_at")) <= checked_at
             for handle in handles:
                 if len(priority) >= batch_size - 1:
                     break
                 row = by_handle[handle]
+                saved = self._registry.hydrate_metadata(row)
+                first_screen = (
+                    saved.get("audience_decision") == "CONFIRMED"
+                    and saved.get("group_evidence_version") is None and handle not in previous_batch
+                )
                 if (handle not in priority and row.get("kind") == "GROUP"
-                        and self._registry.hydrate_metadata(row).get("audience_decision") == "UNKNOWN"
+                        and (first_screen or (new_grant and saved.get("audience_decision") == "UNKNOWN"))
                         and self._may_research_before_join(handle, row.get("url"), row.get("kind"))
                         and (self._publisher_access.restrictions.latest_access(project, handle) or {}).get(
                             "status") == "JOIN_REQUIRED"):
                     priority.append(handle)
         batch = [*priority, *(handle for handle in order if handle not in priority)][:batch_size]
+        if joined_only is not None:
+            # Only a matching receipt for this product, account and destination can
+            # participate. Never substitute unrelated peers when a receipt is stale.
+            batch = handles[:batch_size]
         results = {}
         per_handle_error: dict[str, str] = {}
         inspection_error = None
@@ -415,7 +473,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         confirmed_handles = [
             handle
             for handle in batch
-            if self._registry.hydrate_metadata(by_handle[handle]).get("community_fit_pass") is True
+            if handle not in requalify
+            and self._registry.hydrate_metadata(by_handle[handle]).get("community_fit_pass") is True
         ]
         unconfirmed_handles = [handle for handle in batch if handle not in confirmed_handles]
         latest_only_handles = confirmed_handles if callable(latest_inspector) else []
@@ -526,7 +585,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     counts["retry"] += 1
             batch_report["registry_batch"] = counts
 
-        if batch and has_inspector and blocked_until is None:
+        if batch and has_inspector and blocked_until is None and joined_only is None:
             # A single peer-group error does not erase successfully inspected
             # neighbours. FloodWait keeps the interrupted batch pending.
             statuses = {
@@ -553,7 +612,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     "blocked_until": None,
                 },
             )
-        elif batch and has_inspector and flood_during_attempt:
+        elif batch and has_inspector and flood_during_attempt and joined_only is None:
             # Optional state recording if FloodWait was raised during this
             # attempt; preserve cursor position for the retry.
             self._store.put(
@@ -576,6 +635,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         for row in rows:
             metadata = self._registry.hydrate_metadata(row)
             handle = str(metadata.get("handle") or "").strip().lstrip("@").casefold()
+            if joined_only is not None and (handle not in batch or row is not by_handle[handle]):
+                continue
             if project is not None and self._publisher_access.restrictions.get(project, handle) is not None:
                 await self._writable_for_research(metadata, handle)
             if handle in publisher_results:
@@ -628,7 +689,14 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     # with fresh evidence and no audience, policy or membership history.
                     metadata = {"previous_telegram_entity_id": previous_id, "audience_decision": "UNKNOWN"}
                     has_fit = False
-                metadata.update(self._native_metadata(request, snapshot))
+                observed = self._native_metadata(request, snapshot)
+                as_of = checked_at if now is not None else datetime.now(UTC)
+                retain_group_language(metadata, observed, now=as_of)
+                metadata.pop("group_language_evidence", None)
+                if metadata.get("group_suitability") not in (None, "ELIGIBLE"):
+                    metadata.pop("publisher_target_eligible", None)
+                metadata.pop("group_suitability", None)
+                metadata.update(observed)
                 if handle in checked_access:
                     metadata["publisher_community_access"] = checked_access[handle]
                     metadata["publisher_target_eligible"] = checked_access[handle]["status"] == "READY"
@@ -651,7 +719,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 url = snapshot.url
                 hits.append(self._native_hit(request, snapshot))
 
-                if not has_fit:
+                suitable = self._screen_group(metadata, kind, now=as_of)
+                if suitable and not has_fit:
                     # A catalog row is only an untrusted discovery lead.
                     # Require actual Telegram-native community overlap before
                     # promoting it into the usable audience registry.
@@ -678,13 +747,17 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 metadata["community_fit_pass"] = bool(has_fit)
                 if handle in read_before_join:
                     self._mark_publisher_blocked(metadata, "JOIN_REQUIRED")
-                if not has_fit:
+                    if not suitable:
+                        metadata["community_only_reason"] = "GROUP_" + metadata["group_suitability"]
+                if suitable and not has_fit:
                     # Native identity verification alone is NOT permission to
                     # draft against this audience, regardless of send access.
                     metadata["actionability"] = "RESEARCH_ONLY"
                     metadata["action_target_url"] = None
                     metadata["action_target_specific"] = False
                     metadata["community_only_reason"] = "AUDIENCE_FIT_UNCONFIRMED"
+            else:
+                self._screen_group(metadata, kind, now=checked_at if now is not None else datetime.now(UTC))
 
             candidate = PlatformCandidate(
                 platform=DistributionPlatform.TELEGRAM,
@@ -768,7 +841,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             else:
                 pairs = [(request, None) for request in self.build_requests(product, icp)]
             segment_plans.append([
-                (request, request.topic, hint) for request, hint in native_requests(pairs)
+                (request, request.topic, hint)
+                for request, hint in native_requests(pairs, english_variants=language == "en")
                 if request.topic and len(request.topic) <= 96
             ])
         plans = {}
@@ -1321,9 +1395,11 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     self._registry.hydrate_metadata(row)
                     for row in self._registry.list_for_product(self._product_id)
                 ]
+                now = datetime.now(UTC)
                 settled = [
                     peer for peer in saved_peers
                     if prospect_only or peer.get("audience_decision") in {"CONFIRMED", "REJECTED"}
+                    or self._defer_group(peer, now=now)
                 ]
                 # Settle decisions by peer ID, so a new owner of the handle is
                 # still discoverable. Keep account write restrictions in force.
@@ -1412,6 +1488,12 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 continue
             metadata = candidate.metadata
             handle = str(metadata.get("handle") or "").casefold()
+            if metadata.get("native_research_status") == "VERIFIED" and not self._screen_group(
+                metadata, candidate.kind,
+            ):
+                self._remember_community(candidate)
+                result.append(candidate)
+                continue
             writable = await self._writable_for_research(
                 metadata, handle, checked_access=access_by_handle.get(handle)
             )

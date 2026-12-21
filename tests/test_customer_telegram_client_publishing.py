@@ -6,7 +6,7 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from app.audience_intelligence_service import audience_intelligence_service
+from app.audience_intelligence_service import AUDIENCE_OPPORTUNITY_NAMESPACE, audience_intelligence_service
 from app.customer_account import customer_account_service
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE, customer_funnel_service
 from app.customer_schemas import CustomerPreviewRequest
@@ -21,6 +21,7 @@ from app.growth_balance import growth_balance_service
 from app.icp_service import icp_service
 from app.main import app
 from app.product_intake import product_intake_service
+from app.product_revisions import product_revision
 from app.provider_secret_store import PROVIDER_SECRET_NAMESPACE
 from app.runtime_store import get_runtime_store
 from app.telegram_client_publishing import (
@@ -32,9 +33,11 @@ from app.telegram_client_publishing import (
     TelegramClientPublishTransportError,
     TelegramLoginCompleteResult,
     TelegramLoginStartResult,
+    TelegramPublishRequest,
     TelegramPublishResult,
     customer_telegram_client_publish_service,
 )
+from app.telegram_community_registry import TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, TelegramCommunityRegistry
 from app.telegram_native_attribution import telegram_native_attribution_service
 from app.telegram_profile_conversion_pack import (
     telegram_profile_conversion_pack_service,
@@ -257,6 +260,29 @@ def _connect(client: TestClient, project_id) -> None:
     assert confirmed.json()["status"] == "ACTIVE"
 
 
+def _save_group_evidence(product_id, opportunity_id):
+    store = get_runtime_store()
+    checked = datetime.now(UTC).isoformat()
+    product = store.get("product_intake", product_id)["product"]
+    evidence = {
+        "native_research_status": "VERIFIED", "surface_kind": "GROUP",
+        "handle": "relationship_group", "telegram_entity_id": 123456,
+        "group_evidence_version": 1, "member_count": 80, "source_checked_at": checked,
+        "community_fit_pass": True, "product_revision_id": product_revision(product),
+        "recent_context": [{
+            "message_id": 34, "text": "How can we improve communication in our relationship?",
+            "published_at": checked,
+        }],
+    }
+    row = store.get(AUDIENCE_OPPORTUNITY_NAMESPACE, opportunity_id)
+    row["metadata"].update(evidence)
+    store.put(AUDIENCE_OPPORTUNITY_NAMESPACE, opportunity_id, row)
+    TelegramCommunityRegistry(store).upsert(
+        product_id=product_id, canonical_key="telegram:123456:community", kind="GROUP",
+        title="Relationship group", url=APPROVED_TARGET, metadata=evidence,
+    )
+
+
 def _product_and_action(*, approve: bool = True) -> tuple[str, str]:
     client = TestClient(app)
     response = client.post(
@@ -318,6 +344,7 @@ def _product_and_action(*, approve: bool = True) -> tuple[str, str]:
     )
     assert prepared.status_code == 200
     action_id = prepared.json()["action"]["id"]
+    _save_group_evidence(product_id, prepared.json()["action"]["opportunity_id"])
     if approve:
         assert client.post(f"/v1/distribution-actions/{action_id}/approve").status_code == 200
     return product_id, action_id
@@ -363,6 +390,50 @@ def _cadence_publish_setup(*, channel_comment=False):
         action.update(action_type="COMMENT", target_url=target)
         store.put(DISTRIBUTION_ACTION_NAMESPACE, action_id, action)
     return transport, client, preview.project_id, UUID(action_id), target
+
+
+def _update_saved_group(project_id, **changes):
+    store = get_runtime_store()
+    project = store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id))
+    row = next(
+        row for row in TelegramCommunityRegistry(store).list_for_product(project["product_id"])
+        if row["url"] == APPROVED_TARGET
+    )
+    row["native_snapshot"].update(changes)
+    store.put(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, row["id"], row)
+    return project
+
+
+def test_small_group_blocks_already_approved_message_before_any_attempt():
+    transport, client, project_id, action_id, _ = _cadence_publish_setup()
+    _update_saved_group(project_id, member_count=5)
+    response = client.post(
+        f"/customer/workspace/{project_id}/telegram/actions/{action_id}/publish",
+        json=_confirmed_publish_payload(),
+    )
+    assert response.status_code == 409
+    assert "suitability" in response.json()["detail"]
+    assert not transport.publish_calls
+    assert customer_telegram_client_publish_service.get_receipt(action_id) is None
+    assert distribution_execution_service.get_action(action_id).status.value == "APPROVED"
+
+
+@pytest.mark.asyncio
+async def test_internal_group_reply_rechecks_activity_before_sending():
+    transport, _, project_id, action_id, target = _cadence_publish_setup()
+    store = get_runtime_store()
+    action = store.get(DISTRIBUTION_ACTION_NAMESPACE, str(action_id))
+    action.update(action_type="REPLY", target_url=f"{target}/34")
+    store.put(DISTRIBUTION_ACTION_NAMESPACE, str(action_id), action)
+    project = _update_saved_group(project_id, recent_context=[{
+        "message_id": 34, "text": "An old conversation", "published_at": "2023-02-01T10:00:00+00:00",
+    }])
+    with pytest.raises(CustomerTelegramClientPublishError, match="suitability"):
+        await customer_telegram_client_publish_service.publish_internal(
+            project_id, project, action_id, TelegramPublishRequest(),
+        )
+    assert not transport.publish_calls
+    assert customer_telegram_client_publish_service.get_receipt(action_id) is None
 
 
 def _seed_cadence_receipt(
@@ -856,6 +927,7 @@ def test_reviewed_draft_publishes_once_without_resuming_automation() -> None:
     first = client.post(path, json=payload)
     assert first.status_code == 200, first.text
     assert first.json()["outcome"] == "EXECUTED"
+    _update_saved_group(preview.project_id, member_count=5)
     assert client.post(path, json=payload).json()["outcome"] == "EXECUTED"
     assert len(transport.publish_calls) == 1
     assert store.get(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id)) == before

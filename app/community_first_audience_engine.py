@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from itertools import zip_longest
 
@@ -136,6 +137,8 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         icps,
         per_query_limit: int = 5,
         max_opportunities: int = 80,
+        *,
+        prepare_telegram_groups: Callable[[], Awaitable[set[str]]] | None = None,
     ):
         allowed = self._allowed_platforms(getattr(product, "id", None))
         eligible = [
@@ -181,6 +184,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             confirmed = [
                 candidate for candidate in registered
                 if candidate.metadata.get("community_fit_pass") is True
+                and candidate.metadata.get("group_suitability") in (None, "ELIGIBLE")
                 and candidate.metadata.get("native_research_status") == "VERIFIED"
                 and candidate.metadata.get("access_state") != "JOIN_REQUIRED"
                 and candidate.metadata.get("publisher_target_eligible") is not False
@@ -199,6 +203,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             registry_raw = [
                 self._candidate_to_seed(icp, candidate)
                 for candidate in [*registered, *new_communities]
+                if candidate.metadata.get("group_suitability") in (None, "ELIGIBLE")
                 if not candidate.metadata.get("legacy_audience_map_lead")
                 or (
                     candidate.metadata.get("native_research_status") == "VERIFIED"
@@ -276,7 +281,32 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 self._record_paid_stage(queue, paid_provider)
                 self.last_telegram_stage_queue = queue.snapshot()
 
-        raw = [*registry_raw, *web_raw]
+        raw = [
+            *registry_raw,
+            *(item for item in web_raw if item.platform != DistributionPlatform.TELEGRAM
+              or (item.metadata or {}).get("group_suitability") in (None, "ELIGIBLE")),
+        ]
+        if telegram_adapter is not None and prepare_telegram_groups is not None:
+            # A new public group awaiting membership may be absent from raw.
+            # Check the qualified registry before planning, then use only the
+            # fresh post-join observation for those peers. No new search query.
+            joined = await prepare_telegram_groups()
+            if joined:
+                refreshed = await telegram_adapter.refresh_registered(product, icps, joined_only=joined)
+                raw = [
+                    item for item in raw
+                    if item.platform != DistributionPlatform.TELEGRAM
+                    or str((item.metadata or {}).get("handle") or "").casefold() not in joined
+                ]
+                raw.extend(
+                    self._candidate_to_seed(icp, candidate)
+                    for candidate in refreshed
+                    if candidate.metadata.get("registry_refresh_status") == "VERIFIED"
+                    and candidate.metadata.get("group_suitability") == "ELIGIBLE"
+                    and candidate.metadata.get("publisher_target_eligible") is True
+                    and candidate.metadata.get("community_fit_pass") is True
+                    for icp in icps
+                )
         if not raw:
             self._last_relevance_rejections = []
             return []

@@ -18,6 +18,8 @@ from app.distribution_play_service import DISTRIBUTION_PLAY_NAMESPACE, InMemoryD
 from app.profile_allocation_planner import ProfileSlot, match_draft_slots
 from app.runtime_store import MemoryRuntimeStateStore, RuntimeStateStore, SnapshotChange
 from app.telegram_client_publishing import _MIN_PUBLISH_INTERVAL
+from app.telegram_group_draft_history import group_review_decision
+from app.telegram_group_draft_scope import find_group_draft_scope
 from app.telegram_message_cadence import TELEGRAM_ACCOUNT_MESSAGE_INTERVAL
 from app.telegram_target_selection import TelegramTargetSelection
 from app.workspace_pool_candidates import (
@@ -33,6 +35,7 @@ from app.workspace_pool_targets import (
     PoolTargets,
     check_pool_sender,
     collect_pool_targets,
+    draft_formats,
 )
 from app.workspace_telegram_pool_grant import GRANTS, granted_application
 
@@ -140,7 +143,7 @@ def compare(profiles: CandidateSnapshot, posts: PoolTargets, limits: PoolLimits)
     if limits.draft_blockers:
         state = "PAUSED" if "project_paused" in limits.draft_blockers else "BLOCKED"
         return _Choice(state, limits.draft_blockers)
-    if "COMMENT" not in limits.allowed_actions:
+    if not {"COMMENT", "STANDALONE_POST", "REPLY"}.intersection(limits.allowed_actions):
         return _Choice("BLOCKED", ("telegram_drafts_disabled",))
     if not profiles.pool:
         return _Choice("NEED_DATA", profiles.reasons or ("NO_CANDIDATE",))
@@ -155,7 +158,7 @@ def compare(profiles: CandidateSnapshot, posts: PoolTargets, limits: PoolLimits)
     if one >= _ceiling(limits):
         reason = "PROJECT_LIMIT" if one == limits.remaining_limit else "BUDGET_LIMIT"
         return _Choice("KEEP_ONE", (reason,), one, one)
-    if one == len(posts.targets):
+    if one == len({t.linked_discussion_id for t in posts.targets}):
         return _Choice("KEEP_ONE", ("UNIQUE_TARGETS_EXHAUSTED",), one, one)
     if (any(t.check_ids for t in posts.targets) or _UNCERTAIN.intersection(posts.reasons)):
         return _Choice("NEED_DATA", ("ACCESS_UNVERIFIED",))
@@ -167,8 +170,8 @@ def compare(profiles: CandidateSnapshot, posts: PoolTargets, limits: PoolLimits)
     return _Choice("ADD_SECOND", ("EXTRA_COVERAGE",), one, two, extra)
 
 
-def _active_plays(store, product_id, profiles, posts):
-    """An open comment section is useful only with a real, current draft path."""
+def _active_plays(store, product_id, profiles, posts, *, now=None, allowed=None):
+    """A checked conversation is useful only with a real, current draft path."""
     from app.workspace_pool_drafts import matches_play
 
     if not posts.targets or not profiles.current:
@@ -176,6 +179,8 @@ def _active_plays(store, product_id, profiles, posts):
     keys = [(ns, str(product_id)) for ns in (
         DISTRIBUTION_PLAY_NAMESPACE, "audience_distribution_map", "product_intake",
     )]
+    if any(t.mode != "CHANNEL_COMMENT" for t in posts.targets):
+        keys.append(("autonomous_opportunity_refresh", str(product_id)))
     rows = [(ns, key, store.get(ns, key)) for ns, key in keys]
     saved = MemoryRuntimeStateStore()
     for ns, key, row in rows:
@@ -183,11 +188,21 @@ def _active_plays(store, product_id, profiles, posts):
             saved.put(ns, key, row)
     try:
         plans = InMemoryDistributionPlayService(saved).get(product_id)
-        plays = [play for play in plans.plays if (
-            play.product_id == product_id and play.platform == "TELEGRAM"
-            and play.action_type == "COMMENT" and play.status == "READY" and not play.blockers
-            and str(play.selected_identity_id) == profiles.current.account_id
-        )]
+        plays = []
+        for play in plans.plays:
+            if (play.product_id != product_id or play.platform != "TELEGRAM"
+                    or (allowed is not None and play.action_type not in allowed)):
+                continue
+            if (play.status == "READY" and not play.blockers
+                    and str(play.selected_identity_id) == profiles.current.account_id):
+                required = {"COMMENT": "COMMENT", "REPLY": "DISCUSSION", "STANDALONE_POST": "STANDALONE"}
+                if required.get(play.action_type) in (profiles.current.formats or ()):
+                    plays.append(play)
+            elif play.status == "BLOCKED" and play.action_type in {"REPLY", "STANDALONE_POST"}:
+                scope = find_group_draft_scope(store, product_id, play, now=now)
+                if (scope and str(scope.identity_id) == profiles.current.account_id
+                        and group_review_decision(store, play, scope) == "NEW"):
+                    plays.append(play)
     except (ValueError, KeyError):
         plays = []
     matched = {t.key: [str(p.id) for p in plays if matches_play(p, t, store=saved)] for t in posts.targets}
@@ -214,13 +229,15 @@ def _capture(store, settings, owner, project, now, state, *, checks=None):
     ids = tuple(p.identity.native_account_id for p in senders)
     limits = workspace_limits(store, project, ids, now=now)
     posts, plays = PoolTargets((), {}, 0, "", ()), {}
-    if len(ids) == 2 and not limits.draft_blockers and "COMMENT" in limits.allowed_actions:
+    if len(ids) == 2 and not limits.draft_blockers and limits.allowed_actions:
         posts = collect_pool_targets(
             store, project_id=project, publisher_ids=ids, now=now,
-            formats={p.identity.native_account_id: p.formats for p in senders},
+            formats=draft_formats(senders),
             evidence=_access(state, profiles) if checks is None else checks,
         )
-        posts, plays = _active_plays(store, UUID(pilot._PRODUCT_ID), profiles, posts)
+        posts, plays = _active_plays(
+            store, UUID(pilot._PRODUCT_ID), profiles, posts, now=now, allowed=limits.allowed_actions,
+        )
     choice = compare(profiles, posts, limits)
     expires = min(limits.valid_until, *(p.valid_until for p in senders if p.valid_until),
                   *(t.valid_until for t in posts.targets), now + timedelta(days=1))
@@ -311,7 +328,7 @@ def allocation_view(store, settings, owner, project, *, now=None):
         "current": main.username if main else None, "candidate": candidate.username if candidate else None,
         "one": choice.one, "two": choice.two,
         "extra": None if choice.two is None else choice.two - choice.one,
-        "unique_targets": len(snap.posts.targets), "project_remaining": (
+        "unique_targets": len({t.linked_discussion_id for t in snap.posts.targets}), "project_remaining": (
             None if limits.project_limit is None else limits.remaining_limit
         ),
         "budget_limit": limits.budget_limit, "reasons": reasons,
@@ -440,7 +457,8 @@ def draft_assignment(store, *, product_id: UUID, play, now: datetime) -> DraftAs
     snap = _capture(store, settings, owner, project, now, state)
     binding = _live_binding(snap, state, now)
     if (not binding or str(play.id) not in snap.play_ids
-            or str(play.selected_identity_id) != snap.pair[0].account_id):
+            or (play.status == "READY" and str(play.selected_identity_id) != snap.pair[0].account_id)
+            or play not in InMemoryDistributionPlayService(store).get(product_id).plays):
         return None
     for target in snap.posts.targets:
         if target.key in snap.choice.extra_targets and matches_play(play, target, store=store):
@@ -462,3 +480,33 @@ def priority_ids(store, product_id) -> frozenset[str]:
     if _now() >= datetime.fromisoformat(binding["until"]):
         return frozenset()
     return frozenset(binding["play_ids"])
+
+
+async def verify_group_assignment(store, product_id, play, assignment: DraftAssignment) -> bool:
+    """A busy group may have moved on between the planning and preparation turns."""
+    project, owner = assignment.project_id, assignment.owner_id
+    settings, target = get_settings(), assignment.target
+    profiles = workspace_candidates(store, settings, owner, project, now=_now())
+    if not profiles.current or not profiles.pool or profiles.pool[0] != assignment.candidate:
+        return False
+
+    def authorized():
+        return _now() < assignment.valid_until and all(
+            store.get(ns, key) == expected for ns, key, expected, _ in assignment.guards
+        )
+
+    for sender in (profiles.current, assignment.candidate):
+        uid = sender.identity.native_account_id
+        probe = replace(target, check_ids=(uid,))
+        checks = await check_pool_sender(
+            store, settings, owner, project, sender, PoolTargets((probe,), {}, 1, "", ()),
+            now=_now(), still_allowed=authorized,
+        )
+        if not (
+            len(checks) == 1 and checks[0].publisher_id == uid and checks[0].key == target.key
+            and checks[0].snapshot_id == target.snapshot_id and checks[0].status == "READY"
+            and checks[0].valid_until > _now()
+        ):
+            return False
+    refreshed = draft_assignment(store, product_id=product_id, play=play, now=_now())
+    return bool(refreshed and refreshed.id == assignment.id and refreshed.target == target)

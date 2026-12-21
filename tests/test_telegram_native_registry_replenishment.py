@@ -3,6 +3,7 @@
 No live Telegram sessions, web searches or outbound publication occur in these tests.
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -21,10 +22,11 @@ from app.community_first_telegram_adapter import (
 from app.runtime_store import MemoryRuntimeStateStore
 from app.search import OpenAIWebSearchProvider
 from app.telegram_audience_semantic_fit import TelegramAudienceSemanticFit
-from app.telegram_community_registry import TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE
+from app.telegram_community_registry import TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, TelegramCommunityRegistry
 from app.telegram_research import (
     TelegramCommunitySnapshot,
     TelegramKnownCommunityInspection,
+    TelegramRecentContext,
     TelegramResearchConnector,
     TelegramSurfaceKind,
 )
@@ -56,6 +58,8 @@ def _icp():
 
 
 def _snapshot(handle, entity_id):
+    checked = datetime.now(UTC)
+    posted = checked - timedelta(hours=2)
     return TelegramCommunitySnapshot(
         entity_id=entity_id,
         username=handle,
@@ -63,7 +67,13 @@ def _snapshot(handle, entity_id):
         kind=TelegramSurfaceKind.GROUP,
         url=f"https://t.me/{handle}",
         about="FemDom BDSM community discussion and mutual support",
-        source_checked_at=datetime.now(UTC),
+        member_count=120,
+        source_checked_at=checked,
+        last_activity_at=posted,
+        recent_context=(TelegramRecentContext(
+            message_id=9, text="Where can we find the schedule for this weekend?",
+            published_at=posted, url=f"https://t.me/{handle}/9",
+        ),),
     )
 
 
@@ -383,6 +393,50 @@ class PaidSearchSpy(OpenAIWebSearchProvider):
     async def search(self, discovery_query, limit=5):
         self.calls.append(discovery_query.query)
         return []
+
+
+@pytest.mark.asyncio
+async def test_native_quality_filters_precede_model_and_do_not_authorize_paid_fallback(monkeypatch):
+    from app.telegram_group_suitability import group_suitability
+
+    store, product = MemoryRuntimeStateStore(), _product()
+    product.telegram_search_languages = ["en", "ru"]
+    tiny, stale, other = (_snapshot(f"reading_circle_{i}", i) for i in (1, 2, 3))
+    old = stale.source_checked_at - timedelta(days=730)
+    queries = []
+
+    class Search:
+        async def discover_public(self, query, handles, **kwargs):
+            queries.append(query)
+            return [
+                replace(tiny, member_count=5),
+                replace(stale, last_activity_at=old,
+                        recent_context=(replace(stale.recent_context[0], published_at=old),)),
+                replace(other, recent_context=(replace(
+                    other.recent_context[0], text="Де і коли ми можемо обговорити цю книгу разом?",
+                ),)),
+            ]
+
+    async def forbid_model(self, **kwargs):
+        pytest.fail("An unsuitable group cannot trigger audience analysis")
+
+    monkeypatch.setattr(TelegramAudienceSemanticFit, "evaluate", forbid_model)
+    monkeypatch.setattr("app.community_first_audience_engine.get_settings", lambda: SimpleNamespace(
+        telegram_catalog_discovery_enabled=False, telegram_paid_discovery_enabled=True,
+        telegram_paid_discovery_monthly_budget_usd="5", telegram_paid_discovery_query_reservation_usd="0.25",
+    ))
+    web = PaidSearchSpy()
+    engine = _engine(store, product, TelegramResearchConnector(Search()), web)
+    assert await engine.discover(product, [_icp()]) == []
+    assert queries == ["FemDom chat"] and not web.calls
+    assert not store.list_namespace(TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE)
+    registry = TelegramCommunityRegistry(store)
+    saved = [registry.hydrate_metadata(row) for row in registry.list_for_product(product.id)]
+    assert len(saved) == 3
+    assert all(not row.get("action_target_url") and not row["community_fit_pass"] for row in saved)
+    assert {group_suitability(row, product.telegram_search_languages) for row in saved} == {
+        "TOO_SMALL", "INACTIVE", "LANGUAGE_MISMATCH",
+    }
 
 
 @pytest.mark.asyncio

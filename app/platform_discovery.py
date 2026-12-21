@@ -8,6 +8,7 @@ from app.schemas import ICPView, ProductProfileView
 from app.search import DiscoveryQuery, SearchHit, SourceClass
 from app.telegram_community_promotion_rules import public_community_promotion_rules
 from app.telegram_research import (
+    GROUP_EVIDENCE_VERSION,
     TelegramCommunitySnapshot,
     TelegramRecentContext,
     TelegramResearchConnector,
@@ -250,6 +251,8 @@ class TelegramDiscoveryAdapter(PlatformDiscoveryAdapter):
                 else None
             ),
             "member_count": snapshot.member_count,
+            **({"group_evidence_version": GROUP_EVIDENCE_VERSION}
+               if snapshot.kind == TelegramSurfaceKind.GROUP else {}),
             "about": snapshot.about,
             "community_commercial_rules": public_community_promotion_rules(snapshot),
             "surface_capabilities": {

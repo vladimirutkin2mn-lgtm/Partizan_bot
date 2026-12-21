@@ -549,7 +549,7 @@ def match_draft_slots(
 
     The third item in each verified path is the actual discussion peer. Linked
     channels share one quota even when they have different public handles.
-    Only the latest commentable post per channel participates in this pilot.
+    A group reply and a standalone preview share the same latest message and quota.
     """
     if not 0 < remaining or not slots or not paths:
         return ()
@@ -561,7 +561,11 @@ def match_draft_slots(
     peers = {}
     for target, candidate, discussion in paths:
         if (
-            len(projects) != 1 or candidate.format != "COMMENT" or target.kind != "POST"
+            len(projects) != 1 or target.kind != "POST"
+            or not (candidate.format == "COMMENT" or (
+                candidate.format == "DISCUSSION" and target.community.kind == "GROUP"
+                and target.community.peer_type == "CHANNEL" and target.community.peer_id == discussion
+            ))
             or target.community != candidate.community or target.post_id != candidate.post_id
             or type(discussion) is not int or discussion <= 0
             or discussions.setdefault(target.community.key, str(discussion)) != str(discussion)

@@ -100,7 +100,19 @@ class FakePreflight:
         return ("READY" if client.joined else "JOIN_REQUIRED"), None
 
 
-def fixture(*, mode="CHANNEL_COMMENT", policy=True, native=True):
+def _quality_evidence():
+    now = datetime.now(UTC)
+    return {
+        "surface_kind": "GROUP", "member_count": 80, "group_evidence_version": 1,
+        "source_checked_at": now.isoformat(),
+        "recent_context": [{
+            "message_id": 24, "published_at": (now - timedelta(hours=1)).isoformat(),
+            "text": "We can help you find the right community for your project",
+        }],
+    }
+
+
+def fixture(*, mode="CHANNEL_COMMENT", policy=True, native=True, register_group=True):
     project_id, product_id, opportunity_id = uuid4(), uuid4(), uuid4()
     kind = OpportunityKind.CHANNEL if mode == "CHANNEL_COMMENT" else OpportunityKind.GROUP
     action_type = {
@@ -117,6 +129,7 @@ def fixture(*, mode="CHANNEL_COMMENT", policy=True, native=True):
         "source_url": "https://t.me/community/10",
     } if policy else None
     meta = {
+        **(_quality_evidence() if kind == OpportunityKind.GROUP else {}),
         "handle": "community", "telegram_entity_id": 456,
         "native_research_status": "VERIFIED" if native else "UNVERIFIED",
         "research_audience_status": "DIRECT_CONFIRMED",
@@ -133,6 +146,12 @@ def fixture(*, mode="CHANNEL_COMMENT", policy=True, native=True):
         metadata=meta,
     )
     store = MemoryRuntimeStateStore()
+    if register_group and kind == OpportunityKind.GROUP:
+        TelegramCommunityRegistry(store).upsert(
+            product_id=product_id, canonical_key=opp.canonical_key,
+            title=opp.title, url="https://t.me/community", kind="GROUP",
+            metadata={**meta, "audience_decision": "CONFIRMED"},
+        )
     store.put("audience_distribution_map", str(product_id), AudienceDistributionMapView(
         product_id=product_id, top_icp_count=1, opportunity_count=1,
         opportunities=[opp],
@@ -159,8 +178,10 @@ async def _fake_access(client, _entity):
     )
 
 
-def review_group_fixture(*, checked=None, about=""):
-    store, project, product, _action, client, preflight = fixture(mode="STANDALONE_POST")
+def review_group_fixture(*, checked=None, about="", evidence=None):
+    store, project, product, _action, client, preflight = fixture(
+        mode="STANDALONE_POST", register_group=False,
+    )
     # No action, plan or approval record is required to join for manual review.
     store.delete("audience_distribution_map", str(product))
     store.put("customer_acquisition_projects", str(project), {
@@ -180,6 +201,8 @@ def review_group_fixture(*, checked=None, about=""):
         product_id=product, canonical_key="telegram:456:community",
         title="Example group", url="https://t.me/community", kind="GROUP",
         metadata={
+            **_quality_evidence(),
+            **(evidence or {}),
             "handle": "community", "telegram_entity_id": 456,
             "audience_decision": "CONFIRMED", "community_fit_pass": True,
             "native_research_status": "VERIFIED", "about": about,
@@ -189,6 +212,44 @@ def review_group_fixture(*, checked=None, about=""):
     recovery = TelegramAutonomousMembershipRecovery(store, preflight=preflight)
     kwargs = {"project_id": project, "product_id": product, "target_url": "https://t.me/community"}
     return store, recovery, kwargs, client, preflight
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("evidence", [
+    {"group_evidence_version": None},
+    {"member_count": 5},
+    {"member_count": None},
+    {"recent_context": []},
+    {"recent_context": [{"message_id": 24, "published_at": "2023-06-01T00:00:00+00:00",
+                         "text": "This is the last post we made"}]},
+])
+async def test_review_join_blocks_unsuitable_or_legacy_group_before_access(evidence):
+    store, recovery, kwargs, client, preflight = review_group_fixture(evidence=evidence)
+    with pytest.raises(TelegramAutonomousJoinBlocked, match="GROUP_SUITABILITY_NOT_VERIFIED"):
+        await recovery.prepare_group_for_review(**kwargs)
+    assert preflight.calls == [] and not client.joins
+    assert not store.list_namespace(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["size", "language"])
+async def test_review_rechecks_group_quality_at_write_time(change):
+    store, recovery, kwargs, client, preflight = review_group_fixture()
+    check = preflight._group_write_status
+
+    async def change_after_read(session, entity):
+        if change == "size":
+            entity.participants_count = 5
+        else:
+            store.put("product_intake", str(kwargs["product_id"]), {
+                "product": {"telegram_search_languages": ["ru"]},
+            })
+        return await check(session, entity)
+
+    preflight._group_write_status = change_after_read
+    with pytest.raises(TelegramAutonomousJoinBlocked, match="GROUP_SUITABILITY_NOT_VERIFIED"):
+        await recovery.prepare_group_for_review(**kwargs)
+    assert not client.joins and not store.list_namespace(AUTONOMOUS_TELEGRAM_JOIN_ATTEMPTS_NS)
 
 
 @pytest.mark.asyncio
@@ -384,6 +445,41 @@ async def test_unverified_commercial_rules_or_native_evidence_stops_join(policy,
         await service.ensure_ready(
             project_id=project, product_id=product,
             action=action, allow_community_joins=True,
+        )
+    assert client.joins == 0
+
+
+@pytest.mark.asyncio
+async def test_approved_action_on_currently_suitable_peer_survives_map_rotation():
+    store, project, product, action, client, preflight = fixture(mode="STANDALONE_POST")
+    client.joined = True
+    snapshot = store.get("audience_distribution_map", str(product))["opportunities"][0]
+    snapshot["metadata"].pop("group_evidence_version")
+    store.put("audience_distribution_opportunity", str(action.opportunity_id), snapshot)
+    store.delete("audience_distribution_map", str(product))
+    service = TelegramAutonomousMembershipRecovery(store, preflight=preflight)
+    assert await service.ensure_ready(
+        project_id=project, product_id=product, action=action, allow_community_joins=False,
+    ) == "READY"
+    assert not client.joins
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("joined", [False, True])
+async def test_approved_group_action_cannot_bypass_new_disqualification(joined):
+    store, project, product, action, client, preflight = fixture(mode="GROUP_REPLY", register_group=False)
+    client.joined = joined
+    TelegramCommunityRegistry(store).upsert(
+        product_id=product, canonical_key="telegram:456:community",
+        title="Example group", url="https://t.me/community", kind="GROUP",
+        metadata={**_quality_evidence(), "member_count": 5, "handle": "community",
+                  "telegram_entity_id": 456, "audience_decision": "CONFIRMED",
+                  "native_research_status": "VERIFIED"},
+    )
+    service = TelegramAutonomousMembershipRecovery(store, preflight=preflight)
+    with pytest.raises(TelegramAutonomousJoinBlocked, match="GROUP_SUITABILITY_NOT_VERIFIED"):
+        await service.ensure_ready(
+            project_id=project, product_id=product, action=action, allow_community_joins=True,
         )
     assert client.joins == 0
 

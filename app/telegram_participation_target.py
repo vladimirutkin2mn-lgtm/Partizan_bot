@@ -6,6 +6,7 @@ from enum import StrEnum
 
 from app.telegram_public_post_links import canonical_public_post
 from app.telegram_research import (
+    ACTION_TARGET_FRESHNESS_SECONDS,
     SurfaceAvailability,
     TelegramCommunitySnapshot,
     TelegramSurfaceKind,
@@ -59,6 +60,26 @@ class TelegramParticipationTarget:
         }
 
 
+def outdated_channel_post(metadata: dict, target: str, now: datetime) -> bool:
+    """A recent source read does not make a known old publication fresh."""
+    dates = []
+    if canonical_public_post(metadata.get("action_target_url")) == target:
+        dates.append(metadata.get("target_published_at"))
+    for row in metadata.get("recent_context") or []:
+        if isinstance(row, dict) and canonical_public_post(row.get("url")) == target:
+            dates.append(row.get("published_at"))
+    for raw in dates:
+        if raw is None:
+            continue
+        try:
+            published = _aware(datetime.fromisoformat(str(raw)))
+            if not 0 <= (now - published).total_seconds() <= ACTION_TARGET_FRESHNESS_SECONDS:
+                return True
+        except (ValueError, OverflowError):
+            return True
+    return False
+
+
 def latest_linked_comment_target(metadata: dict, handle: str) -> str | None:
     """Recover the latest native post for read-only checks when write capability is masked."""
     linked = metadata.get("linked_discussion_id")
@@ -76,7 +97,11 @@ def latest_linked_comment_target(metadata: dict, handle: str) -> str | None:
     if not latest:
         return None
     url = canonical_public_post(latest.get("url"))
-    return url if url == f"https://t.me/{handle}/{latest['message_id']}" else None
+    if url != f"https://t.me/{handle}/{latest['message_id']}" or outdated_channel_post(
+        metadata, url, datetime.now(UTC),
+    ):
+        return None
+    return url
 
 
 def select_telegram_participation_target(

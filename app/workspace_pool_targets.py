@@ -10,7 +10,7 @@ import asyncio
 from collections import Counter
 from collections.abc import Callable, Iterable
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from hashlib import sha256
 from json import dumps
@@ -33,6 +33,7 @@ from app.community_catalog_legacy_audit import (
 from app.community_evidence_revision import evidence_guard
 from app.community_targets import (
     ACCESS_NAMESPACE,
+    ALIAS_NAMESPACE,
     RESTRICTION_NAMESPACE,
     AccountIdentity,
     CommunityTargets,
@@ -56,15 +57,22 @@ from app.telegram_community_registry import (
 from app.telegram_community_restrictions import (
     TELEGRAM_COMMUNITY_RESTRICTION_NAMESPACE,
     TELEGRAM_PUBLISHER_ACCESS_NAMESPACE,
+    TelegramCommunityRestrictionMemory,
 )
+from app.telegram_group_draft_history import group_destination, group_peer_key, pool_group_holds
+from app.telegram_group_format import GROUP_REPLY_WINDOW, choose_group_format, latest_group_message
+from app.telegram_group_suitability import MIN_GROUP_MEMBERS, group_suitability
+from app.telegram_legacy_registry_bootstrap import _public_handle
 from app.telegram_message_cadence import (
     CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE,
     TELEGRAM_ACCOUNT_MESSAGE_INTERVAL,
     TELEGRAM_CHANNEL_COMMENT_INTERVAL,
     telegram_message_history,
 )
+from app.telegram_opportunity_preflight import public_join_aliases, telegram_opportunity_preflight_service
 from app.telegram_processed_targets import processed_telegram_target_keys, telegram_target_keys
-from app.telegram_saved_target_bridge import _MAX_NATIVE_CHECK_AGE, _utc
+from app.telegram_saved_target_bridge import _MAX_NATIVE_CHECK_AGE, _actionable_latest, _utc
+from app.telegram_search_languages import search_languages
 from app.telegram_target_selection import selection_row
 from app.workspace_telegram_pool_grant import granted_application
 
@@ -122,6 +130,15 @@ class PoolTarget:
     def message_id(self) -> int:
         return self.candidate.post_id
 
+    @property
+    def action(self) -> str:
+        return {"CHANNEL_COMMENT": "COMMENT", "GROUP_REPLY": "REPLY",
+                "STANDALONE_POST": "STANDALONE_POST"}[self.mode]
+
+    @property
+    def handle(self) -> str:
+        return self.url.removeprefix("https://t.me/").split("/")[0]
+
     def can_schedule(self, publisher_id: int, at: datetime) -> bool:
         """A second sender's shorter observation must never shrink the baseline."""
         return publisher_id in self.eligible_ids and any(
@@ -142,6 +159,38 @@ def _digest(data) -> str:
     return sha256(dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _group_observation(row, peer, metadata, revision, audience, product, now, checked):
+    """One direct group conversation, anchored to its latest message in either format."""
+    fit = row.get("audience_fit") or {}
+    handle = _public_handle(metadata.get("handle"))
+    group = f"https://t.me/{handle}"
+    if (
+        not handle or row.get("url") != group or peer.peer_type != "CHANNEL"
+        or not isinstance(row.get("native_snapshot"), dict)
+        or fit.get("status") != "CONFIRMED" or fit.get("product_revision_id") != revision
+        or fit.get("audience_revision_id") != audience or metadata.get("community_fit_pass") is not True
+        or metadata.get("access_state") not in {None, "PUBLIC", "READY"}
+        or metadata.get("publisher_target_eligible") is False
+        or group_suitability(metadata, search_languages(product), now=now) != "ELIGIBLE"
+    ):
+        return None
+    message = latest_group_message(metadata, group)
+    published = _utc(message.get("published_at")) if message else None
+    if (not published or not published <= checked <= now < published + GROUP_REPLY_WINDOW
+            or not str(message.get("text") or "").strip() or message.get("outgoing")
+            or message.get("is_service") or message.get("text_truncated")):
+        return None
+    selected = choose_group_format(metadata, group, now=now)
+    if not _actionable_latest(selected, handle, peer.kind, now):
+        return None
+    # Both drafts consume the same source message and the same discussion quota.
+    return (
+        TargetCandidate(peer, "DISCUSSION", message["message_id"]), handle,
+        min(checked + _MAX_NATIVE_CHECK_AGE, published + GROUP_REPLY_WINDOW),
+        selected["action_target_mode"],
+    )
+
+
 def _latest(rows, aliases, project, revisions, product_id, now, reasons):
     registry = TelegramCommunityRegistry(revisions)
     product = (revisions.get("product_intake", product_id) or {}).get("product") or {}
@@ -159,7 +208,7 @@ def _latest(rows, aliases, project, revisions, product_id, now, reasons):
         elif (not revision or not audience
               or registry.hydrate_metadata(row)["audience_decision"] != "CONFIRMED"):
             reasons["AUDIENCE_UNCONFIRMED"] += 1
-        elif peer.kind != "CHANNEL" or native.get("action_target_mode") != "CHANNEL_COMMENT":
+        elif peer.kind == "CHANNEL" and native.get("action_target_mode") != "CHANNEL_COMMENT":
             reasons["FORMAT_UNAVAILABLE"] += 1
         elif explicitly_prohibits_promotion(native.get("about")):
             reasons["RESTRICTED"] += 1
@@ -167,6 +216,17 @@ def _latest(rows, aliases, project, revisions, product_id, now, reasons):
             checked <= now < checked + _MAX_NATIVE_CHECK_AGE
         ):
             reasons["TARGET_STALE"] += 1
+        elif peer.kind == "GROUP":
+            group = _group_observation(row, peer, registry.hydrate_metadata(row), revision, audience,
+                                       product, now, checked)
+            if group is None:
+                reasons["GROUP_UNAVAILABLE"] += 1
+                continue
+            candidate, handle, until, mode = group
+            snapshot = _digest([
+                project, product_id, revision, audience, row, mode, search_languages(product),
+            ])
+            yield candidate, row, handle, until, snapshot, mode
         elif not _valid_id(native.get("linked_discussion_id")) or not (
             post := _latest_post(row, peer, revision, audience, now)
         ) or post[1] <= now:
@@ -178,7 +238,8 @@ def _latest(rows, aliases, project, revisions, product_id, now, reasons):
                 continue
             # The digest binds cache entries to a single atomic registry observation,
             # including account-independent product and audience revisions.
-            yield post[0], row, handle, post[1], _digest([project, product_id, revision, audience, row])
+            snapshot = _digest([project, product_id, revision, audience, row])
+            yield post[0], row, handle, post[1], snapshot, "CHANNEL_COMMENT"
 
 
 def _sender_access(store, item, now, snapshot_id, evidence, previous, checked):
@@ -192,7 +253,7 @@ def _sender_access(store, item, now, snapshot_id, evidence, previous, checked):
         latest = max(saved, key=lambda r: (r.checked_at, r.status != "READY"))
         return latest.status, latest.valid_until
     # A previous comment requires counting actual posts/album boundaries on Telethon.
-    if item.allowed and previous is None:
+    if item.allowed and previous is None and item.candidate.format == "COMMENT":
         key = CommunityTargets._access_key(item.account, item.candidate)
         row = store.get(ACCESS_NAMESPACE, key) or {}
         if (row.get("account_key") == item.account.key and row.get("candidate_key") == item.candidate.key
@@ -240,6 +301,47 @@ def _barred_peers(store, project, rows, senders, now):
     return peers
 
 
+def _direct_group_items(store, items, project, candidate):
+    """An ordinary member message has no channel origin. Never reinterpret a known alias.
+
+    Keep all catalog restrictions and reservations. This local conversation
+    key can only be used by the private draft planner, never by the publisher.
+    """
+    alias_key = f"{candidate.community.key}:{candidate.post_id}"
+    if not items or store.get(ALIAS_NAMESPACE, alias_key) is not None or any(
+        item.target is not None or "alias_unverified" not in item.reasons for item in items
+    ):
+        return []
+    target = TargetKey(project, candidate.community, "POST", candidate.post_id)
+    return [replace(item, target=target, reasons=tuple(r for r in item.reasons if r != "alias_unverified"))
+            for item in items]
+
+
+def _open_groups(store, product, now):
+    groups = pool_group_holds(store, product, now)
+    for exp in store.list_namespace("distribution_experiment", match={"product_id": product}):
+        row = store.get("distribution_action", str(exp.get("action_id"))) or {}
+        if (row.get("platform") != "TELEGRAM" or row.get("status") not in {"PREPARED", "APPROVED"}
+                or row.get("action_type") not in {"REPLY", "STANDALONE_POST"}):
+            continue
+        meta = row.get("operational_metadata") or {}
+        groups.add(group_destination(row.get("target_url")))
+        peer = meta.get("telegram_draft_entity_id") or meta.get("telegram_target_entity_id")
+        groups.add(group_peer_key(peer))
+    return groups
+
+
+def draft_formats(senders):
+    """Group previews have a dedicated review path even on comment-only slots.
+
+    Only an existing scoped group review or an identity-backed READY play can
+    authorize the comparison. Never change the sender's execution formats.
+    """
+    return {s.identity.native_account_id: (
+        s.formats | {"STANDALONE", "DISCUSSION"} if s.formats is not None else None
+    ) for s in senders}
+
+
 def collect_pool_targets(
     store: RuntimeStateStore, *, project_id: UUID, publisher_ids: tuple[int, ...], now: datetime,
     evidence: Iterable[PoolAccess] = (), formats: dict[int, frozenset[str] | None] | None = None,
@@ -268,6 +370,8 @@ def collect_pool_targets(
     blocked = _barred_peers(store, project, rows, senders, now)
     waiting = {s.native_account_id for s in senders if _waiting(store, s.key, now)}
     handled = processed_telegram_target_keys(store, UUID(product))
+    has_groups = any(p[0].format == "DISCUSSION" for p in posts)
+    open_groups = _open_groups(store, product, now) if has_groups else set()
     # Load each account's receipts once. Do not query all projects once per post.
     receipts = MemoryRuntimeStateStore()
     recent_groups = set()
@@ -282,21 +386,31 @@ def collect_pool_targets(
                         and sent + TELEGRAM_CHANNEL_COMMENT_INTERVAL > now):
                     recent_groups.add(receipt["metadata"].get("remote_peer_id"))
     result = []
-    for candidate, row, handle, until, snapshot_id in posts:
+    for candidate, row, handle, until, snapshot_id, mode in posts:
         peer, message = candidate.community, candidate.post_id
         native = row["native_snapshot"]
-        url = f"https://t.me/{handle}/{message}"
+        group = peer.kind == "GROUP"
+        discussion = peer.peer_id if group else native["linked_discussion_id"]
+        group_url = f"https://t.me/{handle}"
+        source_url = f"{group_url}/{message}"
+        url = group_url if mode == "STANDALONE_POST" else source_url
         items = [x for x in captured.evaluations if x.candidate == candidate]
+        if group:
+            items = _direct_group_items(store, items, project, candidate)
+            if (group_peer_key(peer.peer_id) in open_groups or group_url in open_groups
+                    or handled & telegram_target_keys("REPLY", source_url, peer.peer_id)):
+                reasons["ALREADY_HANDLED"] += 1
+                continue
         if not items or not items[0].target:
             reasons["TARGET_UNVERIFIED"] += 1
             continue
         target = items[0].target
-        communities = {peer.key, f"TELEGRAM:CHANNEL:{native['linked_discussion_id']}"}
+        communities = {peer.key, f"TELEGRAM:CHANNEL:{discussion}"}
         if communities & blocked or any(set(x.reasons) - {"read_unknown", "write_unknown"} for x in items):
             # Never work around a restriction by changing author.
             reasons["RESTRICTED"] += 1
             continue
-        if handled & telegram_target_keys("CHANNEL_COMMENT", url, peer.peer_id) or any(
+        if handled & telegram_target_keys(mode, url, peer.peer_id) or any(
             claim["target_key"] == target.key or (
                 communities & {claim.get(key) for key in (
                     "community_key", "actual_community_key", "surface_community_key",
@@ -313,7 +427,7 @@ def collect_pool_targets(
             for uid in publisher_ids
         }
         previous = max((p for _, _, p in history.values() if p), default=None)
-        if (native["linked_discussion_id"] in recent_groups
+        if (discussion in recent_groups
                 or any(at and at + TELEGRAM_CHANNEL_COMMENT_INTERVAL > now for _, at, _ in history.values())
                 or previous and message <= previous + 2):
             reasons["CADENCE"] += 1
@@ -327,11 +441,12 @@ def collect_pool_targets(
                 access_reasons.append("FLOOD_WAIT")
                 continue
             allowed = (formats or {}).get(uid)
-            if allowed is not None and "COMMENT" not in allowed:
+            required = "STANDALONE" if mode == "STANDALONE_POST" else candidate.format
+            if allowed is not None and required not in allowed:
                 access_reasons.append("FORMAT_UNAVAILABLE")
                 continue
             last = history[uid][0]
-            if last and last + TELEGRAM_ACCOUNT_MESSAGE_INTERVAL >= until:
+            if not group and last and last + TELEGRAM_ACCOUNT_MESSAGE_INTERVAL >= until:
                 access_reasons.append("CADENCE")
                 continue
             status, expiry = _sender_access(
@@ -343,19 +458,23 @@ def collect_pool_targets(
                 deadlines.append((uid, min(until, expiry)))
             else:
                 access_reasons.append(status)
-                if status in {"NO_WRITE_ACCESS", "NO_DISCUSSION", "TARGET_CHANGED"}:
+                if (status in {"NO_WRITE_ACCESS", "NO_DISCUSSION", "TARGET_CHANGED"}
+                        or group and uid == publisher_ids[0] and status != "ACCESS_UNVERIFIED"):
                     veto = True
                 if status == "ACCESS_UNVERIFIED":
                     missing.append(uid)
+        if (group and publisher_ids[0] not in missing
+                and not any(uid == publisher_ids[0] for uid, _ in deadlines)):
+            veto = True
         if veto:
             reasons.update(s for s in access_reasons if s != "ACCESS_UNVERIFIED")
             continue
         reasons.update(access_reasons)
         latest = max(native["recent_context"], key=lambda msg: msg["message_id"])
         result.append(PoolTarget(
-            candidate, target, url, native["linked_discussion_id"], valid_until,
+            candidate, target, url, discussion, valid_until,
             tuple(uid for uid, _ in deadlines), tuple(missing), row["id"], snapshot_id, latest["text"],
-            until, tuple(deadlines), previous, access_reasons=tuple(access_reasons),
+            until, tuple(deadlines), previous, mode=mode, access_reasons=tuple(access_reasons),
         ))
         guards.append((TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, row["id"], row, row))
     result.sort(key=lambda t: t.key)
@@ -408,6 +527,31 @@ class _DiscussionProbe:
 
     async def get_entity(self, key):
         return await self._read(self.client.get_entity, key)
+
+
+async def _check_group(client, post, restrictions, project):
+    """Check the same latest public member message as each publisher. Never join."""
+    entity = await client.get_entity(f"@{post.handle}")
+    if (not isinstance(entity, types.Channel) or entity.id != post.peer_id or entity.broadcast
+            or not entity.megagroup
+            or (entity.participants_count is not None and entity.participants_count < MIN_GROUP_MEMBERS)
+            or post.handle not in (names := public_join_aliases(entity))):
+        return "TARGET_CHANGED"
+    if any(restrictions.get(project, name) is not None for name in names):
+        return "NO_WRITE_ACCESS"
+    probe = _DiscussionProbe(client)
+    status, _ = await telegram_opportunity_preflight_service._group_write_status(probe, entity)
+    if probe.wait:
+        raise probe.wait
+    if status != "READY":
+        return status
+    messages = await client.get_messages(entity, limit=1)
+    latest = messages[0] if messages else None
+    if (not latest or latest.id != post.message_id or getattr(latest, "out", False)
+            or getattr(latest, "action", None) or getattr(latest, "fwd_from", None)
+            or str(getattr(latest, "message", "") or "").strip() != post.excerpt.strip()):
+        return "TARGET_CHANGED"
+    return "READY"
 
 
 async def _check_comment(client, post):
@@ -464,11 +608,10 @@ async def check_pool_sender(
     if not requested or still_allowed() is not True:
         return ()
     senders = workspace_candidates(store, settings, owner, project, now=now)
-    if (not senders.current or "COMMENT" not in senders.current.formats
-            or candidate not in (senders.current, *senders.pool)):
+    if not senders.current or candidate not in (senders.current, *senders.pool):
         return ()
     # Rebuild from live project rows. Never execute a caller-supplied URL.
-    formats = {s.identity.native_account_id: s.formats for s in (senders.current, *senders.pool)}
+    formats = draft_formats((senders.current, *senders.pool))
     fresh = collect_pool_targets(store, project_id=project, publisher_ids=tuple(formats),
                                  now=now, formats=formats)
     targets = tuple(
@@ -508,7 +651,12 @@ async def check_pool_sender(
                 if still_allowed() is not True:
                     return ()
                 try:
-                    status = await _check_comment(client, post)
+                    if post.mode == "CHANNEL_COMMENT":
+                        status = await _check_comment(client, post)
+                    else:
+                        status = await _check_group(
+                            client, post, TelegramCommunityRestrictionMemory(store), project,
+                        )
                 except errors.FloodError:
                     raise
                 except (errors.UserBannedInChannelError, errors.ChatWriteForbiddenError):

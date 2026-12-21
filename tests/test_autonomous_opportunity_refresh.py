@@ -112,6 +112,7 @@ async def test_refresh_discovers_and_rebuilds_plays_only_when_due(monkeypatch) -
     ({}, True, 0),
     ({"prepare_group_memberships": True}, False, 0),
     ({"prepare_group_memberships": True}, True, 2),
+    ({"prepare_group_memberships": True, "force": True}, True, 0),
 ])
 @pytest.mark.asyncio
 async def test_due_refresh_prepares_only_opted_in_confirmed_known_groups_before_discovery(
@@ -148,6 +149,8 @@ async def test_due_refresh_prepares_only_opted_in_confirmed_known_groups_before_
         ("unverifiednative", "CONFIRMED", "UNVERIFIED", "GROUP", "JOIN_REQUIRED"),
         ("channelpeer", "CONFIRMED", "VERIFIED", "CHANNEL", "JOIN_REQUIRED"),
         ("alreadyready", "CONFIRMED", "VERIFIED", "GROUP", "READY"),
+        ("legacygroup", "CONFIRMED", "VERIFIED", "GROUP", "JOIN_REQUIRED"),
+        ("tinygroup", "CONFIRMED", "VERIFIED", "GROUP", "JOIN_REQUIRED"),
     ], start=100):
         registry.upsert(
             product_id=product_id,
@@ -159,6 +162,13 @@ async def test_due_refresh_prepares_only_opted_in_confirmed_known_groups_before_
                 "audience_decision": decision,
                 "community_fit_pass": decision == "CONFIRMED",
                 "native_research_status": native_status,
+                "group_evidence_version": None if handle == "legacygroup" else 1,
+                "surface_kind": kind, "member_count": 5 if handle == "tinygroup" else 60,
+                "source_checked_at": datetime.now(UTC).isoformat(),
+                "recent_context": [{
+                    "message_id": 24, "published_at": (datetime.now(UTC) - timedelta(hours=1)).isoformat(),
+                    "text": "We can help you find the right community for your project",
+                }],
             },
         )
         restrictions.observe_preflight(
@@ -216,7 +226,9 @@ async def test_due_refresh_prepares_only_opted_in_confirmed_known_groups_before_
     else:
         assert "telegram_group_membership" not in result
 
-    not_due, = await service.run_once(**options)
+    not_due, = await service.run_once(
+        prepare_group_memberships=options.get("prepare_group_memberships", False),
+    )
     assert not_due["status"] == "NOT_DUE"
     assert len(calls) == expected_group_calls + 1
 

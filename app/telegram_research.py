@@ -11,6 +11,8 @@ from app.config import Settings, get_settings
 from app.telegram_public_post_links import referenced_public_posts
 
 ACTION_TARGET_FRESHNESS_SECONDS = 14 * 24 * 60 * 60
+# Older group observations could count membership events as recent activity.
+GROUP_EVIDENCE_VERSION = 1
 # Preserve full Telegram message body, up to the native plain-text limit.
 SAVED_TELEGRAM_POST_MAX_CHARS = 4096
 # Telegram albums contain up to ten media messages. Only inspect siblings
@@ -509,12 +511,23 @@ class TelethonTelegramResearchTransport:
         checked_at = datetime.now(UTC)
         terms = self._tokens(query)
         recent: list[TelegramRecentContext] = []
+        if is_group:
+            if getattr(full_chat, "id", entity.id) != entity.id:
+                raise ValueError("Telegram group identity changed during inspection")
+            # Use only the bounded history already read for this peer. A join,
+            # a pinned-message event or our own text is not audience activity.
+            messages = [msg for msg in messages if self._group_message(msg, entity.id)]
+            album_companions = [
+                msg for msg in album_companions or () if self._group_message(msg, entity.id)
+            ]
         for message in messages:
             text = str(getattr(message, "message", "") or "").strip()
             message_id = int(getattr(message, "id", 0) or 0)
             if not message_id:
                 continue
             published_at = self._aware(getattr(message, "date", None))
+            if is_group and published_at and published_at > checked_at:
+                published_at = None
             caption_source = message
             album_id = getattr(message, "grouped_id", None)
             album_members = [message]
@@ -592,10 +605,6 @@ class TelethonTelegramResearchTransport:
             (item.published_at for item in recent if item.published_at is not None),
             default=None,
         )
-        participants = getattr(full_chat, "participants_count", None)
-        if participants is None:
-            participants = getattr(entity, "participants_count", None)
-
         return TelegramCommunitySnapshot(
             entity_id=int(entity.id),
             # Broadcast channels and megagroups share the same protocol type.
@@ -606,7 +615,7 @@ class TelethonTelegramResearchTransport:
             kind=kind,
             url=canonical_url,
             about=str(getattr(full_chat, "about", "") or "")[:2000],
-            member_count=(int(participants) if participants is not None else None),
+            member_count=self._member_count(entity, full),
             source_checked_at=checked_at,
             last_activity_at=last_activity_at,
             comment_surface=(
@@ -624,6 +633,33 @@ class TelethonTelegramResearchTransport:
             action_target_url=action_target_url,
             recent_context=tuple(recent),
         )
+
+    @staticmethod
+    def _group_message(message: object, entity_id: int) -> bool:
+        message_id = getattr(message, "id", None)
+        peer = getattr(message, "peer_id", None)
+        return (
+            type(message_id) is int and message_id > 0
+            and (peer is None or getattr(peer, "channel_id", None) == entity_id)
+            and getattr(message, "action", None) is None
+            and not getattr(message, "out", False)
+            and (bool(str(getattr(message, "message", "") or "").strip())
+                 or getattr(message, "media", None) is not None)
+        )
+
+    @staticmethod
+    def _member_count(entity: object, full: object) -> int | None:
+        # GetFullChannel sometimes supplies the count on the refreshed peer
+        # instead of full_chat. Its chats list can also contain a linked peer.
+        count = getattr(getattr(full, "full_chat", None), "participants_count", None)
+        if count is None:
+            for peer in getattr(full, "chats", None) or ():
+                if getattr(peer, "id", None) == entity.id:
+                    count = getattr(peer, "participants_count", None)
+                    break
+        if count is None:
+            count = getattr(entity, "participants_count", None)
+        return count if type(count) is int and 0 <= count < 2**31 else None
 
     @staticmethod
     def _public_usernames(entity: object) -> tuple[str, ...]:

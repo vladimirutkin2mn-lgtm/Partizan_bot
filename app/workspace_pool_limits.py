@@ -355,7 +355,7 @@ def limits_still_valid(
 ) -> bool:
     """Cheap revocation check between probes, never a substitute for the final full capture."""
     if (now.utcoffset() is None or now >= limits.valid_until or limits.draft_blockers
-            or not limits.remaining_limit or "COMMENT" not in limits.allowed_actions):
+            or not limits.remaining_limit or not set(_FORMATS).intersection(limits.allowed_actions)):
         return False
     key = str(project_id)
     rows = {(ns, k): old for ns, k, old, _ in limits.guards}
