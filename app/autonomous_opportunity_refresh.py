@@ -236,19 +236,11 @@ class AutonomousOpportunityRefreshService:
         results: list[dict] = []
         recurring = product_id is None and not force
         for candidate in self._candidate_mandates(product_id):
-            record = await self._refresh_product(
+            results.append(await self._refresh_product(
                 candidate, interval_seconds=interval_seconds, force=force,
                 prepare_group_memberships=recurring and prepare_group_memberships,
                 prospect_telegram=recurring and prospect_telegram,
-            )
-            # The CLI prints these records. Keep per-channel evidence in the
-            # saved snapshot only, including when returning a failed retry.
-            result = dict(record)
-            result.pop("telegram_channel_window", None)
-            if isinstance(result.get("last_completed_search"), dict):
-                result["last_completed_search"] = dict(result["last_completed_search"])
-                result["last_completed_search"].pop("telegram_channel_window", None)
-            results.append(result)
+            ))
         return results
 
     async def _refresh_product(

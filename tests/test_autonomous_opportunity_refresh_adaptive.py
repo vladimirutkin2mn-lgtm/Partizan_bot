@@ -394,7 +394,7 @@ async def test_completed_refresh_preserves_actual_search_before_cooldown_and_onl
     assert search.draftable_targets == 1
     assert search.new_comment_channels.count == 1
     assert search.new_comment_channels.since == search.started_at
-    assert "telegram_channel_window" not in result
+    assert len(result["telegram_channel_window"]["channels"]) == 1
     assert search.target_selection.model_dump() == {
         "draftable_channels": 1, "draftable_groups": 0,
         "total": 1, "partial": False, "targets": [
