@@ -4916,3 +4916,170 @@ test('photo stories reject invalid local files and clear photo consent on cancel
   assert.equal(mutations(ui).length,0);
   assert.deepEqual(ui.errors,[]);
 });
+
+test('story series bind the paid count and the extra profile and history references, then select without publishing',async t=>{
+  const variants = ['v1','v2','v3'].map((id,index)=>({...storyDraft,...storyPhoto(id),photo_id:'a',
+    reference_ids:['a','b','past'],fingerprint:String(index+1).repeat(64)}));
+  const history=[{...storyPhoto('past'),published_at:'2026-12-17T10:00:00Z'}];
+  const ui=await openStories(t,call=>{
+    const draft=call.method==='GET' ? null : (variants.find(v=>v.id===call.body.draft_id)||variants[0]);
+    return {project_id:'project-1',profiles:[storyAccount({
+      history,photos:['a','b','c'].map(storyPhoto),references:[],can_edit_references:!draft,
+      variants:draft ? variants : [],draft,remaining_attempts:draft ? 0 : 3,
+      can_generate:!draft,can_publish:!!draft,
+    })]};
+  });
+  const get=selector=>ui.d.querySelector('[data-telegram-stories] '+selector);
+  loadPreviews(ui);
+  const count=get('[data-story-count]');
+  assert.equal(count.options.length,3);
+  assert.equal(count.value,'1');
+  const consent=get('[data-consent-for="generate"]');
+  consent.click();
+  count.value='3';
+  count.dispatchEvent(new ui.w.Event('change',{bubbles:true}));
+  assert.ok(!consent.checked);
+  assert.match(consent.parentNode.textContent,/planning.*generation.*review.*3 drafts/);
+  get('.story-extra summary').click();
+  for(const i of [0,2]) {
+    const option=get('[data-extra="'+i+'"]');
+    Object.defineProperties(option.querySelector('img'),{complete:{value:true},naturalWidth:{value:640}});
+    consent.click();
+    option.click();
+    assert.ok(!consent.checked);
+  }
+  assert.ok(get('[data-extra="1"]').disabled);
+  consent.click();
+  get('[data-story-action="generate"]').click();
+  await flush();
+  assert.equal(ui.d.querySelectorAll('[data-variant]').length,3);
+  assert.equal(ui.d.querySelectorAll('.story-set [data-story-preview]').length,3);
+  loadPreviews(ui);
+  get('[data-consent-for="publish"]').click();
+  assert.equal(get('[data-story-action="publish"]').disabled,false);
+  get('[data-variant="1"]').click();
+  await flush();
+  loadPreviews(ui);
+  assert.ok(get('.story-draft').src.endsWith('/v2'));
+  assert.equal(get('[data-consent-for="publish"]').checked,false);
+  assert.ok(get('[data-story-action="publish"]').disabled);
+  assert.deepEqual(mutations(ui).map(c=>[c.url,c.body]),[
+    [storyBase+'/generate',{profile_id:'primary',photo_id:'a',count:3,reference_ids:['b','past'],confirm_generation:true}],
+    [storyBase+'/select',{profile_id:'primary',draft_id:'v2',fingerprint:variants[1].fingerprint}],
+  ]);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('story series allow pool previews with saved references but never show a Telegram send action',async t=>{
+  const refs=['ref1','ref2','ref3'].map(id=>({id,url:storyBase+'/pool/images/'+id}));
+  const draft={...storyDraft,url:storyBase+'/pool/images/draft',photo_id:null,reference_ids:refs.map(r=>r.id)};
+  let references=[], generated=false;
+  const ui=await openStories(t,call=>{
+    if(call.url.endsWith('/references')) references=call.body.photos_base64.length ? refs : [];
+    if(call.url.endsWith('/generate')) generated=true;
+    if(call.url.endsWith('/discard')) generated=false;
+    return {project_id:'project-1',profiles:[storyAccount({
+      id:'pool',role:'POOL',photos:[],avatar_id:null,remaining_attempts:generated?0:2,
+      can_generate:!!references.length && !generated,can_edit_references:!generated,references,
+      draft:generated ? draft : null,variants:generated ? [draft] : [],can_publish:generated,
+      blocker:!references.length ? 'STORY_NO_PHOTO' : null, last_error:generated?'STORY_PARTIAL':null,
+    })]};
+  },{beforeScripts:w=>w.localStorage.setItem('partizan-workspace-ui-language','ru')});
+  const get=selector=>ui.d.querySelector('[data-telegram-stories] '+selector);
+  assert.equal(get('[data-story-action="generate"]'),null);
+  assert.match(get('.story-card').textContent,/Только черновики/);
+  get('.story-refs summary').click();
+  await flush();
+  const input=get('.story-refs input[type=file]');
+  const attach=items=>{
+    const files=items.map(item=>new ui.w.File([item],item+'.png',{type:'image/png'}));
+    Object.defineProperty(input,'files',{value:files,configurable:true});
+    input.dispatchEvent(new ui.w.Event('change',{bubbles:true}));
+  };
+  attach(['a','b','c','d']);
+  assert.equal(get('.story-refs img'),null);
+  assert.equal(get('.story-refs [role=alert]').hidden,false);
+  attach(['a','b','c']);
+  await flush();
+  for(const img of [...ui.d.querySelectorAll('.story-refs img')].reverse()) {
+    assert.match(img.src,/^data:image\/png;base64,/);
+    assert.ok(get('[data-consent-for="references"]').disabled);
+    Object.defineProperties(img,{complete:{value:true},naturalWidth:{value:640},naturalHeight:{value:720}});
+    img.dispatchEvent(new ui.w.Event('load'));
+  }
+  assert.deepEqual(mutations(ui),[]);
+  get('[data-consent-for="references"]').click();
+  get('[data-story-action="references"]').click();
+  await flush();
+  assert.equal(get('.story-upload'),null);
+  assert.equal(get('[data-story-count]').options.length,2);
+  loadPreviews(ui);
+  get('[data-consent-for="generate"]').click();
+  get('[data-story-action="generate"]').click();
+  await flush();
+  assert.match(get('.story-card').textContent,/только часть вариантов/);
+  assert.ok(get('.story-draft'));
+  assert.equal(get('[data-story-action="publish"]'),null);
+  get('[data-story-action="discard"]').click();
+  await flush();
+  get('.story-refs summary').click();
+  get('[data-story-action="clear-references"]').click();
+  await flush();
+  assert.deepEqual(mutations(ui).map(c=>[c.url,c.body]),[
+    [storyBase+'/references',{profile_id:'pool',photos_base64:['a','b','c'].map(s=>ui.w.btoa(s))}],
+    [storyBase+'/generate',{profile_id:'pool',photo_id:null,count:1,custom_ids:['ref1','ref2','ref3'],confirm_generation:true}],
+    [storyBase+'/discard',{profile_id:'pool',draft_id:'draft',fingerprint:draft.fingerprint}],
+    [storyBase+'/references',{profile_id:'pool',photos_base64:[],custom_ids:['ref1','ref2','ref3']}],
+  ]);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('story series never render a reference or alternative from another profile',async t=>{
+  const wrong={id:'other',url:storyBase+'/pool/images/other'};
+  for(const extra of [{references:[wrong]}, {draft:storyDraft,variants:[storyDraft,{...storyDraft,...wrong}]}]) {
+    const ui=await openStories(t,()=>({project_id:'project-1',profiles:[storyAccount({remaining_attempts:3,...extra})]}));
+    assert.ok(ui.d.querySelector('[data-telegram-stories] [data-story-action="reload"]'));
+    assert.equal(ui.d.querySelector('[data-telegram-stories] img'),null);
+    assert.deepEqual(mutations(ui),[]);
+  }
+});
+
+test('story series let a paused owner clear only the displayed references without uploading more',async t=>{
+  const ui=await openStories(t,call=>({project_id:'project-1',profiles:[storyAccount({
+    can_generate:false,can_publish:false,can_edit_references:false,can_clear_references:true,
+    references:call.method==='GET' ? [storyPhoto('saved')] : [],
+    remaining_attempts:1,blocker:'STORY_PAUSED',
+  })]}));
+  const get=selector=>ui.d.querySelector('[data-telegram-stories] '+selector);
+  assert.ok(get('.story-set img').src.endsWith('/saved'));
+  assert.ok(!get('input[type=file],[data-story-action="generate"],[data-story-action="publish"]'));
+  assert.doesNotMatch(get('.story-gallery').textContent,/Story reference/);
+  get('[data-story-action="clear-references"]').click();
+  await flush();
+  assert.equal(get('.story-set'),null);
+  assert.deepEqual(mutations(ui).map(c=>[c.url,c.body]),[
+    [storyBase+'/references',{profile_id:'primary',photos_base64:[],custom_ids:['saved']}],
+  ]);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('story series display only custom references as inputs and bind them in order even after changing gallery selection',async t=>{
+  const ui=await openStories(t,()=>({project_id:'project-1',profiles:[storyAccount({
+    can_edit_references:true,can_clear_references:true,references:['r2','r1'].map(storyPhoto),remaining_attempts:2,
+  })]}));
+  const get=selector=>ui.d.querySelector('[data-telegram-stories] '+selector);
+  get('[data-photo="1"]').click();
+  assert.equal(get('[data-extra]'),null);
+  assert.doesNotMatch(get('.story-gallery').textContent,/Story reference/);
+  assert.match(get('.story-set').textContent,/Only these photos/);
+  assert.deepEqual([...ui.d.querySelectorAll('.story-set [data-story-preview]')].map(p=>p.src.split('/').pop()),['r2','r1']);
+  assert.ok(get('[data-consent-for="generate"]').disabled);
+  loadPreviews(ui);
+  get('[data-consent-for="generate"]').click();
+  get('[data-story-action="generate"]').click();
+  await flush();
+  assert.deepEqual(mutations(ui).map(c=>[c.url,c.body]),[
+    [storyBase+'/generate',{profile_id:'primary',photo_id:'b',count:1,custom_ids:['r2','r1'],confirm_generation:true}],
+  ]);
+  assert.deepEqual(ui.errors,[]);
+});

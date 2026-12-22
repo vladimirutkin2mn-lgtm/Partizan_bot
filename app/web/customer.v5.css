@@ -1412,11 +1412,28 @@ body.workspace-task-layout #design-budget #balance-available { font:700 35px/1.2
 .story-card p.story-note { padding:12px; border-radius:9px; background:#f3f6f3; }
 [data-telegram-stories] [role=alert] { color:#8f2f24; }
 .story-card details { margin-top:18px; padding-bottom:0; }
-.story-compose:has(.story-upload[open]) .story-generate { display:none; }
+.story-compose:has(.story-upload[open], .story-refs[open]) .story-generate { display:none; }
 .story-card .story-upload[open] { margin-top:0; }
-.story-upload summary { cursor:pointer; padding-block:8px; }
-.story-upload label { font-size:13px; line-height:1.5; }
-.story-upload input[type=file] { display:block; margin:8px 0 12px; width:100%; max-width:100%; min-width:0; }
+.story-compose summary { cursor:pointer; padding-block:8px; }
+.story-compose label { font-size:13px; line-height:1.5; }
+.story-compose input[type=file] { display:block; margin:8px 0 12px; width:100%; max-width:100%; min-width:0; }
+.story-compose, .story-gallery { min-width:0; }
+.story-set { border-radius:10px; background:#f4f7f5; padding:12px; margin:0 0 14px; }
+.story-set h4 { font-size:13px; }
+.story-set details, .story-card .story-extra { margin-top:0; }
+.story-samples, .story-variants { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.story-samples img { aspect-ratio:4/5; }
+.story-variants { margin-bottom:14px; }
+.story-variants button {
+  border:2px solid transparent; border-radius:10px; padding:3px; cursor:pointer; min-width:0;
+  font-weight:600; color:var(--rd-ink); font-size:12px; background:#f3f6f3; overflow-wrap:anywhere;
+}
+.story-variants img { display:block; width:100%; border-radius:6px; aspect-ratio:9/16; object-fit:contain; margin-bottom:6px; }
+.story-variants button[aria-pressed=true] { border-color:var(--rd-green); color:var(--rd-green); opacity:1; cursor:default; }
+.story-extra button:disabled { opacity:.55; }
+.story-extra button[aria-pressed=true] { background:#cce6da; }
+.story-count { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.story-count select { width:auto; min-width:64px; min-height:44px; background:white; color:var(--rd-ink); border:1px solid #bad2c9; border-radius:8px; padding:6px; }
 .story-card summary, .workspace-evidence-body .profile-archive summary {
   font-size:14px; font-weight:600; color:var(--rd-green); overflow-wrap:anywhere;
 }

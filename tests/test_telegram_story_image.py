@@ -1,5 +1,6 @@
 """Exercise the actual OpenAI SDK multipart and vision payloads offline."""
 
+import asyncio
 import base64
 import json
 from io import BytesIO
@@ -23,11 +24,11 @@ ACCEPT = {
 }
 
 
-def jpeg(size):
+def jpeg(size, color="navy"):
     out = BytesIO()
     tags = Image.Exif()
     tags[270] = "private metadata"
-    Image.new("RGB", size, "navy").save(out, "JPEG", exif=tags)
+    Image.new("RGB", size, color).save(out, "JPEG", exif=tags)
     return out.getvalue()
 
 
@@ -54,22 +55,31 @@ def api(monkeypatch):
         "review": json.dumps(ACCEPT), "status": "completed",
     }
 
-    def respond(request):
+    async def respond(request):
         state["requests"].append(request)
         if len(state["requests"]) == state.get("fail_at"):
             return httpx.Response(
                 state.get("status_code", 429), json={"error": {"message": "internal-payload"}}
             )
         if request.url.path == "/v1/images/edits":
+            image = state["image"]
+            if "edits" in state:
+                image = await state["edits"](request)
             return httpx.Response(200, headers={"x-request-id": "image-req"}, json={
-                "created": 10, "data": [{"b64_json": state["image"]}],
+                "created": 10, "data": [{"b64_json": image}],
             })
         assert request.url.path == "/v1/responses"
+        body = json.loads(request.content)
+        planning = body["text"]["format"]["name"] == "story_plan"
+        output = state["plan"] if planning else state["review"]
+        if not planning and "check" in state:
+            output = state["check"](body)
         return httpx.Response(200, json={
-            "id": "review-id", "created_at": 11, "status": state["status"], "object": "response",
+            "id": "plan-id" if planning else "review-id",
+            "created_at": 11, "status": state["status"], "object": "response",
             "output": [{
                 "id": "msg1", "type": "message", "role": "assistant", "status": "completed",
-                "content": [{"type": "output_text", "text": state["review"], "annotations": []}],
+                "content": [{"type": "output_text", "text": output, "annotations": []}],
             }],
         })
 
@@ -82,6 +92,7 @@ def api(monkeypatch):
         )
 
     def record(response, **kwargs):
+        state.setdefault("tasks", []).append(openai_usage._task.get())
         state["usage"].append((response.id, kwargs["options"]["model"]))
 
     monkeypatch.setattr(story, "AsyncOpenAI", client)
@@ -247,3 +258,151 @@ def test_photo_must_be_an_opaque_bounded_vertical_image():
     for raw in (out.getvalue(), jpeg((800, 1220)), jpeg((540, 960)), jpeg((810, 1440)) + b"x" * 4194304):
         with pytest.raises(story.StoryImageError, match="STORY_PHOTO_INVALID"):
             story.prepare_photo(base64.b64encode(raw).decode())
+
+
+def test_reference_can_be_square_and_is_sanitized():
+    original = jpeg((1200, 1200))
+    result = story.prepare_reference(base64.b64encode(original).decode())
+    assert b"private metadata" not in result
+    with Image.open(BytesIO(result)) as image:
+        assert image.size == (1024, 1024)
+    out = BytesIO()
+    Image.new("RGBA", (320, 320), (0, 88, 26, 0)).save(out, "PNG")
+    for raw in (out.getvalue(), b"bad", original + b"x" * story.MAX_PHOTO_BYTES):
+        with pytest.raises(story.StoryImageError, match="STORY_REFERENCE_INVALID"):
+            story.prepare_reference(base64.b64encode(raw).decode())
+
+
+@pytest.mark.parametrize("references,count", [
+    ([], 1), ([REFERENCE] * 4, 1), ([REFERENCE, b"invalid"], 2),
+    ([REFERENCE], True), ([REFERENCE], 0), ([REFERENCE], 4),
+])
+async def test_bad_series_never_sends_even_the_first_reference(api, references, count):
+    with pytest.raises(story.StoryImageError):
+        await story.generate_variants(
+            references, count, project_id=PROJECT, product_id=PRODUCT, persona="", history=[],
+        )
+    assert api["requests"] == []
+
+
+def scene(place: str, color: str, angle: str) -> dict:
+    return {
+        "scene": place, "wardrobe": f"{color} jacket", "palette": color, "angle": angle,
+        "action": "adjusting a sleeve", "gaze": "off lens", "lighting": "cloudy morning",
+    }
+
+
+SCENES = [
+    scene("courtyard", "beige", "eye-level closeup"),
+    scene("train station", "navy", "waist up, profile"),
+    scene("riverside", "green", "over the shoulder"),
+]
+
+
+@pytest.mark.parametrize("reject_second", [True, False])
+async def test_series_one_plan_parallel_edits_exact_reviews_and_ordered_survivors(api, reject_second):
+    api["settings"].openai_task_models += ",telegram_story_plan=plan-test"
+    api["plan"] = json.dumps({"scenes": SCENES})
+    colors = ["beige", "navy", "green"]
+    references = [jpeg((340, 340), c) for c in colors]
+    outputs = [jpeg((1008, 1792), c) for c in colors]
+    frames = [story._jpeg(photo, story=True) for photo in outputs]
+    submitted = set()
+    running = asyncio.Event()
+    checked = {}
+
+    async def edits(request):
+        index = next(i for i, shot in enumerate(SCENES) if shot["scene"].encode() in request.content)
+        submitted.add(index)
+        if len(submitted) == 3:
+            running.set()
+        await asyncio.wait_for(running.wait(), timeout=2)
+        return base64.b64encode(outputs[index]).decode()
+
+    def check(body):
+        content = body["input"][0]["content"]
+        images = [base64.b64decode(photo["image_url"].split(",")[1]) for photo in content]
+        i = frames.index(images[-1])
+        checked[i] = images[:-1]
+        return json.dumps({**ACCEPT, "entirely_free_of_text_and_logos": not (reject_second and i == 1)})
+
+    api.update(edits=edits, check=check)
+    variants = await story.generate_variants(
+        references, 3, project_id=PROJECT, product_id=PRODUCT,
+        history=[{"scene": "market", "about": "@private"}], persona="confident playful",
+    )
+    assert variants == [
+        (frames[i], shot) for i, shot in enumerate(SCENES) if not (reject_second and i == 1)
+    ]
+    plan = json.loads(api["requests"][0].content)
+    assert plan["model"] == "plan-test" and plan["store"] is False
+    assert plan["text"]["format"]["strict"] is True
+    content = plan["input"][0]["content"]
+    assert json.loads(content[0]["text"]) == {
+        "count": 3, "persona": "confident playful", "recent": [{"scene": "market"}],
+    }
+    normalized = [story._jpeg(photo, story=False) for photo in references]
+    assert [base64.b64decode(x["image_url"].split(",")[1]) for x in content[1:]] == normalized
+    assert checked == {i: normalized for i in range(3)}
+    assert len(api["requests"]) == len(api["usage"]) == 7
+    assert api["tasks"][0] == "telegram_story_plan"
+    assert api["tasks"].count("telegram_story_edit") == api["tasks"].count("telegram_story_review") == 3
+    for request in api["requests"]:
+        for private in (str(PROJECT), str(PRODUCT), "@private", "private metadata"):
+            assert private.encode() not in request.content
+        if request.url.path.endswith("/images/edits"):
+            assert request.content.count(b'name="image[]"') == 3
+            assert request.content.index(normalized[0]) < request.content.index(normalized[1])
+            assert request.content.index(normalized[1]) < request.content.index(normalized[2])
+            assert b"Absolutely no text" in request.content
+            assert b"red or burgundy cast" in request.content
+
+
+async def test_repeated_or_incomplete_plan_stops_before_edits(api):
+    api["plan"] = json.dumps({"scenes": SCENES[:1]})
+    with pytest.raises(story.StoryImageError, match="STORY_PLAN_FAILED"):
+        await story.generate_variants(
+            [REFERENCE], 1, project_id=PROJECT, product_id=PRODUCT,
+            history=[{"scene": "courtyard"}], persona="",
+        )
+    assert api["usage"] == [("plan-id", "vision-test")]
+
+
+@pytest.mark.parametrize("at", [1, 2, 3])
+async def test_series_preserves_provider_error_without_retry_or_fallback(api, at):
+    api.update(fail_at=at, plan=json.dumps({"scenes": SCENES[:1]}))
+    with pytest.raises(story.StoryImageError, match="STORY_PROVIDER_BUSY"):
+        await story.generate_variants(
+            [REFERENCE], 1, project_id=PROJECT, product_id=PRODUCT, history=[], persona="",
+        )
+    assert len(api["requests"]) == at
+
+
+async def test_identical_outputs_return_only_first_accepted_image(api):
+    api["plan"] = json.dumps({"scenes": SCENES[:2]})
+    result = await story.generate_variants(
+        [REFERENCE], 2, project_id=PROJECT, product_id=PRODUCT, history=[], persona="",
+    )
+    assert result == [(story._jpeg(EDIT, story=True), SCENES[0])]
+    assert len(api["requests"]) == 5
+
+
+async def test_all_failed_visual_checks_never_return_a_draft(api):
+    api["plan"] = json.dumps({"scenes": SCENES[:2]})
+    api["review"] = json.dumps({**ACCEPT, "consistent_character_design": False})
+    with pytest.raises(story.StoryImageError, match="STORY_IMAGE_REJECTED"):
+        await story.generate_variants(
+            [REFERENCE], 2, project_id=PROJECT, product_id=PRODUCT, history=[], persona="",
+        )
+    assert len(api["requests"]) == 5
+
+
+@pytest.mark.parametrize("stop_after", [1, 2])
+async def test_revocation_after_plan_or_edit_prevents_next_paid_step(api, stop_after):
+    api["plan"] = json.dumps({"scenes": SCENES[:1]})
+    with pytest.raises(story.StoryImageError, match="STORY_PAUSED"):
+        await story.generate_variants(
+            [REFERENCE], 1, project_id=PROJECT, product_id=PRODUCT, history=[], persona="",
+            still_allowed=lambda: len(api["requests"]) < stop_after,
+        )
+    assert len(api["requests"]) == stop_after
