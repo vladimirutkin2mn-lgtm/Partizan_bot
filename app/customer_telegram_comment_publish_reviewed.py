@@ -19,6 +19,12 @@ from app.telegram_client_publishing import (
     TelegramPublishTarget,
     customer_telegram_client_publish_service,
 )
+from app.telegram_publication_language import (
+    PUBLICATION_LANGUAGE_NOTICE,
+    language_for_target,
+    project_languages,
+    text_matches_languages,
+)
 
 CONFIRMATION = "PUBLISH_FEMDOM_ASFERA_2100_APPROVED_V1"
 MARKER_NAMESPACE = "reviewed_customer_telegram_comment_publish"
@@ -115,6 +121,11 @@ async def _verify_target_post(project_id: UUID, config: dict) -> dict:
         body = str(getattr(message, "message", "") or "")
         if marker.casefold() not in body.casefold():
             raise ValueError("Telegram target post no longer matches the reviewed context")
+        languages = config.get("project_languages")
+        if languages:
+            expected = language_for_target("COMMENT", body, {}, languages)
+            if not text_matches_languages(config["content_text"], languages, expected=expected):
+                raise ValueError(PUBLICATION_LANGUAGE_NOTICE)
         return {
             "entity_id": ENTITY_ID,
             "post_id": POST_ID,
@@ -227,8 +238,11 @@ async def run(args: argparse.Namespace) -> dict:
                 "retry_allowed": False,
             }
 
+    languages = project_languages(store, args.expected_product_id)
+    if languages and not text_matches_languages(config["content_text"], languages):
+        raise ValueError(PUBLICATION_LANGUAGE_NOTICE)
     customer_telegram_client_publish_service._require_ready()
-    verified = await _verify_target_post(args.project_id, config)
+    verified = await _verify_target_post(args.project_id, {**config, "project_languages": languages})
     if not verified["discussion_available"]:
         blocked = {
             "status": "TARGET_HAS_NO_DISCUSSION",

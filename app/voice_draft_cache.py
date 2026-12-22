@@ -18,6 +18,10 @@ VOICE_DRAFT_GENERATION_NAMESPACE = "voice_draft_generations"
 VOICE_DRAFT_REQUEST_SCHEMA = "persisted_telegram_draft_request_v1"
 
 
+class PreviouslyRejectedDraft(RuntimeError):
+    """The exact request already failed validation. No generation is in flight."""
+
+
 @dataclass(frozen=True, slots=True)
 class VoiceDraftReservation:
     key: str
@@ -102,6 +106,8 @@ class VoiceDraftCache:
             return VoiceDraftReservation(
                 key=key, expected=existing, cached_draft=dict(payload)
             )
+        if existing.get("status") == "POLICY_REJECTED":
+            raise PreviouslyRejectedDraft("VOICE_DRAFT_ALREADY_RESERVED_OR_UNRECONCILED")
         # RESERVED can mean another worker has the request in flight;
         # UNKNOWN may mean the provider charged us before a timeout.
         raise RuntimeError("VOICE_DRAFT_ALREADY_RESERVED_OR_UNRECONCILED")

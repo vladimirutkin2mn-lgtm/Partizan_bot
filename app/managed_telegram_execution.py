@@ -34,6 +34,7 @@ from app.telegram_client_publishing import (
     TelegramPublishTarget,
     TelethonClientPublishTransport,
 )
+from app.telegram_publication_language import PUBLICATION_LANGUAGE_NOTICE, action_language_allowed
 
 MANAGED_TELEGRAM_CONNECTION_NAMESPACE = "managed_telegram_connection"
 MANAGED_TELEGRAM_EXECUTION_RECEIPT_NAMESPACE = "managed_telegram_execution_receipt"
@@ -522,6 +523,8 @@ class ManagedTelegramExecutionService:
             raise ManagedTelegramExecutionError(
                 "DistributionAction does not belong to the assignment product"
             )
+        if not action_language_allowed(self._store, experiment.product_id, action):
+            raise ManagedTelegramExecutionError(PUBLICATION_LANGUAGE_NOTICE)
         return assignment, action, experiment
 
     def _parse_target(

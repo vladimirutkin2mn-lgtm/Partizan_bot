@@ -441,14 +441,14 @@
             </details>
           </fieldset>
           <label class="product-rescan-main-field">
-            <span data-ui-copy>Telegram search languages</span>
+            <span data-ui-copy>Telegram search and message languages</span>
             <select id="product-search-languages" aria-describedby="product-search-note">
               <option value="" data-ui-copy>Use product defaults</option>
               <option value="ru" data-ui-copy>Russian</option>
               <option value="en" data-ui-copy>English</option>
               <option value="ru,en" data-ui-copy>Russian and English</option>
             </select>
-            <small id="product-search-note">Choose which languages to use for new community searches. This does not start promotion or change your account.</small>
+            <small id="product-search-note">Selected languages apply to search and messages across all accounts. Each message must match the discussion.</small>
           </label>
           <label class="product-change-reason"><span>Why this correction? Optional</span><input id="product-change-reason" maxlength="1000" placeholder="What changed or needed correcting"></label>
           <p class="product-rescan-disclaimer">Review and save your product details. Your updates guide future audience research and writing.</p>
@@ -695,7 +695,7 @@
         ['Audience hypotheses · not verified', (product.customer_hypotheses || []).join('; ')],
         ['Distinctive value', product.usp], ['Language', product.language],
         ...(product.telegram_search_languages?.length
-          ? [['Telegram search languages', product.telegram_search_languages.join(' + ').toUpperCase()]] : []),
+          ? [['Telegram search and message languages', product.telegram_search_languages.join(' + ').toUpperCase()]] : []),
         ['Pricing context', product.pricing_model || product.price]].forEach(([label, value]) => {
         if (!value) {missing.push(label);return;}
         const field = document.createElement('div');

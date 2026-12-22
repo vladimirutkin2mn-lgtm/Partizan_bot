@@ -47,8 +47,10 @@ from app.telegram_autonomous_execution import (
 from app.telegram_client_publishing import TelegramPublishCadenceError
 from app.telegram_group_draft_history import TelegramGroupReviewChanged
 from app.telegram_group_draft_scope import ready_group_replacements
+from app.telegram_publication_language import TelegramTargetLanguageError
 from app.telegram_publisher_access import TelegramPublisherAccessError
 from app.telegram_review_policy import customer_telegram_review_required
+from app.voice_draft_cache import PreviouslyRejectedDraft
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 from app.workspace_pool_drafts import prioritize_pool_comments, route_pool_draft
 
@@ -278,7 +280,16 @@ class AutonomousGrowthSweepService:
             play = item.play
             if play.status == DistributionPlayStatus.BLOCKED or play.opportunity_id in replacements:
                 if manual_drafts:
-                    draft = await self._prepare_group_for_review(run_id, mandate, product, play)
+                    try:
+                        draft = await self._prepare_group_for_review(run_id, mandate, product, play)
+                    except (TelegramTargetLanguageError, PreviouslyRejectedDraft) as exc:
+                        decisions.append(self._record(
+                            run_id=run_id, mandate=mandate, play_id=play.id,
+                            platform=play.platform.value, action_type=play.action_type.value,
+                            evaluation_decision=AutonomyDecision.ALLOW,
+                            outcome=AutonomousGrowthOutcome.BLOCKED, reasons=[str(exc)],
+                        ))
+                        continue
                     if draft is not None:
                         return [*decisions, draft]
                 continue
@@ -363,7 +374,8 @@ class AutonomousGrowthSweepService:
             except (KeyError, RuntimeError, ValueError) as exc:
                 outcome = (
                     AutonomousGrowthOutcome.BLOCKED
-                    if isinstance(exc, TelegramPublishCadenceError)
+                    if isinstance(exc, (TelegramPublishCadenceError, TelegramTargetLanguageError,
+                                        PreviouslyRejectedDraft))
                     or (manual_drafts and isinstance(exc, TelegramPublisherAccessError))
                     else AutonomousGrowthOutcome.ERROR
                 )
@@ -693,6 +705,9 @@ class AutonomousGrowthSweepService:
                 plan = await self._drafting_service.prepare_telegram_group_review(
                     product=product, play=play, scope=scope,
                 )
+        except (TelegramTargetLanguageError, PreviouslyRejectedDraft):
+            # The writer was never called in this turn. Yield it to another play.
+            raise
         except TelegramGroupReviewChanged:
             return self._record(
                 **fields, outcome=AutonomousGrowthOutcome.SKIPPED,

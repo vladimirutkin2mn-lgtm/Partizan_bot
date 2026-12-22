@@ -49,6 +49,7 @@ from app.telegram_message_cadence import (
     TELEGRAM_CHANNEL_COMMENT_INTERVAL,
     telegram_message_history,
 )
+from app.telegram_publication_language import PUBLICATION_LANGUAGE_NOTICE, action_language_allowed
 from app.telegram_research import latest_group_entry
 
 CUSTOMER_TELEGRAM_LOGIN_NAMESPACE = "customer_telegram_login"
@@ -1483,6 +1484,9 @@ class CustomerTelegramClientPublishService:
                     raise CustomerTelegramClientPublishError(
                         "The previous Telegram publish outcome is unknown; reconcile before retrying"
                     )
+            # Approval and today's product language settings may be from different runs.
+            if not action_language_allowed(self._store, experiment.product_id, action):
+                raise CustomerTelegramClientPublishError(PUBLICATION_LANGUAGE_NOTICE)
             source_id = self._native_community_id(action, target)
             if saved_group.get("telegram_group_review_previous_play"):
                 from app.telegram_group_draft_scope import publishable_group_review

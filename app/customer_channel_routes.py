@@ -90,6 +90,11 @@ from app.telegram_profile_learning import (
     TelegramProfileLearningView,
     telegram_profile_learning_service,
 )
+from app.telegram_publication_language import (
+    PUBLICATION_LANGUAGE_NOTICE,
+    LanguageBlocker,
+    action_language_blocker,
+)
 from app.telegram_story_publication import (
     TelegramStoryPublicationApprovalRequest,
     TelegramStoryPublicationCreateRequest,
@@ -154,7 +159,7 @@ class CustomerCommunityActionView(BaseModel):
     review_edit_allowed: bool = False
     review_publish_allowed: bool = False
     review_publish_blocker: str | None = None
-    review_blocker_code: GroupReviewBlocker | Literal["PREVIOUS_PLAN"] | None = None
+    review_blocker_code: GroupReviewBlocker | Literal["PREVIOUS_PLAN"] | LanguageBlocker | None = None
     review_group_reason: GroupSenderReason | None = None
     review_preview_only: bool = False
     review_destination_title: str | None = None
@@ -481,6 +486,10 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 access_status, checked_at = _group_review_access(
                     store, project_id, action, connection, now,
                 )
+        if platform == "TELEGRAM" and eligible and review_blocker is None:
+            if language_issue := action_language_blocker(store, product_id, action):
+                blocker_code = language_issue
+                review_blocker = PUBLICATION_LANGUAGE_NOTICE
         result.append(
             CustomerCommunityActionView(
                 action_id=action.id,

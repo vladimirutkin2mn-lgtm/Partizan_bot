@@ -30,8 +30,9 @@ from app.telegram_processed_targets import (
     telegram_target_peer,
 )
 from app.telegram_public_post_links import canonical_public_post
+from app.telegram_publication_language import TelegramTargetLanguageError
 from app.telegram_writer_v18 import PROMPT_VERSION, telegram_v18_enabled
-from app.voice_draft_cache import VoiceDraftCache
+from app.voice_draft_cache import PreviouslyRejectedDraft, VoiceDraftCache
 from app.voice_profiles import VoiceProfileService
 from app.workspace_llm_attribution import is_scheduled_workspace_work
 
@@ -258,9 +259,11 @@ async def _prepare(store, product, play, mandate, assignment):
         if datetime.now(UTC) < min(assignment.valid_until, target.valid_until, candidate.valid_until):
             if store.replace_snapshots([*checks, (POOL_DRAFTS, key, reserved, complete)]):
                 return "READY"
-    except _AlreadyRequested:
-        # The first author can still reconcile or reuse the original result.
+    except (_AlreadyRequested, TelegramTargetLanguageError, PreviouslyRejectedDraft) as exc:
+        # No generation started. Release only our own unchanged reservation.
         if store.replace_snapshots([(POOL_DRAFTS, key, reserved, None)]):
+            if not isinstance(exc, _AlreadyRequested):
+                raise
             return "BLOCKED"
     except Exception:
         # The provider may already have billed. Do not forward errors or
@@ -311,6 +314,8 @@ async def route_pool_draft(store: RuntimeStateStore, *, product, play, mandate) 
         if assignment is None:
             return None
         return await _prepare(store, product, play, mandate, assignment)
+    except (TelegramTargetLanguageError, PreviouslyRejectedDraft):
+        raise
     except Exception:
         # An inconsistent snapshot must not switch authors on a claimed post.
         return "BLOCKED"
