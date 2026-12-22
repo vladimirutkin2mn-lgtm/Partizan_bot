@@ -38,6 +38,7 @@ from app.telegram_community_restrictions import TelegramCommunityRestrictionMemo
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
 from app.telegram_group_suitability import group_language
 from app.telegram_opportunity_preflight import TelegramOpportunityPreflightService
+from app.telegram_public_post_links import referenced_public_communities
 from app.telegram_publisher_access import TelegramPublisherAccessGate
 from app.telegram_research import (
     TelegramKnownCommunityInspection,
@@ -207,6 +208,7 @@ def _after_join_transport(monkeypatch, *, service_only):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", [
     "saved", "native", "identity_change", "manual", "workspace", "workspace_service_only",
+    "button", "button_unrelated", "button_no_grant",
 ])
 async def test_qualified_groups_join_and_reach_planning_in_the_same_search(monkeypatch, source):
     workspace = source in {"workspace", "workspace_service_only"}
@@ -232,9 +234,30 @@ async def test_qualified_groups_join_and_reach_planning_in_the_same_search(monke
     })
     store.put("product_intake", str(product.id), {"product": {**vars(product), "id": str(product.id)}})
 
+    linked = source.startswith("button")
+    if linked:
+        if source == "button_no_grant":
+            store.put("customer_telegram_automation_authorization", str(project), {
+                "status": "ENABLED", "allow_community_joins": False,
+            })
+        # The account cannot post on the source channel. Only its saved
+        # public button can introduce the destination to this search.
+        message = SimpleNamespace(buttons=[[SimpleNamespace(url="https://t.me/founders11")]])
+        urls = referenced_public_communities(message, own_handle="sourcechannel")
+        TelegramCommunityRegistry(store).upsert(
+            product_id=product.id, canonical_key="telegram:88:community", title="Source", kind="CHANNEL",
+            url="https://t.me/sourcechannel",
+            metadata={
+                "handle": "sourcechannel", "telegram_entity_id": 88, "audience_decision": "CONFIRMED",
+                "native_research_status": "VERIFIED", "source_checked_at": datetime.now(UTC).isoformat(),
+                "recent_context": [{"message_id": 10, "text": "More", "linked_community_urls": list(urls)}],
+            },
+        )
+        TelegramCommunityRestrictionMemory(store).remember(project, "sourcechannel", reason="NO_DISCUSSION")
+
     class Native(Groups):
         async def discover_public(self, *args, **kwargs):
-            if source == "saved":
+            if source == "saved" or linked:
                 return []
             rows = await super().inspect_known(["founders11", "founders12"])
             return [rows[0].snapshot, replace(rows[1].snapshot, member_count=5)]
@@ -267,6 +290,9 @@ async def test_qualified_groups_join_and_reach_planning_in_the_same_search(monke
         if cache_only:
             return {"status": "CACHE_MISS"}
         evaluations.append(handle)
+        if source == "button_unrelated":
+            return {"status": "EVALUATED", "confidence": 0.98, "evidence": ["unrelated"],
+                    "verdict": "UNRELATED", "direct_fit": False, "rejected_fit": True}
         return {"status": "EVALUATED", "confidence": 0.98, "evidence": ["founders"],
                 "verdict": "DIRECT", "direct_fit": True}
 
@@ -320,7 +346,20 @@ async def test_qualified_groups_join_and_reach_planning_in_the_same_search(monke
         assert result.latest_search.draftable_targets == (0 if service_only else 1)
     assert row["status"] == "REFRESHED", row
     assert not web.calls
+    if source == "button_no_grant":
+        assert not client.joined and row["telegram_draftable_target_count"] == 0
+        assert not store.list_namespace("distribution_action")
+        return
     assert evaluations == ([] if source == "saved" else ["founders11"])
+    if source == "button_unrelated":
+        assert not client.joined and row["telegram_draftable_target_count"] == 0
+        saved = TelegramCommunityRegistry(store).list_for_product(product.id)
+        partner, = [item for item in saved if item["url"] == "https://t.me/founders11"]
+        assert partner["audience_fit"]["status"] == "REJECTED"
+        assert not any(str(audience.find_opportunity(play.opportunity_id).url) == partner["url"]
+                       for play in plans.get(product.id).plays)
+        assert not store.list_namespace("distribution_action")
+        return
     if source == "manual":
         assert not client.joined and "telegram_group_membership" not in row and not row["ready_play_count"]
         return

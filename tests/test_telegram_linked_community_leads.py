@@ -69,6 +69,27 @@ def test_stages_only_new_public_peers_from_confirmed_native_evidence():
         assert rows[handle]["metadata"]["linked_from_handle"] == "sourcechannel"
 
 
+def test_hidden_destinations_share_limit_and_do_not_inherit_access_or_audience():
+    store, product = MemoryRuntimeStateStore(), uuid4()
+    registry = TelegramCommunityRegistry(store)
+    save_peer(registry, product, "unqualified", audience_decision="UNKNOWN",
+              recent_context=[{"message_id": 1, "linked_community_urls": ["https://t.me/ignored"]}])
+    save_peer(registry, product, "sourcechannel", recent_context=[
+        {"message_id": 50, "linked_community_urls": ["https://t.me/old_advert"]},
+        {"message_id": 51, "text": "t.me/visiblelink", "linked_post_urls": ["https://t.me/first_post/17"],
+         "linked_community_urls": ["https://t.me/visiblelink", "https://t.me/partner_channel",
+                                   "https://t.me/second_partner"]},
+    ])
+    assert stage_linked_community_leads(store, product) == 3
+    targets = {row["metadata"]["handle"]: row for row in registry.list_for_product(product)}
+    assert set(targets) == {"sourcechannel", "unqualified", "first_post", "partner_channel", "visiblelink"}
+    ref = registry.hydrate_metadata(targets["partner_channel"])
+    assert ref["audience_decision"] == "UNKNOWN" and ref["native_research_status"] == "NOT_CHECKED"
+    assert not ref.get("action_target_url") and not ref.get("publisher_permission_verified")
+    assert stage_linked_community_leads(store, product) == 1
+    assert stage_linked_community_leads(store, product) == 0
+
+
 def test_workspace_keeps_additional_search_through_cooldowns_and_main_runs():
     store, project, product = MemoryRuntimeStateStore(), uuid4(), uuid4()
     store.put(CUSTOMER_PROJECT_NAMESPACE, str(project), {"id": str(project), "product_id": str(product)})

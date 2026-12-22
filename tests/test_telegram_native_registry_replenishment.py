@@ -1003,6 +1003,31 @@ async def test_selected_saved_post_link_enters_normal_peer_verification_before_w
 
 
 @pytest.mark.asyncio
+async def test_new_button_gets_one_existing_slot_during_an_unfinished_registry_rotation():
+    store, product, native, web = MemoryRuntimeStateStore(), _product(), EmptyNative(), ForbiddenWeb()
+    rotation = [f"saved_femdom_{index}" for index in range(1, 19)]
+    for index, handle in enumerate(rotation, 42):
+        _registered(store, product, handle, index)
+    cursor = "telegram_registered_native_refresh_cursor"
+    store.put(cursor, str(product.id), {"rotation": rotation})
+    key = f"{product.id}:entity:42"
+    source = store.get(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, key)
+    source["native_snapshot"]["recent_context"] = [{
+        "message_id": 13, "text": "Подробнее",
+        "linked_community_urls": ["https://t.me/saved_femdom_19", "https://t.me/saved_femdom_20"],
+    }]
+    store.put(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, key, source)
+    engine = _engine(store, product, native, web)
+    await engine.discover(product, [_icp()])
+    inspected = [handle for batch in native.inspected for handle in batch]
+    assert len(inspected) == 3
+    assert set(inspected) == {"saved_femdom_1", "saved_femdom_2", "saved_femdom_19"}
+    assert store.get(cursor, str(product.id))["rotation"] == rotation[2:]
+    assert engine.last_telegram_stage_queue["stages"][0]["linked_community_count"] == 2
+    assert web.calls == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("another_group", [False, True])
 async def test_saved_groups_do_not_satisfy_channel_shortage_or_fund_more_searches(another_group):
     from app.telegram_tgstat_catalog import TGStatCatalogExpansion

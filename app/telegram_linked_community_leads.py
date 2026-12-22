@@ -4,31 +4,11 @@ import re
 from urllib.parse import urlsplit
 
 from app.telegram_community_registry import TelegramCommunityRegistry
+from app.telegram_public_post_links import is_community_candidate
 from app.telegram_publisher_access import TelegramPublisherAccessGate
 
 _PUBLIC_LINK = re.compile(r"(?i)(?<![\w./@:%?=&-])(?:https?://)?(?:t\.me|telegram\.me)/[^\s<>\"'()\[\]{}]+")
 _PUBLIC_PATH = re.compile(r"/(?:s/)?([a-z][a-z0-9_]{4,31})(?:/[1-9][0-9]{0,14})?/?", re.I)
-_SERVICE_PATHS = {
-    "joinchat",
-    "share",
-    "proxy",
-    "socks",
-    "login",
-    "contact",
-    "addstickers",
-    "addemoji",
-    "addlist",
-    "addtheme",
-    "setlanguage",
-    "confirmphone",
-    "invoice",
-    "giftcode",
-    "boost",
-    "sharegame",
-    "passport",
-    "resolve",
-    "privatepost",
-}
 
 
 def _public_handles(text):
@@ -39,23 +19,28 @@ def _public_handles(text):
         if url.scheme != "https" or not path:
             continue
         handle = path[1].casefold()
-        if handle not in _SERVICE_PATHS and not handle.endswith("bot"):
+        if is_community_candidate(handle):
             yield handle
 
 
 def stage_linked_community_leads(store, product_id, *, limit=3) -> int:
+    return len(stage_linked_handles(store, product_id, limit=limit))
+
+
+def stage_linked_handles(store, product_id, *, limit=3) -> tuple[str, ...]:
+    """Return just the public handles reserved by this call, in discovery order."""
     registry = TelegramCommunityRegistry(store)
     if limit <= 0:
-        return 0
+        return ()
     rows = registry.list_for_product(product_id)
     if not rows:
-        return 0
+        return ()
     blocked = TelegramPublisherAccessGate(store).restricted_handles(product_id)
     for row in rows:
         metadata = row.get("native_snapshot") or row.get("metadata") or {}
         blocked.add(str(metadata.get("handle") or "").casefold())
         blocked.update(alias[7:] for alias in row.get("aliases", []) if alias.startswith("handle:"))
-    staged = 0
+    staged = []
     for row in rows:
         meta = registry.hydrate_metadata(row)
         if meta.get("audience_decision") != "CONFIRMED" or meta.get("native_research_status") != "VERIFIED":
@@ -74,6 +59,7 @@ def stage_linked_community_leads(store, product_id, *, limit=3) -> int:
         sources = [
             ("POST", latest.get("text")),
             *(("POST", link) for link in links),
+            *(("POST", link) for link in latest.get("linked_community_urls") or ()),
             ("ABOUT", meta.get("about")),
         ]
         for origin, text in sources:
@@ -92,7 +78,7 @@ def stage_linked_community_leads(store, product_id, *, limit=3) -> int:
                         "linked_from_source": origin,
                     },
                 ):
-                    staged += 1
-                    if staged == limit:
-                        return staged
-    return staged
+                    staged.append(handle)
+                    if len(staged) == limit:
+                        return tuple(staged)
+    return tuple(staged)

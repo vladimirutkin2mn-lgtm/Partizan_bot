@@ -69,7 +69,8 @@ def meaningful_group_message(message: dict) -> bool:
     if not isinstance(text, str) or not precheck_telegram_target(text).eligible:
         return False
     if (
-        message.get("linked_post_urls") or message.get("text_truncated") or message.get("is_service")
+        message.get("linked_post_urls") or message.get("linked_community_urls")
+        or message.get("text_truncated") or message.get("is_service")
         or message.get("outgoing") or message.get("album_caption_source_id")
         or _NON_CONVERSATION.search(text) or any(pattern.search(text) for pattern in _PROMOTIONAL_PATTERNS)
     ):

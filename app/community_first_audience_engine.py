@@ -24,7 +24,7 @@ from app.search import OpenAIWebSearchProvider, SearchProvider
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
 from app.telegram_discovery_strategy import ExpandedAudienceIntelligenceEngine
 from app.telegram_legacy_registry_bootstrap import stage_legacy_telegram_communities
-from app.telegram_linked_community_leads import stage_linked_community_leads
+from app.telegram_linked_community_leads import stage_linked_community_leads, stage_linked_handles
 from app.telegram_paid_discovery_budget import (
     TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE as TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE,
 )
@@ -197,9 +197,12 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             legacy_reuse = stage_legacy_telegram_communities(self._store, product.id)
             self.last_legacy_reuse = legacy_reuse
             # Stage references before the observed post can be replaced by a fresh native snapshot.
-            linked_count = stage_linked_community_leads(self._store, product.id)
+            linked_handles = stage_linked_handles(self._store, product.id)
+            linked_count = len(linked_handles)
             batch_report = {}
-            registered = await telegram_adapter.refresh_registered(product, icps, batch_report=batch_report)
+            registered = await telegram_adapter.refresh_registered(
+                product, icps, batch_report=batch_report, linked_handles=linked_handles,
+            )
             if queue is not None:
                 self._record_registry_stage(queue, registered, batch_report)
             confirmed = [

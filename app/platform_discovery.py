@@ -287,6 +287,8 @@ class TelegramDiscoveryAdapter(PlatformDiscoveryAdapter):
                     "source_text_chars": item.source_text_chars,
                     "text_truncated": item.text_truncated,
                     "linked_post_urls": list(item.linked_post_urls),
+                    **({"linked_community_urls": list(item.linked_community_urls)}
+                       if item.linked_community_urls else {}),
                     "media_present": item.media_present,
                     "media_kind": item.media_kind,
                     "album_group_id": item.album_group_id,
