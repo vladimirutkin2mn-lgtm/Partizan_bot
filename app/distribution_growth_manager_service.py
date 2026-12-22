@@ -69,6 +69,8 @@ def group_review_candidate(
     store: RuntimeStateStore, product_id: UUID, play: DistributionPlayView,
 ) -> telegram_group_draft_scope.TelegramGroupDraftScope | None:
     """Recheck the exact current plan, account and reservation without granting execution."""
+    if play.status == DistributionPlayStatus.READY:
+        return telegram_group_draft_scope.ready_group_replacement_scope(store, product_id, play)
     if (
         play.platform != DistributionPlatform.TELEGRAM
         or play.action_type not in _TELEGRAM_GROUP_MODES

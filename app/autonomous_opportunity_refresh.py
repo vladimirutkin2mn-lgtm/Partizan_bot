@@ -71,6 +71,7 @@ from app.telegram_search_requests import (
     SEARCH_LOCK,
     TelegramSearchRequests,
 )
+from app.telegram_sender_formats import reconcile_reviewed_sender
 from app.telegram_target_selection import SelectionTrace, TelegramTargetSelection, plan_blocker, selection_row
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 
@@ -290,6 +291,8 @@ class AutonomousOpportunityRefreshService:
                 if attempted := self._attempted_hypothesis(distribution):
                     attempted_hints.add(attempted)
 
+                if project_id is not None:
+                    reconcile_reviewed_sender(self._store, project_id, product, candidate)
                 planning_inputs = {
                     "identities": distribution_control_plane_service.list_identities(),
                     "community_policies": distribution_control_plane_service.list_policies(),

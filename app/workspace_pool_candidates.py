@@ -19,7 +19,7 @@ from app.account_pool_store import (
 )
 from app.account_pool_telegram import TelegramLoginError, TelegramLoginProvider
 from app.community_evidence_revision import evidence_guard
-from app.community_targets import RESTRICTION_NAMESPACE, AccountIdentity
+from app.community_targets import AccountIdentity
 from app.config import Settings
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
 from app.project_profile_assignments import (
@@ -29,9 +29,9 @@ from app.project_profile_assignments import (
     ProfileAssignments,
     scope_open,
 )
-from app.provider_secret_store import PROVIDER_SECRET_NAMESPACE, TELEGRAM_SESSION_SECRET_PREFIX
 from app.runtime_store import RuntimeStateStore, SnapshotChange
 from app.telegram_group_draft_scope import group_sender_binding
+from app.telegram_sender_formats import LEGACY_SCOPE, has_session, sender_blocker
 from app.workspace_telegram_pool import WorkspaceTelegramPool
 from app.workspace_telegram_pool_grant import granted_application
 
@@ -93,34 +93,19 @@ class _Inputs:
         return (self.evidence, *checked)
 
 
-def _blocked(store, identity, now):
-    if store.get(BINDINGS, identity.key) is not None:
-        return "POOL_ACCOUNT_RESERVED"
-    for row in store.list_namespace(RESTRICTION_NAMESPACE, match={"account_key": identity.key}):
-        if row.get("reason_code") == "ACCOUNT_BANNED" and (
-            row.get("status") != "CLEARED" or datetime.fromisoformat(row["reviewed_at"]) > now
-        ):
-            return "POOL_ACCOUNT_RESTRICTED"
-    return None
-
-
 def _current(store, project, product, now):
     connection = store.get("customer_telegram_connection", project) or {}
     if connection.get("project_id") != project or connection.get("status") != "ACTIVE":
         return None
     identity = AccountIdentity(connection["telegram_user_id"])
-    if _blocked(store, identity, now) or any(
+    if sender_blocker(store, identity, now) or any(
         row.get("status") == "ACTIVE" and row.get("project_id") != project
         for row in store.list_namespace("customer_telegram_connection", match={
             "telegram_user_id": identity.native_account_id,
         })
     ):
         return None
-    reference = connection["secret_reference"]
-    if not reference.startswith(TELEGRAM_SESSION_SECRET_PREFIX):
-        return None
-    secret = store.get(PROVIDER_SECRET_NAMESPACE, reference) or {}
-    if secret.get("reference") != reference or not secret.get("ciphertext"):
+    if not has_session(store, connection):
         return None
     binding = group_sender_binding(store, product, project, identity.native_account_id, now)
     if isinstance(binding, str):
@@ -138,7 +123,7 @@ def _current(store, project, product, now):
             ("STANDALONE", "GROUP", "STANDALONE_POST"),
         ) if (not kinds or kind in kinds) and (not actions or action in actions)
     )
-    if sender["profile_config"].get("rollout_scope") == "CHANNEL_COMMENT_ONLY":
+    if sender["profile_config"].get("rollout_scope") == LEGACY_SCOPE:
         formats &= {"COMMENT"}
     if not formats:
         return None
@@ -152,6 +137,7 @@ def _current(store, project, product, now):
     username = connection.get("username")
     if username is not None and not re.fullmatch(r"@?[A-Za-z0-9_]{1,64}", username):
         return None
+    reference = connection["secret_reference"]
     revision = [reference, connection.get("connected_at"), connection.get("last_verified_at"), username]
     digest = sha256(repr(revision).encode()).digest()
     return SenderCandidate(
@@ -213,7 +199,7 @@ def workspace_candidates(
             session = inputs.get(SESSION_NAMESPACE, intake["session_id"])
             identity = AccountIdentity(session["native_id"])
             index = inputs.get(NATIVE_INDEX_NAMESPACE, identity.key)
-            reason = _blocked(inputs, identity, now)
+            reason = sender_blocker(inputs, identity, now)
             if reason:
                 reasons.append(reason)
                 continue

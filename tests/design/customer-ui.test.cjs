@@ -4138,6 +4138,29 @@ test('a group reply preview keeps the exact source message and cannot send', asy
   assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
 });
 
+test('a saved group reply requires a new confirmation when its exact target becomes eligible', async t => {
+  const reply = {...groupPreview, action_id:'reply', action_type:'REPLY', target_url:'https://t.me/sample_group/45',
+    context_text:'Which date works best?', content_text:'I can join on Friday.'};
+  let actions = [reply];
+  const ui = await reviewFixture(() => actions); t.after(ui.close);
+  const {d,w} = ui;
+  const queue = d.getElementById('workspace-review-queue');
+  assert.ok(queue.querySelector('[data-draft-state=preview]'));
+  actions = [{...reply, review_blocker_code:null, review_group_reason:null, review_preview_only:false,
+    review_publish_allowed:true}];
+  newReviewCheck(w,'2026-11-26T11:35:00Z'); await flush(); await flush();
+  queue.querySelector('[data-draft-state=ready] button').click();
+  const dialog = d.getElementById('community-action-review');
+  assert.equal(dialog.querySelector('a').href,reply.target_url);
+  assert.match(dialog.textContent,/Open original message.*Which date works best\?/s);
+  const publish = d.getElementById('community-action-publish');
+  assert.equal(publish.hidden,false);
+  assert.equal(publish.disabled,true);
+  d.getElementById('community-action-confirm').click();
+  assert.equal(publish.disabled,false);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
 test('a replaced group preview remains readable outside the active queue and ordinary skips stay out', async t => {
   const archived = {...groupPreview, action_status:'SKIPPED', experiment_status:'CANCELLED',
     review_archived:true, saved_from_previous_plan:true, review_preview_only:false, review_edit_allowed:false,

@@ -47,6 +47,7 @@ from app.telegram_opportunity_preflight import (
     TelegramOpportunityPreflightResult,
     TelegramOpportunityPreflightService,
 )
+from app.telegram_sender_formats import LEGACY_SOURCE, reconcile_reviewed_sender
 
 GROUP_URL = "https://t.me/fixture_review_group"
 GROUP_CONTEXT = "Здесь обсуждают тематические встречи и знакомятся с участниками сообщества."
@@ -91,15 +92,17 @@ def _saved_project(store, client):
     })
     store.put(CUSTOMER_PROJECT_NAMESPACE, str(preview.project_id), project)
     connected_at = datetime.now(UTC) - timedelta(days=2)
+    session = f"CUSTOMER_TELEGRAM_SESSION_{uuid4().hex}"
+    store.put("provider_secret", session, {"reference": session, "ciphertext": "synthetic"})
     store.put(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(preview.project_id), {
         "project_id": str(preview.project_id), "status": "ACTIVE", "telegram_user_id": ACCOUNT_ID,
         "display_name": "Synthetic account", "username": "fixture_publisher",
-        "secret_reference": "synthetic-session-reference",
+        "secret_reference": session,
         "connected_at": connected_at.isoformat(), "last_verified_at": connected_at.isoformat(),
     })
     store.put(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(preview.project_id), {
         "project_id": str(preview.project_id), "status": "ENABLED", "max_publishes_per_day": 1,
-        "allow_community_joins": False,
+        "allow_community_joins": False, "authorized_at": connected_at.isoformat(),
     })
     growth_mandate_service.upsert(product.id, GrowthMandateUpsertRequest(
         total_budget_cap=10, max_autonomous_spend_per_experiment=0, max_autonomous_spend_per_day=0,
@@ -197,6 +200,7 @@ def _old_comment(store, product, identity, slot, *, approved):
 
 
 def test_comment_only_account_gets_one_group_draft_in_real_review_queue(monkeypatch):
+    monkeypatch.setitem(globals(), "ACCOUNT_ID", uuid4().int >> 80)
     store = get_runtime_store()
     with TestClient(app) as client:
         project_id, product = _saved_project(store, client)
@@ -209,7 +213,7 @@ def test_comment_only_account_gets_one_group_draft_in_real_review_queue(monkeypa
         ))
         slot = distribution_control_plane_service.create_campaign_slot(product.id, CampaignSlotCreateRequest(
             distribution_identity_id=identity.id, status="ACTIVE",
-            metadata={"customer_project_id": str(project_id)},
+            metadata={"customer_project_id": str(project_id), "source": LEGACY_SOURCE},
         ))
         group = _saved_group(store, project_id, product)
         generation = _save_plan_generation(store, product, group, identity, slot)
@@ -343,15 +347,8 @@ def test_comment_only_account_gets_one_group_draft_in_real_review_queue(monkeypa
 
         # Fresh discovery may grant the same account an executable plan for the
         # same peer, with new plan/opportunity IDs. Keep the customer's edits.
-        authorized = identity.model_copy(
-            update={
-                "eligibility": {
-                    "allowed_opportunity_kinds": ["GROUP"],
-                    "allowed_actions": ["STANDALONE_POST"],
-                }
-            }
-        )
-        distribution_control_plane_service._persist_identity(authorized)
+        assert reconcile_reviewed_sender(store, project_id, product, growth_mandate_service.get(product.id))
+        authorized = distribution_control_plane_service.get_identity(identity.id)
 
         def current_review():
             return next(

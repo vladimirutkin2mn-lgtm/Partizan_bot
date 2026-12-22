@@ -73,10 +73,18 @@ def _target_history(store: RuntimeStateStore, product_id: UUID, identity_id):
         if action.get("platform") != "TELEGRAM" or not action.get("target_url"):
             continue
         actor = action.get("distribution_identity_id")
-        if identity_id is not _ALL_IDENTITIES and str(actor) != str(identity_id):
-            continue
         action_type, status = action.get("action_type"), action.get("status")
         metadata = action.get("operational_metadata") or {}
+        # A skipped preview never had a distribution identity. Preserve the
+        # owner's decision for that exact message when a sender becomes eligible.
+        if (
+            actor is None and action_type == "REPLY" and status == "SKIPPED"
+            and metadata.get("telegram_group_review_only") is True
+            and metadata.get("customer_skipped_target") is True
+        ):
+            actor = "*"
+        if actor != "*" and identity_id is not _ALL_IDENTITIES and str(actor) != str(identity_id):
+            continue
         if action_type == "STANDALONE_POST" and not metadata.get("telegram_group_review_only"):
             handled = status in {"PREPARED", "APPROVED"}
         elif action_type in _POST_MODES:

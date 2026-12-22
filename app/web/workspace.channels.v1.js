@@ -819,7 +819,7 @@
       review_preview_only:code === 'GROUP_IDENTITY_REQUIRED' && action.review_preview_only === true,
       review_access_status:blocked ? null : action.review_access_status,
       review_access_checked_at:blocked ? null : action.review_access_checked_at,
-      review_publish_allowed:code || action.review_preview_only || (action.action_type === 'REPLY' && action.review_only)
+      review_publish_allowed:code || action.review_preview_only
         ? false : action.review_publish_allowed};
   };
   const hasPreviousPlanBlocker = (action) =>
