@@ -34,6 +34,7 @@ from app.telegram_autonomous_membership_recovery import (
     TelegramAutonomousJoinBlocked,
     TelegramAutonomousMembershipRecovery,
 )
+from app.telegram_channel_discovery_window import channel_window
 from app.telegram_channel_review import restore_channel_comments
 from app.telegram_client_governance import (
     CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE,
@@ -108,6 +109,7 @@ _COMPLETED_SEARCH_FIELDS = (
     "manual_search",
     "product_id",
     "telegram_target_selection",
+    "telegram_channel_window",
     "telegram_group_membership",
     "attempted_at",
     "last_success_at",
@@ -158,6 +160,7 @@ class _RefreshPreflight:
     checked: dict[str, tuple[TelegramOpportunityPreflightResult, str]] = field(default_factory=dict)
     current: dict[str, TelegramOpportunityPreflightResult] = field(default_factory=dict)
     selection: TelegramTargetSelection | None = None
+    eligible_channel_peers: set[int] = field(default_factory=set)
     contextual_replies: dict[str, str] = field(default_factory=dict)
     group_evidence: dict[UUID, tuple[str, int | None]] = field(default_factory=dict)
     checked_messages: dict[str, tuple[int, str]] = field(default_factory=dict)
@@ -181,6 +184,7 @@ class _RefreshPreflight:
             self.retried_groups = dict.fromkeys(self.retried_groups)
             self.current.clear()
             self.selection = None
+            self.eligible_channel_peers.clear()
 
 
 class AutonomousOpportunityRefreshService:
@@ -507,6 +511,16 @@ class AutonomousOpportunityRefreshService:
                         self._store, candidate.product_id, plays, preflight.selection, record,
                     )
                     record["telegram_target_selection"] = preflight.selection.model_dump(mode="json")
+                    if DistributionActionType.COMMENT in (getattr(candidate, "allowed_actions", ()) or ()):
+                        try:
+                            record["telegram_channel_window"] = channel_window(
+                                self._store, candidate.product_id, project_id,
+                                completed_refresh_evidence(previous),
+                                preflight.eligible_channel_peers, started_at, completed_at,
+                            )
+                        except Exception:
+                            # An optional registry read must not discard a completed search.
+                            logging.getLogger(__name__).warning("Telegram channel report unavailable")
                 record["telegram_round_ids"] = telegram_rounds
                 record["telegram_play_ids"] = [
                     str(play.id) for play in getattr(plays, "plays", ())
@@ -892,6 +906,12 @@ class AutonomousOpportunityRefreshService:
                     continue
                 trace.include(telegram_target_key(mode, url), row)
         preflight.selection = trace.snapshot()
+        # Take the final plan, before UI truncation. An existing or restored
+        # draft has a reserved post and is not a new comment opportunity.
+        preflight.eligible_channel_peers = {
+            peer for _, _, row, peer in targets.values()
+            if peer and row.mode == "CHANNEL_COMMENT" and row.access == "READY" and row.reason == "ELIGIBLE"
+        }
         return trace.eligible_count
 
     def _record_plan_decisions(self, product_id, mandate, plays, targets, planning_inputs) -> None:

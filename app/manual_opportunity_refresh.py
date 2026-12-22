@@ -57,7 +57,17 @@ class ManualOpportunityRefreshService:
             force=force,
         )
         if results:
-            return results
+            # CLI callers can print these records in a public job log. Keep
+            # the rolling per-channel evidence in the worker snapshot only.
+            reports = []
+            for row in results:
+                report = dict(row)
+                report.pop("telegram_channel_window", None)
+                if isinstance(report.get("last_completed_search"), dict):
+                    report["last_completed_search"] = dict(report["last_completed_search"])
+                    report["last_completed_search"].pop("telegram_channel_window", None)
+                reports.append(report)
+            return reports
 
         # A manually requested product refresh is research-only and should not silently
         # become a no-op merely because autonomous execution is paused or absent.

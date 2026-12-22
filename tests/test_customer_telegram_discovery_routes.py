@@ -153,11 +153,18 @@ def test_owner_only_read_and_no_cross_account_stage_data():
     record.update(
         product_id=str(product), telegram_preflight_project_id=str(project.project_id),
         telegram_draftable_target_count=0, telegram_target_selection=selection,
+        telegram_channel_window={
+            "since": (now - timedelta(hours=5)).isoformat(),
+            "channels": {"a" * 64: (now - timedelta(hours=4)).isoformat()},
+        },
         telegram_preflight_checked=1, telegram_preflight_ready=1,
         telegram_preflight_join_required=0, telegram_preflight_excluded=0,
     )
     get_runtime_store().put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product), record)
-    assert owner.get(url).json()["latest_search"]["target_selection"] == selection
+    last = owner.get(url).json()["latest_search"]
+    assert last["target_selection"] == selection
+    assert last["new_comment_channels"]["count"] == 1
+    assert "a" * 64 not in str(last)
     assert TestClient(app).get(url).status_code == 401
     assert intruder.get(url).status_code == 403
     own = intruder.get(f"/customer/workspace/{other.project_id}/telegram-discovery")
@@ -171,7 +178,9 @@ def test_owner_only_read_and_no_cross_account_stage_data():
         get_runtime_store().put(
             AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product), {**record, **overrides},
         )
-        assert owner.get(url).json()["latest_search"]["target_selection"] is None
+        last = owner.get(url).json()["latest_search"]
+        assert last["target_selection"] is None
+        assert "new_comment_channels" not in last
 
 
 def test_search_languages_redact_invalid_saved_data_and_keep_old_results_unknown():

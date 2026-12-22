@@ -20,6 +20,7 @@ from app.autonomous_opportunity_refresh import (
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
 from app.customer_telegram_activity import CustomerTelegramActivityService, CustomerTelegramActivityView
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_channel_discovery_window import public_channel_window
 from app.telegram_channel_review import explain_legacy_access
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_discovery_stage_queue import (
@@ -151,6 +152,11 @@ class CustomerTelegramSearchAccessView(BaseModel):
     other: int | None = None
 
 
+class NewCommentChannelsView(BaseModel):
+    since: datetime
+    count: int = Field(ge=0)
+
+
 class CustomerTelegramSearchOutcomeView(BaseModel):
     started_at: datetime
     completed_at: datetime
@@ -160,6 +166,9 @@ class CustomerTelegramSearchOutcomeView(BaseModel):
     rounds: list[CustomerTelegramProspectingView] = Field(default_factory=list)
     draftable_targets: int | None = None
     target_selection: TelegramTargetSelection | None = None
+    new_comment_channels: NewCommentChannelsView | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     # The separate sweep can still run later. Missing evidence is not a completed zero.
     drafts_prepared: int | None = None
 
@@ -372,6 +381,8 @@ class CustomerTelegramDiscoveryService:
                     saved["telegram_target_selection"], available,
                 )
                 if view.target_selection:
+                    if window := public_channel_window(saved):
+                        view.new_comment_channels = NewCommentChannelsView(**window)
                     explain_legacy_access(
                         self._store, project_id, product_id, view.target_selection, start, end,
                     )

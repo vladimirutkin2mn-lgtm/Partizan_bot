@@ -370,7 +370,14 @@ async def test_completed_refresh_preserves_actual_search_before_cooldown_and_onl
                        inspection={"inspected_count": 3, "unseen_count": 2, "inspection_partial": False})
         queue.mark("catalog", "SKIPPED_DISABLED", reason="DISABLED")
         queue.mark("paid", "NOT_APPLICABLE", reason="NOT_APPLICABLE")
-        return saved_snapshot(product, hint)
+        store.put_if_absent("telegram_community_registry", "example", {
+            "product_id": str(product_id), "first_seen_at": datetime.now(UTC).isoformat(),
+            "native_snapshot": {"telegram_entity_id": 42, "handle": "example",
+                                "native_research_status": "VERIFIED"},
+        })
+        result = saved_snapshot(product, hint)
+        result.opportunities[0].metadata["telegram_entity_id"] = 42
+        return result
 
     monkeypatch.setattr(audience, "snapshot", snapshot)
     result, = await service.run_once()
@@ -385,6 +392,9 @@ async def test_completed_refresh_preserves_actual_search_before_cooldown_and_onl
     assert (native.inspected_count, native.unseen_count, native.inspection_partial) == (3, 2, False)
     assert search.rounds[1].stages[1].inspected_count is None
     assert search.draftable_targets == 1
+    assert search.new_comment_channels.count == 1
+    assert search.new_comment_channels.since == search.started_at
+    assert len(result["telegram_channel_window"]["channels"]) == 1
     assert search.target_selection.model_dump() == {
         "draftable_channels": 1, "draftable_groups": 0,
         "total": 1, "partial": False, "targets": [
@@ -625,6 +635,7 @@ def test_selection_follows_one_plan_across_duplicate_and_unverified_targets(monk
     selection = preflight.selection
     assert selection.total == 7
     assert (selection.draftable_channels, selection.draftable_groups) == (1, 0)
+    assert preflight.eligible_channel_peers == {987654321}
     assert {row.handle: row.reason for row in selection.targets} == {
         "example": "ELIGIBLE", "denied": "NO_WRITE_ACCESS", "unclear": "AUDIENCE_UNCONFIRMED",
         "noplan": "NOT_IN_PLAN", "policy": "POLICY_BLOCKED", "unchecked": "TARGET_UNVERIFIED",

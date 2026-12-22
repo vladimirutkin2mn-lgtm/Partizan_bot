@@ -171,11 +171,11 @@ async def test_registered_russian_coverage_does_not_hide_english_gap():
 
 
 @pytest.mark.asyncio
-async def test_checked_gap_allows_one_more_search_after_12h_across_workers_and_midnight():
+async def test_checked_language_gap_shares_six_hour_clock_across_workers_and_midnight():
     store, product, icps = example("ru", "en")
     native = Native()
     turns = []
-    for hours in (0, 6, 12, 12, 18, 24, 30, 36):
+    for hours in (0, 5, 6, 12, 12, 15, 18, 23, 24):
         now = NOW + timedelta(hours=hours)
         queue = TelegramDiscoveryStageQueue(store, product.id, now=now)
         await adapter(store, native).replenish_native(
@@ -186,19 +186,19 @@ async def test_checked_gap_allows_one_more_search_after_12h_across_workers_and_m
             turns.append((hours, stage["query_language"]))
         else:
             assert stage["status"] == "DEFERRED_COOLDOWN"
-            assert stage["next_attempt_at"] == (NOW + timedelta(hours=turns[-1][0] + 12)).isoformat()
-    assert turns == [(0, "en"), (12, "en"), (24, "ru"), (36, "en")]
-    assert len(native.queries) == len(set(native.queries)) == 4
-    assert len(store.list_namespace(TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE)) == 4
+            assert stage["next_attempt_at"] == (NOW + timedelta(hours=turns[-1][0] + 6)).isoformat()
+    assert turns == [(0, "en"), (6, "en"), (12, "ru"), (18, "en"), (24, "en")]
+    assert len(native.queries) == len(set(native.queries)) == 5
+    assert len(store.list_namespace(TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE)) == 5
 
 
 @pytest.mark.asyncio
-async def test_english_shortfall_rotates_past_ambiguous_chat_titles_without_more_slots():
+async def test_english_shortfall_rotates_past_ambiguous_chat_titles():
     store, product, icps = example("ru", "en")
     product.name = "IrisLab"
     icps[1].title = "Клуб DIY"
     native = Native()
-    for hour in range(0, 73, 6):
+    for hour in range(0, 37, 6):
         await adapter(store, native).replenish_native(
             product, icps, confirmed_count=1, language_coverage={"ru": 1, "en": 0},
             now=NOW + timedelta(hours=hour),
@@ -539,23 +539,105 @@ async def test_default_to_bilingual_preserves_last_russian_attempt_and_english_g
 
 
 @pytest.mark.asyncio
-async def test_channel_shortage_reorders_shared_queries_without_extra_slots_or_language_changes():
+@pytest.mark.parametrize("surface", ["CHANNEL", "GROUP"])
+async def test_missing_format_with_complete_languages_gets_four_shared_searches(surface):
+    store, product, icps = example("ru", "en")
+    native = Native()
+    start = NOW.replace(hour=0)
+    other = "GROUP" if surface == "CHANNEL" else "CHANNEL"
+
+    async def attempt(when, missing):
+        queue = TelegramDiscoveryStageQueue(store, product.id, now=when)
+        await adapter(store, native).replenish_native(
+            product, icps, confirmed_count=6, language_coverage={"ru": 3, "en": 3},
+            surface_gaps=missing, now=when, queue=queue,
+        )
+        return queue.snapshot()["stages"][1]
+
+    for hour in (0, 6, 12, 18):
+        when = start + timedelta(hours=hour)
+        result = await attempt(when, (surface,))
+        assert result["query_language"] == ("ru" if hour % 12 == 0 else "en")
+        due = when + timedelta(hours=6)
+        for early in (when, due - timedelta(seconds=1)):
+            assert (await attempt(early, (other,)))["next_attempt_at"] == due.isoformat()
+    assert native.queries[:2] == (
+        ["FemDom канал", "FemDom channel"] if surface == "CHANNEL" else ["FemDom чат", "FemDom chat"]
+    )
+    assert len(native.queries) == len(set(native.queries)) == 4
+    claims = TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE
+    keys = [f"{product.id}:{start.date()}{suffix}" for suffix in ("", ":second", ":third", ":fourth")]
+    assert all(store.get(claims, key) for key in keys)
+    tomorrow = start + timedelta(days=1)
+    assert (await attempt(tomorrow, ()))["status"] == "SKIPPED_SUFFICIENT"
+    assert (await attempt(tomorrow, (other,)))["query"]
+    assert len(native.queries) == 5
+    assert (await attempt(start + timedelta(days=3), (other,)))["query"]
+    assert all(store.get(claims, key) is None for key in keys)
+
+
+@pytest.mark.asyncio
+async def test_format_shortage_keeps_unknown_language_coverage_and_background_at_24h():
     store, product, icps = example("ru", "en")
     native = Native()
     source = adapter(store, native)
-    for hour in (0, 1, 12, 24, 36, 48):
+    full = {"ru": 3, "en": 3}
+    for coverage, background, surfaces in (
+        (full, False, ("CHANNEL",)), ({"ru": 3}, False, ("GROUP",)),
+        (None, False, ("CHANNEL",)), (full, True, ("CHANNEL",)), (full, False, ("INVALID",)),
+    ):
         await source.replenish_native(
-            product, icps[:1], confirmed_count=6, language_coverage={"ru": 3, "en": 3},
-            surface_gaps=("CHANNEL",), now=NOW + timedelta(hours=hour),
+            product, icps, confirmed_count=None, language_coverage=coverage,
+            now=NOW if not native.queries else NOW + timedelta(hours=18),
+            surface_gaps=surfaces, prospect_only=background,
         )
-    assert native.queries[:2] == ["FemDom канал", "FemDom channel"]
-    assert len(native.queries) == len(set(native.queries)) == 3
-    # The previous claim also blocks a new request if the shortage changes.
-    await source.replenish_native(
-        product, icps[:1], confirmed_count=6, language_coverage={"ru": 3, "en": 3},
-        surface_gaps=("GROUP",), now=NOW + timedelta(hours=49),
-    )
-    assert len(native.queries) == 3
+    assert native.queries == ["FemDom канал"]
+
+
+@pytest.mark.asyncio
+async def test_channel_search_uses_other_selected_language_before_unrelated_chat_or_repeat():
+    store, product, icps = example("ru", "en")
+    native = Native()
+    for hour in range(0, 72, 6):
+        await adapter(store, native).replenish_native(
+            product, icps[:1], confirmed_count=3, language_coverage={"ru": 0, "en": 3},
+            now=NOW + timedelta(hours=hour), surface_gaps=("CHANNEL",),
+        )
+    assert native.queries[0] == "FemDom канал" and "FemDom channel" in native.queries
+    assert all(q.split()[-1] not in {"chat", "чат", "discussion"} for q in native.queries)
+    assert len(set(native.queries)) == len(native.queries) < 12
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("missing", [("CHANNEL",), ("GROUP",), ("CHANNEL", "GROUP")])
+async def test_three_days_of_scheduled_and_extra_passes_share_one_search_clock(missing):
+    store, product, icps = example("ru", "en")
+    native = Native()
+    count = 0 if len(missing) == 2 else 3
+    for turn in range(12):
+        for minutes in (0, 6, 60):
+            await adapter(store, native).replenish_native(
+                product, icps, confirmed_count=count * 2, language_coverage={"ru": count, "en": count},
+                surface_gaps=missing, now=NOW + timedelta(hours=turn * 6, minutes=minutes),
+            )
+        assert len(native.queries) == len(set(native.queries)) == turn + 1
+    if missing == ("CHANNEL",):
+        assert native.queries[:4] == [
+            "FemDom канал", "FemDom channel", "FemDom BDSM канал", "FemDom BDSM channel",
+        ]
+        assert not any(q.endswith((" чат", " chat", " discussion")) for q in native.queries)
+
+
+@pytest.mark.asyncio
+async def test_tied_format_and_language_rotation_cover_all_pairs_before_neutral_terms():
+    store, product, icps = example("ru", "en")
+    native = Native()
+    for hour in (0, 6, 12, 18):
+        await adapter(store, native).replenish_native(
+            product, icps, confirmed_count=6, language_coverage={"ru": 3, "en": 3},
+            surface_gaps=("CHANNEL", "GROUP"), now=NOW + timedelta(hours=hour),
+        )
+    assert [q.split()[-1] for q in native.queries] == ["канал", "chat", "channel", "чат"]
 
 
 @pytest.mark.asyncio
@@ -563,7 +645,7 @@ async def test_surface_priority_respects_measured_language_gap_and_alternates_if
     store, product, icps = example("ru", "en")
     native = Native()
     source = adapter(store, native)
-    for hour in (0, 12):
+    for hour in (0, 6):
         await source.replenish_native(
             product, icps[:1], confirmed_count=4, language_coverage={"ru": 4, "en": 0},
             surface_gaps=("CHANNEL", "GROUP"), now=NOW + timedelta(hours=hour),

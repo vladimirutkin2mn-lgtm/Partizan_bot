@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -8,6 +9,19 @@ import pytest
 from app.autonomous_opportunity_refresh import AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE
 from app.manual_opportunity_refresh import ManualOpportunityRefreshService
 from app.runtime_store import MemoryRuntimeStateStore
+
+
+@pytest.mark.asyncio
+async def test_manual_output_omits_channel_window_without_mutating_completed_or_failed_refresh():
+    saved = {"status": "REFRESHED", "telegram_channel_window": {"channels": {"private": "time"}}}
+    failed = {"status": "FAILED", "last_completed_search": saved}
+    worker = AsyncMock()
+    worker.run_once.return_value = [saved, failed]
+    service = ManualOpportunityRefreshService(store=MemoryRuntimeStateStore(), refresh_service=worker)
+    assert await service.run_once(product_id=uuid4(), force=True) == [
+        {"status": "REFRESHED"}, {"status": "FAILED", "last_completed_search": {"status": "REFRESHED"}},
+    ]
+    assert "telegram_channel_window" in saved and failed["last_completed_search"] is saved
 
 
 class InspectingRefreshService:
