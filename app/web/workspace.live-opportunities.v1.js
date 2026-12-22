@@ -820,8 +820,12 @@
       const source = stage.source ? `<small>${tr('Source','Источник')} · ${escapeHtml(stage.source)}</small>` : '';
       const next = statusTime(stage.next_attempt_at);
       const elapsed = Date.parse(stage.next_attempt_at) <= now;
-      const timing = elapsed ? tr('Recorded wait ended','Указанный срок ожидания истёк')
-        : tr('Source may be checked after','Источник можно проверить после');
+      let timing = tr('Source may be checked after','Источник можно проверить после');
+      if (stage.stage === 'catalog' && stage.catalog_wait === 'PARTIZAN_24H')
+        timing = tr('Partizan checks once every 24 hours. Next check possible after', 'Partizan проверяет каталог раз в 24 часа. Следующая проверка возможна после');
+      if (stage.stage === 'catalog' && stage.catalog_wait === 'RETRY_AFTER')
+        timing = tr('TGStat requested a longer wait. Next check possible after', 'TGStat попросил подождать дольше суток. Следующая проверка возможна после');
+      if (elapsed) timing = tr('Recorded wait ended','Указанный срок ожидания истёк');
       return `<div class="tg-discovery-row"><div class="tg-discovery-row-head"><b>${escapeHtml(stage.label)}</b><span class="${isWarning ? 'tg-discovery-warn' : ''}">${escapeHtml(discoveryStatus(stage.status))}</span></div><p>${escapeHtml(stage.detail || tr('No additional details','Других сведений нет'))}</p>${source}${query}${evidence}${stageCounts(stage)}${next ? `<small>${timing} ${escapeHtml(next)}</small>` : ''}</div>`;
     }).join('');
     // The last checkpoint can be a cooldown after a real query earlier in

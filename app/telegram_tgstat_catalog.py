@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from typing import Protocol
 from urllib.parse import urlsplit
@@ -36,10 +37,44 @@ _CATEGORY_TERMS = (
 
 
 class TGStatCatalogError(RuntimeError):
-    def __init__(self, status: str, retry_after_seconds: int = 0):
+    def __init__(
+        self, status: str, retry_after_seconds: int | None = None, *, retry_after_at: datetime | None = None,
+    ):
         self.status = status
-        self.retry_after_seconds = max(0, retry_after_seconds)
+        self.retry_after_seconds = retry_after_seconds
+        self.retry_after_at = retry_after_at
         super().__init__(status)
+
+    @classmethod
+    def from_response(cls, response: httpx.Response) -> TGStatCatalogError:
+        """Keep only a known status and a parsed retry hint, never the response or raw headers."""
+        code = response.status_code
+        status = f"TGSTAT_HTTP_{code}" if code in {403, 429, 503} else "SOURCE_HTTP_ERROR"
+        retry = response.headers.get("Retry-After", "").strip()
+        if not retry or len(retry) > 64 or not retry.isascii():
+            return cls(status)
+        if retry.isdecimal():
+            return cls(status, int(retry))
+        try:
+            if retry.endswith(" GMT") and retry.count(",") == 1:
+                when = parsedate_to_datetime(retry)
+                if when.tzinfo is None:
+                    return cls(status)
+            else:
+                # The obsolete HTTP asctime form is implicitly UTC.
+                when = datetime.strptime(retry, "%a %b %d %H:%M:%S %Y").replace(tzinfo=UTC)
+            return cls(status, retry_after_at=when.astimezone(UTC))
+        except (ValueError, TypeError, OverflowError):
+            return cls(status)
+
+    def provider_retry_at(self, received: datetime) -> datetime | None:
+        if self.retry_after_seconds is None:
+            return self.retry_after_at
+        try:
+            return received + timedelta(seconds=max(0, self.retry_after_seconds))
+        except OverflowError:
+            # An unrepresentable delay must not crash the search or remove the local limit.
+            return None
 
 
 class TGStatPublicCatalogTransport(Protocol):
@@ -123,12 +158,8 @@ class TGStatPublicCatalog:
                 headers={"Accept": "text/html", "User-Agent": "PartizanCommunityResearch/1.0"},
             ) as client:
                 async with client.stream("GET", url) as response:
-                    if response.status_code in {403, 429, 503}:
-                        retry = response.headers.get("Retry-After", "")
-                        seconds = int(retry) if retry.isdigit() else 0
-                        raise TGStatCatalogError("SOURCE_THROTTLED", seconds)
                     if response.status_code != 200:
-                        raise TGStatCatalogError("SOURCE_HTTP_ERROR")
+                        raise TGStatCatalogError.from_response(response)
                     if "text/html" not in response.headers.get("Content-Type", ""):
                         raise TGStatCatalogError("FORMAT_UNKNOWN")
                     chunks = []
@@ -165,8 +196,30 @@ def _parse_time(value: object) -> datetime:
     try:
         result = datetime.fromisoformat(str(value))
         return result.astimezone(UTC) if result.tzinfo else result.replace(tzinfo=UTC)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return datetime.min.replace(tzinfo=UTC)
+
+
+def catalog_wait_evidence(state: dict, product_id: str, reason: str) -> dict:
+    """Keep only the binding deadline and a prior response code, never raw HTTP data."""
+    if (
+        state.get("product_id") != product_id or state.get("source") != "TGSTAT_PUBLIC"
+        or (reason not in {"NOT_DUE", "RECENT_CATALOG_NO_NEW_COMMUNITIES"}
+            and state.get("status") != reason)
+    ):
+        return {}
+    local = _parse_time(state.get("local_next_attempt_at"))
+    provider = _parse_time(state.get("provider_retry_at"))
+    due = _parse_time(state.get("next_attempt_at"))
+    attempted = _parse_time(state.get("last_attempt_at"))
+    if (due != max(local, provider) or local - attempted != TGSTAT_COOLDOWN
+            or attempted.year == 1 or (state.get("provider_retry_at") and provider.year == 1)):
+        return {}
+    evidence = {"catalog_wait": "RETRY_AFTER" if provider > local else "PARTIZAN_24H"}
+    previous = state.get("status")
+    if reason == "NOT_DUE" and previous in ("TGSTAT_HTTP_403", "TGSTAT_HTTP_429", "TGSTAT_HTTP_503"):
+        evidence["previous_catalog_response"] = state["status"]
+    return evidence
 
 
 def recent_catalog_miss(store, product, icps, *, project_id, audience_scope, surface) -> bool:
@@ -242,7 +295,9 @@ class TGStatCatalogExpansion:
         ):
             return {"status": "ALREADY_CLAIMED", "staged_count": 0}
 
-        state.update({
+        local_due = checked + TGSTAT_COOLDOWN
+        # A new attempt supersedes the previous failure and server timing evidence.
+        state = {
             "product_id": key,
             "project_id": str(project_id) if project_id else None,
             "audience_scope": audience_scope,
@@ -251,11 +306,13 @@ class TGStatCatalogExpansion:
             "surface": surface,
             "attempt_number": int(state.get("attempt_number") or 0) + 1,
             "last_attempt_at": checked.isoformat(),
-            "next_attempt_at": (checked + TGSTAT_COOLDOWN).isoformat(),
+            "local_next_attempt_at": local_due.isoformat(),
+            "provider_retry_at": None,
+            "next_attempt_at": local_due.isoformat(),
             "status": "RUNNING",
             "staged_count": 0,
             "source_requests": 1,
-        })
+        }
         self._store.put(TGSTAT_CATALOG_RUN_NAMESPACE, key, state)
         try:
             candidates = await self._source.fetch(category=category, surface=surface)
@@ -279,9 +336,10 @@ class TGStatCatalogExpansion:
             state["status"] = "STAGED_UNVERIFIED" if state["staged_count"] else "NO_NEW_COMMUNITIES"
         except TGStatCatalogError as exc:
             state["status"] = exc.status
-            state["next_attempt_at"] = (
-                checked + max(TGSTAT_COOLDOWN, timedelta(seconds=exc.retry_after_seconds))
-            ).isoformat()
+            retry_at = exc.provider_retry_at(checked if now is not None else datetime.now(UTC))
+            if retry_at is not None:
+                state["provider_retry_at"] = retry_at.isoformat()
+                state["next_attempt_at"] = max(local_due, retry_at).isoformat()
         except Exception as exc:
             state["status"] = "RETRYABLE_FAILED"
             state["error_type"] = type(exc).__name__

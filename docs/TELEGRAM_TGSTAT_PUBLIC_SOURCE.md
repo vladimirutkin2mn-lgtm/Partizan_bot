@@ -37,15 +37,25 @@ status/progress is persisted in `telegram_tgstat_catalog_run`:
 
 - source, category, group/channel rotation, attempt count, last attempt and
   next allowed attempt;
-- status `RUNNING`, `STAGED_UNVERIFIED`, `SOURCE_THROTTLED`,
+- status `RUNNING`, `STAGED_UNVERIFIED`, `TGSTAT_HTTP_403`, `TGSTAT_HTTP_429`, `TGSTAT_HTTP_503`,
   `FORMAT_UNKNOWN`, `SOURCE_UNAVAILABLE`, `RETRYABLE_FAILED`,
   `NO_VALID_COMMUNITIES`, `NO_NEW_COMMUNITIES`, `RESPONSE_TOO_LARGE` or `NOT_DUE`;
 - number of catalog requests and staged candidate handles.
 
-The next run respects the 24-hour cooldown and a longer numeric
-Retry-After when provided. A 403, HTTP 429, changed markup, non-HTML
-response or empty/invalid candidate page is NOT a successful catalog
-lookup. There is no silent paid-web fallback after such failures.
+The next check is allowed at the later of the 24-hour Partizan deadline
+and the server deadline. A valid Retry-After can contain seconds or an HTTP
+date. The store keeps normalized deadlines only. It discards the response
+body and raw headers. A later pass on cooldown can show the previous result
+without counting another lookup. Historical `SOURCE_THROTTLED` records
+cannot identify which HTTP error occurred.
+
+| HTTP response | Meaning in the report |
+| --- | --- |
+| 403 | TGStat denied access. The reason for the denial is unknown. |
+| 429 | TGStat limited the request rate. |
+| 503 | TGStat was unavailable for this request. |
+
+A failure, unreadable page or unexpected format cannot authorize a paid search.
 If a valid page contains only known handles, the worker may reuse that
 observation during its 24-hour cooldown. The product, project, audience,
 languages, format, category and request reservation must still match.

@@ -1101,6 +1101,12 @@ def test_registry_only_counts_free_targets_in_the_current_account_and_project_la
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("scenario", "expected"), [
     ("ready", "COMPLETED_BILLING_UNKNOWN"),
+    ("pilot", "COMPLETED_BILLING_UNKNOWN"),
+    ("other_project", "PAID_PROJECT_NOT_ALLOWED"),
+    ("invalid_project", "PAID_PROJECT_NOT_ALLOWED"),
+    ("http_403", "CATALOG_NOT_EXHAUSTED"),
+    ("http_429", "CATALOG_NOT_EXHAUSTED"),
+    ("http_503", "CATALOG_NOT_EXHAUSTED"),
     ("cached", "COMPLETED_BILLING_UNKNOWN"),
     ("cached_stale", "CATALOG_NOT_EXHAUSTED"),
     ("cached_wrong_project", "CATALOG_NOT_EXHAUSTED"),
@@ -1150,6 +1156,8 @@ async def test_saved_groups_do_not_mask_channel_deficit_or_unlock_web(monkeypatc
     class Source:
         async def fetch(self, *, category, surface):
             assert (category, surface) == ("erotica", "channels")
+            if scenario.startswith("http_"):
+                raise TGStatCatalogError(f"TGSTAT_{scenario.upper()}")
             if scenario == "catalog_error":
                 raise TGStatCatalogError("RESPONSE_TOO_LARGE")
             handle = "new_channel" if scenario == "staged" else "saved_femdom_1"
@@ -1159,6 +1167,11 @@ async def test_saved_groups_do_not_mask_channel_deficit_or_unlock_web(monkeypatc
     monkeypatch.setattr("app.community_first_audience_engine.get_settings", lambda: SimpleNamespace(
         telegram_catalog_discovery_enabled=scenario != "catalog_disabled",
         telegram_paid_discovery_enabled=scenario != "disabled",
+        telegram_paid_discovery_project_id={
+            "pilot": project, "disabled": project,
+            "other_project": str(uuid4()), "invalid_project": "invalid",
+            "http_403": project, "http_429": project, "http_503": project,
+        }.get(scenario),
         telegram_paid_discovery_monthly_budget_usd=None if scenario == "no_budget" else "1.00",
         telegram_paid_discovery_query_reservation_usd="2" if scenario == "exhausted" else "0.25",
     ))
@@ -1216,15 +1229,18 @@ async def test_saved_groups_do_not_mask_channel_deficit_or_unlock_web(monkeypatc
     assert stages["paid"]["reason"] == expected, stages
     assert stages["paid"]["status"] != "NOT_APPLICABLE"
     assert len(web.calls) == len(store.list_namespace(TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE)) == (
-        1 if scenario in {"ready", "cached"} else 0
+        1 if scenario in {"ready", "pilot", "cached"} else 0
     )
+    if scenario.startswith("http_"):
+        assert stages["catalog"]["reason"] == f"TGSTAT_{scenario.upper()}"
+        assert stages["catalog"]["catalog_wait"] == "PARTIZAN_24H"
     if scenario == "catalog_error":
         assert stages["catalog"]["status"] == "FAILED_RETRYABLE"
     if scenario == "cached":
         assert stages["catalog"]["reason"] == "RECENT_CATALOG_NO_NEW_COMMUNITIES"
         assert stages["catalog"]["next_attempt_at"] == state["next_attempt_at"]
         assert store.get(TGSTAT_CATALOG_RUN_NAMESPACE, key) == state
-    if scenario in {"ready", "cached"}:
+    if scenario in {"ready", "pilot", "cached"}:
         assert "Telegram канал" in web.calls[0]
         assert stages["paid"]["query_language"] == stages["native"]["query_language"] == "ru"
         await engine.discover(product, icps, max_opportunities=9)

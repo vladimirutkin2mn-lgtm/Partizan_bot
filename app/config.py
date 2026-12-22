@@ -51,6 +51,9 @@ class Settings(BaseSettings):
     growth_result_source_project_id: UUID | None = None
     telegram_catalog_discovery_enabled: bool = False
     telegram_paid_discovery_enabled: bool = False
+    # Validate this optional restriction at the reservation boundary. A bad value
+    # blocks paid Telegram research without preventing the other services starting.
+    telegram_paid_discovery_project_id: str | None = Field(default=None, repr=False, exclude=True)
     # Opt-in semantic fit: separate daily budget, never publisher authorization.
     telegram_audience_semantic_enabled: bool = False
     telegram_audience_semantic_model: str = "gpt-6-luna"

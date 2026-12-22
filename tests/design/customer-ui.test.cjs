@@ -4978,3 +4978,34 @@ test('Telegram search shows catalog and web gates for missing formats in both lo
   assert.doesNotMatch(copy(), /Не требуется|Not needed|missing format/);
   assert.deepEqual(ui.errors, []);
 });
+
+test('TGStat names the response and distinguishes the Partizan minimum from a longer wait', async t => {
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture(), respond:call => {
+    if (call.url.endsWith('/telegram-discovery')) return {
+      activity:activityExample(), last_run_complete:true, stages:[
+        {stage:'catalog', label:'Public catalog', status:'BLOCKED', source:'TGStat public catalog',
+          catalog_wait:'PARTIZAN_24H', next_attempt_at:'2030-12-24T08:00:00Z',
+          detail:'TGStat denied access to the catalog (HTTP 403).'},
+        {stage:'catalog', label:'Public catalog', status:'DEFERRED_COOLDOWN',
+          catalog_wait:'RETRY_AFTER', next_attempt_at:'2030-12-25T08:00:00Z',
+          detail:'No new request. TGStat previously limited the request rate (HTTP 429).'},
+        {stage:'catalog', label:'Public catalog', status:'FAILED_RETRYABLE',
+          detail:'The TGStat catalog was unavailable (HTTP 503).'},
+        {stage:'paid', label:'Optional web search', status:'SKIPPED_DISABLED',
+          detail:'Paid search is off. Telegram and TGStat checks are also incomplete.'},
+      ],
+    };
+  }}); t.after(ui.close);
+  const {d,w} = ui;
+  const copy = () => d.querySelector('.tg-discovery-list').textContent;
+  assert.match(copy(), /denied access.*403.*Partizan checks once every 24 hours/);
+  assert.match(copy(), /No new request.*429.*TGStat requested a longer wait/);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.match(copy(), /отказал в доступе.*403.*раз в 24 часа/);
+  assert.match(copy(), /Повторного запроса не было.*429.*подождать дольше суток/);
+  assert.match(copy(), /недоступен.*503/);
+  assert.match(copy(), /Платный поиск выключен. Проверки Telegram и TGStat также не завершены/);
+  assert.doesNotMatch(copy(), /No new request|incomplete|unavailable/);
+  assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
+});

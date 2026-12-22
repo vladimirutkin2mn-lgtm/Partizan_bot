@@ -219,6 +219,68 @@ async def test_explicit_backoff_on_throttle_survives_next_day():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("code", "header", "server_delay"), [
+    (403, None, None),
+    (429, "0", 0),
+    (429, " 3600 ", 3600),
+    (429, "172800", 172800),
+    (503, "Thu, 24 Dec 2026 20:00:00 GMT", 172800),
+    (503, "Thu Dec 24 20:00:00 2026", 172800),
+    (503, "Monday, 21-Dec-26 20:00:00 GMT", -86400),
+    (403, "-1", None),
+    (429, "private-invalid-value", None),
+    (503, "Thu, 24 Dec 2026 20:00:00 GMT, private-invalid-value", None),
+    (429, "9" * 32, None),
+    pytest.param(503, "7" * 5100, None, id="overlong-retry-header"),
+    (502, None, None),
+])
+async def test_catalog_keeps_local_and_server_deadlines(monkeypatch, code, header, server_delay):
+    store, product, calls = MemoryRuntimeStateStore(), _product(), []
+    checked = datetime(2026, 12, 22, 20, tzinfo=UTC)
+    local = checked + timedelta(hours=24)
+    server = checked + timedelta(seconds=server_delay) if server_delay is not None else None
+    due = max(local, server) if server else local
+    expected = f"TGSTAT_HTTP_{code}" if code in {403, 429, 503} else "SOURCE_HTTP_ERROR"
+
+    def serve(request):
+        calls.append(request)
+        if len(calls) == 1:
+            headers = {"X-Request-ID": "private-header"}
+            if header is not None:
+                headers["Retry-After"] = header
+            return httpx.Response(code, text="private-body", headers=headers)
+        return httpx.Response(200, text=_html("channels"), headers={"Content-Type": "text/html"})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr("app.telegram_tgstat_catalog.httpx.AsyncClient",
+                        lambda **kwargs: client(transport=httpx.MockTransport(serve), **kwargs))
+
+    async def attempt(when):
+        # Reopen against durable state each time, including after the UTC day boundary.
+        return await TGStatCatalogExpansion(store, enabled=True).replenish(
+            product, [_icp()], confirmed_count=0, now=when, surface_gaps=("CHANNEL",),
+        )
+
+    assert await attempt(checked) == {"status": expected, "staged_count": 0}
+    state = store.get(TGSTAT_CATALOG_RUN_NAMESPACE, str(product.id))
+    assert state["status"] == expected
+    assert state["local_next_attempt_at"] == local.isoformat()
+    assert state["provider_retry_at"] == (server.isoformat() if server else None)
+    assert state["next_attempt_at"] == due.isoformat()
+    assert "private-" not in repr(state)
+    assert (await attempt(due - timedelta(seconds=1)))["status"] == "NOT_DUE"
+    assert store.get(TGSTAT_CATALOG_RUN_NAMESPACE, str(product.id)) == state
+    assert store.list_namespace(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE) == []
+    assert len(calls) == 1
+
+    assert (await attempt(due))["status"] == "STAGED_UNVERIFIED"
+    recovered = store.get(TGSTAT_CATALOG_RUN_NAMESPACE, str(product.id))
+    assert recovered["provider_retry_at"] is None
+    assert recovered["next_attempt_at"] == (due + timedelta(hours=24)).isoformat()
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
 async def test_catalog_requires_sufficient_shortfall():
     store, product = MemoryRuntimeStateStore(), _product()
     source = FakeSource()
@@ -252,7 +314,10 @@ async def test_empty_registry_native_then_catalog_blocks_paid_web(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_catalog_failure_does_not_trigger_paid_fallback(monkeypatch):
+@pytest.mark.parametrize("reason", [
+    "FORMAT_UNKNOWN", "TGSTAT_HTTP_403", "TGSTAT_HTTP_429", "TGSTAT_HTTP_503",
+])
+async def test_catalog_failure_does_not_trigger_paid_fallback(monkeypatch, reason):
     monkeypatch.setattr(
         "app.community_first_audience_engine.get_settings",
         lambda: SimpleNamespace(
@@ -261,12 +326,12 @@ async def test_catalog_failure_does_not_trigger_paid_fallback(monkeypatch):
         ),
     )
     store, product = MemoryRuntimeStateStore(), _product()
-    source, native, paid = FakeSource(TGStatCatalogError("FORMAT_UNKNOWN")), EmptyNative(), PaidSpy()
+    source, native, paid = FakeSource(TGStatCatalogError(reason)), EmptyNative(), PaidSpy()
     engine = _engine(
         store, product, TGStatCatalogExpansion(store, source=source, enabled=True), native, paid
     )
     assert await engine.discover(product, [_icp()]) == []
-    assert engine.last_catalog_status == "FORMAT_UNKNOWN"
+    assert engine.last_catalog_status == reason
     assert paid.calls == 0
     assert len(store.list_namespace(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE)) == 0
 
