@@ -1,5 +1,6 @@
 """Select the manual group's target before preflight and explain it after planning."""
 
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from app.customer_live_opportunities import (
@@ -8,6 +9,7 @@ from app.customer_live_opportunities import (
     CustomerLiveOpportunityService,
 )
 from app.customer_telegram_communities import telegram_handle, timestamp
+from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_group_draft_history import (
     group_destination,
     group_is_reserved,
@@ -16,8 +18,27 @@ from app.telegram_group_draft_history import (
     pending_group_review_scopes,
 )
 from app.telegram_group_draft_scope import find_group_draft_scope, ready_group_replacement_scope
-from app.telegram_group_format import choose_group_format_with_reason, latest_group_message
+from app.telegram_group_format import (
+    GROUP_REPLY_WINDOW,
+    choose_group_format_with_reason,
+    latest_group_message,
+    meaningful_group_message,
+)
+from app.telegram_group_suitability import group_suitability, retain_group_language
+from app.telegram_opportunity_preflight import GroupMessageSnapshot
+from app.telegram_publication_language import project_languages
 from app.telegram_review_policy import telegram_review_policy
+from app.telegram_search_surfaces import target_language_allowed
+
+
+@dataclass(frozen=True, repr=False)
+class MovedGroupTarget:
+    original: dict
+    message: GroupMessageSnapshot
+    metadata: dict
+    reason: str
+    saved: dict
+    context: dict
 
 
 def _excluded(store, project_id, url, now):
@@ -35,17 +56,23 @@ def _excluded(store, project_id, url, now):
     )
 
 
-def choose_manual_group_targets(store, project_id, mandate, distribution, restrictions, *, failed, evidence):
-    """Do not broaden an automatic campaign or opt a project into a new action type."""
+def _manual_group_selection(store, project_id, mandate):
     project = store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
-    if (
-        not getattr(mandate, "autonomous_prepare", False)
-        or not {"REPLY", "STANDALONE_POST"} <= set(mandate.allowed_actions)
-        or (project.get("channel_preferences") or {}).get("TELEGRAM") != "AUTO"
-        or (project.get("channel_publisher_modes") or {}).get("TELEGRAM") != "CLIENT_OWNED"
-        or telegram_review_policy(project) != "REQUIRE_APPROVAL"
-        or str(project.get("product_id")) != str(mandate.product_id)
-    ):
+    return (
+        getattr(mandate, "autonomous_prepare", False)
+        and {"REPLY", "STANDALONE_POST"} <= set(mandate.allowed_actions)
+        and (project.get("channel_preferences") or {}).get("TELEGRAM") == "AUTO"
+        and (project.get("channel_publisher_modes") or {}).get("TELEGRAM") == "CLIENT_OWNED"
+        and telegram_review_policy(project) == "REQUIRE_APPROVAL"
+        and str(project.get("product_id")) == str(mandate.product_id)
+    )
+
+
+def choose_manual_group_targets(
+    store, project_id, mandate, distribution, restrictions, *, failed, evidence, moved=None,
+):
+    """Do not broaden an automatic campaign or opt a project into a new action type."""
+    if not _manual_group_selection(store, project_id, mandate):
         return distribution, {}
     now = datetime.now(UTC)
     replies = dict(failed)
@@ -59,6 +86,19 @@ def choose_manual_group_targets(store, project_id, mandate, distribution, restri
         if not handle:
             continue
         latest = latest_group_message(meta, url) or {}
+        # Adaptive discovery can merge the exact old standalone template again.
+        # Carry forward only the newer observations, never permissions or eligibility.
+        peer = meta.get("telegram_entity_id")
+        replacement = moved.get(peer) if moved and type(peer) is int else None
+        if (
+            replacement and latest == replacement.original
+            and meta.get("action_target_mode") == "STANDALONE_POST"
+            and (checked := timestamp(meta.get("source_checked_at")))
+            and checked <= timestamp(replacement.context["source_checked_at"])
+        ):
+            meta = {**meta, **replacement.context}
+            item = item.model_copy(update={"metadata": meta})
+            latest = meta["recent_context"][0]
         if handle in failed:
             selected = {
                 **meta, "action_target_mode": "GROUP_REPLY", "action_target_specific": True,
@@ -129,6 +169,81 @@ def choose_manual_group_targets(store, project_id, mandate, distribution, restri
     return distribution.model_copy(update={
         "opportunities": chosen, "opportunity_count": len(chosen),
     }), replies
+
+
+def moved_group_target(
+    store, project_id, mandate, item, restrictions, message, checked_at,
+) -> MovedGroupTarget | None:
+    """Reconsider only a newer native text, never a fallback after an access denial."""
+    group = str(item.url).rstrip("/")
+    handle = telegram_handle(group)
+    old = latest_group_message(item.metadata, group)
+    now = datetime.now(UTC)
+    checked = timestamp(checked_at)
+    if (
+        not _manual_group_selection(store, project_id, mandate) or not checked or not old
+        or not handle or item.kind != "GROUP" or item.metadata.get("telegram_entity_id") != message.peer
+        or old["url"] != item.metadata.get("action_target_url") or old["message_id"] >= message.number
+        or not message.published <= checked <= now or now - message.published >= GROUP_REPLY_WINDOW
+        or restrictions.get(project_id, handle) or _excluded(store, project_id, group, now)
+    ):
+        return None
+    row = {
+        "url": f"{group}/{message.number}", "message_id": message.number,
+        "text": message.text, "published_at": message.published.isoformat(),
+    }
+    if not meaningful_group_message(row) or _excluded(store, project_id, row["url"], now):
+        return None
+    registry = TelegramCommunityRegistry(store)
+    records = [
+        r for r in registry.list_for_product(mandate.product_id)
+        if str(r.get("url") or "").casefold().rstrip("/") == group.casefold()
+    ]
+    if len(records) != 1 or records[0].get("kind") != "GROUP":
+        return None
+    saved = records[0]
+    previous = registry.hydrate_metadata(saved)
+    latest = latest_group_message(previous, group)
+    languages = project_languages(store, mandate.product_id)
+    if (
+        previous.get("audience_decision") != "CONFIRMED" or previous.get("telegram_entity_id") != message.peer
+        or group_suitability(previous, languages, now=now) != "ELIGIBLE"
+        or not latest or latest["message_id"] != old["message_id"] or latest.get("text") != old.get("text")
+        or timestamp(previous.get("source_checked_at")) > checked
+    ):
+        return None
+    # Retain the native standalone template for subsequent searches. Only the selected opportunity
+    # may switch to a reply. The new text doesn't renew older member-count or language evidence.
+    context = {
+        "recent_context": [row], "last_activity_at": row["published_at"],
+        "source_checked_at": checked_at, "source_post_category": "OTHER", "conversation_signals": [],
+        "group_size_checked_at": checked_at,
+        "member_count": message.member_count,
+    }
+    if message.member_count is None:
+        context["member_count"] = previous["member_count"]
+        context["group_size_checked_at"] = previous.get(
+            "group_size_checked_at", previous["source_checked_at"],
+        )
+    fresh = {**previous, **context}
+    retain_group_language(previous, fresh, now=now)
+    context["group_language_evidence"] = fresh.get("group_language_evidence")
+    if group_suitability(fresh, languages, now=now) != "ELIGIBLE":
+        return None
+    selected, reason = choose_group_format_with_reason(fresh, group, now=now)
+    if reason not in {"REPLY_QUESTION", "REPLY_REQUEST", "NO_CUE"} or not target_language_allowed(
+        selected, languages,
+    ):
+        return None
+    meta = {**item.metadata, **context, **selected, "contextual_group_reply": reason.startswith("REPLY_")}
+    meta["surface_capabilities"] = {
+        **selected["surface_capabilities"], "publisher_permission_verified": False,
+    }
+    for key in (
+        "publisher_participation_preflight", "publisher_comment_preflight", "autonomous_join_recoverable",
+    ):
+        meta.pop(key, None)
+    return MovedGroupTarget(old, message, meta, reason, saved, context)
 
 
 def explain_group_drafts(store, product_id, generation, selection, refresh):

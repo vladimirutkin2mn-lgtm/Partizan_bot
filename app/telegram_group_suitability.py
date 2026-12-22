@@ -147,6 +147,7 @@ def group_suitability(metadata: dict, languages=(), *, now=None) -> GroupSuitabi
         return "TOO_SMALL"
     checked = _stamp(metadata.get("source_checked_at"))
     messages = _messages(metadata, now)
+    size_checked = _stamp(metadata.get("group_size_checked_at", metadata.get("source_checked_at")))
     activity = group_activity_at(metadata, now=now)
     if activity and now - activity > _ACTIVITY:
         return "INACTIVE"
@@ -156,7 +157,8 @@ def group_suitability(metadata: dict, languages=(), *, now=None) -> GroupSuitabi
     version = metadata.get("group_evidence_version")
     if (
         type(version) is not int or version != GROUP_EVIDENCE_VERSION
-        or not checked or not timedelta(0) <= now - checked <= _MAX_CHECK_AGE
+        or not checked or not size_checked or size_checked > checked or checked > now
+        or now - size_checked > _MAX_CHECK_AGE
         or metadata.get("native_research_status") != "VERIFIED" or metadata.get("surface_kind") != "GROUP"
     ):
         return "RECHECK_REQUIRED"

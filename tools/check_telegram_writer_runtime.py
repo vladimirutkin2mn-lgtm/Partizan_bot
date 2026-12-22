@@ -4,6 +4,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 
 PROBE = """
 import json
@@ -17,6 +18,7 @@ print(json.dumps({
     "observed_at": datetime.now(UTC).isoformat(),
     "release_sha": os.environ.get("PARTIZAN_RELEASE_SHA", "unknown"),
     "telegram_writer_v18_enabled": settings.telegram_writer_v18_enabled,
+    "telegram_catalog_discovery_enabled": settings.telegram_catalog_discovery_enabled,
     "selected_writer": "v18.6" if settings.telegram_writer_v18_enabled else "legacy",
     "message_prompt_version": PROMPT_VERSION,
     "standalone_prompt_version": STANDALONE_PROMPT_VERSION,
@@ -44,6 +46,8 @@ def main() -> None:
         report = json.loads(completed.stdout)
         if report["release_sha"] != expected_release:
             raise RuntimeError(f"Writer probe found another release in {service}")
+        if service == "autonomous-growth-worker" and not report["telegram_catalog_discovery_enabled"]:
+            print("::warning::TGStat disabled. Check TELEGRAM_CATALOG_DISCOVERY_ENABLED.", file=sys.stderr)
         if report["telegram_writer_v18_enabled"] and (
             report["message_prompt_version"] != "telegram_message_v18_6"
             or report["standalone_prompt_version"] != "telegram_standalone_v18_6"

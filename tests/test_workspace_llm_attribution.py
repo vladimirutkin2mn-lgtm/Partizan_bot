@@ -110,7 +110,9 @@ async def test_discovery_rounds_use_unique_pilot_binding(pilot, monkeypatch, sha
         assert _active_scope.get() is None
         return {}
 
-    async def apply(_project_id, distribution, _preflight):
+    async def apply(_project_id, distribution, _preflight, *, mandate):
+        assert mandate.product_id == product_id
+        assert _active_scope.get() is None
         return distribution
 
     monkeypatch.setattr(service, "_preflight_live_comment_targets", preflight)

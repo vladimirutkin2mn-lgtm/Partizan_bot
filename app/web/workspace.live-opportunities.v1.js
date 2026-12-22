@@ -377,7 +377,22 @@
     ARCHIVED_POST_UNVERIFIED: ['The draft stayed in the archive. The original post could not be verified.', 'Черновик остался в архиве. Не удалось сверить исходный пост.'],
     ARCHIVED_POST_CHANGED: ['The post changed. The previous comment stayed in the archive.', 'Пост изменился. Прежний комментарий остался в архиве.'],
     ARCHIVED_LANGUAGE: ['The archived comment did not pass the language check.', 'Архивный комментарий не прошёл проверку языка.'],
-    ARCHIVED_RECHECK: ['The archived comment could not be matched to the current plan and sender.', 'Не удалось подтвердить соответствие архивного комментария текущему плану и отправителю.'],
+    ARCHIVED_RECHECK: ['The comment stayed in the archive. The earlier check did not record the exact reason.', 'Комментарий остался в архиве. В прежнем отчёте нет точной причины.'],
+    ARCHIVED_POLICY: ['Project or account settings do not allow a comment for review.', 'Настройки проекта или аккаунта не позволяют вернуть комментарий на согласование.'],
+    ARCHIVED_ACCOUNT: ['The original Telegram account or connection could not be confirmed.', 'Не удалось подтвердить исходный аккаунт Telegram или его подключение.'],
+    ARCHIVED_SENDER: ['The original sender is no longer available for channel comments.', 'Не удалось подтвердить, что прежний отправитель может комментировать посты каналов.'],
+    ARCHIVED_SLOT: ['The sender’s project assignment changed.', 'Изменилось назначение отправителя в проекте.'],
+    ARCHIVED_BASIS: ['The original draft details could not be verified.', 'Не удалось сверить исходные данные черновика.'],
+    ARCHIVED_REVISION: ['The draft or plan belongs to a different product version.', 'Версия продукта в черновике или плане отличается от текущей.'],
+    ARCHIVED_NO_PLAN: ['No matching plan for this post and sender.', 'Для поста и отправителя нет подходящего плана.'],
+    ARCHIVED_AMBIGUOUS: ['Several plans matched the same comment.', 'Для одного комментария подходят несколько планов.'],
+    ARCHIVED_OPPORTUNITY: ['Current post details could not be verified against the plan.', 'Не удалось сверить данные поста с текущим планом.'],
+    ARCHIVED_REGISTRY: ['The saved channel or its latest post could not be confirmed.', 'Не удалось подтвердить канал или его последний пост в списке сообществ.'],
+    ARCHIVED_ACCESS: ['A fresh access check for this post and sender is missing or expired.', 'Нет действующей проверки прав отправителя для этого поста.'],
+    ARCHIVED_ACCESS_SCOPE: ['The last access check did not cover this post.', 'Последняя проверка прав не относится к этому посту.'],
+    ARCHIVED_ACCESS_REPLACED: ['The comment stayed in the archive. A channel check replaced the post access check during this search.', 'Комментарий остался в архиве. Во время поиска проверка канала заменила проверку прав на конкретный пост.'],
+    ARCHIVED_CONFLICT: ['The draft or its plan changed during recovery.', 'При возврате изменились данные черновика или плана.'],
+    ARCHIVED_INVALID: ['Saved draft or plan data is incomplete or invalid.', 'Данные черновика или плана неполны или повреждены.'],
   };
   const selectionRow = (item, index) => {
     const handle = item?.handle;

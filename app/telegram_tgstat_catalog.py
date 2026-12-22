@@ -1,4 +1,4 @@
-"""Bounded opt-in public TGStat catalog reader; never a publisher or verifier.
+"""Bounded public TGStat catalog reader; never a publisher or verifier.
 
 Only a publicly documented category URL is fetched. CAPTCHA/403/rate limits
 are reported; there are no anti-bot bypasses or credentialed catalog calls.
@@ -49,7 +49,7 @@ class TGStatPublicCatalogTransport(Protocol):
 class _TGStatLinks(HTMLParser):
     """Extract only public TGStat peer links; never parse user rosters or messages."""
 
-    _PEER = re.compile(r"^/(?:[a-z]{2}/)?(chat|channel)/@([A-Za-z][A-Za-z0-9_]{4,31})/?$")
+    _PEER = re.compile(r"^/(?:[a-z]{2}/)?(chat|channel)/(?:@|%40)([A-Za-z][A-Za-z0-9_]{4,31})/?$")
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -115,7 +115,7 @@ class TGStatPublicCatalog:
         valid = {item[0] for item in _CATEGORY_TERMS}
         if category not in valid or surface not in {"chats", "channels"}:
             raise ValueError("Unexpected TGStat category or surface")
-        url = f"https://tgstat.com/ru/ratings/{surface}/{category}?sort=members"
+        url = f"https://tgstat.com/ru/ratings/{surface}/{category}/public?sort=members"
         try:
             async with httpx.AsyncClient(
                 timeout=8.0,
@@ -169,6 +169,29 @@ def _parse_time(value: object) -> datetime:
         return datetime.min.replace(tzinfo=UTC)
 
 
+def recent_catalog_miss(store, product, icps, *, project_id, audience_scope, surface) -> bool:
+    """A duplicate-only catalog page stays valid until its original 24-hour cooldown ends."""
+    key = str(product.id)
+    state = store.get(TGSTAT_CATALOG_RUN_NAMESPACE, key) or {}
+    checked = _parse_time(state.get("last_attempt_at"))
+    now = datetime.now(UTC)
+    category = _category_for(product, icps)
+    expected = {"CHANNEL": "channels", "GROUP": "chats"}.get(surface)
+    if (
+        not project_id or not category or not audience_scope or not expected
+        or state.get("project_id") != str(project_id) or state.get("product_id") != key
+        or state.get("audience_scope") != audience_scope or state.get("category") != category
+        or state.get("surface") != expected or state.get("source") != "TGSTAT_PUBLIC"
+        or state.get("status") != "NO_NEW_COMMUNITIES" or state.get("staged_count") != 0
+        or state.get("source_requests") != 1 or not now - TGSTAT_COOLDOWN < checked <= now
+        or _parse_time(state.get("next_attempt_at")) != checked + TGSTAT_COOLDOWN
+    ):
+        return False
+    claim_key = f"{key}:{checked.date().isoformat()}"
+    claim = store.get(TGSTAT_CATALOG_DAILY_CLAIM_NAMESPACE, claim_key) or {}
+    return claim.get("product_id") == key and claim.get("claimed_at") == state["last_attempt_at"]
+
+
 class TGStatCatalogExpansion:
     """One category-page fetch per product per day, persistent and fail-closed."""
 
@@ -185,6 +208,7 @@ class TGStatCatalogExpansion:
 
     async def replenish(
         self, product, icps, *, confirmed_count: int | None, now=None, surface_gaps=(),
+        project_id=None, audience_scope=None,
     ) -> dict:
         """Consult the catalog within its budget, using a count only for registry-based coverage."""
         product_id = getattr(product, "id", None)
@@ -220,6 +244,8 @@ class TGStatCatalogExpansion:
 
         state.update({
             "product_id": key,
+            "project_id": str(project_id) if project_id else None,
+            "audience_scope": audience_scope,
             "source": "TGSTAT_PUBLIC",
             "category": category,
             "surface": surface,

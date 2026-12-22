@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from app.community_first_audience_engine import (
@@ -21,6 +22,7 @@ from app.telegram_tgstat_catalog import (
     TGSTAT_CATALOG_RUN_NAMESPACE,
     TGStatCatalogError,
     TGStatCatalogExpansion,
+    TGStatPublicCatalog,
     _category_for,
     parse_tgstat_category_html,
 )
@@ -343,3 +345,44 @@ async def test_deficit_and_periodic_search_share_the_catalog_day_claim():
     assert len(catalog_source.calls) == 1
     assert later.last_catalog_status == "NOT_DUE"
     assert paid.calls == 0
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("surface", "kind"), [("CHANNEL", "channels"), ("GROUP", "chats")])
+async def test_production_catalog_uses_one_public_page_for_the_missing_format(monkeypatch, surface, kind):
+    from app.config import Settings
+
+    requests, store, product = [], MemoryRuntimeStateStore(), _product()
+    monkeypatch.delenv("TELEGRAM_PAID_DISCOVERY_ENABLED", raising=False)
+    monkeypatch.setenv("TELEGRAM_CATALOG_DISCOVERY_ENABLED", "true")
+    settings = Settings(_env_file=None)
+    assert settings.telegram_catalog_discovery_enabled and not settings.telegram_paid_discovery_enabled
+    monkeypatch.setattr("app.community_first_audience_engine.get_settings", lambda: settings)
+
+    def serve(request):
+        requests.append(request)
+        return httpx.Response(200, text=_html(kind).replace("@", "%40"),
+                              headers={"Content-Type": "text/html"})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr("app.telegram_tgstat_catalog.httpx.AsyncClient",
+                        lambda **kwargs: client(transport=httpx.MockTransport(serve), **kwargs))
+    engine = CommunityFirstAudienceIntelligenceEngine(PaidSpy(), store=store)
+    assert isinstance(engine._catalog_expansion._source, TGStatPublicCatalog)
+    for expected in ("STAGED_UNVERIFIED", "NOT_DUE"):
+        result = await engine._catalog_expansion.replenish(
+            product, [_icp()], confirmed_count=12, surface_gaps=(surface,),
+        )
+        assert result["status"] == expected
+    assert len(requests) == 1
+    request = requests[0]
+    assert str(request.url) == f"https://tgstat.com/ru/ratings/{kind}/erotica/public?sort=members"
+    assert request.method == "GET" and not request.content
+    assert "authorization" not in request.headers and "cookie" not in request.headers
+    row, = TelegramCommunityRegistry(store).list_for_product(product.id)
+    assert row["kind"] == surface and row["native_snapshot"]["handle"] == "femdom_discussion"
+    assert row["native_snapshot"]["native_research_status"] == "NOT_CHECKED"
+    assert not row["audience_fit"]["confirmed"]
+    monkeypatch.setenv("TELEGRAM_CATALOG_DISCOVERY_ENABLED", "false")
+    assert not Settings(_env_file=None).telegram_catalog_discovery_enabled

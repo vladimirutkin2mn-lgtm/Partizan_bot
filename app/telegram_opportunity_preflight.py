@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -17,13 +18,48 @@ from app.telegram_client_publishing import customer_telegram_client_publish_serv
 from app.telegram_comment_access import _send_messages_blocked, preflight_comment_access
 from app.telegram_community_restrictions import telegram_community_restriction_memory
 from app.telegram_participation_target import TelegramParticipationMode, channel_post_fingerprint
-from app.telegram_research import TelethonTelegramResearchTransport, latest_group_entry
+from app.telegram_public_post_links import referenced_public_posts
+from app.telegram_research import (
+    SAVED_TELEGRAM_POST_MAX_CHARS,
+    TelethonTelegramResearchTransport,
+    latest_group_entry,
+)
 
 
 @dataclass(frozen=True, slots=True)
 class TelegramCommentTarget:
     handle: str
     post_id: int
+
+
+@dataclass(frozen=True, slots=True)
+class GroupMessageSnapshot:
+    """Only a verified incoming text may be reconsidered by the manual draft planner."""
+
+    peer: int
+    number: int
+    published: datetime
+    text: str = field(repr=False)
+    member_count: int | None = None
+
+    @classmethod
+    def from_message(cls, message, entity, handle):
+        peer = getattr(entity, "id", None)
+        number = getattr(message, "id", None)
+        text = getattr(message, "message", None)
+        date = getattr(message, "date", None)
+        if (
+            type(peer) is not int or peer <= 0 or type(number) is not int or not 0 < number < 10**15
+            or getattr(getattr(message, "peer_id", None), "channel_id", None) != peer
+            or getattr(message, "out", None) is not False or getattr(message, "action", None) is not None
+            or getattr(message, "fwd_from", None) or getattr(message, "media", None)
+            or not isinstance(text, str) or not text.strip() or len(text) > SAVED_TELEGRAM_POST_MAX_CHARS
+            or not isinstance(date, datetime) or date.utcoffset() is None or date > datetime.now(UTC)
+            or referenced_public_posts(message, own_handle=handle)
+        ):
+            return None
+        count = getattr(entity, "participants_count", None)
+        return cls(peer, number, date.astimezone(UTC), text.strip(), count)
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +72,7 @@ class TelegramOpportunityPreflightResult:
     action_target_mode: str | None = None
     # Ephemeral proof from this exact latest-post check. Omitted from public_dict.
     latest_comment_post: str | None = field(default=None, repr=False, compare=False)
+    newer_group_message: GroupMessageSnapshot | None = field(default=None, repr=False, compare=False)
 
     @property
     def execution_ready(self) -> bool:
@@ -140,6 +177,7 @@ class TelegramOpportunityPreflightService:
         *,
         require_latest: bool = False,
         expected_group_message: tuple[int, str] | None = None,
+        recheck_group_message: GroupMessageSnapshot | None = None,
     ) -> TelegramOpportunityPreflightResult:
         """A contextual group reply binds the latest message to its native peer ID and text."""
         mode = str(action_target_mode or "").upper()
@@ -156,6 +194,7 @@ class TelegramOpportunityPreflightService:
                 self._check_group_target(
                     project_id, target_url, mode, require_latest=require_latest,
                     expected_group_message=expected_group_message,
+                    recheck_group_message=recheck_group_message,
                 ),
             )
         return TelegramOpportunityPreflightResult(
@@ -343,6 +382,7 @@ class TelegramOpportunityPreflightService:
         *,
         require_latest: bool = False,
         expected_group_message: tuple[int, str] | None = None,
+        recheck_group_message: GroupMessageSnapshot | None = None,
     ) -> TelegramOpportunityPreflightResult:
         require_message = mode == TelegramParticipationMode.GROUP_REPLY.value
         parsed = self._parse_public_target(target_url, require_message=require_message)
@@ -360,7 +400,12 @@ class TelegramOpportunityPreflightService:
                 reason=reason, action_target_mode=mode,
             )
 
-        if expected_group_message is not None:
+        if recheck_group_message:
+            if (not require_latest or expected_group_message is not None
+                    or (require_message and post_id != recheck_group_message.number)):
+                return failed("INVALID_GROUP_MESSAGE_CONTEXT")
+            peer = recheck_group_message.peer
+        elif expected_group_message is not None:
             peer, text = expected_group_message
             if (
                 not require_message or not require_latest or type(peer) is not int or peer <= 0
@@ -403,7 +448,19 @@ class TelegramOpportunityPreflightService:
             if not bool(getattr(entity, "megagroup", False)):
                 return failed("TARGET_IS_NOT_GROUP")
 
-            if require_message:
+            if recheck_group_message:
+                # A second move ends this attempt, including a switch to a standalone draft.
+                if getattr(entity, "id", None) != peer:
+                    return failed("TARGET_GROUP_CHANGED")
+                stage = "MESSAGE_LOOKUP_FAILED"
+                number = recheck_group_message.number
+                message = await self._post_for_check(client, entity, number, True)
+                message = await latest_group_entry(client, entity, peer, message, expected_id=number)
+                if not message or getattr(message, "id", None) != number:
+                    return failed("TARGET_NO_LONGER_LATEST" if message else "TARGET_NOT_FOUND")
+                if GroupMessageSnapshot.from_message(message, entity, handle) != recheck_group_message:
+                    return failed("TARGET_MESSAGE_CHANGED")
+            elif require_message:
                 if expected_group_message is not None and getattr(entity, "id", None) != peer:
                     return failed("TARGET_GROUP_CHANGED")
                 stage = "MESSAGE_LOOKUP_FAILED"
@@ -412,6 +469,15 @@ class TelegramOpportunityPreflightService:
                     # Skip a join notice, but keep the publisher's own post as a veto.
                     message = await latest_group_entry(client, entity, peer, message, expected_id=post_id)
                 if message is None or int(getattr(message, "id", 0) or 0) != post_id:
+                    if (
+                        expected_group_message and type(getattr(message, "id", None)) is int
+                        and message.id > post_id
+                    ):
+                        return TelegramOpportunityPreflightResult(
+                            status="PRECHECK_FAILED", handle=handle, post_id=post_id, action_target_mode=mode,
+                            reason="TARGET_NO_LONGER_LATEST",
+                            newer_group_message=GroupMessageSnapshot.from_message(message, entity, handle),
+                        )
                     return failed(
                         "TARGET_NO_LONGER_LATEST" if require_latest and message else "TARGET_NOT_FOUND"
                     )

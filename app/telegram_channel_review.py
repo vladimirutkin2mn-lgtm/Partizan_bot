@@ -12,7 +12,10 @@ from app.distribution_play_schemas import DistributionPlayGenerationResponse
 from app.distribution_schemas import CampaignSlotView
 from app.product_revisions import product_revision, require_current_result
 from app.telegram_community_registry import TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, TelegramCommunityRegistry
-from app.telegram_community_restrictions import TELEGRAM_PUBLISHER_ACCESS_NAMESPACE
+from app.telegram_community_restrictions import (
+    TELEGRAM_PUBLISHER_ACCESS_NAMESPACE,
+    TelegramCommunityRestrictionMemory,
+)
 from app.telegram_group_draft_scope import _checked_for_connection, group_sender_binding
 from app.telegram_message_cadence import CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE
 from app.telegram_participation_target import outdated_channel_post, saved_channel_post_fingerprint
@@ -27,11 +30,11 @@ _RESTORED = "telegram_comment_previous_play"
 
 
 def _verified_plan(store, project_id, product_id, action, *, restoring=False):
-    """Resolve one current play and retain its inputs for an atomic compare-and-swap."""
+    """Return a checked binding or the first failed condition, without disclosing raw data."""
     now = datetime.now(UTC)
     context = _review_context(store, project_id, product_id, now)
     if not context or "COMMENT" not in context[0].allowed_actions:
-        return None
+        return "ARCHIVED_POLICY"
     _, connection, guards = context
     account = connection["telegram_user_id"]
     meta = action.operational_metadata
@@ -44,11 +47,12 @@ def _verified_plan(store, project_id, product_id, action, *, restoring=False):
     if (
         action.platform != "TELEGRAM" or action.action_type != "COMMENT"
         or not target or not handle or type(peer) is not int or peer <= 0
-        or not prepared or not since or prepared > now
+        or not prepared or prepared > now
         or meta.get("customer_project_id") not in (None, str(project_id))
-        or (str(pinned) != str(account) if pinned is not None else since > prepared)
     ):
-        return None
+        return "ARCHIVED_INVALID"
+    if not since or (str(pinned) != str(account) if pinned is not None else since > prepared):
+        return "ARCHIVED_ACCOUNT"
     key = str(product_id)
 
     def read(namespace, row_id):
@@ -58,27 +62,38 @@ def _verified_plan(store, project_id, product_id, action, *, restoring=False):
         guards.append((namespace, str(row_id), row, row))
         return row
 
+    binding = group_sender_binding(store, product_id, project_id, account, now, action_type="COMMENT")
+    if (isinstance(binding, str) or binding.format_blocker
+            or binding.identity_id != action.distribution_identity_id):
+        return "ARCHIVED_SENDER"
+    if binding.slot_id != action.campaign_slot_id:
+        return "ARCHIVED_SLOT"
     identity = read(IDENTITY, action.distribution_identity_id)
     slot = CampaignSlotView.model_validate(read(SLOT, action.campaign_slot_id))
-    binding = group_sender_binding(store, product_id, project_id, account, now, action_type="COMMENT")
-    if (isinstance(binding, str) or binding.format_blocker or binding.slot_id != slot.id
-            or binding.identity_id != action.distribution_identity_id or identity["status"] != "ACTIVE"):
-        return None
-    basis = read(ACTION_BASIS_NAMESPACE, action.id)
+    if identity["status"] != "ACTIVE" or binding.slot_id != slot.id:
+        return "ARCHIVED_SENDER"
+    try:
+        basis = read(ACTION_BASIS_NAMESPACE, action.id)
+    except KeyError:
+        return "ARCHIVED_BASIS"
     product = read("product_intake", key)["product"]
     plan = DistributionPlayGenerationResponse.model_validate(read("distribution_play_generation", key))
     mapping = read("audience_distribution_map", key)
     refresh = read(REFRESH_NAMESPACE, key)
-    require_current_result(store, product_id, plan.product_revision_id)
-    require_current_result(store, product_id, mapping.get("product_revision_id"))
+    try:
+        require_current_result(store, product_id, plan.product_revision_id)
+        require_current_result(store, product_id, mapping.get("product_revision_id"))
+    except ValueError:
+        return "ARCHIVED_REVISION"
+    if basis.get("product_revision_id") != product_revision(product):
+        return "ARCHIVED_REVISION"
     if (
         plan.product_id != product_id or mapping["product_id"] != key
         or basis.get("product_id") != key or basis.get("action_id") != str(action.id)
         or basis.get("target_fingerprint") != content_fingerprint(action.target_url)
-        or basis.get("product_revision_id") != product_revision(product)
         or timestamp(basis.get("prepared_at")) != prepared
     ):
-        return None
+        return "ARCHIVED_BASIS"
 
     opportunities = {
         row["id"]: row for row in mapping["opportunities"]
@@ -92,16 +107,16 @@ def _verified_plan(store, project_id, product_id, action, *, restoring=False):
         and p.tactic_id == meta.get("tactic_id") and str(p.id) in refresh.get("telegram_play_ids", [])
     ]
     if len(matches) != 1:
-        return None
+        return "ARCHIVED_AMBIGUOUS" if matches else "ARCHIVED_NO_PLAN"
     play = matches[0]
     if restoring:
         if any(str(p.id) == meta.get("distribution_play_id") for p in plan.plays):
-            return None
+            return "ARCHIVED_CONFLICT"
     elif str(play.id) != meta.get("distribution_play_id") or action.opportunity_id != play.opportunity_id:
-        return None
+        return "ARCHIVED_NO_PLAN"
     row = read("audience_distribution_opportunity", play.opportunity_id)
     if row != opportunities[str(play.opportunity_id)] or row["icp_id"] != str(play.icp_id):
-        return None
+        return "ARCHIVED_OPPORTUNITY"
     native = row["metadata"]
     proof = saved_channel_post_fingerprint(native, target)
     if (
@@ -113,7 +128,7 @@ def _verified_plan(store, project_id, product_id, action, *, restoring=False):
         or outdated_channel_post(native, target, now)
         or telegram_handle(row.get("url")) != handle
     ):
-        return None
+        return "ARCHIVED_OPPORTUNITY"
     # Older actions have a bound peer and an archived native opportunity, but
     # no post digest. Never accept an editable draft summary as source evidence.
     original = meta.get("telegram_comment_post_sha256")
@@ -128,7 +143,7 @@ def _verified_plan(store, project_id, product_id, action, *, restoring=False):
         if not original:
             return "ARCHIVED_POST_UNVERIFIED"
     if proof != original:
-        return "ARCHIVED_POST_CHANGED" if restoring else None
+        return "ARCHIVED_POST_CHANGED"
 
     registry = TelegramCommunityRegistry(store)
     channels = [
@@ -136,19 +151,25 @@ def _verified_plan(store, project_id, product_id, action, *, restoring=False):
         if telegram_handle(channel.get("url")) == handle and channel["kind"] == "CHANNEL"
     ]
     if len(channels) != 1:
-        return None
+        return "ARCHIVED_REGISTRY"
     saved = registry.hydrate_metadata(read(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, channels[0]["id"]))
     if (
         saved.get("telegram_entity_id") != peer
         or CustomerTelegramCommunityService(store)._channel_post(project_id, handle, saved, now) != target
     ):
-        return None
-    read(TELEGRAM_PUBLISHER_ACCESS_NAMESPACE, f"{project_id}:{handle}")
+        return "ARCHIVED_REGISTRY"
+    check = native.get("publisher_comment_preflight") or {}
+    try:
+        access = read(TELEGRAM_PUBLISHER_ACCESS_NAMESPACE, f"{project_id}:{handle}")
+    except KeyError:
+        return "ARCHIVED_ACCESS"
+    if access.get("status") == "READY" and access.get("post_id") != check.get("post_id"):
+        return "ARCHIVED_ACCESS_SCOPE"
     if not _checked_for_connection(
-        store, project_id, product_id, connection, target, native.get("publisher_comment_preflight") or {},
+        store, project_id, product_id, connection, target, check,
         now, refresh=refresh, channel=True,
     ):
-        return None
+        return "ARCHIVED_ACCESS"
     return play, slot, account, proof, guards
 
 
@@ -171,10 +192,9 @@ def restore_channel_comments(store, project_id, product_id, preflight, record):
         mode, _, url = check.partition("|")
         if (
             mode == "CHANNEL_COMMENT" and result.status == "READY"
-            and getattr(result, "latest_comment_post", None)
             and preflight.channel_posts.get(telegram_handle(url)) == url
         ):
-            verified[url] = result.latest_comment_post
+            verified[url] = getattr(result, "latest_comment_post", None)
     if not verified or not preflight.publisher or not record.get("telegram_play_ids"):
         return
     outcomes: dict[str, CommentReview] = {}
@@ -208,18 +228,22 @@ def restore_channel_comments(store, project_id, product_id, preflight, record):
             ):
                 continue
             handle = telegram_handle(target)
-            outcomes.setdefault(handle, "ARCHIVED_RECHECK")
-            match = _verified_plan(store, project_id, product_id, action, restoring=True)
-            if not match:
+            if outcomes.get(handle) == "RESTORED":
                 continue
+            if not verified[target]:
+                outcomes[handle] = "ARCHIVED_POST_UNVERIFIED"
+                continue
+            outcomes[handle] = "ARCHIVED_INVALID"
+            match = _verified_plan(store, project_id, product_id, action, restoring=True)
             if isinstance(match, str):
                 outcomes[handle] = match
                 continue
             play, slot, account, proof, guards = match
-            if (
-                preflight.publisher[:2] != (project_id, str(account))
-                or str(play.id) not in record["telegram_play_ids"]
-            ):
+            if preflight.publisher[:2] != (project_id, str(account)):
+                outcomes[handle] = "ARCHIVED_ACCOUNT"
+                continue
+            if str(play.id) not in record["telegram_play_ids"]:
+                outcomes[handle] = "ARCHIVED_NO_PLAN"
                 continue
             if verified[target] != proof:
                 outcomes[handle] = "ARCHIVED_POST_CHANGED"
@@ -234,6 +258,7 @@ def restore_channel_comments(store, project_id, product_id, preflight, record):
                 "distribution_play_id": str(play.id), "customer_project_id": str(project_id),
                 "telegram_draft_account_id": str(account), "telegram_comment_post_sha256": proof,
             }
+            outcomes[handle] = "ARCHIVED_CONFLICT"
             execution.rebind_telegram_review(action, experiment, play, slot, updated, guards=guards)
             outcomes[handle] = "RESTORED"
         except (KeyError, TypeError, ValueError, AttributeError) as exc:
@@ -256,3 +281,49 @@ def _record_review_outcomes(store, product_id, record, outcomes):
     updated = {**record, "telegram_target_selection": {**selection, "targets": targets}}
     if targets != rows and store.compare_and_swap(REFRESH_NAMESPACE, str(product_id), record, updated):
         record.update(updated)
+
+
+def explain_legacy_access(store, project_id, product_id, selection, start, end):
+    """For pre-fix reports, show only verifiable evidence from the same completed run.
+
+    This enriches the response in memory. Never access Telegram or change the saved draft or verdict.
+    """
+    pending = [row for row in selection.targets if row.comment_review == "ARCHIVED_RECHECK"]
+    if not pending:
+        return
+    connection = store.get("customer_telegram_connection", str(project_id)) or {}
+    since = timestamp(connection.get("connected_at"))
+    mapping = store.get("audience_distribution_map", str(product_id)) or {}
+    if not since or since > start or mapping.get("product_id") != str(product_id):
+        return
+    items = mapping.get("opportunities")
+    if not isinstance(items, list):
+        return
+    memory = TelegramCommunityRestrictionMemory(store)
+    for row in pending:
+        latest = memory.latest_access(project_id, row.handle) or {}
+        observed = timestamp(latest.get("checked_at"))
+        if (
+            latest.get("project_id") != str(project_id) or latest.get("community_handle") != row.handle
+            or latest.get("status") != "READY" or "post_id" not in latest or latest["post_id"] is not None
+            or not observed or not start <= observed <= end
+        ):
+            continue
+        for item in items:
+            if (not isinstance(item, dict) or item.get("platform") != "TELEGRAM"
+                    or item.get("kind") != "CHANNEL"):
+                continue
+            native = item.get("metadata")
+            check = native.get("publisher_comment_preflight") if isinstance(native, dict) else None
+            if not isinstance(check, dict):
+                continue
+            checked = timestamp(check.get("checked_at"))
+            url = canonical_public_post(native.get("action_target_url"))
+            if (
+                checked and start <= checked < observed and check.get("status") == "READY"
+                and check.get("action_target_mode") == "CHANNEL_COMMENT" and check.get("handle") == row.handle
+                and url and telegram_handle(url) == row.handle
+                and check.get("post_id") == int(url.rsplit("/", 1)[1])
+            ):
+                row.comment_review = "ARCHIVED_ACCESS_REPLACED"
+                break

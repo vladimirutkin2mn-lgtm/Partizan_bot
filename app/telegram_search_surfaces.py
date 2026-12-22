@@ -15,6 +15,8 @@ from app.telegram_processed_targets import (
 )
 from app.telegram_public_post_links import canonical_public_post
 from app.telegram_publication_language import TelegramTargetLanguageError, language_for_target
+from app.telegram_search_requests import TelegramSearchRequests
+from app.telegram_target_selection import TelegramTargetSelection
 
 _ACTION = {"CHANNEL_COMMENT": "COMMENT", "GROUP_REPLY": "REPLY", "STANDALONE_POST": "STANDALONE_POST"}
 
@@ -32,6 +34,33 @@ def missing_surfaces(actions, channels: int, groups: int) -> tuple[str, ...]:
 def preferred_surface(gaps, last):
     """Start with a channel when both are missing, then alternate on successful reservations."""
     return next((kind for kind in gaps if kind != last), gaps[0] if gaps else None)
+
+
+def previous_shortage(store, product_id, project_id, surface) -> bool:
+    """Corroborate a registry estimate with a completed search for this active project."""
+    if not project_id or surface not in {"CHANNEL", "GROUP"}:
+        return False
+    key = str(product_id)
+    project = store.get("customer_acquisition_projects", str(project_id)) or {}
+    mandate = store.get("growth_mandate", key) or {}
+    run = store.get("autonomous_opportunity_refresh", key) or {}
+    eligible = run.get("telegram_draftable_target_count")
+    last_success = timestamp(run.get("last_success_at"))
+    now = datetime.now(UTC)
+    if (
+        project.get("product_id") != key or project.get("id") != str(project_id)
+        or (project.get("channel_publisher_modes") or {}).get("TELEGRAM") != "CLIENT_OWNED"
+        or not TelegramSearchRequests(store).discovery_allowed(project_id, product_id, now=now)
+        or surface not in missing_surfaces(mandate.get("allowed_actions") or [], 0, 0)
+        or run.get("product_id") != key or run.get("status") != "REFRESHED"
+        or not last_success or not now - RECHECK_INTERVAL < last_success <= now
+        or run.get("telegram_preflight_project_id") != str(project_id) or type(eligible) is not int
+    ):
+        return False
+    selection = TelegramTargetSelection.from_saved(run.get("telegram_target_selection"), eligible)
+    if not selection:
+        return False
+    return (selection.draftable_channels if surface == "CHANNEL" else selection.draftable_groups) == 0
 
 
 def target_language_allowed(metadata, languages) -> bool:

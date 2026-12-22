@@ -19,6 +19,7 @@ from app.autonomous_opportunity_refresh import (
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
 from app.customer_telegram_activity import CustomerTelegramActivityService, CustomerTelegramActivityView
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_channel_review import explain_legacy_access
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_discovery_stage_queue import (
     TELEGRAM_DISCOVERY_STAGE_NAMESPACE,
@@ -78,7 +79,15 @@ _PUBLIC_REASON_TEXT = {
     "NO_VALID_COMMUNITIES": "No valid public communities in the catalog response",
     "RETRYABLE_FAILED": "Research source failed; can retry later",
     "PAID_SEARCH_DISABLED": "Optional paid research is turned off",
+    "WEB_PROVIDER_UNAVAILABLE": "No paid search provider is connected",
+    "ADAPTIVE_FREE_ONLY": "Additional passes use free search sources only",
+    "FREE_LEADS_PENDING": "New communities from free sources need verification first",
+    "NATIVE_FORMAT_NOT_CONFIRMED": "Telegram must complete a search for the missing format with no match",
+    "SHORTAGE_UNCONFIRMED": "No recent search confirms a shortage of this format for the active project",
+    "NO_ELIGIBLE_WEB_QUERY": "No web query matches the language and format of the Telegram search",
     "NATIVE_SEARCH_NOT_COMPLETED": "Waiting for a completed Telegram search",
+    "RECENT_CATALOG_NO_NEW_COMMUNITIES": "The latest valid catalog check found only saved communities",
+    "RESPONSE_TOO_LARGE": "The public catalog page exceeded the size limit",
     "CATALOG_NOT_EXHAUSTED": "Waiting for the public catalog stage",
     "COST_ENVELOPE_NOT_CONFIGURED": "Optional research budget is not configured",
     "MONTHLY_BUDGET_EXHAUSTED": "Optional research budget is exhausted",
@@ -266,6 +275,8 @@ class CustomerTelegramDiscoveryService:
                 if stage_status == "PENDING"
                 else _PUBLIC_REASON_TEXT.get(reason, self._fallback_detail(stage_status))
             )
+            if stage == "catalog" and reason == "NO_NEW_COMMUNITIES":
+                detail = "The public catalog returned only saved communities"
             source_code = str(row.get("source") or "")
             query = str(row.get("query") or "").strip()
             stages.append(
@@ -330,6 +341,10 @@ class CustomerTelegramDiscoveryService:
                 view.target_selection = TelegramTargetSelection.from_saved(
                     saved["telegram_target_selection"], available,
                 )
+                if view.target_selection:
+                    explain_legacy_access(
+                        self._store, project_id, product_id, view.target_selection, start, end,
+                    )
         view.rounds = self._search_rounds(
             product_id, saved.get("telegram_round_ids"), start, end, include_handles=sole_project,
         )

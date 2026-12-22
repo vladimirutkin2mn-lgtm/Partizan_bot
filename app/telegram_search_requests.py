@@ -52,6 +52,11 @@ class TelegramSearchRequests:
     def __init__(self, store: RuntimeStateStore):
         self.store = store
 
+    def discovery_allowed(self, project_id: UUID, product_id: UUID, *, now: datetime) -> bool:
+        """Recheck search permissions without consuming or scheduling a manual request."""
+        scope = self._scope(project_id, now)
+        return not scope.blocked and scope.product == str(product_id)
+
     def _scope(self, project_id: UUID, now: datetime) -> _Scope:
         project = self.store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
         try:

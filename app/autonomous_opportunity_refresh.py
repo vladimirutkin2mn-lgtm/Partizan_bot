@@ -46,7 +46,12 @@ from app.telegram_discovery_strategy import (
     MAX_ADAPTIVE_DISCOVERY_ROUNDS,
     TARGET_READY_TELEGRAM_OPPORTUNITIES,
 )
-from app.telegram_group_discovery import choose_manual_group_targets, explain_group_drafts
+from app.telegram_group_discovery import (
+    MovedGroupTarget,
+    choose_manual_group_targets,
+    explain_group_drafts,
+    moved_group_target,
+)
 from app.telegram_group_draft_history import group_is_reserved, pending_group_review_scopes
 from app.telegram_group_format import latest_group_message
 from app.telegram_group_suitability import group_suitability
@@ -156,6 +161,7 @@ class _RefreshPreflight:
     contextual_replies: dict[str, str] = field(default_factory=dict)
     group_evidence: dict[UUID, tuple[str, int | None]] = field(default_factory=dict)
     checked_messages: dict[str, tuple[int, str]] = field(default_factory=dict)
+    retried_groups: dict[int, MovedGroupTarget | None] = field(default_factory=dict)
     channel_posts: dict[str, str | None] = field(default_factory=dict)
 
     def surface_gaps(self, mandate) -> tuple[str, ...]:
@@ -172,6 +178,7 @@ class _RefreshPreflight:
             self.publisher = publisher
             self.checked.clear()
             self.checked_messages.clear()
+            self.retried_groups = dict.fromkeys(self.retried_groups)
             self.current.clear()
             self.selection = None
 
@@ -951,7 +958,7 @@ class AutonomousOpportunityRefreshService:
         preflight.group_evidence.clear()
         distribution, preflight.contextual_replies = choose_manual_group_targets(
             self._store, project_id, mandate, distribution, self._restrictions, failed=failed,
-            evidence=preflight.group_evidence,
+            evidence=preflight.group_evidence, moved=preflight.retried_groups,
         )
         if prior:
             for item in distribution.opportunities:
@@ -959,7 +966,9 @@ class AutonomousOpportunityRefreshService:
                 if handle in prior and item.metadata.get("action_target_url") == failed[handle]:
                     preflight.group_evidence[item.id] = prior[handle]
         await self._preflight_live_comment_targets(project_id, preflight)
-        return await self._apply_comment_preflight_to_distribution(project_id, distribution, preflight)
+        return await self._apply_comment_preflight_to_distribution(
+            project_id, distribution, preflight, mandate=mandate,
+        )
 
     async def _preflight_live_comment_targets(
         self,
@@ -997,6 +1006,8 @@ class AutonomousOpportunityRefreshService:
         project_id: UUID,
         distribution,
         preflight: _RefreshPreflight,
+        *,
+        mandate: GrowthMandateView | None = None,
     ):
         """Apply the exact observed result and timestamp to each Telegram action target."""
         opportunities = list(getattr(distribution, "opportunities", []) or [])
@@ -1051,6 +1062,35 @@ class AutonomousOpportunityRefreshService:
                 project_id, target_url, mode, preflight, check_if_new=native_surface == "AVAILABLE",
                 expected_group_message=expected,
             )
+            if (
+                expected and observed and preflight.publisher and mandate
+                and observed[0].status == "PRECHECK_FAILED"
+                and observed[0].reason == "TARGET_NO_LONGER_LATEST"
+                and (newer := getattr(observed[0], "newer_group_message", None))
+                and newer.peer not in preflight.retried_groups
+            ):
+                # Only one move per peer in the whole refresh, including adaptive passes.
+                preflight.retried_groups[newer.peer] = None
+                moved = moved_group_target(
+                    self._store, project_id, mandate, opportunity,
+                    self._restrictions, newer, observed[1],
+                )
+                if moved:
+                    preflight.current.pop(self._preflight_key(target_url, mode), None)
+                    metadata = moved.metadata
+                    preflight.group_evidence[opportunity.id] = (moved.reason, newer.number)
+                    preflight.retried_groups[newer.peer] = moved
+                    target_url, mode = metadata["action_target_url"], metadata["action_target_mode"]
+                    if mode == "GROUP_REPLY":
+                        preflight.contextual_replies[channel] = target_url
+                    else:
+                        preflight.contextual_replies.pop(channel, None)
+                    capability = _CAPABILITY_BY_MODE[mode]
+                    capabilities = dict(metadata["surface_capabilities"])
+                    native_surface = metadata[f"native_{capability}_surface"] = capabilities[capability]
+                    observed = await self._observe_target(
+                        project_id, target_url, mode, preflight, moved=moved,
+                    )
             if observed is None:
                 result = TelegramOpportunityPreflightResult(
                     status="NO_DISCUSSION" if mode == "CHANNEL_COMMENT" and not stale_post
@@ -1155,6 +1195,13 @@ class AutonomousOpportunityRefreshService:
         # conflicting handle-level observation calls for another exact-target check.
         latest = self._restrictions.latest_access(project_id, handle) or {}
         latest_at = timestamp(latest.get("checked_at"))
+        # An adaptive registry read can overwrite READY(post) with READY(channel).
+        # The latter is not proof of write access to this post's discussion.
+        if (
+            result.status == "READY" and getattr(result, "action_target_mode", None) == "CHANNEL_COMMENT"
+            and latest and (latest.get("status") != "READY" or latest.get("post_id") != result.post_id)
+        ):
+            return False
         if latest_at and latest_at > datetime.fromisoformat(checked_at):
             if result.status == "READY" and latest.get("status") != "READY":
                 return False
@@ -1165,19 +1212,24 @@ class AutonomousOpportunityRefreshService:
     async def _observe_target(
         self, project_id: UUID, target_url: str, mode: str, preflight: _RefreshPreflight,
         *, check_if_new: bool = True, expected_group_message: tuple[int, str] | None = None,
+        moved: MovedGroupTarget | None = None,
     ) -> tuple[TelegramOpportunityPreflightResult, str] | None:
         publisher = self._publisher_scope(project_id)
         preflight.bind(publisher)
         key = self._preflight_key(target_url, mode)
-        observed = preflight.checked.get(key)
+        observed = None if moved else preflight.checked.get(key)
         contextual = mode == "GROUP_REPLY" and target_url == preflight.contextual_replies.get(
             telegram_handle(target_url)
         )
         if (contextual and observed and observed[0].execution_ready
                 and preflight.checked_messages.get(key) != expected_group_message):
             observed = None
+        moved_standalone = mode == "STANDALONE_POST" and any(
+            prior and prior.metadata["action_target_url"] == target_url
+            for prior in preflight.retried_groups.values()
+        )
         if publisher is not None and observed is not None and (
-            key in preflight.current or (contextual and not observed[0].execution_ready)
+            key in preflight.current or ((contextual or moved_standalone) and not observed[0].execution_ready)
             or self._cached_target_still_applies(project_id, target_url, observed)
         ):
             if key not in preflight.current:
@@ -1188,7 +1240,13 @@ class AutonomousOpportunityRefreshService:
             return observed
         if not check_if_new:
             return None
-        if contextual:
+        if moved:
+            result = await self._telegram_preflight.check_target(
+                project_id, target_url, mode, require_latest=True,
+                recheck_group_message=moved.message,
+            )
+            expected_group_message = moved.message.peer, moved.message.text
+        elif contextual:
             result = await self._telegram_preflight.check_target(
                 project_id, target_url, mode, require_latest=True,
                 expected_group_message=expected_group_message,
@@ -1204,6 +1262,13 @@ class AutonomousOpportunityRefreshService:
             )
             # The replacement account has not checked this target.
             return result, checked_at
+        if moved and result.execution_ready and not TelegramCommunityRegistry(
+            self._store,
+        ).replace_group_context(moved.saved, moved.context):
+            result = TelegramOpportunityPreflightResult(
+                status="PRECHECK_FAILED", handle=result.handle, post_id=result.post_id,
+                reason="TARGET_MESSAGE_CHANGED", action_target_mode=mode,
+            )
         if contextual and expected_group_message:
             preflight.checked_messages[key] = expected_group_message
         preflight.checked[key] = result, checked_at

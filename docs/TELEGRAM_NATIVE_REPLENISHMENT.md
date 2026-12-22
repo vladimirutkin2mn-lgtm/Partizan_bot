@@ -1,8 +1,5 @@
 # Telegram registry replenishment: native-first under sparse coverage
 
-This is the first incremental slice after PR #505, isolated from actual Telegram
-publication, profile changes, and any paid web discovery.
-
 ## Trigger and source priority
 
 For Telegram products with **zero or more** saved communities, the autonomous
@@ -12,7 +9,7 @@ CommunityFirstAudienceIntelligenceEngine:
    Telethon known-peer inspector;
 2. counts only communities that have confirmed audience fit, a VERIFIED native
    snapshot and no JOIN_REQUIRED restriction;
-3. when the count is below **three**, attempts **one** native public search query
+3. when the count is below **three** or a permitted format is missing, attempts one query
    through the configured Telegram research session;
 4. keeps adaptive searches with new hints on the same saved-registry path,
    rather than letting an adaptive round invoke paid web search;
@@ -21,8 +18,9 @@ CommunityFirstAudienceIntelligenceEngine:
 6. preserves the saved communities even when native expansion fails or returns
    nothing.
 
-No paid web search is issued for this saved-registry path. The new path does not
-join communities, publish content, modify profiles or initiate dialogs.
+A missing format in a saved registry may qualify for optional web research
+only under the [paid discovery rules](TELEGRAM_PAID_SEARCH_BUDGET.md).
+The search itself cannot join communities, publish or modify profiles.
 
 ## Budget, retry, diagnostics
 
@@ -38,17 +36,15 @@ join communities, publish content, modify profiles or initiate dialogs.
   attempted query, status (STARTED, FOUND, NO_FIT_MATCH, RETRYABLE_FAILED),
   candidate count, error type (not provider secrets), last attempt timestamp
   and recent query hashes.
-- A native API error leaves historic VERIFIED snapshots intact. There is **no
-  automatic paid fallback** from the saved-registry native search path.
+- A native API error preserves historic VERIFIED snapshots and blocks paid fallback.
 
-## Intentional limits of this PR
+## Limits
 
 - **Empty registries now bootstrap with native Telegram search** using the
   same product-level native cooldown, query history and canonical registry.
   A successful native candidate skips all Telegram web discovery for that run.
 - Paid Telegram web discovery is **off by default**. Operators may explicitly
-  set `TELEGRAM_PAID_DISCOVERY_ENABLED=true` for a last-resort fallback when
-  native search leaves the registry empty. The OpenAI web provider is
+  enable the fallback and configure both required budget estimates. The OpenAI web provider is
   atomically limited to **one Telegram query per product per UTC day**,
   including provider failures and adaptive rounds; other enabled platform
   searches are not affected.
