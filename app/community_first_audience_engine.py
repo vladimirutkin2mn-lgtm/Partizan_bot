@@ -24,7 +24,7 @@ from app.search import OpenAIWebSearchProvider, SearchProvider
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
 from app.telegram_discovery_strategy import ExpandedAudienceIntelligenceEngine
 from app.telegram_legacy_registry_bootstrap import stage_legacy_telegram_communities
-from app.telegram_linked_community_leads import stage_linked_community_leads, stage_linked_handles
+from app.telegram_linked_community_leads import scan_linked_communities
 from app.telegram_paid_discovery_budget import (
     TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE as TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE,
 )
@@ -197,8 +197,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             legacy_reuse = stage_legacy_telegram_communities(self._store, product.id)
             self.last_legacy_reuse = legacy_reuse
             # Stage references before the observed post can be replaced by a fresh native snapshot.
-            linked_handles = stage_linked_handles(self._store, product.id)
-            linked_count = len(linked_handles)
+            linked_handles = self._stage_telegram_links(product.id, queue)
             batch_report = {}
             registered = await telegram_adapter.refresh_registered(
                 product, icps, batch_report=batch_report, linked_handles=linked_handles,
@@ -231,7 +230,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             saved = bool(registered) or bool(gaps and telegram_adapter._registry.list_for_product(product.id))
             new_communities, catalog_result = await self._free_telegram_sources(
                 telegram_adapter, product, icps, queue, confirmed_count=registry_coverage,
-                staged_legacy=bool(legacy_reuse["staged_research_only"]), linked_count=linked_count,
+                staged_legacy=bool(legacy_reuse["staged_research_only"]), linked_count=len(linked_handles),
                 language_coverage=coverage, surface_gaps=gaps,
             )
             registry_raw = [
@@ -461,14 +460,19 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         queue.mark("paid", "NOT_APPLICABLE", reason="PERIODIC_PROSPECTING", source="OPENAI_WEB")
         self.last_telegram_stage_queue = queue.snapshot()
 
+    def _stage_telegram_links(self, product_id, queue) -> tuple[str, ...]:
+        # Record this local scan before a network refresh can fail or replace the source post.
+        scan = scan_linked_communities(self._store, product_id)
+        if queue is not None:
+            queue.record_linked_leads(len(scan.handles), diagnostics=scan.diagnostics)
+        return scan.handles
+
     async def _free_telegram_sources(
         self, adapter, product, icps, queue, *, confirmed_count, staged_legacy=False,
         prospect_only=False, linked_count=None, language_coverage=None, surface_gaps=(),
     ):
         if linked_count is None:
-            linked_count = stage_linked_community_leads(self._store, product.id)
-        if queue is not None:
-            queue.record_linked_leads(linked_count)
+            linked_count = len(self._stage_telegram_links(product.id, queue))
         if staged_legacy and confirmed_count is not None:
             candidates = []
             if queue is not None:

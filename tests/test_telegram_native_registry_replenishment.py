@@ -747,6 +747,8 @@ async def test_periodic_search_stages_unassessed_native_peers_without_rechecking
     await engine.prospect_telegram(product, [icp])
     stages = {r["stage"]: r for r in engine.last_telegram_stage_queue["stages"]}
     assert stages["native"]["status"] == "STAGED_UNVERIFIED"
+    assert stages["registry"]["link_diagnostics"]["found"] == 0
+    assert stages["registry"]["link_diagnostics"]["sources"] == 5
     assert stages["native"]["candidate_count"] == 1
     assert stages["native"]["query"] == native.search_queries[0]
     assert stages["paid"]["status"] == "NOT_APPLICABLE"
@@ -1023,7 +1025,10 @@ async def test_new_button_gets_one_existing_slot_during_an_unfinished_registry_r
     assert len(inspected) == 3
     assert set(inspected) == {"saved_femdom_1", "saved_femdom_2", "saved_femdom_19"}
     assert store.get(cursor, str(product.id))["rotation"] == rotation[2:]
-    assert engine.last_telegram_stage_queue["stages"][0]["linked_community_count"] == 2
+    stage = engine.last_telegram_stage_queue["stages"][0]
+    assert stage["linked_community_count"] == 2
+    assert stage["link_diagnostics"]["sources"] == 18
+    assert stage["link_diagnostics"]["found"] == stage["link_diagnostics"]["added"] == 2
     assert web.calls == 0
 
 

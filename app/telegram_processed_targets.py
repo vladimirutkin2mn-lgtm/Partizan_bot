@@ -75,6 +75,18 @@ def _target_history(store: RuntimeStateStore, product_id: UUID, identity_id):
         actor = action.get("distribution_identity_id")
         action_type, status = action.get("action_type"), action.get("status")
         metadata = action.get("operational_metadata") or {}
+        # An ordinary standalone draft has a deterministic ID. After recovery
+        # its original sender still needs the ID in the retry history. The
+        # conversation reservation handles open previews separately.
+        if (
+            action_type == "STANDALONE_POST" and metadata.get("telegram_group_review_only")
+            and metadata.get("telegram_group_original_identity")
+        ):
+            actor = metadata["telegram_group_original_identity"]
+            if identity_id is _ALL_IDENTITIES or str(actor) == str(identity_id):
+                key = telegram_target_key(action_type, action["target_url"])
+                yield str(actor), key, action_id, False, status
+            continue
         # A skipped preview never had a distribution identity. Preserve the
         # owner's decision for that exact message when a sender becomes eligible.
         if (

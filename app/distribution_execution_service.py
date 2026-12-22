@@ -334,6 +334,17 @@ class InMemoryDistributionExecutionService:
             peer = telegram_target_peer(opportunity.metadata)
             if peer and peer > 0:
                 operational_metadata["telegram_target_entity_id"] = peer
+        if (
+            play.platform == DistributionPlatform.TELEGRAM and telegram_group_review is None
+            and play.opportunity_kind == "GROUP" and play.action_type in {"REPLY", "STANDALONE_POST"}
+            and operational_metadata.get("telegram_target_entity_id")
+        ):
+            operational_metadata.update(group_context_marker(opportunity))
+            if play.selected_identity_id and not operational_metadata.get("telegram_draft_account_id"):
+                identity = distribution_control_plane_service.get_identity(play.selected_identity_id)
+                sender = identity.profile_config.get("telegram_user_id")
+                if type(sender) is int and sender > 0:
+                    operational_metadata["telegram_draft_account_id"] = str(sender)
         if meta_preview is not None:
             operational_metadata["meta_preview"] = MetaPreviewReference(
                 project_id=meta_preview.project_id, version=meta_preview.version,

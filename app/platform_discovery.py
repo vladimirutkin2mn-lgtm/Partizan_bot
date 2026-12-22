@@ -289,6 +289,8 @@ class TelegramDiscoveryAdapter(PlatformDiscoveryAdapter):
                     "linked_post_urls": list(item.linked_post_urls),
                     **({"linked_community_urls": list(item.linked_community_urls)}
                        if item.linked_community_urls else {}),
+                    **({"linked_url_exclusions": dict(item.linked_url_exclusions)}
+                       if item.linked_url_exclusions else {}),
                     "media_present": item.media_present,
                     "media_kind": item.media_kind,
                     "album_group_id": item.album_group_id,

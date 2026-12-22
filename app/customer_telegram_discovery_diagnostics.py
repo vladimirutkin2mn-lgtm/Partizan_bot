@@ -33,6 +33,7 @@ from app.telegram_discovery_stage_queue import (
     public_candidate_ref,
 )
 from app.telegram_discovery_strategy import MAX_ADAPTIVE_DISCOVERY_ROUNDS
+from app.telegram_linked_community_leads import public_link_diagnostics
 from app.telegram_search_requests import ManualSearchView, TelegramSearchRequests
 from app.telegram_target_selection import TelegramTargetSelection
 
@@ -134,6 +135,7 @@ class CustomerTelegramDiscoveryStageView(BaseModel):
     )
     next_attempt_at: datetime | None = None
     linked_community_count: int | None = Field(default=None, ge=0)
+    link_diagnostics: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CustomerTelegramProspectingView(BaseModel):
@@ -334,6 +336,9 @@ class CustomerTelegramDiscoveryService:
                     candidate_count=max(0, int(row.get("candidate_count") or 0)),
                     next_attempt_at=self._timestamp(row.get("next_attempt_at")),
                     linked_community_count=row.get("linked_community_count"),
+                    link_diagnostics=public_link_diagnostics(
+                        stage, row.get("linked_community_count"), row.get("link_diagnostics"),
+                    ),
                 )
             )
 

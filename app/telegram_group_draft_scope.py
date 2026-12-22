@@ -389,23 +389,26 @@ def find_group_draft_scope(
     return result if isinstance(result, TelegramGroupDraftScope) else None
 
 
-def ready_group_replacement_scope(store, product_id, play, *, refresh=None) -> TelegramGroupDraftScope | None:
+def ready_group_review_scope(store, product_id, play, *, refresh=None) -> TelegramGroupDraftScope | None:
     """A READY plan may replace a stale preview only through the same manual review path.
 
     During discovery the in-progress refresh is diagnostic only. Preparation
     and the final write must independently resolve the persisted evidence.
     """
-    from app.telegram_group_draft_history import group_review_decision
-
     if (
         play.status != "READY" or play.platform != "TELEGRAM"
         or play.action_type not in {"REPLY", "STANDALONE_POST"}
     ):
         return None
     scope = _resolve_scope(store, product_id, play, datetime.now(UTC), executable=True, refresh=refresh)
-    if isinstance(scope, str) or group_review_decision(store, play, scope) != "REPLACE":
-        return None
-    return scope
+    return None if isinstance(scope, str) else scope
+
+
+def ready_group_replacement_scope(store, product_id, play, *, refresh=None) -> TelegramGroupDraftScope | None:
+    from app.telegram_group_draft_history import group_review_decision
+
+    scope = ready_group_review_scope(store, product_id, play, refresh=refresh)
+    return scope if scope and group_review_decision(store, play, scope) == "REPLACE" else None
 
 
 def ready_group_replacements(store, product_id, pending: set[UUID]) -> dict[UUID, UUID]:
@@ -634,6 +637,12 @@ def resolve_group_review(store, product_id, project_id, action) -> GroupReviewRe
         if not ready:
             reasons.add("GROUP_IDENTITY_REQUIRED")
             planned_senders.add(None)
+            continue
+        if (
+            meta.get("telegram_group_original_identity") not in (None, str(scope.identity_id))
+            or meta.get("telegram_group_original_slot") not in (None, str(scope.campaign_slot_id))
+        ):
+            reasons.add("GROUP_IDENTITY_REQUIRED")
             continue
         if bound and (
             meta.get("distribution_play_id") != str(play.id)

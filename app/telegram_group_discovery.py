@@ -17,7 +17,7 @@ from app.telegram_group_draft_history import (
     group_review_decision,
     pending_group_review_scopes,
 )
-from app.telegram_group_draft_scope import find_group_draft_scope, ready_group_replacement_scope
+from app.telegram_group_draft_scope import find_group_draft_scope, ready_group_review_scope
 from app.telegram_group_format import (
     GROUP_REPLY_WINDOW,
     choose_group_format_with_reason,
@@ -266,11 +266,13 @@ def explain_group_drafts(store, product_id, generation, selection, refresh):
         if play.status == "READY" and has_open_drafts:
             # A replaceable preview still occupies the conversation. Do not count
             # another target or label the sender ineligible.
-            scope = ready_group_replacement_scope(store, product_id, play, refresh=refresh)
+            scope = ready_group_review_scope(store, product_id, play, refresh=refresh)
             if scope:
                 row = rows.get((telegram_handle(scope.target_url), mode))
                 if row and row.reason == "PENDING":
-                    row.draft_reason = "REPLACE"
+                    decision = group_review_decision(store, play, scope)
+                    if decision in {"REPLACE", "RECENT", "UNCHANGED", "NO_FRESH_CONTEXT"}:
+                        row.draft_reason = decision
             continue
         if play.status != "BLOCKED":
             continue

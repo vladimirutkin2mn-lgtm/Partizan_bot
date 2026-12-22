@@ -8,6 +8,7 @@ from telethon.tl import types
 from app.platform_discovery import TelegramDiscoveryAdapter
 from app.telegram_public_post_links import (
     canonical_public_post,
+    message_references,
     referenced_public_communities,
     referenced_public_posts,
 )
@@ -69,7 +70,11 @@ def test_native_snapshot_retains_referenced_posts_as_unverified_leads():
         message="Другой канал: https://t.me/bizarreclubmsk/7552",
         date=datetime(2026, 10, 24, tzinfo=UTC),
         entities=[SimpleNamespace(url="https://t.me/related_channel")],
-        buttons=[[SimpleNamespace(url="https://telegram.me/partner_channel?campaign=private")]],
+        buttons=[[
+            SimpleNamespace(url="https://telegram.me/partner_channel?campaign=private"),
+            SimpleNamespace(url="https://t.me/+private_invite"),
+            SimpleNamespace(url="https://t.me/discount_bot?start=hidden"),
+        ]],
     )
     snap = transport._snapshot(entity, full, [message], query="")
     assert snap.recent_context[0].linked_post_urls == (
@@ -87,7 +92,8 @@ def test_native_snapshot_retains_referenced_posts_as_unverified_leads():
     assert md["recent_context"][0]["linked_community_urls"] == [
         "https://t.me/related_channel", "https://t.me/partner_channel",
     ]
-    assert "campaign" not in str(md)
+    assert md["recent_context"][0]["linked_url_exclusions"] == {"private": 1, "bot": 1}
+    assert not any(secret in str(md) for secret in ("campaign", "private_invite", "discount_bot"))
     assert md["action_target_url"] is None
     assert md["surface_capabilities"]["comment"] == (
         SurfaceAvailability.UNAVAILABLE.value
@@ -130,3 +136,23 @@ def test_plain_button_in_native_markup_without_chat_context():
     assert referenced_public_communities(message, own_handle="current_channel") == (
         "https://t.me/partner_public",
     )
+
+
+def test_hidden_link_exclusions_count_only_telegram_destinations_and_retain_no_secrets():
+    msg = SimpleNamespace(
+        message="t.me/featured_post/12",
+        entities=[SimpleNamespace(url="https://t.me/featured_post/12?ref=token")],
+        buttons=[[SimpleNamespace(url=url) for url in (
+            "https://t.me/s/featured_channel", "https://t.me/own_channel/12", "t.me/own_channel",
+            "https://t.me/featured_channel#tracking", "https://t.me/over_budget/13",
+            "https://t.me/more_channels", "t.me/+invite", "t.me/c/124/66", "t.me/joinchat/invite",
+            "t.me/share?url=sensitive", "t.me/login", "t.me/news_bot?start=payload",
+            "https://example.org/t.me/external", "https://t.me@example.org/external",
+        )]],
+    )
+    posts, communities, exclusions = message_references(msg, own_handle="own_channel", max_refs=1)
+    assert posts == ("https://t.me/featured_post/12",)
+    assert communities == ("https://t.me/featured_channel",)
+    assert exclusions == {
+        "duplicate": 2, "self_link": 2, "deferred": 2, "private": 3, "unsupported": 2, "bot": 1,
+    }
