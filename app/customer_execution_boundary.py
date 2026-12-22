@@ -30,7 +30,8 @@ def is_telegram_group_review_only(action: DistributionActionView) -> bool:
 
 
 def telegram_group_draft_visible(metadata: dict, project_id: UUID | str) -> bool:
-    if metadata.get("telegram_group_review_only") or metadata.get("telegram_group_review_previous_play"):
+    if (metadata.get("telegram_group_review_only") or metadata.get("telegram_group_review_previous_play")
+            or metadata.get("telegram_comment_previous_play")):
         return metadata.get("customer_project_id") == str(project_id)
     return True
 

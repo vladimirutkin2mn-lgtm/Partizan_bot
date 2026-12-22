@@ -7,11 +7,11 @@ from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.community_first_live_opportunities import RECHECK_INTERVAL
 from app.runtime_store import RuntimeStateStore, get_runtime_store
-from app.telegram_access_failure import AccessFailure, access_failure_code
+from app.telegram_access_failure import AccessFailure, ChannelReason, access_failure_code, discussion_reason
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
 from app.telegram_group_suitability import (
@@ -85,6 +85,31 @@ class CustomerTelegramCommunityView(BaseModel):
     write_access_detail: str = "Writing access for the connected account has not been confirmed."
     write_access_checked_at: datetime | None = None
     write_access_failure: AccessFailure | None = None
+    channel_reason: ChannelReason | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+def _source_reason(metadata, handle, target, current) -> ChannelReason | None:
+    """Explain the saved post separately from the sender's last access check."""
+    if metadata.get("audience_decision") != "CONFIRMED":
+        return "AUDIENCE_UNCONFIRMED"
+    checked = timestamp(metadata.get("source_checked_at"))
+    if (not handle or not checked or checked > current or metadata.get("native_research_status") != "VERIFIED"
+            or str(metadata.get("handle") or "").casefold() != handle):
+        return "SOURCE_UNVERIFIED"
+    if current - checked >= RECHECK_INTERVAL:
+        return "SOURCE_EXPIRED"
+    if not target or telegram_handle(target) != handle:
+        reason = metadata.get("community_only_reason")
+        if reason in (
+            "NO_COMMENT_SURFACE", "NO_RECENT_POST", "LATEST_POST_URL_UNKNOWN", "LATEST_POST_BLOCKED",
+        ):
+            return reason
+        return "POST_UNVERIFIED"
+    if outdated_channel_post(metadata, target, current):
+        return "POST_OUTDATED"
+    if metadata.get("comment_surface") == "UNAVAILABLE":
+        return "NO_COMMENT_SURFACE"
+    return None
 
 
 class CustomerTelegramCommunityService:
@@ -93,14 +118,21 @@ class CustomerTelegramCommunityService:
         self._registry = TelegramCommunityRegistry(self._store)
         self._restrictions = TelegramCommunityRestrictionMemory(self._store)
 
-    def _write_access(self, project_id, handle, current):
+    def _write_access(self, project_id, handle, current, *, channel=None):
         if not handle:
-            return {}
+            return {"channel_reason": "SOURCE_UNVERIFIED"} if channel is not None else {}
         restriction = self._restrictions.get(project_id, handle)
         if restriction:
             legacy = restriction.get("account_scope_unverified") is True
             checked = timestamp(restriction.get("last_observed_at"))
+            reason = None
+            if channel is not None:
+                reason = "ACCOUNT_UNVERIFIED" if legacy else (
+                    "ACCOUNT_RESTRICTED" if restriction.get("reason") == "ACCOUNT_BANNED_IN_COMMUNITY"
+                    else "NO_WRITE_ACCESS"
+                )
             return dict(
+                channel_reason=reason,
                 write_access_state="RECHECK_REQUIRED" if legacy else "BLOCKED",
                 write_access_detail=(
                     "A saved writing restriction needs review for the connected account. "
@@ -113,10 +145,27 @@ class CustomerTelegramCommunityService:
             )
         access = self._restrictions.latest_access(project_id, handle) or {}
         checked = timestamp(access.get("checked_at"))
+        target = canonical_public_post(channel.get("action_target_url")) if channel is not None else None
+        reason = _source_reason(channel, handle, target, current) if channel is not None else None
         if not checked or checked > current:
-            return {}
+            return {"channel_reason": reason or "ACCESS_NOT_CHECKED"} if channel is not None else {}
         state = access.get("status") or access.get("state")
         failure = access_failure_code(access.get("reason")) if state == "PRECHECK_FAILED" else None
+        if channel is not None:
+            post_id = access.get("post_id")
+            if target and post_id is not None and post_id != int(target.rsplit("/", 1)[1]):
+                # A denial or permission for an older post cannot describe the new post.
+                state, failure, reason = "RECHECK_REQUIRED", None, "CHECKED_OTHER_POST"
+            elif state == "NO_DISCUSSION":
+                reason = discussion_reason(access.get("reason"))
+            elif state in ("JOIN_REQUIRED", "NO_WRITE_ACCESS"):
+                reason = state
+            elif state == "PRECHECK_FAILED":
+                reason = failure or "ACCESS_FAILED"
+            elif state == "READY" and current - checked > SNAPSHOT_DISPLAY_WINDOW:
+                reason = reason or "ACCESS_EXPIRED"
+            elif state != "READY":
+                reason = reason or "ACCESS_NOT_CHECKED"
         if state == "READY" and current - checked <= SNAPSHOT_DISPLAY_WINDOW:
             state, detail = "READY", (
                 "The last saved check allowed this account to write. "
@@ -133,9 +182,14 @@ class CustomerTelegramCommunityService:
                 "This is not a confirmed permanent ban or a publishing target."
             )
         return dict(
+            channel_reason=reason,
             write_access_state=state, write_access_detail=detail,
             write_access_checked_at=checked, write_access_failure=failure,
         )
+
+    def channel_reason(self, project_id, handle, metadata, current) -> ChannelReason | None:
+        """Take a diagnostic snapshot only. Never restore access from a saved decision."""
+        return self._write_access(project_id, handle, current, channel=metadata).get("channel_reason")
 
     def _rows(self, project_id: UUID) -> list[dict]:
         project = self._store.get("customer_acquisition_projects", str(project_id)) or {}
@@ -304,7 +358,10 @@ class CustomerTelegramCommunityService:
                 last_checked_at=checked, last_message_language=language,
                 snapshot_state=state,
                 **group,
-                **self._write_access(project_id, handle, current),
+                **self._write_access(
+                    project_id, handle, current,
+                    channel=metadata if row.get("kind") == "CHANNEL" and decision != "REJECTED" else None,
+                ),
             ))
         return sorted(result, key=lambda item: (item.title.casefold(), item.community_id))
 

@@ -12,6 +12,27 @@ AccessFailure = Literal[
     "TELEGRAM_WAIT", "TELEGRAM_TIMEOUT", "TELEGRAM_CONNECTION_FAILED", "PREFLIGHT_UNAVAILABLE",
 ]
 
+# Read-only explanations for channel cards and the search that observed them.
+# None of these labels grants access or constitutes a reusable check.
+DiscussionReason = Literal["NO_DISCUSSION", "POST_NO_DISCUSSION", "DISCUSSION_CHANGED"]
+ChannelReason = Literal[
+    AccessFailure, DiscussionReason,
+    "ACCOUNT_UNVERIFIED", "ACCOUNT_RESTRICTED", "NO_WRITE_ACCESS", "JOIN_REQUIRED",
+    "ACCESS_EXPIRED", "ACCESS_NOT_CHECKED",
+    "ACCESS_FAILED", "CHECKED_OTHER_POST", "SOURCE_UNVERIFIED", "SOURCE_EXPIRED",
+    "NO_COMMENT_SURFACE", "NO_RECENT_POST", "LATEST_POST_URL_UNKNOWN", "LATEST_POST_BLOCKED",
+    "POST_OUTDATED", "AUDIENCE_UNCONFIRMED", "POST_UNVERIFIED",
+]
+
+
+def discussion_reason(reason: object) -> DiscussionReason:
+    if reason == "TARGET_HAS_NO_DISCUSSION":
+        return "POST_NO_DISCUSSION"
+    if reason == "TARGET_DISCUSSION_CHANGED":
+        return "DISCUSSION_CHANGED"
+    return "NO_DISCUSSION"
+
+
 # Only exact codes. Never pass provider text, peer identifiers or arbitrary exception names to the UI.
 _FAILURES: dict[str, AccessFailure] = {
     **{code: code for code in get_args(AccessFailure)},

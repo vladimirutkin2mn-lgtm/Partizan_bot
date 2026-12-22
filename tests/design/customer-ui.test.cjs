@@ -4845,3 +4845,106 @@ test('language mismatch stays editable in waiting and never offers confirmation 
   for (const id of ['save','skip']) assert.equal(d.getElementById('community-action-'+id).hidden,false);
   assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
 });
+
+test('Saved Telegram channels separate post, discussion, account and expiry reasons in both languages', async t => {
+  const base = {title:'Reading club', handle:'reading_club', community_url:'https://t.me/reading_club',
+    audience_decision:'CONFIRMED', snapshot_state:'CHECKED', last_post_url:'https://t.me/reading_club/17',
+    write_access_state:'RECHECK_REQUIRED', write_access_checked_at:'2026-12-22T10:20:00Z'};
+  const rows = [
+    {...base, community_id:'discussion', channel_reason:'NO_DISCUSSION'},
+    {...base, community_id:'post', channel_reason:'POST_NO_DISCUSSION'},
+    {...base, community_id:'expired', channel_reason:'ACCESS_EXPIRED'},
+    {...base, community_id:'restricted', channel_reason:'ACCOUNT_RESTRICTED', write_access_state:'BLOCKED'},
+    {...base, community_id:'unverified', channel_reason:'COMMUNITY_UNAVAILABLE', audience_decision:'UNKNOWN'},
+    {...base, community_id:'outdated', channel_reason:'POST_OUTDATED', write_access_state:'READY'},
+    {...base, community_id:'untrusted', channel_reason:'<script>PRIVATE_DETAILS</script>'},
+  ];
+  const ui = await open('/workspace',{query:'?project=project-1',
+    respond:call => call.url.endsWith('/telegram-communities') ? rows : undefined,
+  }); t.after(ui.close);
+  const {d,w} = ui;
+  const panel = d.getElementById('tg-saved-list');
+  const reason = id => panel.querySelector('[data-community-id="' + id + '"] .tg-community-write-access').textContent;
+  assert.match(reason('discussion'),/no linked discussion/);
+  assert.match(reason('post'),/checked post/);
+  assert.match(reason('expired'),/access check has expired/);
+  assert.match(reason('restricted'),/restricted this account/);
+  assert.match(reason('unverified'),/could not open the community/);
+  assert.match(reason('outdated'),/too old/);
+  assert.doesNotMatch(panel.innerHTML,/PRIVATE_DETAILS/);
+  assert.equal(panel.querySelector('.tg-community-post a'),null);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value='ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.match(reason('discussion'),/не было связанного обсуждения/);
+  assert.match(reason('post'),/нет доступной ветки комментариев/);
+  assert.match(reason('expired'),/Истёк срок проверки прав/);
+  assert.match(reason('restricted'),/ограничил этот аккаунт/);
+  assert.match(reason('unverified'),/не смог открыть сообщество/);
+  assert.match(reason('outdated'),/пост устарел/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('Search separates eligible posts and conversations from pending comments and channel checks', async t => {
+  const activity=activityExample();
+  const result={completed_at:activity.last_success_at, draftable_targets:1,
+    access:{checked:2, ready:2, join_required:0, excluded:0, blocked:0, check_failed:0, other:0},
+    target_selection:{total:7, partial:false, draftable_channels:0, draftable_groups:1, targets:[
+      {handle:'reading_club',mode:'GROUP_REPLY',access:'READY',reason:'ELIGIBLE'},
+      {handle:'wrong_language',mode:'CHANNEL_COMMENT',access:'READY',reason:'TARGET_LANGUAGE_MISMATCH'},
+      {handle:'reading_channel',mode:'CHANNEL_COMMENT',access:'READY',reason:'PENDING'},
+      {handle:'changed_post',mode:'CHANNEL_COMMENT',access:'READY',reason:'PENDING',comment_review:'ARCHIVED_POST_CHANGED'},
+      {handle:'same_post',mode:'CHANNEL_COMMENT',access:'READY',reason:'PENDING',comment_review:'RESTORED'},
+      {handle:'closed_channel',mode:'CHANNEL_COMMENT',access:'NOT_CHECKED',reason:'TARGET_UNVERIFIED',channel_reason:'NO_DISCUSSION'},
+      {handle:'other_channel',mode:'CHANNEL_COMMENT',access:'NOT_CHECKED',reason:'TARGET_UNVERIFIED',channel_reason:'<PRIVATE>'},
+    ]}};
+  const ui = await open('/workspace', {query:'?project=project-1',fixture:acquisitionFixture(),
+    respond:call => call.url.endsWith('/telegram-discovery') ? {activity,stages:[],latest_search:result} : undefined,
+  });t.after(ui.close);
+  const {w,d}=ui;
+  const counts=d.querySelector('[data-latest-search-targets]');
+  const list=d.querySelector('[data-target-selection]');
+  assert.match(counts.textContent,/Channel posts · 0. Group conversations · 1/);
+  assert.match(list.textContent,/@reading_channel.*already awaiting a decision/s);
+  assert.match(list.textContent,/@changed_post.*The post changed/s);
+  assert.match(list.textContent,/@same_post.*returned to review/s);
+  assert.match(list.textContent,/@wrong_language.*Language is unknown/s);
+  assert.match(list.textContent,/@closed_channel.*no linked discussion/s);
+  assert.doesNotMatch(list.textContent,/PRIVATE|NO_DISCUSSION/);
+  const picker=d.getElementById('partizan-ui-language');
+  picker.value='ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.match(counts.textContent,/Посты каналов · 0. Обсуждения в группах · 1/);
+  assert.match(list.textContent,/@reading_channel.*уже ожидал решения/s);
+  assert.match(list.textContent,/@changed_post.*Пост изменился/s);
+  assert.match(list.textContent,/@same_post.*вернулся на согласование/s);
+  assert.match(list.textContent,/@wrong_language.*Язык текста не определён/s);
+  assert.match(list.textContent,/@closed_channel.*не было связанного обсуждения/s);
+  assert.equal(list.querySelector('a,button'),null);
+  assert.deepEqual(mutations(ui),[]);assert.deepEqual(ui.errors,[]);
+});
+
+test('A restored channel comment requires fresh confirmation and a lost check blocks it again', async t => {
+  let actions=[{...reviewComment,review_restored:true}];
+  const ui=await reviewFixture(()=>actions);t.after(ui.close);
+  const {d,w}=ui;
+  const queue=d.getElementById('workspace-review-queue');
+  assert.match(queue.textContent,/Restored · confirm again/);
+  const picker=d.getElementById('partizan-ui-language');
+  picker.value='ru';picker.dispatchEvent(new w.Event('change',{bubbles:true}));await flush();
+  assert.match(queue.textContent,/Из прошлого плана · подтвердите заново/);
+  queue.querySelector('button').click();
+  assert.match(d.getElementById('community-action-policy-note').textContent,/заново подтвердите отправку/);
+  const confirm=d.getElementById('community-action-confirm'), publish=d.getElementById('community-action-publish');
+  assert.equal(confirm.checked,false);
+  assert.equal(publish.disabled,true);
+  confirm.click();
+  actions=[{...actions[0],review_publish_allowed:false,review_blocker_code:'TELEGRAM_COMMENT_RECHECK'}];
+  newReviewCheck(w,'2026-11-26T10:25:00Z');await flush();await flush();
+  assert.equal(confirm.checked,false);
+  assert.equal(publish.hidden,true);
+  assert.match(queue.textContent,/Комментарий ждёт повторной проверки/);
+  d.getElementById('community-action-close').click();
+  queue.querySelector('button').click();
+  assert.match(d.getElementById('community-action-policy-note').textContent,/заново проверить пост и права/);
+  assert.equal(publish.hidden,true);
+  assert.deepEqual(mutations(ui),[]);assert.deepEqual(ui.errors,[]);
+});

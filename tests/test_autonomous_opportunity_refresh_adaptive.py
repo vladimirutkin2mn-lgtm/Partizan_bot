@@ -386,6 +386,7 @@ async def test_completed_refresh_preserves_actual_search_before_cooldown_and_onl
     assert search.rounds[1].stages[1].inspected_count is None
     assert search.draftable_targets == 1
     assert search.target_selection.model_dump() == {
+        "draftable_channels": 1, "draftable_groups": 0,
         "total": 1, "partial": False, "targets": [
             {"handle": "example", "mode": "CHANNEL_COMMENT", "access": "READY",
              "reason": "ELIGIBLE", "duplicates": 0},
@@ -546,6 +547,10 @@ def test_draftable_count_reserves_pending_group_reviews_across_regenerated_ids(
         {"identities": [identity]},
     ) == expected
     assert preflight.selection.total == 5
+    assert preflight.selection.draftable_channels == 0
+    assert preflight.selection.draftable_groups == expected
+    mixed = mandate.model_copy(update={"allowed_actions": [standalone, DistributionActionType.COMMENT]})
+    assert preflight.surface_gaps(mixed) == (("CHANNEL",) if expected else ("CHANNEL", "GROUP"))
     reason = "PENDING" if scope == "same" else "ELIGIBLE"
     assert {row.reason for row in preflight.selection.targets} == {reason}
 
@@ -619,6 +624,7 @@ def test_selection_follows_one_plan_across_duplicate_and_unverified_targets(monk
     assert calls == [[items[i].id for i in (0, 1, 2, 5, 6)]]
     selection = preflight.selection
     assert selection.total == 7
+    assert (selection.draftable_channels, selection.draftable_groups) == (1, 0)
     assert {row.handle: row.reason for row in selection.targets} == {
         "example": "ELIGIBLE", "denied": "NO_WRITE_ACCESS", "unclear": "AUDIENCE_UNCONFIRMED",
         "noplan": "NOT_IN_PLAN", "policy": "POLICY_BLOCKED", "unchecked": "TARGET_UNVERIFIED",
@@ -669,8 +675,15 @@ def test_selection_display_limit_cannot_cap_the_draftable_count(adaptive_refresh
     )
     saved = preflight.selection.model_dump(mode="json")
     assert count == saved["total"] == 51 and saved["partial"] and len(saved["targets"]) == 50
+    assert saved["draftable_channels"] == 51 and saved["draftable_groups"] == 0
     assert TelegramTargetSelection.from_saved(saved, count) == preflight.selection
-    for overrides in ({"partial": False}, {"total": True}, {"targets": saved["targets"][1:]}):
+    legacy = {key: value for key, value in saved.items() if not key.startswith("draftable_")}
+    assert TelegramTargetSelection.from_saved(legacy, count).draftable_groups is None
+    for overrides in (
+        {"partial": False}, {"total": True}, {"targets": saved["targets"][1:]},
+        {"draftable_channels": 52}, {"draftable_groups": None},
+        {"draftable_channels": 49, "draftable_groups": 2},
+    ):
         assert TelegramTargetSelection.from_saved({**saved, **overrides}, count) is None
     saved["targets"][0]["reason"] = "untrusted diagnostic"
     assert TelegramTargetSelection.from_saved(saved, count) is None
@@ -762,3 +775,176 @@ async def test_failed_checks_keep_their_own_reason_after_the_native_surface_disa
     ):
         invalid = {**saved, "targets": [{**failed, **patch}, *rest]}
         assert TelegramTargetSelection.from_saved(invalid, search.draftable_targets) is None
+
+
+def test_selection_explains_channels_omitted_before_post_check_without_counting_access(adaptive_refresh):
+    service, audience, project_id, product_id = adaptive_refresh
+    handles = ['nodiscussion', 'unavailable', 'another_channel']
+    preflight = _RefreshPreflight(
+        publisher=service._publisher_scope(project_id), channel_posts=dict.fromkeys(handles[:2]),
+    )
+    audience.live = lambda: [SimpleNamespace(url=f'https://t.me/{handle}/47') for handle in handles]
+    distribution = audience.snapshot(product_id)
+    for i, opportunity in enumerate(distribution.opportunities):
+        handle = handles[i]
+        opportunity.metadata.update(handle=handle, surface_kind='CHANNEL')
+        if i != 1:
+            opportunity.url = f'https://t.me/{handle}'
+            opportunity.metadata.update(action_target_url=None, action_target_mode=None)
+        service._restrictions.observe_preflight(
+            project_id,
+            TelegramOpportunityPreflightResult(
+                'PRECHECK_FAILED' if i == 1 else 'NO_DISCUSSION', handle=handle,
+                reason='ChannelPrivateError' if i == 1 else 'PRIVATE_PROVIDER_DETAILS',
+            ),
+            account_key=service._restrictions.account_key(project_id),
+        )
+    assert service._draftable_count(
+        _product(product_id), _mandate(product_id), distribution, preflight, {'identities': []},
+    ) == 0
+    assert preflight.current == preflight.checked == {}
+    snapshot = preflight.selection.model_dump(mode='json')
+    assert TelegramTargetSelection.from_saved(snapshot, 0) == preflight.selection
+    assert {row.handle: row.channel_reason for row in preflight.selection.targets} == {
+        'nodiscussion': 'NO_DISCUSSION', 'unavailable': 'COMMUNITY_UNAVAILABLE', None: None,
+    }
+    assert all(row.access == 'NOT_CHECKED' for row in preflight.selection.targets)
+    assert 'PRIVATE_' not in str(snapshot) and 'https://' not in str(snapshot)
+    for changes in [
+        {'channel_reason': 'PRIVATE_PROVIDER_DETAILS'}, {'mode': 'GROUP_REPLY'}, {'reason': 'PLAN_BLOCKED'},
+        {'access': 'READY'},
+    ]:
+        invalid = {**snapshot, 'targets': [{**snapshot['targets'][0], **changes}, *snapshot['targets'][1:]]}
+        assert TelegramTargetSelection.from_saved(invalid, 0) is None
+
+
+@pytest.mark.parametrize(('signal', 'reason'), [
+    (None, 'NO_DISCUSSION'),
+    ('TARGET_HAS_NO_DISCUSSION', 'POST_NO_DISCUSSION'),
+    ('TARGET_DISCUSSION_CHANGED', 'DISCUSSION_CHANGED'),
+])
+def test_selection_explains_direct_channel_check(adaptive_refresh, signal, reason):
+    service, _, _, product_id = adaptive_refresh
+    preflight = _RefreshPreflight()
+    check = service._preflight_key('https://t.me/channelname/9', 'CHANNEL_COMMENT')
+    preflight.checked[check] = TelegramOpportunityPreflightResult(
+        status='NO_DISCUSSION', handle='channelname', post_id=9, reason=signal,
+    ), 'private'
+    assert service._draftable_count(
+        _product(product_id), _mandate(product_id), SimpleNamespace(opportunities=[]), preflight, {},
+    ) == 0
+    snapshot = preflight.selection.model_dump(mode='json')
+    assert TelegramTargetSelection.from_saved(snapshot, 0) == preflight.selection
+    row, = snapshot['targets']
+    assert row['channel_reason'] == reason
+    row['channel_reason'] = 'ACCESS_EXPIRED'
+    assert TelegramTargetSelection.from_saved(snapshot, 0) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel_status", ["PREPARED", "EXECUTED", None])
+async def test_five_groups_only_finish_the_search_with_a_free_channel_target(
+    monkeypatch, adaptive_refresh, channel_status,
+):
+    service, audience, _, product_id = adaptive_refresh
+    mandate = _mandate(product_id)
+    mandate.allowed_actions.append(DistributionActionType.STANDALONE_POST)
+    service._store.put(GROWTH_MANDATE_NAMESPACE, str(product_id), mandate.model_dump(mode="json"))
+    channel = "https://t.me/newsroom/5"
+    audience.live = lambda: [SimpleNamespace(url=channel)] + [
+        SimpleNamespace(url=f"https://t.me/group{n}") for n in range(5)
+    ]
+    if channel_status:
+        action_id = str(uuid4())
+        service._store.put("distribution_experiment", "test", {
+            "product_id": str(product_id), "action_id": action_id,
+        })
+        service._store.put("distribution_action", action_id, {
+            "platform": "TELEGRAM", "status": channel_status, "action_type": "COMMENT",
+            "target_url": channel, "distribution_identity_id": str(audience.identity_id),
+        })
+
+    async def check(project_id, mandate, distribution, preflight):
+        for item in distribution.opportunities:
+            url = item.metadata["action_target_url"]
+            if url != channel:
+                item.kind, item.url = "GROUP", url
+                item.metadata["action_target_mode"] = "STANDALONE_POST"
+            key = service._preflight_key(url, item.metadata["action_target_mode"])
+            preflight.current[key] = TelegramOpportunityPreflightResult(status="READY")
+        return distribution
+
+    monkeypatch.setattr(service, "_check_round", check)
+    monkeypatch.setattr(
+        "app.autonomous_opportunity_refresh.distribution_play_service.plan",
+        lambda product, distribution, **kwargs: [
+            SimpleNamespace(
+                status="READY", action_type=DistributionActionType.COMMENT if item.kind == "CHANNEL"
+                else DistributionActionType.STANDALONE_POST,
+                opportunity_id=item.id, selected_identity_id=audience.identity_id,
+            ) for item in distribution.opportunities
+        ],
+    )
+    result, = await service.run_once()
+    assert result["status"] == "REFRESHED"
+    selection = result["telegram_target_selection"]
+    assert selection["draftable_groups"] == 5
+    assert selection["draftable_channels"] == int(channel_status is None)
+    assert result["adaptive_discovery_rounds"] == (3 if channel_status else 1)
+    assert result["adaptive_stop_reason"] == (
+        "ROUND_BUDGET_EXHAUSTED" if channel_status else "TARGET_READY_REACHED"
+    )
+
+
+@pytest.mark.parametrize("mode,expected", [
+    ("CHANNEL_COMMENT", 0), ("GROUP_REPLY", 0), ("STANDALONE_POST", 1),
+])
+def test_ready_access_cannot_cover_a_format_gap_in_the_wrong_language(
+    adaptive_refresh, monkeypatch, mode, expected,
+):
+    service, audience, _, product_id = adaptive_refresh
+    project_settings = {"product": {"telegram_search_languages": ["ru", "en"]}}
+    service._store.put("product_intake", str(product_id), project_settings)
+    action = {
+        "CHANNEL_COMMENT": DistributionActionType.COMMENT,
+        "GROUP_REPLY": DistributionActionType.REPLY,
+        "STANDALONE_POST": DistributionActionType.STANDALONE_POST,
+    }[mode]
+    mandate = _mandate(product_id).model_copy(update={"allowed_actions": [action]})
+    base = "https://t.me/newsroom"
+    url = base if mode == "STANDALONE_POST" else f"{base}/3"
+    audience.live = lambda: [SimpleNamespace(url=url)]
+    distribution = audience.snapshot(product_id)
+    item, = distribution.opportunities
+    item.kind = "CHANNEL" if mode == "CHANNEL_COMMENT" else "GROUP"
+    item.url = base
+    now = datetime.now(UTC).isoformat()
+    russian = "Где мы будем встречаться и как найти вход в зал?"
+    ukrainian = "Хто знає, коли ми будемо зустрічатися і як знайти це місце?"
+    item.metadata.update(
+        action_target_mode=mode, handle="newsroom", source_checked_at=now,
+        recent_context=[
+            {"url": f"{base}/{mid}", "message_id": mid, "published_at": now, "text": text}
+            for mid, text in enumerate([russian, russian, ukrainian], 1)
+        ],
+    )
+    preflight = _RefreshPreflight(current={
+        service._preflight_key(url, mode): TelegramOpportunityPreflightResult(status="READY"),
+    })
+    monkeypatch.setattr(
+        "app.autonomous_opportunity_refresh.distribution_play_service.plan",
+        lambda *args, **kwargs: [
+            SimpleNamespace(status="READY", action_type=action, opportunity_id=item.id,
+                            selected_identity_id=audience.identity_id),
+        ],
+    )
+    assert service._draftable_count(
+        _product(product_id), mandate, distribution, preflight, {"identities": []},
+    ) == expected
+    selection = preflight.selection
+    assert selection.draftable_channels == 0 and selection.draftable_groups == expected
+    assert preflight.surface_gaps(mandate) == (() if expected else (item.kind,))
+    row, = selection.targets
+    assert row.access == "READY"
+    assert row.reason == ("ELIGIBLE" if expected else "TARGET_LANGUAGE_MISMATCH")
+    assert TelegramTargetSelection.from_saved(selection.model_dump(mode="json"), expected) == selection

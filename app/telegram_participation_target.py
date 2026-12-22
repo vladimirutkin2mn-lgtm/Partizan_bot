@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
+from app.action_preparation_basis import content_fingerprint
 from app.telegram_public_post_links import canonical_public_post
 from app.telegram_research import (
     ACTION_TARGET_FRESHNESS_SECONDS,
@@ -58,6 +59,39 @@ class TelegramParticipationTarget:
                 )
             ),
         }
+
+
+def channel_post_fingerprint(peer, number, text, published) -> str | None:
+    """Bind a channel post to a Telegram peer, body and publication time, not just a reusable handle."""
+    if (
+        type(peer) is not int or peer <= 0 or type(number) is not int or number <= 0
+        or not isinstance(text, str) or not text.strip()
+    ):
+        return None
+    if isinstance(published, str):
+        try:
+            published = datetime.fromisoformat(published)
+        except ValueError:
+            return None
+    if not isinstance(published, datetime) or published.utcoffset() is None:
+        return None
+    return content_fingerprint(f"{peer}:{number}:{published.astimezone(UTC).isoformat()}:{text.strip()}")
+
+
+def saved_channel_post_fingerprint(metadata: dict, url) -> str | None:
+    target = canonical_public_post(url)
+    if not target or metadata.get("native_research_status") != "VERIFIED":
+        return None
+    rows = [
+        row for row in metadata.get("recent_context") or []
+        if isinstance(row, dict) and canonical_public_post(row.get("url")) == target
+    ]
+    if len(rows) != 1 or rows[0].get("message_id") != int(target.rsplit("/", 1)[1]):
+        return None
+    row = rows[0]
+    return channel_post_fingerprint(
+        metadata.get("telegram_entity_id"), row["message_id"], row.get("text"), row.get("published_at"),
+    )
 
 
 def outdated_channel_post(metadata: dict, target: str, now: datetime) -> bool:

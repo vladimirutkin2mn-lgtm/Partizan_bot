@@ -34,6 +34,7 @@ from app.telegram_autonomous_membership_recovery import (
     TelegramAutonomousJoinBlocked,
     TelegramAutonomousMembershipRecovery,
 )
+from app.telegram_channel_review import restore_channel_comments
 from app.telegram_client_governance import (
     CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE,
     TelegramAutomationStatus,
@@ -63,6 +64,7 @@ from app.telegram_processed_targets import (
     telegram_target_peer,
 )
 from app.telegram_public_post_links import canonical_public_post
+from app.telegram_publication_language import project_languages
 from app.telegram_search_languages import search_languages, usable_hint
 from app.telegram_search_requests import (
     RECEIPT_NAMESPACE,
@@ -71,6 +73,7 @@ from app.telegram_search_requests import (
     SEARCH_LOCK,
     TelegramSearchRequests,
 )
+from app.telegram_search_surfaces import missing_surfaces, target_language_allowed
 from app.telegram_sender_formats import reconcile_reviewed_sender
 from app.telegram_target_selection import SelectionTrace, TelegramTargetSelection, plan_blocker, selection_row
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
@@ -154,6 +157,13 @@ class _RefreshPreflight:
     group_evidence: dict[UUID, tuple[str, int | None]] = field(default_factory=dict)
     checked_messages: dict[str, tuple[int, str]] = field(default_factory=dict)
     channel_posts: dict[str, str | None] = field(default_factory=dict)
+
+    def surface_gaps(self, mandate) -> tuple[str, ...]:
+        if self.selection is None:
+            return ()
+        return missing_surfaces(
+            mandate.allowed_actions, self.selection.draftable_channels, self.selection.draftable_groups,
+        )
 
     def bind(self, publisher: tuple[UUID, str, str] | None) -> None:
         if self.publisher != publisher:
@@ -304,6 +314,7 @@ class AutonomousOpportunityRefreshService:
                     draftable_count = self._draftable_count(
                         product, candidate, distribution, preflight, planning_inputs,
                     )
+                    gaps = preflight.surface_gaps(candidate)
                     adaptive_stop_reason = "TARGET_READY_REACHED"
 
                     discover_with_hints = getattr(
@@ -312,7 +323,7 @@ class AutonomousOpportunityRefreshService:
                         None,
                     )
                     while (
-                        draftable_count < TARGET_READY_TELEGRAM_OPPORTUNITIES
+                        (draftable_count < TARGET_READY_TELEGRAM_OPPORTUNITIES or gaps)
                         and adaptive_rounds < MAX_ADAPTIVE_DISCOVERY_ROUNDS
                         and callable(discover_with_hints)
                     ):
@@ -337,6 +348,8 @@ class AutonomousOpportunityRefreshService:
                         # survive, the adapter can still try an ordinary topic for
                         # this deficit without claiming an invalid hint as a query.
                         selected_hints = ([hint for hint in hints if usable_hint(hint)] or hints)[:4]
+                        if isinstance(self._audience_service, InMemoryAudienceIntelligenceService):
+                            discovery_options["telegram_surface_gaps"] = gaps
                         proposed_hints.update(
                             self._normalized_hint(hint) for hint in selected_hints
                         )
@@ -360,7 +373,8 @@ class AutonomousOpportunityRefreshService:
                         draftable_count = self._draftable_count(
                             product, candidate, distribution, preflight, planning_inputs,
                         )
-                    if draftable_count >= TARGET_READY_TELEGRAM_OPPORTUNITIES:
+                        gaps = preflight.surface_gaps(candidate)
+                    if draftable_count >= TARGET_READY_TELEGRAM_OPPORTUNITIES and not gaps:
                         adaptive_stop_reason = "TARGET_READY_REACHED"
                     elif adaptive_rounds >= MAX_ADAPTIVE_DISCOVERY_ROUNDS:
                         adaptive_stop_reason = "ROUND_BUDGET_EXHAUSTED"
@@ -374,7 +388,10 @@ class AutonomousOpportunityRefreshService:
                         prospect = getattr(self._audience_service, "prospect_telegram", None)
                         if callable(prospect):
                             try:
-                                await prospect(product, icps)
+                                if isinstance(self._audience_service, InMemoryAudienceIntelligenceService):
+                                    await prospect(product, icps, telegram_surface_gaps=gaps)
+                                else:
+                                    await prospect(product, icps)
                             except Exception as exc:
                                 logging.getLogger(__name__).warning(
                                     "Scheduled Telegram prospecting failed (%s)", type(exc).__name__
@@ -503,6 +520,8 @@ class AutonomousOpportunityRefreshService:
                                 previous=previous, source_retry_at=source_retry_at)
             else:
                 self._store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, key, record)
+            if project_id is not None and plays and record["telegram_play_ids"]:
+                restore_channel_comments(self._store, project_id, candidate.product_id, preflight, record)
             return record
 
     async def _join_newly_checked_groups(
@@ -759,10 +778,28 @@ class AutonomousOpportunityRefreshService:
     def _draftable_count(self, product, mandate, distribution, preflight, planning_inputs) -> int:
         """Count writable, qualified targets the current mandate and selected identity can actually use."""
         trace = SelectionTrace()
+        languages = project_languages(self._store, product.id) or search_languages(product)
         seen_checks = set()
         selected_groups = set()
         qualified = []
         targets = {}
+        sources = CustomerTelegramCommunityService(self._store)
+        publisher = preflight.publisher
+        current_time = datetime.now(UTC)
+
+        def explain_channel(row, metadata):
+            # Record this round's reason even if preflight skipped an unavailable channel.
+            # This evidence never counts as a new permission check or an eligible target.
+            if (row.mode == "CHANNEL_COMMENT" and row.handle and row.handle in preflight.channel_posts
+                    and publisher and publisher == self._publisher_scope(publisher[0])):
+                registered = preflight.channel_posts[row.handle]
+                if registered and registered != canonical_public_post(metadata.get("action_target_url")):
+                    row.channel_reason = "POST_UNVERIFIED"
+                    return
+                if metadata.get("audience_decision") is None and metadata.get("community_fit_pass") is True:
+                    metadata = {**metadata, "audience_decision": "CONFIRMED"}
+                row.channel_reason = sources.channel_reason(publisher[0], row.handle, metadata, current_time)
+
         for opportunity in getattr(distribution, "opportunities", ()):
             if opportunity.platform != DistributionPlatform.TELEGRAM:
                 continue
@@ -770,9 +807,19 @@ class AutonomousOpportunityRefreshService:
             mode = meta.get("action_target_mode")
             url = meta.get("action_target_url")
             if not isinstance(mode, str) or mode not in _CAPABILITY_BY_MODE or not url:
+                row = selection_row(mode, None, None, reason="TARGET_UNVERIFIED")
+                # A saved channel can lose its comment target while retaining its
+                # public address. Never copy an arbitrary handle or a private invite.
+                community = getattr(opportunity, "url", None)
+                handle = telegram_handle(community)
+                if (not url and handle and handle in preflight.channel_posts
+                        and getattr(opportunity, "kind", None) == OpportunityKind.CHANNEL
+                        and str(meta.get("handle") or "").casefold() == handle):
+                    row = selection_row("CHANNEL_COMMENT", community, None, reason="TARGET_UNVERIFIED")
+                    explain_channel(row, meta)
                 trace.include(
                     telegram_target_key("UNKNOWN", url) if url else ("unverified", str(opportunity.id)),
-                    selection_row(mode, None, None, reason="TARGET_UNVERIFIED"),
+                    row,
                 )
                 continue
             check = self._preflight_key(url, mode)
@@ -806,11 +853,15 @@ class AutonomousOpportunityRefreshService:
             if not confirmed:
                 row.reason = "AUDIENCE_UNCONFIRMED"
             elif observed is not None and observed.status == "READY":
-                qualified.append(opportunity)
-                targets[opportunity.id] = (target, telegram_target_keys(mode, url, peer), row, peer)
-                continue
+                if target_language_allowed(meta, languages):
+                    qualified.append(opportunity)
+                    targets[opportunity.id] = (target, telegram_target_keys(mode, url, peer), row, peer)
+                    continue
+                row.reason = "TARGET_LANGUAGE_MISMATCH"
             elif observed is None and meta.get(f"native_{_CAPABILITY_BY_MODE[mode]}_surface") != "AVAILABLE":
                 row.reason = "TARGET_UNVERIFIED"
+            if observed is None:
+                explain_channel(row, meta)
             trace.include(target, row)
 
         if qualified:

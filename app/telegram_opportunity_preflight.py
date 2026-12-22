@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -16,7 +16,7 @@ from app.telegram_access_failure import AccessFailure, access_failure_code
 from app.telegram_client_publishing import customer_telegram_client_publish_service
 from app.telegram_comment_access import _send_messages_blocked, preflight_comment_access
 from app.telegram_community_restrictions import telegram_community_restriction_memory
-from app.telegram_participation_target import TelegramParticipationMode
+from app.telegram_participation_target import TelegramParticipationMode, channel_post_fingerprint
 from app.telegram_research import TelethonTelegramResearchTransport, latest_group_entry
 
 
@@ -34,6 +34,8 @@ class TelegramOpportunityPreflightResult:
     linked_chat_id: int | None = None
     reason: str | None = None
     action_target_mode: str | None = None
+    # Ephemeral proof from this exact latest-post check. Omitted from public_dict.
+    latest_comment_post: str | None = field(default=None, repr=False, compare=False)
 
     @property
     def execution_ready(self) -> bool:
@@ -316,6 +318,10 @@ class TelegramOpportunityPreflightService:
                 linked_chat_id=(int(getattr(access, "linked_chat_id", 0) or 0) or None),
                 reason=reason,
                 action_target_mode=mode,
+                latest_comment_post=channel_post_fingerprint(
+                    getattr(entity, "id", None), target.post_id,
+                    getattr(message, "message", None), getattr(message, "date", None),
+                ) if require_latest and status == "READY" else None,
             )
         except Exception as exc:
             return _check_error(exc, stage, target.handle, target.post_id, mode)

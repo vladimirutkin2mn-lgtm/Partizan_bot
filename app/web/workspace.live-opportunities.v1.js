@@ -280,6 +280,8 @@
       'Для этой группы уже был черновик на рассмотрении.'],
     AUDIENCE_UNCONFIRMED: ['Audience match unconfirmed', 'Соответствие аудитории не подтверждено'],
     TARGET_UNVERIFIED: ['Destination unverified', 'Площадка или пост не подтверждены'],
+    TARGET_LANGUAGE_MISMATCH: ['Language is unknown or outside the project’s selection',
+      'Язык текста не определён или не входит в список языков проекта'],
     ACCESS_UNVERIFIED: ['Write access unverified', 'Право писать не подтверждено'],
     SENDER_UNAVAILABLE: ['No eligible sender for this format', 'Для этого формата нет подходящего отправителя'],
     POLICY_BLOCKED: ['Community rules check did not pass', 'Проверка правил сообщества не пройдена'],
@@ -318,6 +320,31 @@
   };
   const accessFailureLabel = (code, localize = tr) => typeof code === 'string' && Object.hasOwn(accessFailures, code)
     ? localize(...accessFailures[code]) : '';
+  const channelReasons = {
+    ...accessFailures,
+    ACCOUNT_UNVERIFIED: ['A saved restriction needs to be checked for the current account.', 'Нужно проверить, действует ли прежнее ограничение для этого аккаунта.'],
+    ACCOUNT_RESTRICTED: ['Telegram restricted this account in the discussion.', 'Telegram ограничил этот аккаунт в обсуждении.'],
+    NO_WRITE_ACCESS: ['The account lacks permission to write in the discussion.', 'У аккаунта нет права писать в обсуждении.'],
+    JOIN_REQUIRED: ['The account needs to join the discussion before commenting.', 'Чтобы оставить комментарий, аккаунту нужно вступить в обсуждение.'],
+    NO_DISCUSSION: ['At the last check the channel had no linked discussion.', 'При последней проверке у канала не было связанного обсуждения.'],
+    POST_NO_DISCUSSION: ['No discussion was available for the checked post.', 'У проверенного поста нет доступной ветки комментариев.'],
+    DISCUSSION_CHANGED: ['The post points to a different discussion than the channel.', 'У поста и канала разные группы обсуждения.'],
+    ACCESS_EXPIRED: ['The previous access check has expired.', 'Истёк срок проверки прав отправителя.'],
+    ACCESS_NOT_CHECKED: ['No verified access check for this account.', 'Для этого аккаунта нет подтверждённой проверки доступа.'],
+    ACCESS_FAILED: ['The access check failed without a recorded cause.', 'Не удалось проверить доступ. Причина не сохранена.'],
+    CHECKED_OTHER_POST: ['The access check covered a different post.', 'Доступ проверяли для другого поста.'],
+    SOURCE_UNVERIFIED: ['No verified channel snapshot is available.', 'Нет подтверждённых данных о канале.'],
+    SOURCE_EXPIRED: ['The channel needs a fresh check for recent posts.', 'Нужно заново проверить последние посты канала.'],
+    NO_COMMENT_SURFACE: ['The channel check did not confirm that comments are available.', 'При проверке канала не удалось подтвердить доступность комментариев.'],
+    NO_RECENT_POST: ['No recent post was found.', 'В канале не найдено свежих постов.'],
+    LATEST_POST_URL_UNKNOWN: ['No public link is available for the latest post.', 'Нет публичной ссылки на последний пост.'],
+    LATEST_POST_BLOCKED: ['The latest post was excluded from selection.', 'Последний пост исключён из отбора.'],
+    POST_OUTDATED: ['The checked post is too old or its date is invalid.', 'Проверенный пост устарел или у него некорректная дата.'],
+    AUDIENCE_UNCONFIRMED: targetReasons.AUDIENCE_UNCONFIRMED,
+    POST_UNVERIFIED: ['No post was verified for a comment.', 'Нет подтверждённого поста для комментария.'],
+  };
+  const channelReason = code => typeof code === 'string' && Object.hasOwn(channelReasons, code)
+    ? channelReasons[code] : null;
   const groupFormatReasons = {
     REPLY_QUESTION: ['The latest message asked a question.', 'В последнем сообщении был вопрос.'],
     REPLY_REQUEST: ['The latest message contained a request.', 'В последнем сообщении была просьба.'],
@@ -345,6 +372,13 @@
     'joinchat', 'share', 'proxy', 'login', 'confirmphone', 'addstickers', 'addemoji', 'invoice',
     'socks', 'resolve', 'addlist', 'boost', 'contact', 'setlanguage', 'privatepost', 'giftcode',
   ]);
+  const commentReviews = {
+    RESTORED: ['The saved comment returned to review. Confirm it before sending.', 'Комментарий вернулся на согласование. Перед отправкой нужно подтверждение.'],
+    ARCHIVED_POST_UNVERIFIED: ['The draft stayed in the archive. The original post could not be verified.', 'Черновик остался в архиве. Не удалось сверить исходный пост.'],
+    ARCHIVED_POST_CHANGED: ['The post changed. The previous comment stayed in the archive.', 'Пост изменился. Прежний комментарий остался в архиве.'],
+    ARCHIVED_LANGUAGE: ['The archived comment did not pass the language check.', 'Архивный комментарий не прошёл проверку языка.'],
+    ARCHIVED_RECHECK: ['The archived comment could not be matched to the current plan and sender.', 'Не удалось подтвердить соответствие архивного комментария текущему плану и отправителю.'],
+  };
   const selectionRow = (item, index) => {
     const handle = item?.handle;
     const validHandle = typeof handle === 'string' && /^[a-z][a-z0-9_]{4,31}$/.test(handle)
@@ -353,10 +387,16 @@
     const mode = targetLabel(targetModes, item?.mode, tr('Format unknown', 'Формат неизвестен'));
     const access = targetLabel(targetAccess, item?.access, tr('Access unknown', 'Нет данных о доступе'));
     const failure = item?.access === 'PRECHECK_FAILED' ? accessFailureLabel(item.access_failure) : '';
-    const reason = targetLabel(targetReasons, item?.reason, tr('Decision not recorded', 'Нет данных о решении'));
+    const channel = item?.mode === 'CHANNEL_COMMENT';
+    const explanation = channel && validHandle && channelReason(item.channel_reason);
+    const reason = explanation ? tr(...explanation) : channel && item.reason === 'PENDING'
+      ? targetLabel(commentReviews, item.comment_review, tr('A comment for this post was already awaiting a decision.', 'Комментарий к этому посту уже ожидал решения.'))
+      : channel && item.reason === 'PROCESSED'
+      ? tr('This sender already processed the post.', 'Для этого отправителя пост уже обработан.')
+      : targetLabel(targetReasons, item?.reason, tr('Decision not recorded', 'Нет данных о решении'));
     const duplicate = isCount(item?.duplicates) && item.duplicates
       ? tr('Duplicate records merged · ', 'Объединено повторных записей · ') + item.duplicates : '';
-    const context = [mode, access === reason ? '' : access, duplicate].filter(Boolean).join(' · ');
+    const context = [mode, access === reason || explanation ? '' : access, duplicate].filter(Boolean).join(' · ');
     const group = item?.mode === 'GROUP_REPLY' || item?.mode === 'STANDALONE_POST';
     const format = group ? targetLabel(groupFormatReasons, item.format_reason, '') : '';
     const draft = group ? targetLabel(groupDraftReasons, item.draft_reason, '') : '';
@@ -392,6 +432,11 @@
           !partial && previews ? tr(`Eligible for preview only · ${previews}`, `Только для просмотра · ${previews}`) : '',
           !partial && pending ? tr(`Groups with an open draft · ${pending}`, `Группы с черновиком · ${pending}`) : '',
         ].filter(Boolean).join('. ');
+      }
+      const {draftable_channels:channels, draftable_groups:groups} = selection;
+      if (isCount(channels) && isCount(groups) && channels + groups === count) {
+        summary += '. ' + tr(`Channel posts · ${channels}. Group conversations · ${groups}.`,
+          `Посты каналов · ${channels}. Обсуждения в группах · ${groups}.`);
       }
     }
     setOptionalText(result.querySelector('[data-latest-search-targets]'), isCount(count) ? summary : '');
@@ -1079,8 +1124,9 @@
       const language = sourceTime && ['ru', 'en', 'uk'].includes(item.last_message_language) ? item.last_message_language.toUpperCase() : '';
       const estimate = `<small data-i18n="Вероятный язык последнего сохранённого сообщения · ${language || 'не определён'}">Estimated language of the last saved message · ${language || 'unknown'}</small>`;
       const rejected = item.audience_decision === 'REJECTED';
+      const explanation = !group && channelReason(item.channel_reason);
       const standalone = Boolean(item.standalone_target_url);
-      const accessUnavailable = unsuitable || ['BLOCKED','RECHECK_REQUIRED','JOIN_REQUIRED'].includes(item.write_access_state)
+      const accessUnavailable = explanation || unsuitable || ['BLOCKED','RECHECK_REQUIRED','JOIN_REQUIRED'].includes(item.write_access_state)
         || (standalone && item.write_access_state !== 'READY');
       const target = accessUnavailable ? '' : standalone
         ? safeTelegramLink(item.standalone_target_url, 'Open group') : safeTelegramLink(item.last_post_url);
@@ -1091,12 +1137,16 @@
       const failure = item.write_access_state === 'RECHECK_REQUIRED'
         ? accessFailureLabel(item.write_access_failure, (en, ru) =>
           `<p class="tg-community-note" data-i18n="${escapeHtml(ru)}">${escapeHtml(en)}</p>`) : '';
-      const access = `<div class="tg-community-write-access" aria-label="Writing access">
+      const access = explanation ? `<div class="tg-community-write-access" aria-label="Writing access">
+        <strong data-i18n="Почему недоступен комментарий">Why commenting is unavailable</strong>
+        <p class="tg-community-note" data-i18n="${escapeHtml(explanation[1])}">${escapeHtml(explanation[0])}</p>
+        ${accessTime ? `<div>${accessTime}</div>` : ''}</div>`
+        : `<div class="tg-community-write-access" aria-label="Writing access">
         <strong>${escapeHtml(accessLabel)}</strong>
         ${accessTime ? `<div>${accessTime}</div>` : ''}${failure}
         <p class="tg-community-note" data-service-copy>${escapeHtml(accessDetail)}</p></div>`;
       const status = rejected ? 'Excluded' : confirmed ? 'Audience confirmed' : 'Needs audience verification';
-      const targetBlock = group && !target ? '' : `<span>${targetLabel}</span>
+      const targetBlock = explanation || (group && !target) ? '' : `<span>${targetLabel}</span>
         <div data-ui-copy>${target || (accessUnavailable || language ? 'No current publishing target' : 'No saved public post')}</div>`;
       const details = rejected
         ? `<p class="tg-community-detail">${escapeHtml(item.decision_detail || 'Excluded from the working pool')}</p>
@@ -1105,7 +1155,7 @@
              ${group ? groupEvidence(item) : ''}
              ${sourceTime || '<small data-i18n="Дата проверки источника не сохранена">Source check date not recorded</small>'}
              ${!group || (language && item.last_message_language !== item.group_language) ? estimate : ''}
-             ${group && !target ? '' : !checked ? '<p class="tg-community-warning">Freshness not confirmed. This saved snapshot is not a current publishing target.</p>'
+             ${explanation || (group && !target) ? '' : !checked ? '<p class="tg-community-warning">Freshness not confirmed. This saved snapshot is not a current publishing target.</p>'
                : `<p class="tg-community-note">${snapshotNote} The connected account’s writing access is checked before analysis and drafting.</p>`}
            </div>${access}`;
       return `<article class="tg-community-card" data-community-id="${escapeHtml(item.community_id)}">

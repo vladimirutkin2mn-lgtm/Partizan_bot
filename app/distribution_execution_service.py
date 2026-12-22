@@ -53,6 +53,7 @@ from app.telegram_group_draft_scope import (
     ready_group_replacement_scope,
 )
 from app.telegram_group_format import latest_group_message
+from app.telegram_participation_target import saved_channel_post_fingerprint
 from app.telegram_processed_targets import telegram_draft_id, telegram_target_peer
 from app.telegram_public_post_links import canonical_public_post
 from app.telegram_publication_language import (
@@ -297,6 +298,9 @@ class InMemoryDistributionExecutionService:
         if telegram_post:
             operational_metadata["telegram_target_entity_id"] = telegram_peer
             if play.action_type == DistributionActionType.COMMENT:
+                post = saved_channel_post_fingerprint(opportunity.metadata, target_url)
+                if post:
+                    operational_metadata["telegram_comment_post_sha256"] = post
                 evidence = comment_language_evidence(opportunity.metadata, target_url, telegram_peer)
                 if evidence:
                     operational_metadata["telegram_comment_language"] = evidence
@@ -474,6 +478,18 @@ class InMemoryDistributionExecutionService:
             tactic_id=play.tactic_id,
             tactic_class=play.tactic_class.value,
         )
+        return self.rebind_telegram_review(action, experiment, play, slot, meta)
+
+    def rebind_telegram_review(self, action, experiment, play, slot, meta, *, guards=()):
+        """Keep the original action, preparation evidence and text while replacing the tracking route."""
+        if (
+            action.status != "PREPARED" or experiment.status != "DRAFT"
+            or action.platform != "TELEGRAM" or play.platform != "TELEGRAM"
+            or experiment.action_id != action.id or action.experiment_id != experiment.id
+            or play.product_id != experiment.product_id or action.action_type != play.action_type
+            or slot.distribution_identity_id != play.selected_identity_id
+        ):
+            raise ValueError("This Telegram draft changed. Open the saved message again.")
         tracking_base = self._tracking_base(meta["destination_url"], play, slot.attribution_route)
         tracking_base, _ = telegram_results_tracking_destination(
             tracking_base,
@@ -493,7 +509,7 @@ class InMemoryDistributionExecutionService:
         bound = action.model_copy(
             update={
                 "opportunity_id": play.opportunity_id,
-                "distribution_identity_id": scope.identity_id,
+                "distribution_identity_id": play.selected_identity_id,
                 "campaign_slot_id": slot.id,
                 "tracking_url": HttpUrl(tracking_url),
                 "operational_metadata": meta,
@@ -510,17 +526,17 @@ class InMemoryDistributionExecutionService:
             }
         )
         # A concurrent edit, skip or second confirmation cannot partially rebind the pair.
-        changes = []
+        changes = list(guards)
         for namespace, old, new in (
             (DISTRIBUTION_ACTION_NAMESPACE, action, bound),
             (DISTRIBUTION_EXPERIMENT_NAMESPACE, experiment, updated),
         ):
             raw = self._store.get(namespace, str(old.id))
             if raw is None or type(old).model_validate(raw) != old:
-                raise ValueError("This group draft changed. Open the saved message again.")
+                raise ValueError("This Telegram draft changed. Open the saved message again.")
             changes.append((namespace, str(old.id), raw, new.model_dump(mode="json")))
         if not self._store.replace_snapshots(changes):
-            raise ValueError("This group draft changed. Open the saved message again.")
+            raise ValueError("This Telegram draft changed. Open the saved message again.")
         self._actions[action.id] = bound
         self._experiments[experiment.id] = updated
         return bound
@@ -610,6 +626,15 @@ class InMemoryDistributionExecutionService:
         self._require_customer_publish_confirmation(action)
         experiment = self.get_experiment(action.experiment_id)
         self._require_telegram_language(experiment.product_id, action)
+        if action.operational_metadata.get("telegram_comment_previous_play"):
+            from app.telegram_channel_review import RECHECK_NOTICE, restored_comment_current
+
+            project_id = UUID(action.operational_metadata["customer_project_id"])
+            if (
+                expected_target_url is None or expected_content_text is None
+                or not restored_comment_current(self._store, project_id, experiment.product_id, action)
+            ):
+                raise ValueError(RECHECK_NOTICE)
         play_id = UUID(str(action.operational_metadata["distribution_play_id"]))
         play = self._find_play(experiment.product_id, play_id)
         opportunity = audience_intelligence_service.find_opportunity(action.opportunity_id)

@@ -164,7 +164,7 @@ def _web_query(topic, language, kind):
     )
 
 
-def localized_requests(product, icp, language, *, hints=()):
+def localized_requests(product, icp, language, *, hints=(), preferred_surface=None):
     language = language or default_topic_language(product, icp)
     topics = localized_topics(product, icp, language)
     if not topics:
@@ -173,7 +173,10 @@ def localized_requests(product, icp, language, *, hints=()):
     for hint in hints:
         variant = localized_topics(product, icp, language, hint)
         if variant and variant != topics:
-            pairs.append((2, variant[2], hint))
+            # Retain the vetted hint and its attribution. Only the surface suffix changes.
+            index = {"CHANNEL": 1, "GROUP": 0}.get(preferred_surface, 2)
+            anchor = variant[2].rsplit(" ", 1)[0]
+            pairs.append((index, f"{anchor} {topics[index].rsplit(' ', 1)[1]}", hint))
     return [
         (LanguageRequest(
             platform=DistributionPlatform.TELEGRAM,
@@ -186,6 +189,16 @@ def localized_requests(product, icp, language, *, hints=()):
         ), hint)
         for i, topic, hint in pairs
     ]
+
+
+def surface_rank(request, surface):
+    """Prefer the missing format, then neutral phrases, then terms for the other format."""
+    suffix = request.topic.rsplit(" ", 1)[-1].casefold()
+    if suffix in {"channel", "канал"}:
+        return 0 if surface == "CHANNEL" else 2
+    if suffix in {"chat", "чат", "discussion"}:
+        return 0 if surface == "GROUP" else 2
+    return 1
 
 
 def native_requests(pairs, *, english_variants=False):

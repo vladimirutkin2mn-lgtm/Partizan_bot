@@ -563,6 +563,8 @@
     || (action.opportunity_title !== action.target_url && action.opportunity_title)
     || reviewText('Saved draft', 'Сохранённый черновик');
   const queueState = action => {
+    if (canReviewNow(action) && action.action_type === 'COMMENT' && action.review_restored === true)
+      return ['Restored · confirm again', 'Из прошлого плана · подтвердите заново'];
     if (canReviewNow(action)) return ['Ready for your confirmation', 'Можно подтвердить отправку'];
     if (isPreview(action)) return ['Preview only', 'Только для просмотра'];
     const blocker = draftBlocker(action);
