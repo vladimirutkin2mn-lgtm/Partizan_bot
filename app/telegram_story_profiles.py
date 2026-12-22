@@ -1,6 +1,7 @@
 """The profile scope is the owner, project and exact Telegram login, never a language or handle."""
 
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -18,7 +19,9 @@ from app.customer_telegram_communities import timestamp
 from app.project_profile_assignments import SCOPES, scope_open
 from app.runtime_store import RuntimeStateStore
 from app.telegram_sender_formats import CONNECTION, GRANT, has_session, sender_blocker
+from app.telegram_story_plan import MOODS
 from app.telegram_story_transport import Gallery, StoryTransportError, read_gallery, story_client
+from app.voice_profiles import VoiceProfileService
 from app.workspace_pool_targets import SENDER_WAIT
 from app.workspace_telegram_pool import WorkspaceTelegramPool
 from app.workspace_telegram_pool_grant import granted_application
@@ -151,15 +154,21 @@ class Directory:
                 return profile
         raise StoryError("STORY_ACCOUNT_CHANGED")
 
-    def enabled(self, profile: Profile) -> bool:
+    def enabled(self, profile: Profile, *, preview: bool = False) -> bool:
+        if profile.pool_intake:
+            # An owner-scoped pool session may provide references, never send or
+            # inherit the Telegram session of the project's primary publisher.
+            if not preview or self.resolve(profile.id) != profile:
+                return False
+        elif self._primary() != profile or self.store.get(NATIVE_INDEX_NAMESPACE, profile.account):
+            return False
         project = self.owned()
         grant = self.store.get(GRANT, str(self.project)) or {}
         authorized = timestamp(grant.get("authorized_at"))
         now = datetime.now(UTC)
         return bool(
-            not profile.pool_intake
-            and self._primary() == profile
-            and project.get("product_id")
+            project.get("product_id")
+            and not project.get("deleted_at")
             and not project.get("archived_at")
             and not project.get("autopilot_pause_reason")
             and project.get("status") not in {"PAUSED", "ARCHIVED", "DELETED"}
@@ -173,7 +182,6 @@ class Directory:
             and authorized
             and authorized <= now
             and not sender_blocker(self.store, AccountIdentity(profile.user), now)
-            and not self.store.get(NATIVE_INDEX_NAMESPACE, profile.account)
             and not any(
                 r.get("project_id") != str(self.project)
                 for r in self.store.list_namespace(
@@ -185,6 +193,23 @@ class Directory:
                 )
             )
         )
+
+    def story_tone(self, product_id: UUID) -> str:
+        """Optional project voice hints. Never expose free text, bios or product data."""
+        if not self.settings.persisted_voice_writer_enabled:
+            return ""
+        product = (self.store.get("product_intake", str(product_id)) or {}).get("product")
+        if (not isinstance(product, dict) or product.get("status") != "CONFIRMED"
+                or product.get("id") != str(product_id)):
+            return ""
+        try:
+            voice = VoiceProfileService(self.store).active(
+                project_id=self.project, product_id=product_id, product_data=product
+            )
+        except (KeyError, ValueError, PermissionError, RuntimeError):
+            return ""
+        words = re.findall(r"[a-z]+", voice.profile.default_tone.lower())
+        return " ".join(list(dict.fromkeys(word for word in words if word in MOODS))[:3])
 
     def wait(self, profile):
         row = self.store.get(SENDER_WAIT, profile.account)

@@ -48,6 +48,11 @@ services:
 
   api:
     <<: *partizan-service
+    environment:
+      <<: *partizan-environment
+      # Only an explicit owner request can start a paid story draft.
+      TELEGRAM_STORY_IMAGE_PROVIDER: ${TELEGRAM_STORY_IMAGE_PROVIDER:-openai}
+      TELEGRAM_STORY_IMAGE_MODEL: ${TELEGRAM_STORY_IMAGE_MODEL:-gpt-image-2}
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]
     ports:
       - "127.0.0.1:${PARTIZAN_API_PORT:-8000}:8000"

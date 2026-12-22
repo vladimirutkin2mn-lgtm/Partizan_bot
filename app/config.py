@@ -77,6 +77,9 @@ class Settings(BaseSettings):
     telegram_client_publish_public_ready: bool = False
     telegram_client_publish_api_id: int | None = None
     telegram_client_publish_api_hash: SecretStr | None = None
+    # Unset story options inherit the existing creative settings in local installations.
+    telegram_story_image_provider: str | None = None
+    telegram_story_image_model: str | None = None
     reddit_client_publish_provider: str = "unavailable"
     reddit_client_publish_public_ready: bool = False
     reddit_commercial_access_verified: bool = False
@@ -190,6 +193,7 @@ class Settings(BaseSettings):
         "results_ga4_client_id",
         "results_metrica_client_id",
         "meta_oauth_api_version",
+        "telegram_story_image_model",
         "reddit_client_publish_client_id",
         "reddit_client_publish_user_agent",
         mode="before",
@@ -265,6 +269,16 @@ class Settings(BaseSettings):
         if normalized != "usd":
             raise ValueError("STRIPE_ISSUING_CURRENCY must currently be usd")
         return normalized
+
+    @field_validator("telegram_story_image_provider", mode="before")
+    @classmethod
+    def normalize_telegram_story_image_provider(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        normalized = value.strip().lower()
+        if normalized and normalized not in {"unavailable", "openai"}:
+            raise ValueError("TELEGRAM_STORY_IMAGE_PROVIDER must be 'unavailable' or 'openai'")
+        return normalized or None
 
     @field_validator("creative_provider", mode="before")
     @classmethod
