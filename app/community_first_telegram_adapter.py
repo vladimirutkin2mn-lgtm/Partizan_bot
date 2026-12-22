@@ -68,7 +68,8 @@ TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE = "telegram_native_replenishment_d
 TELEGRAM_NATIVE_HINT_NAMESPACE = "telegram_native_pending_hints"
 TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES = 3
 TELEGRAM_NATIVE_REPLENISH_COOLDOWN = timedelta(hours=24)
-TELEGRAM_NATIVE_LANGUAGE_GAP_COOLDOWN = timedelta(hours=12)
+TELEGRAM_NATIVE_SHORTAGE_COOLDOWN = timedelta(hours=6)
+_NATIVE_DAY_SUFFIXES = ("", ":second", ":third", ":fourth")
 TELEGRAM_NATIVE_QUERY_CACHE_TTL = timedelta(days=7)
 _NATIVE_COMPLETED = frozenset({
     "FOUND", "NO_FIT_MATCH", "QUALIFICATION_PENDING", "NO_NEW_COMMUNITIES", "STAGED_UNVERIFIED",
@@ -896,20 +897,23 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             mark("SKIPPED_NO_CANDIDATES", "NATIVE_QUERY_NOT_PLANNED")
             return []
         self._prepare_context(product, icps[0])
-        # Only a complete observation of the explicitly selected languages can
-        # shorten the interval. A missing count is not a measured zero.
+        # A missing count for a selected language is not a measured zero.
         measured = language_coverage if (
             languages and isinstance(language_coverage, dict)
             and all(type(language_coverage.get(code)) is int and language_coverage[code] >= 0
                     for code in languages)
         ) else None
-        gap = measured is not None and any(
+        language_gap = measured is not None and any(
             measured[code] < TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES for code in languages
         )
+        # Only the registry or preflight can identify a missing enabled format.
+        # A generic request for more targets is not sufficient evidence.
+        surface_gaps = tuple(kind for kind in surface_gaps if kind in ("CHANNEL", "GROUP"))
+        shortage = language_gap or (bool(surface_gaps) and (not languages or measured is not None))
         if (
             not surface_gaps and confirmed_count is not None
             and confirmed_count >= TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES
-            and (not languages or (measured is not None and not gap))
+            and (not languages or (measured is not None and not language_gap))
         ):
             mark("SKIPPED_SUFFICIENT", "VERIFIED_REGISTRY_COVERAGE")
             return []
@@ -935,10 +939,10 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         # settings changes and independent background prospecting.
         cooldown = TELEGRAM_NATIVE_REPLENISH_COOLDOWN
         if (
-            gap and not prospect_only and state.get("audience_scope") == scope
+            shortage and not prospect_only and state.get("audience_scope") == scope
             and state.get("last_status") in _NATIVE_COMPLETED
         ):
-            cooldown = TELEGRAM_NATIVE_LANGUAGE_GAP_COOLDOWN
+            cooldown = TELEGRAM_NATIVE_SHORTAGE_COOLDOWN
         due = max(
             last_attempt + cooldown,
             self._replenishment_timestamp(state.get("next_attempt_at")),
@@ -974,20 +978,28 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             pools = [[], hints] if state.get("last_query_hypothesis") else [hints, []]
         # An adaptive pass may know the language counts but still need more
         # writable targets. Use its measured gap before the hint language.
+        surface = preferred_surface(surface_gaps, state.get("last_query_surface"))
+        last_language = state.get("last_query_language")
+        equal_need = not language_gap or len({measured[code] for code in languages}) == 1
+        if len(surface_gaps) > 1 and equal_need:
+            # Avoid locking each format to a single language when both rotate.
+            last_language = state.get(f"last_language_for_{surface}") or last_language
         due_languages = language_order(
-            languages, measured if (gap or (confirmed_count is not None and not surface_gaps)) else None,
-            state.get("last_query_language"), TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES,
+            languages,
+            measured if (language_gap or (confirmed_count is not None and not surface_gaps)) else None,
+            last_language, TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES,
             previous=state.get("previous_query_language"),
         ) if languages else [None]
-        if (
-            gap and (confirmed_count is None or surface_gaps)
-            and checked_at - last_attempt >= TELEGRAM_NATIVE_REPLENISH_COOLDOWN
+        if language_gap and (
+            surface_gaps or (
+                confirmed_count is None and checked_at - last_attempt >= TELEGRAM_NATIVE_REPLENISH_COOLDOWN
+            )
         ):
-            # Exhausted terms in one language must not suppress an ordinary
-            # daily adaptive search for writable targets in the other.
+            # If the missing language has exhausted its terms, another selected
+            # language can still yield a target of the missing format.
             due_languages.extend(code for code in languages if code not in due_languages)
-        surface = preferred_surface(surface_gaps, state.get("last_query_surface"))
         checked_hashes = []
+        best = None
         for language, pool in cartesian_product(due_languages, pools):
             plans = self._native_query_plan(product, icps, pool, language=language, surface=surface)
             order = list(plans)
@@ -1001,12 +1013,18 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             if surface:
                 # Stable within the ordinary cursor rotation. Keep the same language,
                 # query history, single claim and cooldown across both formats.
+                if len(surface_gaps) == 1:
+                    order = [key for key in order if surface_rank(plans[key][0], surface) != 2]
                 order.sort(key=lambda key: surface_rank(plans[key][0], surface))
             digest = next((key for key in order if key not in recent_queries), None)
             if digest is not None:
-                break
+                rank = surface_rank(plans[digest][0], surface) if surface else 0
+                if best is None or rank < best[0]:
+                    best = rank, language, cursor_key, digest, plans[digest]
+                if rank == 0 or (rank == 1 and not equal_need):
+                    break
             checked_hashes.extend(order)
-        else:
+        if best is None:
             if checked_hashes:
                 earliest = min(self._replenishment_timestamp(recent_queries[key]) for key in checked_hashes)
                 mark(
@@ -1017,7 +1035,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 mark("SKIPPED_NO_CANDIDATES", "NATIVE_QUERY_NOT_PLANNED")
             return []
 
-        request, query, hypothesis = plans[digest]
+        _, language, cursor_key, digest, (request, query, hypothesis) = best
         language = language or request.query_language
         if scope != native_audience_scope(self._store, product, icps):
             raise ValueError("AUDIENCE_CHANGED_DURING_ANALYSIS")
@@ -1044,12 +1062,20 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             "last_candidate_count": 0,
             "source": "TELETHON_NATIVE",
         }
-        # Retain the original UTC day key for the first search. Commit the
-        # reservation and product clock together so workers on either side of
-        # midnight (or in different languages) cannot both use the same gap.
+        if surface and language:
+            started[f"last_language_for_{surface}"] = language
+        # Six hours between atomic product reservations bound any rolling
+        # 24 hours, including across UTC midnight. Retain the first two legacy
+        # keys. A worker losing the compare-and-swap never retries another slot.
         claim_key = f"{state_key}:{checked_at.date().isoformat()}"
         if checked_at.date() == last_attempt.date():
-            claim_key += ":second"
+            for suffix in _NATIVE_DAY_SUFFIXES[1:]:
+                if self._store.get(TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE, claim_key + suffix) is None:
+                    claim_key += suffix
+                    break
+            else:
+                mark("DEFERRED_COOLDOWN", "NATIVE_DAY_CLAIMED")
+                return []
         claim = {"product_id": state_key, "claimed_at": checked_at.isoformat()}
         if not self._store.replace_snapshots([
             (TELEGRAM_NATIVE_REPLENISH_NAMESPACE, state_key, prior, started),
@@ -1058,7 +1084,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             mark("DEFERRED_COOLDOWN", "NATIVE_DAY_CLAIMED")
             return []
         old_day = (checked_at - timedelta(days=3)).date().isoformat()
-        for suffix in ("", ":second"):
+        for suffix in _NATIVE_DAY_SUFFIXES:
             self._store.delete(
                 TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE, f"{state_key}:{old_day}{suffix}",
             )

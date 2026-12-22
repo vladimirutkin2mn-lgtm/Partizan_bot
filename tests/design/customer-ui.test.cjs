@@ -4888,6 +4888,7 @@ test('Search separates eligible posts and conversations from pending comments an
   const activity=activityExample();
   const result={completed_at:activity.last_success_at, draftable_targets:1,
     access:{checked:2, ready:2, join_required:0, excluded:0, blocked:0, check_failed:0, other:0},
+    new_comment_channels:{since:'2026-12-22T06:00:00Z',count:2},
     target_selection:{total:9, partial:false, draftable_channels:0, draftable_groups:1, targets:[
       {handle:'reading_club',mode:'GROUP_REPLY',access:'READY',reason:'ELIGIBLE'},
       {handle:'lost_post',mode:'CHANNEL_COMMENT',access:'READY',reason:'PENDING',comment_review:'ARCHIVED_ACCESS_REPLACED'},
@@ -4906,6 +4907,7 @@ test('Search separates eligible posts and conversations from pending comments an
   const counts=d.querySelector('[data-latest-search-targets]');
   const list=d.querySelector('[data-target-selection]');
   assert.match(counts.textContent,/Channel posts · 0. Group conversations · 1/);
+  assert.match(counts.textContent,/New channels with a post eligible for a comment since .*09:00 MSK · 2/);
   assert.match(list.textContent,/@reading_channel.*already awaiting a decision/s);
   assert.match(list.textContent,/@lost_post.*A channel check replaced the post access check/s);
   assert.match(list.textContent,/@old_sender.*original Telegram account/s);
@@ -4917,6 +4919,7 @@ test('Search separates eligible posts and conversations from pending comments an
   const picker=d.getElementById('partizan-ui-language');
   picker.value='ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
   assert.match(counts.textContent,/Посты каналов · 0. Обсуждения в группах · 1/);
+  assert.match(counts.textContent,/09:00 МСК нашли новых каналов, где можно было оставить комментарий, — 2/);
   assert.match(list.textContent,/@reading_channel.*уже ожидал решения/s);
   assert.match(list.textContent,/@lost_post.*проверка канала заменила проверку прав/s);
   assert.match(list.textContent,/@old_sender.*исходный аккаунт Telegram/s);

@@ -453,6 +453,12 @@
         summary += '. ' + tr(`Channel posts · ${channels}. Group conversations · ${groups}.`,
           `Посты каналов · ${channels}. Обсуждения в группах · ${groups}.`);
       }
+      const recent = record.new_comment_channels;
+      const since = statusTime(recent?.since);
+      if (since && isCount(recent?.count)) {
+        summary += ' ' + tr(`New channels with a post eligible for a comment since ${since} · ${recent.count}.`,
+          `С ${since} нашли новых каналов, где можно было оставить комментарий, — ${recent.count}.`);
+      }
     }
     setOptionalText(result.querySelector('[data-latest-search-targets]'), isCount(count) ? summary : '');
     const node = result.querySelector('[data-target-selection]');
