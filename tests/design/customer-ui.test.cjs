@@ -4619,3 +4619,211 @@ test('pool never confuses an unknown result with zero gain, nor an expired draft
   assert.deepEqual(mutations(ui),[]);
   assert.deepEqual(ui.errors,[]);
 });
+
+const storyBase = '/customer/workspace/project-1/telegram/visual-stories';
+const storyPhoto = id => ({id, url:storyBase + '/primary/images/' + id});
+const storyAccount = (extra={}) => ({
+  id:'primary', role:'PRIMARY', display_name:'Nika', username:'photo_user', about:'<script>unsafe</script>\nNotes',
+  checked_at:'2026-12-22T09:00:00Z', photos:[storyPhoto('a'),storyPhoto('b')], avatar_id:'a',
+  can_generate:true, can_publish:false, draft:null, history:[], ...extra,
+});
+const storyDraft = {...storyPhoto('draft'), photo_id:'b', fingerprint:'f'.repeat(64), status:'DRAFT', created_at:'2026-12-22T10:00:00Z'};
+async function openStories(t, respond, options={}) {
+  const ui = await open('/workspace', {
+    query:'?project=project-1', fixture:acquisitionFixture(), ...options,
+    respond:manageRespond(manageChannels(), call => {
+      if (call.url.endsWith('/profile-packs')) return [];
+      if (call.url.startsWith(storyBase)) return respond(call);
+    }),
+  });
+  t.after(ui.close);
+  await enterTelegram(ui);
+  ui.d.querySelector('[data-v3-profile]').click();
+  await flush();await flush();
+  return ui;
+}
+function loadPreviews(ui) {
+  ui.d.querySelectorAll('[data-story-preview]').forEach(img=>{
+    Object.defineProperties(img,{complete:{value:true}, naturalWidth:{value:720}});
+    img.dispatchEvent(new ui.w.Event('load'));
+  });
+}
+test('photo stories preserve a per-profile gallery and require new consent at every step', async t=>{
+  let current = storyAccount();
+  const ui = await openStories(t, call=>{
+    if (call.url === storyBase+'/generate') current = storyAccount({draft:storyDraft,can_publish:true,can_generate:false});
+    if (call.url === storyBase+'/publish') current = storyAccount({
+      history:[{...storyPhoto('draft'), published_at:'2026-12-22T12:00:00Z'}],
+      can_generate:false, blocker:'STORY_CADENCE', next_at:'2098-12-25T10:00:00Z',
+    });
+    return {project_id:'project-1', profiles:[current, storyAccount({
+      role:'POOL',id:'pool',display_name:'Other',photos:[{id:'c',url:storyBase+'/pool/images/c'}],avatar_id:null,
+    })]};
+  });
+  const panel=ui.d.querySelector('[data-telegram-stories]');
+  const get=s=>panel.querySelector(s);
+  assert.equal(panel.querySelectorAll('.story-card').length,2);
+  assert.equal(get('script'),null);
+  assert.match(panel.textContent, /<script>unsafe/);
+  assert.equal(get('[data-story-account="1"] .story-compose'),null);
+  assert.equal(get('[data-story-account="1"] [data-avatar]'),null);
+  assert.equal(get('[data-avatar]').dataset.photo, '0');
+  assert.equal(mutations(ui).length,0);
+  assert.ok(get('input').disabled);
+  loadPreviews(ui);
+  get('input').click();
+  assert.equal(get('[data-story-action="generate"]').disabled,false);
+  get('[data-photo="1"]').click();
+  assert.equal(get('input').checked,false);
+  assert.ok(get('[data-story-action="generate"]').disabled);
+  assert.ok(get('.story-portrait').src.endsWith('/b'));
+  loadPreviews(ui);
+  get('input').click();
+  get('[data-story-action="generate"]').click();
+  await flush();
+  assert.equal(get('input').checked,false);
+  assert.ok(get('[data-story-action="publish"]').disabled);
+  assert.ok(get('.story-portrait').src.endsWith('/b'));
+  assert.ok(get('.story-draft').src.endsWith('/draft'));
+  assert.equal(mutations(ui).length,1);
+  loadPreviews(ui);
+  get('input').click();
+  get('[data-story-action="publish"]').click();
+  await flush();
+  assert.ok(get('.story-history img').src.endsWith('/draft'));
+  assert.match(panel.textContent,/Story published on Telegram/);
+  assert.equal(get('[data-story-action="generate"]'),null);
+  assert.match(panel.textContent,/2098/);
+  assert.deepEqual(mutations(ui).map(c=>[c.url,c.credentials,c.body]),[
+    [storyBase+'/generate','same-origin',{profile_id:'primary',photo_id:'b',confirm_generation:true}],
+    [storyBase+'/publish','same-origin',{profile_id:'primary',draft_id:'draft',fingerprint:storyDraft.fingerprint,confirm_publish:true}],
+  ]);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('photo stories refresh only the chosen account and explain Telegram limits in Russian', async t=>{
+  const ui = await openStories(t, call=>({project_id:'project-1',profiles:[
+    storyAccount(call.method==='GET'
+      ? {checked_at:null,can_generate:false,photos:[],blocker:'STORY_REFRESH_REQUIRED'}
+      : {can_generate:false, blocker:'STORY_WEEKLY_LIMIT', next_at:'2098-12-25T10:00:00Z'}),
+  ]}),{beforeScripts:w=>w.localStorage.setItem('partizan-workspace-ui-language','ru')});
+  const panel=ui.d.querySelector('[data-telegram-stories]');
+  assert.equal(mutations(ui).length,0);
+  assert.match(panel.textContent,/Обновить из Telegram/);
+  panel.querySelector('[data-story-action="refresh"]').click();
+  await flush();
+  assert.match(panel.textContent,/недельный лимит историй/);
+  assert.match(panel.textContent,/2098/);
+  assert.ok(!panel.querySelector('[data-story-action="generate"]'));
+  assert.deepEqual(mutations(ui).map(c=>[c.url,c.body]),[[storyBase+'/refresh',{profile_id:'primary'}]]);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('photo stories can discard blocked drafts but never retry an uncertain publication', async t=>{
+  const ui = await openStories(t, call=>({project_id:'project-1',profiles:[storyAccount({
+    draft:call.method==='GET'?storyDraft:{...storyDraft,status:'UNKNOWN'},
+    can_generate:false,can_publish:false,blocker:'STORY_AVATAR_CHANGED',
+  })]}));
+  const panel=ui.d.querySelector('[data-telegram-stories]');
+  assert.ok(!panel.querySelector('input'));
+  panel.querySelector('[data-story-action="discard"]').click();
+  await flush();
+  assert.match(panel.textContent,/Delivery is uncertain/);
+  assert.ok(!panel.querySelector('[data-story-action="discard"],[data-story-action="publish"]'));
+  assert.deepEqual(mutations(ui).map(c=>[c.url,c.body]),[
+    [storyBase+'/discard',{profile_id:'primary',draft_id:'draft',fingerprint:storyDraft.fingerprint}],
+  ]);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('photo stories reject a foreign project or remote image and ignore an old response after close',async t=>{
+  let resolve;
+  const ui = await openStories(t,()=>new Promise(done=>{resolve=done;}));
+  const modal=ui.d.getElementById('workspace-evidence-dialog');
+  modal.querySelector('[data-v3-close]').click();
+  resolve({project_id:'project-1',profiles:[storyAccount()]});
+  await flush();
+  assert.equal(modal.open,false);
+  assert.doesNotMatch(modal.textContent,/Nika/);
+  for (const data of [
+    {project_id:'foreign',profiles:[storyAccount()]},
+    {project_id:'project-1',profiles:[storyAccount({photos:[{id:'evil',url:'https://foreign.invalid/img.jpg'}]})]},
+  ]) {
+    ui.d.querySelector('[data-telegram-profiles]').click();await flush();
+    resolve(data);await flush();
+    assert.doesNotMatch(modal.textContent,/Nika/);
+    assert.equal(modal.querySelector('img'),null);
+    assert.ok(modal.querySelector('[data-story-action="reload"]'));
+    modal.querySelector('[data-v3-close]').click();
+    await flush();
+  }
+  assert.equal(mutations(ui).length,0);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('photo stories poll in-flight requests by GET only and stop on close', async t=>{
+  const queue = [];
+  const states = [
+    {generating:true, can_generate:false},
+    {draft:{...storyDraft,status:'SENDING'},can_generate:false},
+    {draft:{...storyDraft,status:'SENDING'},can_generate:false},
+  ];
+  const ui = await openStories(t,()=>({project_id:'project-1',profiles:[storyAccount(states.shift())]}),{
+    beforeScripts:w=>{
+      const schedule=w.setTimeout.bind(w);
+      w.setTimeout=(fn,delay,...args)=>{
+        if (delay===5000 && String(fn).includes('load(')) {queue.push(fn);return 0;}
+        return schedule(fn,delay,...args);
+      };
+    },
+  });
+  const panel=ui.d.querySelector('[data-telegram-stories]');
+  assert.match(panel.textContent,/Creating the photo/);
+  assert.ok(!panel.querySelector('[data-story-action]'));
+  await queue.shift()();
+  assert.match(panel.textContent,/Waiting for Telegram/);
+  assert.ok(!panel.querySelector('[data-story-action]'));
+  const calls=()=>ui.calls.filter(c=>c.url===storyBase);
+  assert.equal(calls().length,2);
+  ui.d.querySelector('[data-v3-close]').click();
+  await queue.shift()();
+  assert.equal(calls().length,2);
+  assert.equal(mutations(ui).length,0);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('photo stories let owners dismiss an uncertain delivery only when the server permits', async t=>{
+  const ui=await openStories(t,call=>({project_id:'project-1',profiles:[storyAccount({
+    can_generate:false, can_publish:false, can_dismiss:call.method==='GET',
+    draft:call.method==='GET'?{...storyDraft,status:'UNKNOWN'}:null,
+  })]}));
+  const panel=ui.d.querySelector('[data-telegram-stories]');
+  assert.match(panel.textContent,/only after checking Telegram/);
+  assert.equal(panel.querySelector('[data-story-action="publish"]'),null);
+  panel.querySelector('[data-story-action="discard"]').click();
+  await flush();
+  assert.deepEqual(mutations(ui).map(c=>[c.url,c.body]),[
+    [storyBase+'/discard',{profile_id:'primary',draft_id:'draft',fingerprint:storyDraft.fingerprint}],
+  ]);
+  assert.ok(!panel.querySelector('[data-story-action="discard"]'));
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('photo stories recheck state without retrying a failed publish or retaining confirmation', async t=>{
+  let checks=0;
+  const ui=await openStories(t,call=>{
+    if(call.method==='GET') checks++;
+    return {project_id:'project-1',profiles:[storyAccount({draft:storyDraft,can_generate:false,can_publish:true})]};
+  },{fail:{[storyBase+'/publish']:503}});
+  const panel=ui.d.querySelector('[data-telegram-stories]');
+  loadPreviews(ui);
+  panel.querySelector('input').click();
+  panel.querySelector('[data-story-action="publish"]').click();
+  await flush();
+  assert.equal(checks,2);
+  assert.equal(mutations(ui).length,1);
+  assert.match(panel.textContent,/Delivery is uncertain/);
+  assert.ok(panel.querySelector('[data-story-action="publish"]').disabled);
+  assert.equal(panel.querySelector('input').checked,false);
+  assert.deepEqual(ui.errors,[]);
+});

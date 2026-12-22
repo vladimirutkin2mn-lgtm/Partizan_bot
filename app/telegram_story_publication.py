@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, field_validator
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.telegram_client_publishing import (
     CustomerTelegramClientPublishError,
+    TelegramPublishCadenceError,
     customer_telegram_client_publish_service,
 )
 from app.telegram_profile_conversion_pack import (
@@ -73,7 +74,9 @@ class TelegramStoryPublicationCreateRequest(BaseModel):
     @field_validator("caption")
     @classmethod
     def normalize_caption(cls, value: str) -> str:
-        return value.strip()
+        if value.strip():
+            raise ValueError("Telegram stories must have no caption")
+        return ""
 
 
 class TelegramStoryPublicationApprovalRequest(BaseModel):
@@ -272,6 +275,8 @@ class TelegramStoryPublicationService:
                 "Apply the reviewed Telegram profile pack before publishing its story"
             )
 
+        if current.get("caption"):
+            raise TelegramStoryPublicationError("Prepare a new photo without a caption before publishing")
         image_content = self._decode_image(current)
         try:
             result = await self._publish.publish_story_internal(
@@ -282,6 +287,9 @@ class TelegramStoryPublicationService:
                 period_seconds=int(current["period_seconds"]),
                 noforwards=bool(current["noforwards"]),
             )
+        except TelegramPublishCadenceError as exc:
+            # No send took place. Keep the approved image available for a later explicit attempt.
+            raise TelegramStoryPublicationError(str(exc)) from exc
         except CustomerTelegramClientPublishError as exc:
             failed = {
                 **current,

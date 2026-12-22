@@ -117,6 +117,7 @@ _CUSTOMER_WORKSPACE_ASSETS = {
     "workspace.growth-plan.v1.js": "text/javascript; charset=utf-8",
     "workspace.growth-plan.v1.css": "text/css; charset=utf-8",
     "workspace.telegram-pool.v1.js": "text/javascript; charset=utf-8",
+    "workspace.telegram-stories.v1.js": "text/javascript; charset=utf-8",
     "workspace.telegram-pool.v1.css": "text/css; charset=utf-8",
     "workspace.tasks.v1.css": "text/css; charset=utf-8",
     "workspace.v1.css": "text/css; charset=utf-8",

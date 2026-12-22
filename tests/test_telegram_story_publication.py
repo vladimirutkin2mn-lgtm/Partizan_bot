@@ -38,7 +38,7 @@ def _pack(status=TelegramProfilePackStatus.APPLIED):
 def _request() -> TelegramStoryPublicationCreateRequest:
     png = b"\x89PNG\r\n\x1a\n" + b"story-image"
     return TelegramStoryPublicationCreateRequest(
-        caption="A useful product story",
+        caption="",
         image=TelegramStoryImageInput(
             filename="story.png",
             mime_type="image/png",
@@ -245,7 +245,7 @@ async def test_story_publish_requires_applied_profile_pack_and_attaches_signal()
 
     assert published.status == TelegramStoryPublicationStatus.PUBLISHED
     assert published.story_id == 77
-    assert publish.publish_calls[0]["caption"] == "A useful product story"
+    assert publish.publish_calls[0]["caption"] == ""
     assert publish.publish_calls[0]["period_seconds"] == 86400
     assert publish.publish_calls[0]["noforwards"] is True
     assert signals.attach_calls == [
@@ -396,3 +396,70 @@ async def test_deleted_story_pack_cannot_start_second_story_experiment() -> None
             pack.id,
             _request(),
         )
+
+
+def test_legacy_pack_rejects_new_captions():
+    with pytest.raises(ValueError, match="no caption"):
+        TelegramStoryPublicationCreateRequest(image=_request().image, caption="Hello")
+
+
+async def test_old_approved_caption_cannot_be_silently_changed_and_sent():
+    service, publisher, _, pack = _service()
+    _, approved = _approved(service, pack)
+    key = str(approved.id)
+    old = service._store.get("telegram_story_publication", key)
+    old["caption"] = "Previously approved caption"
+    old["fingerprint"] = old["approved_fingerprint"] = service._fingerprint(old)
+    service._store.put("telegram_story_publication", key, old)
+    with pytest.raises(TelegramStoryPublicationError, match="without a caption"):
+        await service.publish(
+            pack.project_id, "customer-token", approved.id,
+            TelegramStoryPublicationPublishRequest(
+                confirm_publish=True, expected_fingerprint=old["fingerprint"],
+            ),
+        )
+    assert not publisher.publish_calls
+    assert service.get(pack.project_id, "customer-token", approved.id).caption == old["caption"]
+
+
+async def test_account_cooldown_preserves_approved_photo_for_manual_retry(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.telegram_client_publishing import TelegramPublishCadenceError
+
+    service, publisher, _, pack = _service()
+    _, approved = _approved(service, pack)
+    attempt = AsyncMock(side_effect=TelegramPublishCadenceError("STORY_CADENCE"))
+    monkeypatch.setattr(publisher, "publish_story_internal", attempt)
+    with pytest.raises(TelegramStoryPublicationError, match="STORY_CADENCE"):
+        await service.publish(
+            pack.project_id, "customer-token", approved.id,
+            TelegramStoryPublicationPublishRequest(
+                confirm_publish=True, expected_fingerprint=approved.fingerprint,
+            ),
+        )
+    attempt.assert_awaited_once()
+    assert service.get(pack.project_id, "customer-token", approved.id) == approved
+
+
+@pytest.mark.parametrize("replacement", [True, False])
+async def test_october_one_offs_only_read_completed_results(monkeypatch, replacement):
+    from app import customer_telegram_profile_story_reviewed as original
+    from app import customer_telegram_story_replace_reviewed as replace
+
+    routine = replace if replacement else original
+    args = SimpleNamespace(project_id=uuid4(), confirm=routine.CONFIRMATION)
+    store = MemoryRuntimeStateStore()
+    monkeypatch.setattr(routine, "_validate_target", lambda _: None)
+    monkeypatch.setattr(routine, "get_runtime_store", lambda: store)
+    with pytest.raises(ValueError, match="retired"):
+        await routine.run(args)
+    if replacement:
+        store.put(replace.MARKER_NAMESPACE, replace._marker_key(args.project_id), {"status": "REPLACED"})
+    else:
+        for namespace, operation in (
+            (original.PROFILE_MARKER_NAMESPACE, original.PROFILE_OPERATION_ID),
+            (original.STORY_MARKER_NAMESPACE, original.STORY_OPERATION_ID),
+        ):
+            store.put(namespace, original._marker_key(args.project_id, operation), {"status": "DONE"})
+    assert (await routine.run(args))["status"] == ("ALREADY_REPLACED" if replacement else "DONE")
