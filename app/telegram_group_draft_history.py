@@ -244,7 +244,12 @@ def group_review_decision(store, play, scope) -> GroupReviewDecision:
 
 def group_review_changes(store, play, scope, *, new_id=None) -> list[SnapshotChange] | None:
     """Persist guards and archival changes only with a successfully composed replacement."""
-    return _evaluate_review(store, play, scope, new_id)[1]
+    decision, changes = _evaluate_review(store, play, scope, new_id)
+    # A concurrent Skip can remove the old preview after ranking. A READY
+    # replacement must not silently turn into a new unrelated draft.
+    if getattr(play, "status", None) == "READY" and decision != "REPLACE":
+        return None
+    return changes
 
 
 def telegram_group_review_already_handled(store, play, scope) -> bool:

@@ -4,7 +4,12 @@ from uuid import UUID, uuid4, uuid5
 
 from pydantic import HttpUrl
 
-from app.action_preparation_basis import ACTION_BASIS_NAMESPACE, action_basis, record_action_basis
+from app.action_preparation_basis import (
+    ACTION_BASIS_NAMESPACE,
+    action_basis,
+    content_fingerprint,
+    record_action_basis,
+)
 from app.audience_intelligence_service import audience_intelligence_service
 from app.config import get_settings
 from app.customer_execution_boundary import require_customer_bound_mutation_scope
@@ -45,7 +50,9 @@ from app.telegram_group_draft_scope import (
     current_group_draft_opportunity,
     find_group_draft_scope,
     publishable_group_review,
+    ready_group_replacement_scope,
 )
+from app.telegram_group_format import latest_group_message
 from app.telegram_processed_targets import telegram_draft_id, telegram_target_peer
 from app.telegram_public_post_links import canonical_public_post
 from app.telegram_results_links import telegram_results_tracking_destination
@@ -127,7 +134,8 @@ class InMemoryDistributionExecutionService:
     def check_telegram_group_review(
         self, product_id: UUID, play: DistributionPlayView, scope: TelegramGroupDraftScope,
     ) -> DistributionExecutionPlanView | None:
-        if find_group_draft_scope(self._store, product_id, play) != scope:
+        resolve = ready_group_replacement_scope if play.status == "READY" else find_group_draft_scope
+        if resolve(self._store, product_id, play) != scope:
             raise TelegramGroupReviewChanged("Telegram group draft eligibility changed")
         action_id = self._group_review_action_id(product_id, play, scope)
         try:
@@ -164,6 +172,7 @@ class InMemoryDistributionExecutionService:
         voice_profile_content_hash: str | None = None,
         publication_rating_references: list[dict[str, str]] | None = None,
         telegram_group_review: TelegramGroupDraftScope | None = None,
+        expected_reply_peer_id: int | None = None,
         deduplicate_telegram_draft: bool = False,
     ) -> DistributionExecutionPlanView:
         if telegram_group_review is not None:
@@ -282,6 +291,36 @@ class InMemoryDistributionExecutionService:
         }
         if telegram_post:
             operational_metadata["telegram_target_entity_id"] = telegram_peer
+            if play.action_type == DistributionActionType.REPLY and (expected_reply_peer_id or telegram_peer):
+                source = latest_group_message(opportunity.metadata, str(opportunity.url))
+                text = (source or {}).get("text")
+                if (
+                    not telegram_peer or not isinstance(text, str) or not text.strip()
+                    or source["url"].casefold() != str(target_url).casefold()
+                    or (deduplicate_telegram_draft and expected_reply_peer_id != telegram_peer)
+                    or text.strip() != (payload.context_text or "").strip()
+                ):
+                    raise TelegramGroupReviewChanged("The original Telegram group message changed")
+                operational_metadata["telegram_reply_text_sha256"] = content_fingerprint(text.strip())
+                if telegram_group_review is not None:
+                    operational_metadata.update(
+                        telegram_reply_context_hash=telegram_group_review.reply_context_hash,
+                    )
+                elif play.selected_identity_id:
+                    identity = distribution_control_plane_service.get_identity(play.selected_identity_id)
+                    sender = identity.profile_config.get("telegram_user_id")
+                    if type(sender) is int and sender > 0:
+                        operational_metadata["telegram_draft_account_id"] = str(sender)
+        elif (
+            play.platform == DistributionPlatform.TELEGRAM
+            and play.action_type == DistributionActionType.STANDALONE_POST
+            and telegram_group_review is None
+            and play.opportunity_kind == "GROUP"
+            and str(target_url).rstrip("/").casefold() == str(opportunity.url).rstrip("/").casefold()
+        ):
+            peer = telegram_target_peer(opportunity.metadata)
+            if peer and peer > 0:
+                operational_metadata["telegram_target_entity_id"] = peer
         if meta_preview is not None:
             operational_metadata["meta_preview"] = MetaPreviewReference(
                 project_id=meta_preview.project_id, version=meta_preview.version,
@@ -310,7 +349,7 @@ class InMemoryDistributionExecutionService:
             id=action_id,
             platform=play.platform,
             opportunity_id=play.opportunity_id,
-            distribution_identity_id=play.selected_identity_id,
+            distribution_identity_id=play.selected_identity_id if telegram_group_review is None else None,
             campaign_slot_id=slot.id if slot else None,
             experiment_id=experiment_id,
             action_type=play.action_type,
@@ -375,6 +414,7 @@ class InMemoryDistributionExecutionService:
         expected_target_url: str,
         expected_content_text: str,
         expected_account_id: int,
+        expected_reply_scope: TelegramGroupDraftScope | None = None,
     ) -> DistributionActionView:
         """Bind the exact reviewed message to its current executable play; approval remains separate."""
         from app.customer_execution_boundary import TELEGRAM_GROUP_REVIEW_NOTICE
@@ -382,7 +422,10 @@ class InMemoryDistributionExecutionService:
         action = self.get_action(action_id)
         experiment = self.get_experiment(action.experiment_id)
         if (
-            str(action.target_url or "") != expected_target_url
+            action.status != DistributionActionStatus.PREPARED
+            or action.operational_metadata.get("telegram_group_review_only") is not True
+            or action.distribution_identity_id is not None or action.campaign_slot_id is not None
+            or str(action.target_url or "") != expected_target_url
             or action.content_text != expected_content_text
             or experiment.action_id != action.id
             or experiment.status != DistributionExperimentStatus.DRAFT
@@ -394,12 +437,20 @@ class InMemoryDistributionExecutionService:
         play, scope = match
         if scope.telegram_user_id != expected_account_id:
             raise ValueError("The connected Telegram account changed. Review the saved message again.")
+        if action.action_type == DistributionActionType.REPLY and scope != expected_reply_scope:
+            raise ValueError("The original Telegram message must be checked again.")
         slot = self.require_active_slot(experiment.product_id, play)
         if slot is None or slot.id != scope.campaign_slot_id:
             raise ValueError(TELEGRAM_GROUP_REVIEW_NOTICE)
         opportunity = current_group_draft_opportunity(self._store, experiment.product_id, play)
         meta = dict(action.operational_metadata)
         meta.pop("telegram_group_review_only")
+        if action.action_type == DistributionActionType.REPLY:
+            meta.update(
+                telegram_reply_context_hash=scope.reply_context_hash,
+                telegram_reply_text_sha256=content_fingerprint(action.content_payload["context_text"].strip()),
+                telegram_target_entity_id=scope.peer_id,
+            )
         meta.update(
             telegram_group_review_previous_play=str(experiment.distribution_play_id),
             telegram_draft_entity_id=int(opportunity.metadata["telegram_entity_id"]),

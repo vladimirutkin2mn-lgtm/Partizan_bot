@@ -14,10 +14,12 @@ from test_telegram_group_review_end_to_end import GROUP_URL
 from app.audience_intelligence_service import audience_intelligence_service
 from app.autonomous_opportunity_refresh import AutonomousOpportunityRefreshService
 from app.config import get_settings
+from app.distribution_control_plane_service import distribution_control_plane_service
 from app.distribution_execution_service import distribution_execution_service
 from app.distribution_play_service import distribution_play_service
 from app.distribution_schemas import AudienceDistributionMapView
 from app.icp_service import icp_service
+from app.telegram_client_publishing import customer_telegram_client_publish_service
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
 from app.telegram_group_draft_history import (
@@ -26,8 +28,9 @@ from app.telegram_group_draft_history import (
     pending_group_review_scopes,
     telegram_group_review_already_handled,
 )
-from app.telegram_group_draft_scope import find_group_draft_scope
+from app.telegram_group_draft_scope import find_group_draft_scope, ready_group_replacement_scope
 from app.telegram_opportunity_preflight import TelegramOpportunityPreflightResult
+from app.telegram_sender_formats import REVIEWED_SCOPE, reviewed_eligibility
 
 HANDLE = GROUP_URL.rsplit("/", 1)[1]
 STATEMENT = "Такие встречи проходят каждые выходные."
@@ -166,6 +169,82 @@ def test_discovery_picks_one_verified_message_then_replaces_old_preview_only_onc
     assert row["reason"] == "GROUP_DRAFT_PENDING"
     assert not m.sweep().waiting_approval_count
     assert m.composer.await_count == 2
+
+
+@pytest.mark.parametrize("case", ["reply", "standalone", "unchanged", "edited", "failed", "concurrent"])
+def test_newly_eligible_group_replaces_only_proven_stale_unbound_reply(mixed, monkeypatch, case):
+    m = mixed
+    monkeypatch.setattr(get_settings(), "telegram_writer_v18_enabled", True)
+    _refresh(m, monkeypatch, QUESTION, number=40)
+    assert m.sweep().waiting_approval_count == 1
+    [preview] = m.queue()
+    assert preview["action_type"] == "REPLY" and preview["review_preview_only"]
+    key = preview["action_id"]
+    old = m.store.get("distribution_action", key)
+    old["prepared_at"] = (datetime.now(UTC) - timedelta(days=2)).isoformat()
+    if case == "edited":
+        old["operational_metadata"]["telegram_group_edited_at"] = datetime.now(UTC).isoformat()
+    m.store.put("distribution_action", key, old)
+    sender = m.identity.model_copy(update={
+        "profile_config": {**m.identity.profile_config, "rollout_scope": REVIEWED_SCOPE},
+        "eligibility": reviewed_eligibility(),
+    })
+    distribution_control_plane_service._persist_identity(sender)
+    text = "Как выбрать время для первой встречи?"
+    if case == "unchanged":
+        text = QUESTION
+    if case == "standalone":
+        text = NEXT_STATEMENT
+    row, _ = _refresh(m, monkeypatch, text, number=43)
+    assert row["reason"] == "PENDING"
+    mode = "STANDALONE_POST" if case == "standalone" else "REPLY"
+    [play] = [p for p in distribution_play_service.get(m.product.id).plays
+              if p.status == "READY" and p.action_type == mode]
+    scope = ready_group_replacement_scope(m.store, m.product.id, play)
+    if case in {"edited", "unchanged"}:
+        assert row.get("draft_reason") != "REPLACE"
+        assert not scope and not m.sweep().waiting_approval_count
+        assert m.composer.await_count == 1 and m.store.get("distribution_action", key) == old
+        return
+    assert scope and scope.identity_id == sender.id
+    assert row["draft_reason"] == "REPLACE"
+    if case == "failed":
+        m.composer.side_effect = ValueError("Synthetic writer failure")
+    if case == "concurrent":
+        original = m.store.replace_snapshots
+
+        def edit_before_save(changes):
+            if any(ns == "distribution_action" and action == key for ns, action, _, _ in changes):
+                distribution_execution_service.update_customer_telegram_draft(
+                    UUID(key), expected_target_url=preview["target_url"],
+                    expected_content_text=preview["content_text"], edited_text="Keep this revision",
+                )
+            return original(changes)
+
+        monkeypatch.setattr(m.store, "replace_snapshots", edit_before_save)
+    outcome = m.sweep()
+    assert m.composer.await_count == 2
+    if case in {"failed", "concurrent"}:
+        assert not outcome.waiting_approval_count
+        [remaining] = m.queue()
+        assert remaining["action_id"] == key and remaining["action_status"] == "PREPARED"
+        assert remaining["content_text"] == (
+            "Keep this revision" if case == "concurrent" else preview["content_text"]
+        )
+        return
+    assert outcome.waiting_approval_count == 1
+    monkeypatch.setattr(customer_telegram_client_publish_service, "readiness_blocker", lambda: None)
+    monkeypatch.setattr(customer_telegram_client_publish_service, "is_connected", lambda _: True)
+    archive, current = sorted(m.queue(), key=lambda row: not row["review_archived"])
+    assert archive["action_id"] == key and archive["content_text"] == preview["content_text"]
+    assert archive["review_archived"] and not archive["review_publish_allowed"]
+    assert current["action_type"] == mode and current["action_status"] == "PREPARED"
+    assert current["target_url"] == (GROUP_URL if case == "standalone" else f"{GROUP_URL}/43")
+    pending = m.store.get("distribution_action", current["action_id"])
+    assert pending["operational_metadata"]["telegram_group_review_only"]
+    assert pending["distribution_identity_id"] is pending["campaign_slot_id"] is None
+    assert current["review_publish_allowed"] and not current["review_preview_only"]
+    assert not m.sweep().waiting_approval_count and m.composer.await_count == 2
 
 
 @pytest.mark.parametrize("case", ["no_change", "new_edit", "not_ready", "failed", "concurrent", "age_only"])

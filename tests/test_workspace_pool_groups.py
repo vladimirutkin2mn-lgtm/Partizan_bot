@@ -17,6 +17,7 @@ from app import autonomous_growth as growth
 from app import workspace_pool_allocation as pool
 from app import workspace_pool_drafts as drafts
 from app import workspace_pool_targets as targets
+from app.account_pool_store import SESSION_NAMESPACE
 from app.autonomy_service import GrowthMandateService
 from app.config import get_settings
 from app.distribution_play_service import InMemoryDistributionPlayService
@@ -137,6 +138,96 @@ def setup_groups(e, monkeypatch, *, text=QUERY, count=2, size=100):
     data = e.store.get("product_intake", pid)["product"]
     e.source = SimpleNamespace(id=e.product, status="CONFIRMED", model_dump=lambda mode: data)
     e.enable()
+
+
+def setup_reviewed_targets(e, monkeypatch, text):
+    primary = str(e.plays[0].selected_identity_id)
+    # The fixture starts with two verified channel posts. Convert both to
+    # group targets only when we have a group conversation to evaluate.
+    setup_groups(e, monkeypatch, text=text, count=2 if text else 0)
+    identity = e.store.get("distribution_identity", primary)
+    identity["profile_config"]["rollout_scope"] = "REVIEWED_TELEGRAM_COMMUNITIES"
+    identity["eligibility"] = {
+        "allowed_opportunity_kinds": ["CHANNEL", "GROUP"],
+        "allowed_actions": ["COMMENT", "REPLY", "STANDALONE_POST"],
+    }
+    e.store.put("distribution_identity", primary, identity)
+    plan = e.store.get("distribution_play_generation", str(e.product))
+    for i, play in enumerate(plan["plays"]):
+        # Give the second target first place in the real worker portfolio.
+        play.update(status="READY", blockers=[], selected_identity_id=primary, priority_score=70 + i)
+    plan.update(ready_count=len(e.rows), blocked_count=0)
+    e.store.put("distribution_play_generation", str(e.product), plan)
+    e.plays = InMemoryDistributionPlayService(e.store).get(e.product).plays
+    e.source.budget = e.source.max_cac = None
+    monkeypatch.setattr(growth.product_intake_service, "get_product", lambda _: e.source)
+    e.tick()
+
+
+@pytest.mark.parametrize("text,action", [
+    (None, "COMMENT"), (QUERY, "REPLY"), (STATEMENT, "STANDALONE_POST"),
+])
+def test_ready_primary_and_extra_author_only_produce_one_private_preview(ready, monkeypatch, text, action):
+    e = ready
+    setup_reviewed_targets(e, monkeypatch, text)
+    view = e.view()
+    assert (view["status"], view["unique_targets"], view["one"], view["two"]) == ("ASSIGNED", 2, 1, 2)
+    assert view["assigned_targets"] == 1 and view["draft_only"]
+    assert all(p.status == "READY" and p.action_type == action for p in e.plays)
+    [assigned] = [p for p in e.plays if str(p.id) in pool.priority_ids(e.store, e.product)]
+    now = datetime.now(UTC)
+    binding = pool.draft_assignment(e.store, product_id=e.product, play=assigned, now=now)
+    assert binding and binding.candidate.identity.native_account_id == 1002
+    wrong_sender = assigned.model_copy(update={"selected_identity_id": UUID(binding.candidate.account_id)})
+    assert pool.draft_assignment(e.store, product_id=e.product, play=wrong_sender, now=now) is None
+    legacy, publish = AsyncMock(side_effect=AssertionError), AsyncMock(side_effect=AssertionError)
+    worker = growth.AutonomousGrowthSweepService(
+        store=e.store, mandate_service=GrowthMandateService(e.store),
+        drafting_service=SimpleNamespace(auto_prepare=legacy),
+        telegram_execution_service=SimpleNamespace(execute=publish),
+    )
+    with scheduled_workspace_llm_work(True):
+        result = asyncio.run(worker.run_once(product_id=e.product))
+    [decision] = result.decisions
+    assert decision.play_id == assigned.id and decision.outcome == "SKIPPED" and not decision.action_id
+    assert not legacy.called and not publish.called and len(e.writer.calls) == 1
+    [draft] = e.store.list_namespace(POOL_DRAFTS)
+    assert draft["status"] == "READY" and draft["action_type"] == action
+    assert draft["assignment_id"] == binding.id and draft["account_id"] == binding.candidate.account_id
+    assert draft["author"] == "sender_extra" and draft["community"] == assigned.opportunity_title
+    if text:
+        assert all(c.calls.count("GetParticipantRequest") == 3 for c in e.clients.values())
+    e.tick()
+    assert e.view()["status"] == "KEEP_ONE"
+    [slot] = e.store.list_namespace("campaign_slot")
+    assert slot["distribution_identity_id"] == str(assigned.selected_identity_id)
+    assert e.store.get("customer_telegram_connection", e.project_id)["telegram_user_id"] == 1001
+    assert not any(e.store.list_namespace(ns) for ns in (
+        "telegram_autonomous_join_attempts_v1", "customer_telegram_publish_receipt",
+        "distribution_action", "distribution_experiment", "profile_bindings_v1",
+    ))
+
+
+@pytest.mark.parametrize("change", ["slot", "session", "primary_denied", "extra_denied"])
+def test_ready_group_cannot_use_stale_assignment_or_lost_access(ready, monkeypatch, change):
+    e = ready
+    setup_reviewed_targets(e, monkeypatch, QUERY)
+    [assigned] = [p for p in e.plays if str(p.id) in pool.priority_ids(e.store, e.product)]
+    if change == "slot":
+        [slot] = e.store.list_namespace("campaign_slot")
+        e.store.delete("campaign_slot", slot["id"])
+    elif change == "session":
+        [session] = e.store.list_namespace(SESSION_NAMESPACE)
+        e.store.put(SESSION_NAMESPACE, session["id"], {**session, "revision": session["revision"] + 1})
+    else:
+        key = "old-synthetic-session" if change == "primary_denied" else "new-synthetic-session"
+        e.clients[key].case = "denied"
+    with scheduled_workspace_llm_work(True):
+        result = asyncio.run(drafts.route_pool_draft(
+            e.store, product=e.source, play=assigned, mandate=GrowthMandateService(e.store).get(e.product),
+        ))
+    assert result == (None if change in {"slot", "session"} else "BLOCKED")
+    assert not e.writer.calls and not e.store.list_namespace(POOL_DRAFTS)
 
 
 @pytest.mark.parametrize("text,action", [(QUERY, "REPLY"), (STATEMENT, "STANDALONE_POST")])

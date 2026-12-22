@@ -1,5 +1,5 @@
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -111,6 +111,8 @@ class SelectedActionTarget:
     source: str
     photo: bool = False
     group_register_excerpt: str = ""
+    # Publisher evidence is never part of the writer's prompt.
+    reply_peer_id: int | None = field(default=None, repr=False)
 
 
 class ActionTargetSelector:
@@ -154,6 +156,11 @@ class ActionTargetSelector:
                 context_text=context,
                 source=str(candidate.get("source") or "enrichment"),
                 photo=selected_photo,
+                reply_peer_id=(
+                    telegram_target_peer(opportunity.metadata)
+                    if opportunity.platform == DistributionPlatform.TELEGRAM
+                    and play.action_type == DistributionActionType.REPLY else None
+                ),
             )
 
         if play.action_type == DistributionActionType.STANDALONE_POST:
@@ -1101,13 +1108,14 @@ class DistributionActionDraftingService:
                 destination_url=destination_url,
                 target_url=target.url,
                 title=draft.title,
-                context_text=draft.context_text,
+                context_text=target.context_text if target.reply_peer_id else draft.context_text,
                 content_text=draft.content_text,
                 disclosure_included=draft.disclosure_included,
                 ai_disclosure_included=draft.ai_disclosure_included,
                 creative_plan=draft.creative_plan,
             ),
             telegram_group_review=telegram_group_review,
+            expected_reply_peer_id=target.reply_peer_id,
             deduplicate_telegram_draft=True,
             **draft.preparation_provenance(),
         )
@@ -1166,7 +1174,7 @@ class DistributionActionDraftingService:
                     destination_url=destination_url,
                     target_url=target.url,
                     title=draft.title,
-                    context_text=draft.context_text,
+                    context_text=target.context_text if target.reply_peer_id else draft.context_text,
                     content_text=draft.content_text,
                     disclosure_included=draft.disclosure_included,
                     ai_disclosure_included=draft.ai_disclosure_included,
@@ -1176,6 +1184,7 @@ class DistributionActionDraftingService:
                     expected_user_next_step=brief.expected_user_next_step,
                 ),
                 deduplicate_telegram_draft=len(briefs) == 1,
+                expected_reply_peer_id=target.reply_peer_id,
                 **draft.preparation_provenance(),
             )
             prepared.append(PreparedDraftVariant(brief=brief, plan=plan))

@@ -46,6 +46,7 @@ from app.telegram_autonomous_execution import (
 )
 from app.telegram_client_publishing import TelegramPublishCadenceError
 from app.telegram_group_draft_history import TelegramGroupReviewChanged
+from app.telegram_group_draft_scope import ready_group_replacements
 from app.telegram_publisher_access import TelegramPublisherAccessError
 from app.telegram_review_policy import customer_telegram_review_required
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
@@ -201,6 +202,10 @@ class AutonomousGrowthSweepService:
                 and DistributionPlatform.TELEGRAM in allowed_platforms
                 and customer_telegram_review_required(self._store, mandate.product_id)
             )
+            replacements = (
+                ready_group_replacements(self._store, mandate.product_id, pending_opportunity_ids)
+                if manual_drafts else {}
+            )
             portfolio = distribution_growth_manager_service.portfolio(
                 mandate.product_id,
                 max_items=AUTONOMOUS_PORTFOLIO_LIMIT,
@@ -210,7 +215,7 @@ class AutonomousGrowthSweepService:
                     if action != DistributionActionType.PAID_CAMPAIGN
                 ],
                 excluded_play_ids=pending_play_ids,
-                excluded_telegram_opportunity_ids=pending_opportunity_ids,
+                excluded_telegram_opportunity_ids=pending_opportunity_ids.difference(replacements),
                 exclude_processed_telegram_targets=True,
                 include_telegram_review_drafts=manual_drafts,
             )
@@ -249,6 +254,7 @@ class AutonomousGrowthSweepService:
             and (
                 item.play.platform != DistributionPlatform.TELEGRAM
                 or item.play.opportunity_id not in pending_opportunity_ids
+                or replacements.get(item.play.opportunity_id) == item.play.id
             )
         ]
         if not eligible:
@@ -270,7 +276,7 @@ class AutonomousGrowthSweepService:
         decisions: list[AutonomousGrowthDecisionView] = []
         for item in prioritize_pool_comments(self._store, product.id, eligible):
             play = item.play
-            if play.status == DistributionPlayStatus.BLOCKED:
+            if play.status == DistributionPlayStatus.BLOCKED or play.opportunity_id in replacements:
                 if manual_drafts:
                     draft = await self._prepare_group_for_review(run_id, mandate, product, play)
                     if draft is not None:
@@ -671,7 +677,10 @@ class AutonomousGrowthSweepService:
             with scheduled_workspace_llm_cost_context(self._store, product.id):
                 # This turn already passed the manual group scope and mandate.
                 # A pool assignment can only produce a non-executable preview.
-                preview = await route_pool_draft(self._store, product=product, play=play, mandate=mandate)
+                # Only the original sender may replace an older pending group preview.
+                preview = None
+                if play.status == DistributionPlayStatus.BLOCKED:
+                    preview = await route_pool_draft(self._store, product=product, play=play, mandate=mandate)
                 if preview is not None:
                     ready = preview == "READY"
                     return self._record(

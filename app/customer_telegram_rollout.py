@@ -43,8 +43,9 @@ from app.telegram_client_publishing import (
     CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE,
     TelegramClientPublishOutcome,
 )
+from app.telegram_sender_formats import LEGACY_SCOPE, LEGACY_SOURCE, reconcile_reviewed_sender
 
-ROLLOUT_NAMESPACE = "customer_telegram_first_auto_rollout"
+ROLLOUT_NAMESPACE = LEGACY_SOURCE
 CONFIRMATION = "RUN_ONE_CLIENT_OWNED_TELEGRAM_COMMENT"
 
 
@@ -110,6 +111,19 @@ def _load_exact_target(args: argparse.Namespace):
 
 
 def _ensure_customer_identity(project_id: UUID, product, connection: dict):
+    user = connection.get("telegram_user_id")
+    if type(user) is not int or user <= 0:
+        raise ValueError("An identified customer Telegram account is required")
+    # The one-comment command is not consent to group sends. Reuse a reviewed
+    # assignment only when the workspace already has an active review grant.
+    store = get_runtime_store()
+    if store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(project_id)) == connection:
+        try:
+            mandate = growth_mandate_service.get(product.id)
+        except KeyError:
+            pass
+        else:
+            reconcile_reviewed_sender(store, project_id, product, mandate)
     candidates = []
     for identity in distribution_control_plane_service.list_identities(
         DistributionPlatform.TELEGRAM
@@ -121,6 +135,8 @@ def _ensure_customer_identity(project_id: UUID, product, connection: dict):
             and config.get("publisher_mode") == "CLIENT_OWNED"
         ):
             candidates.append(identity)
+    if len(candidates) > 1 or (candidates and candidates[0].profile_config.get("telegram_user_id") != user):
+        raise ValueError("The active Telegram sender must uniquely match the connected account")
     if candidates:
         identity = candidates[0]
     else:
@@ -139,7 +155,7 @@ def _ensure_customer_identity(project_id: UUID, product, connection: dict):
                     "customer_project_id": str(project_id),
                     "publisher_mode": "CLIENT_OWNED",
                     "telegram_user_id": connection.get("telegram_user_id"),
-                    "rollout_scope": "CHANNEL_COMMENT_ONLY",
+                    "rollout_scope": LEGACY_SCOPE,
                 },
                 allowed_opportunity_kinds=[OpportunityKind.CHANNEL],
                 allowed_actions=[DistributionActionType.COMMENT],
@@ -155,7 +171,7 @@ def _ensure_customer_identity(project_id: UUID, product, connection: dict):
                 distribution_identity_id=identity.id,
                 status=CampaignSlotStatus.ACTIVE,
                 metadata={
-                    "source": "customer_telegram_first_auto_rollout",
+                    "source": LEGACY_SOURCE,
                     "customer_project_id": str(project_id),
                 },
             ),

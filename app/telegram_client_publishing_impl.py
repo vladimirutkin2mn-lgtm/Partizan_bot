@@ -21,6 +21,7 @@ from telethon.sessions import StringSession
 from telethon.tl import functions as telegram_functions
 from telethon.tl import types as telegram_types
 
+from app.action_preparation_basis import ACTION_BASIS_NAMESPACE, content_fingerprint
 from app.channel_execution import PublisherMode
 from app.config import Settings, get_settings
 from app.customer_funnel import customer_funnel_service
@@ -39,6 +40,7 @@ from app.provider_secret_store import (
     provider_secret_store,
 )
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_group_format import GROUP_REPLY_WINDOW
 from app.telegram_group_suitability import MIN_GROUP_MEMBERS
 from app.telegram_group_target_guard import group_target_allowed
 from app.telegram_message_cadence import (
@@ -47,6 +49,7 @@ from app.telegram_message_cadence import (
     TELEGRAM_CHANNEL_COMMENT_INTERVAL,
     telegram_message_history,
 )
+from app.telegram_research import latest_group_entry
 
 CUSTOMER_TELEGRAM_LOGIN_NAMESPACE = "customer_telegram_login"
 CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE = "customer_telegram_connection"
@@ -239,6 +242,8 @@ class TelegramPublishTarget:
     previous_channel_post_id: int | None = None
     expected_source_community_id: int | None = None
     literal_review_text: bool = False
+    expected_reply_text_sha256: str | None = None
+    expected_sender_id: int | None = None
 
 
 class TelegramClientPublishTransport(Protocol):
@@ -693,6 +698,15 @@ class TelethonClientPublishTransport:
                 count = getattr(entity, "participants_count", None)
                 if type(count) is int and count < MIN_GROUP_MEMBERS:
                     raise TelegramClientPublishTransportError("GROUP_TOO_SMALL")
+            sender = target.expected_sender_id
+            if action_type == DistributionActionType.REPLY or sender is not None:
+                if not target.expected_source_community_id or not getattr(entity, "megagroup", False):
+                    raise TelegramClientPublishTransportError("INVALID_GROUP_MESSAGE_CONTEXT")
+                if (
+                    type(sender) is not int or sender <= 0
+                    or getattr(await client.get_me(), "id", None) != sender
+                ):
+                    raise TelegramClientPublishTransportError("PUBLISHER_ACCOUNT_CHANGED")
             await self._require_latest_reply_target(client, entity, action_type, target)
             send_options = self._send_message_thread_kwargs(action_type, target)
             if target.literal_review_text:
@@ -740,6 +754,13 @@ class TelethonClientPublishTransport:
             return
         if target.reply_to_message_id is None:
             raise TelegramClientPublishTransportError("MESSAGE_TARGET_REQUIRED")
+        reply = action_type == DistributionActionType.REPLY
+        peer = target.expected_source_community_id
+        if reply and (
+            type(peer) is not int or peer <= 0 or getattr(entity, "id", None) != peer
+            or not getattr(entity, "megagroup", False) or not target.expected_reply_text_sha256
+        ):
+            raise TelegramClientPublishTransportError("INVALID_GROUP_MESSAGE_CONTEXT")
         previous_post_id = (
             target.previous_channel_post_id if action_type == DistributionActionType.COMMENT else None
         )
@@ -747,6 +768,12 @@ class TelethonClientPublishTransport:
             messages = await client.get_messages(
                 entity, limit=_CHANNEL_POST_HISTORY_LIMIT if previous_post_id is not None else 1
             )
+            latest = messages[0] if messages else None
+            if reply:
+                # As at preflight, skip only service events, never our own or a newer post.
+                latest = await latest_group_entry(
+                    client, entity, peer, latest, expected_id=target.reply_to_message_id,
+                )
         except Exception as exc:
             code = (
                 "CHANNEL_POST_GAP_CHECK_FAILED"
@@ -754,15 +781,33 @@ class TelethonClientPublishTransport:
                 else "LATEST_MESSAGE_CHECK_FAILED"
             )
             raise TelegramClientPublishTransportError(code) from exc
-        if previous_post_id is None:
-            latest = messages[0] if messages else None
-        else:
+        if previous_post_id is not None:
             latest = next((message for message in messages if self._is_channel_post(message)), None)
         latest_id = int(getattr(latest, "id", 0) or 0)
         if latest_id <= 0:
             raise TelegramClientPublishTransportError("LATEST_MESSAGE_UNKNOWN")
         if latest_id != target.reply_to_message_id:
             raise TelegramClientPublishTransportError("TARGET_NO_LONGER_LATEST")
+        if reply:
+            if getattr(getattr(latest, "peer_id", None), "channel_id", None) != peer:
+                raise TelegramClientPublishTransportError("COMMUNITY_TARGET_CHANGED")
+            if getattr(latest, "out", None) is True:
+                raise TelegramClientPublishTransportError("TARGET_IS_OWN_MESSAGE")
+            if getattr(latest, "out", None) is not False:
+                raise TelegramClientPublishTransportError("LATEST_MESSAGE_UNKNOWN")
+            published = getattr(latest, "date", None)
+            now = datetime.now(UTC)
+            if (
+                not isinstance(published, datetime) or published.utcoffset() is None
+                or not published <= now < published + GROUP_REPLY_WINDOW
+            ):
+                raise TelegramClientPublishTransportError("TARGET_MESSAGE_STALE")
+            text = getattr(latest, "message", None)
+            if (
+                not isinstance(text, str) or not text.strip()
+                or content_fingerprint(text.strip()) != target.expected_reply_text_sha256
+            ):
+                raise TelegramClientPublishTransportError("TARGET_MESSAGE_CHANGED")
         if previous_post_id is not None:
             self._require_channel_post_gap(messages, latest, previous_post_id, latest_id)
 
@@ -1459,8 +1504,6 @@ class CustomerTelegramClientPublishService:
                 "The authorised Telegram session is no longer available"
             )
         text = str(action.content_text or "")
-        if not saved_group.get("telegram_group_review_previous_play"):
-            text = text.strip()
         if not text.strip():
             raise CustomerTelegramClientPublishError("Telegram action has no approved content")
         if len(text) > _MAX_CONTENT_LENGTH:
@@ -1495,13 +1538,45 @@ class CustomerTelegramClientPublishService:
                     )
 
             if action.action_type in {DistributionActionType.REPLY, DistributionActionType.STANDALONE_POST}:
+                from app.telegram_sender_formats import require_reviewed_sender
+
+                reviewed = require_reviewed_sender(
+                    self._store, project_id, experiment.product_id, action, connection,
+                )
                 bound_peer = saved_group.get("telegram_target_entity_id")
+                if reviewed:
+                    if saved_group.get("telegram_group_review_previous_play") and bound_peer is None:
+                        bound_peer = saved_group.get("telegram_draft_entity_id")
+                    if bound_peer is None:
+                        raise CustomerTelegramClientPublishError(
+                            "The original Telegram group cannot be verified. Prepare a new message."
+                        )
+                    target = replace(target, expected_sender_id=account_id, literal_review_text=True)
                 if (bound_peer is not None and (type(bound_peer) is not int or bound_peer != source_id)) or (
                     not group_target_allowed(self._store, experiment.product_id, target.username, source_id)
                 ):
                     raise CustomerTelegramClientPublishError(
                         "Telegram group needs a current suitability check before publishing."
                     )
+            if action.action_type == DistributionActionType.REPLY:
+                # Do not reconstruct missing evidence from a mutable, possibly newer discovery.
+                digest = saved_group.get("telegram_reply_text_sha256")
+                basis = self._store.get(ACTION_BASIS_NAMESPACE, str(action.id)) or {}
+                original = action.content_payload.get("context_text")
+                if (
+                    saved_group.get("telegram_target_entity_id") is None
+                    or str(saved_group.get("telegram_draft_account_id")) != str(account_id)
+                    or basis.get("target_fingerprint") != content_fingerprint(action.target_url)
+                    or not isinstance(original, str) or not original.strip()
+                    or content_fingerprint(original.strip()) != digest
+                ):
+                    raise CustomerTelegramClientPublishError(
+                        "The Telegram reply target or sender cannot be verified. Prepare a new reply."
+                    )
+                target = replace(
+                    target, expected_reply_text_sha256=digest, expected_sender_id=account_id,
+                    literal_review_text=True,
+                )
             target = self._cadence_target(account_id, target, action.action_type, source_id=source_id)
             self._enforce_publish_guard(project_id, fingerprint)
             in_progress = TelegramClientPublishReceipt(
@@ -1523,7 +1598,7 @@ class CustomerTelegramClientPublishService:
                     session=session,
                     target=target,
                     action_type=action.action_type,
-                    text=text,
+                    text=text if target.literal_review_text else text.strip(),
                 )
             except TelegramClientPublishTransportError as exc:
                 if target.literal_review_text and exc.code == "PUBLISH_FAILED":

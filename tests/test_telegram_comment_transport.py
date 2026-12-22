@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 from telethon.tl import types as telegram_types
 
+from app.action_preparation_basis import content_fingerprint
 from app.distribution_types import DistributionActionType
 from app.telegram_client_publishing import (
     TelegramClientPublishTransportError,
@@ -117,9 +118,16 @@ async def test_channel_spacing_fails_closed_when_history_cannot_be_read() -> Non
 async def test_first_channel_comment_and_group_reply_only_check_the_latest_message(
     action_type: DistributionActionType, previous_channel_post_id: int | None,
 ) -> None:
-    entity = object()
-    client = SimpleNamespace(get_messages=AsyncMock(return_value=[_post(500)]))
-    target = TelegramPublishTarget("relationship_channel", 500, previous_channel_post_id)
+    entity = SimpleNamespace(id=123, megagroup=True)
+    message = SimpleNamespace(
+        id=500, peer_id=telegram_types.PeerChannel(123), out=False,
+        message="Question?", date=datetime.now(UTC),
+    )
+    client = SimpleNamespace(get_messages=AsyncMock(return_value=[message]))
+    target = TelegramPublishTarget(
+        "relationship_channel", 500, previous_channel_post_id, expected_source_community_id=123,
+        expected_reply_text_sha256=content_fingerprint(message.message),
+    )
 
     await TelethonClientPublishTransport()._require_latest_reply_target(client, entity, action_type, target)
 

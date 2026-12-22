@@ -15,7 +15,7 @@ from app.telegram_group_draft_history import (
     group_review_decision,
     pending_group_review_scopes,
 )
-from app.telegram_group_draft_scope import find_group_draft_scope
+from app.telegram_group_draft_scope import find_group_draft_scope, ready_group_replacement_scope
 from app.telegram_group_format import choose_group_format_with_reason, latest_group_message
 from app.telegram_review_policy import telegram_review_policy
 
@@ -138,24 +138,33 @@ def explain_group_drafts(store, product_id, generation, selection, refresh):
     rows = {
         (row.handle, row.mode): row for row in selection.targets
         if row.mode in {"GROUP_REPLY", "STANDALONE_POST"} and row.access == "READY"
-        and row.reason == "SENDER_UNAVAILABLE" and row.handle
+        and row.reason in {"SENDER_UNAVAILABLE", "PENDING"} and row.handle
     }
     if not rows:
         return
     pending = pending_group_review_scopes(store, product_id)
+    has_open_drafts = any(row.reason == "PENDING" for row in rows.values())
     for play in getattr(generation, "plays", ()):
-        if (
-            play.platform != "TELEGRAM" or play.status != "BLOCKED"
-            or play.action_type not in {"REPLY", "STANDALONE_POST"}
-        ):
+        if play.platform != "TELEGRAM" or play.action_type not in {"REPLY", "STANDALONE_POST"}:
+            continue
+        mode = "GROUP_REPLY" if play.action_type == "REPLY" else "STANDALONE_POST"
+        if play.status == "READY" and has_open_drafts:
+            # A replaceable preview still occupies the conversation. Do not count
+            # another target or label the sender ineligible.
+            scope = ready_group_replacement_scope(store, product_id, play, refresh=refresh)
+            if scope:
+                row = rows.get((telegram_handle(scope.target_url), mode))
+                if row and row.reason == "PENDING":
+                    row.draft_reason = "REPLACE"
+            continue
+        if play.status != "BLOCKED":
             continue
         scope = find_group_draft_scope(store, product_id, play, refresh=refresh)
         if not scope:
             continue
-        mode = "GROUP_REPLY" if play.action_type == "REPLY" else "STANDALONE_POST"
         target = group_destination(scope.target_url)
         row = rows.get((telegram_handle(target), mode))
-        if not row:
+        if not row or row.reason != "SENDER_UNAVAILABLE":
             continue
         row.draft_reason = group_review_decision(store, play, scope)
         if row.draft_reason in {"NEW", "REPLACE"}:

@@ -65,6 +65,7 @@ from app.telegram_group_draft_scope import (
     GroupReviewBlocker,
     GroupSenderReason,
     group_sender_binding,
+    publishable_group_review,
     resolve_group_review,
 )
 from app.telegram_native_attribution import (
@@ -225,7 +226,10 @@ def _project_token(session_token: str | None, project_id: UUID) -> str:
 def _group_review_action(action) -> bool:
     return action.platform.value == "TELEGRAM" and (
         action.action_type.value == "STANDALONE_POST"
-        or (action.action_type.value == "REPLY" and is_telegram_group_review_only(action))
+        or (action.action_type.value == "REPLY" and (
+            is_telegram_group_review_only(action)
+            or bool(action.operational_metadata.get("telegram_group_review_previous_play"))
+        ))
     )
 
 
@@ -401,8 +405,6 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 blocker_code = group_review.blocker
                 if blocker_code:
                     review_blocker = TELEGRAM_GROUP_REVIEW_NOTICE
-                if review_only and action.action_type.value == "REPLY":
-                    review_blocker = "This group reply is saved for review only. Sending is unavailable."
             if archived:
                 blocker_code = "PREVIOUS_PLAN"
                 review_blocker = "The group conversation changed. This draft is saved for reference only."
@@ -1420,10 +1422,7 @@ async def publish_customer_telegram_action(
     if is_telegram_group_review_only(action):
         if not telegram_group_draft_visible(action.operational_metadata, project_id):
             raise HTTPException(status_code=404, detail="Telegram action not found")
-        if (
-            action.action_type.value == "REPLY"
-            or action.operational_metadata.get("telegram_group_review_archived")
-        ):
+        if action.operational_metadata.get("telegram_group_review_archived"):
             raise HTTPException(status_code=409, detail="This saved group draft cannot be published.")
     reviewed = next(
         (item for item in _community_actions(project_id, customer_token) if item.action_id == action_id),
@@ -1486,11 +1485,31 @@ async def publish_customer_telegram_action(
                     raise CustomerTelegramClientPublishError(
                         "Confirm the account for this saved group draft."
                     )
-                access = await telegram_opportunity_preflight_service.check_target(
-                    project_id,
-                    payload.expected_target_url,
-                    "STANDALONE_POST",
-                )
+                reply_scope = None
+                if action.action_type.value == "REPLY":
+                    experiment = distribution_execution_service.get_experiment(action.experiment_id)
+                    match = publishable_group_review(
+                        get_runtime_store(), experiment.product_id, project_id, action,
+                    )
+                    if not match or match[1].telegram_user_id != payload.expected_telegram_user_id:
+                        raise CustomerTelegramClientPublishError(TELEGRAM_GROUP_REVIEW_NOTICE)
+                    reply_scope = match[1]
+                    access = await telegram_opportunity_preflight_service.check_target(
+                        project_id, reply_scope.target_url, "GROUP_REPLY", require_latest=True,
+                        expected_group_message=(reply_scope.peer_id, action.content_payload["context_text"]),
+                    )
+                    if (
+                        access.action_target_mode != "GROUP_REPLY"
+                        or access.handle != telegram_handle(reply_scope.target_url)
+                        or access.post_id != action.operational_metadata["telegram_group_message_id"]
+                    ):
+                        raise CustomerTelegramClientPublishError(
+                            "The original group message could not be verified."
+                        )
+                else:
+                    access = await telegram_opportunity_preflight_service.check_target(
+                        project_id, payload.expected_target_url, "STANDALONE_POST",
+                    )
                 if access.status != "READY":
                     raise CustomerTelegramClientPublishError(
                         "The connected account cannot currently post in this group."
@@ -1501,6 +1520,7 @@ async def publish_customer_telegram_action(
                     expected_target_url=payload.expected_target_url,
                     expected_content_text=payload.expected_content_text,
                     expected_account_id=payload.expected_telegram_user_id,
+                    expected_reply_scope=reply_scope,
                 )
             distribution_execution_service.approve(
                 action_id,
