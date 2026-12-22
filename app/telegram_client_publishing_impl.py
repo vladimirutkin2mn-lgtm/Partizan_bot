@@ -308,17 +308,6 @@ class TelegramClientPublishTransport(Protocol):
         link: str,
     ) -> TelegramChannelInviteSnapshot: ...
 
-    async def publish_story(
-        self,
-        *,
-        session: str,
-        content: bytes,
-        filename: str,
-        caption: str,
-        period_seconds: int,
-        noforwards: bool,
-    ) -> TelegramStoryPublishResult: ...
-
     async def story_views(
         self,
         *,
@@ -571,46 +560,6 @@ class TelethonClientPublishTransport:
             raise
         except Exception as exc:
             raise self._safe_error(exc, "CHANNEL_INVITE_READ_FAILED") from None
-        finally:
-            await client.disconnect()
-
-    async def publish_story(
-        self,
-        *,
-        session: str,
-        content: bytes,
-        filename: str,
-        caption: str,
-        period_seconds: int,
-        noforwards: bool,
-    ) -> TelegramStoryPublishResult:
-        client = self._client(session)
-        try:
-            await client.connect()
-            if not await client.is_user_authorized():
-                raise TelegramClientPublishTransportError("SESSION_NOT_AUTHORIZED")
-            uploaded = await client.upload_file(content, file_name=filename)
-            random_id = secrets.randbits(63)
-            result = await client(
-                telegram_functions.stories.SendStoryRequest(
-                    peer=telegram_types.InputPeerSelf(),
-                    media=telegram_types.InputMediaUploadedPhoto(file=uploaded),
-                    caption=caption or None,
-                    privacy_rules=[telegram_types.InputPrivacyValueAllowAll()],
-                    random_id=random_id,
-                    period=period_seconds,
-                    noforwards=noforwards,
-                )
-            )
-            story_id = self._story_id_from_updates(result, random_id=random_id)
-            return TelegramStoryPublishResult(
-                story_id=story_id,
-                published_at=datetime.now(UTC),
-            )
-        except TelegramClientPublishTransportError:
-            raise
-        except Exception as exc:
-            raise self._safe_error(exc, "STORY_PUBLISH_FAILED") from None
         finally:
             await client.disconnect()
 
@@ -886,25 +835,6 @@ class TelethonClientPublishTransport:
             if value is not None:
                 return int(value)
         return fallback
-
-    def _story_id_from_updates(self, result, *, random_id: int) -> int:
-        updates = list(getattr(result, "updates", []) or [])
-        for update in updates:
-            if (
-                type(update).__name__ == "UpdateStoryID"
-                and int(getattr(update, "random_id", -1)) == random_id
-            ):
-                story_id = int(getattr(update, "id", 0) or 0)
-                if story_id > 0:
-                    return story_id
-        for update in updates:
-            if type(update).__name__ != "UpdateStory":
-                continue
-            story = getattr(update, "story", None)
-            story_id = int(getattr(story, "id", 0) or 0)
-            if story_id > 0:
-                return story_id
-        raise TelegramClientPublishTransportError("STORY_ID_NOT_CONFIRMED")
 
     async def _channel_entity(
         self,
@@ -1335,18 +1265,48 @@ class CustomerTelegramClientPublishService:
             raise CustomerTelegramClientPublishError(
                 "Customer-owned story publishing currently supports a 24-hour period only"
             )
-        session = self._active_session_internal(project_id)
-        try:
-            return await self._transport.publish_story(
-                session=session,
-                content=content,
-                filename=filename,
-                caption=caption,
-                period_seconds=period_seconds,
-                noforwards=noforwards,
+        # Previously approved profile packs use the same account window and native
+        # checks. Never silently remove an already reviewed caption.
+        from app.telegram_story_limits import LIMITS, append_time, window, with_wait
+        from app.telegram_story_transport import StoryTransport, StoryTransportError
+
+        if caption:
+            raise CustomerTelegramClientPublishError("Telegram stories must have no caption")
+        connection = self._store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(project_id)) or {}
+        async with self._lock_publisher_account(project_id, connection) as uid:
+            account = f"TELEGRAM:{uid}"
+            old = self._store.get(LIMITS, account)
+            limits = old or {}
+            now = datetime.now(UTC)
+            _, blocked = window(limits, now, generating=False)
+            if blocked:
+                raise TelegramPublishCadenceError(blocked)
+            snapshot = await self.profile_internal(project_id)
+            if not snapshot.avatar:
+                raise CustomerTelegramClientPublishError("STORY_NO_PHOTO")
+            reserved = {**limits, "sent": append_time(limits, "sent", now)}
+            if not self._store.replace_snapshots([(LIMITS, account, old, reserved)]):
+                raise TelegramPublishCadenceError("STORY_BUSY")
+            try:
+                receipt = await StoryTransport(self).publish(
+                    project_id, uid, snapshot.avatar.photo_id, content, secrets.randbelow(2**63 - 1) + 1,
+                    filename=filename, noforwards=noforwards,
+                    still_allowed=lambda: self._store.get(
+                        CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(project_id),
+                    ) == connection,
+                )
+            except StoryTransportError as exc:
+                if not exc.uncertain:
+                    self._store.compare_and_swap(
+                        LIMITS, account, reserved, with_wait(limits, exc, datetime.now(UTC)),
+                    )
+                    raise TelegramPublishCadenceError(exc.code) from exc
+                raise CustomerTelegramClientPublishError(exc.code) from exc
+            self._store.compare_and_swap(
+                LIMITS, account, reserved,
+                {**limits, "sent": append_time(limits, "sent", receipt.published_at)},
             )
-        except TelegramClientPublishTransportError as exc:
-            raise CustomerTelegramClientPublishError(exc.code) from exc
+            return receipt
 
     async def story_views_internal(
         self,

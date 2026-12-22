@@ -66,13 +66,19 @@
   const dialog = document.createElement('dialog'); dialog.id = 'workspace-evidence-dialog';
   dialog.className = 'workspace-evidence-dialog'; dialog.setAttribute('aria-labelledby', 'workspace-evidence-title');
   document.body.append(dialog);
-  const close = () => {viewGeneration++;if (dialog.open) dialog.close(); activePublication = null; savedFocus?.focus?.({preventScroll:true});};
+  let disposeProfiles;
+  const resetDetail = () => {
+    viewGeneration++;
+    disposeProfiles?.();
+    disposeProfiles = null;
+  };
+  const close = () => {resetDetail();if (dialog.open) dialog.close(); activePublication = null; savedFocus?.focus?.({preventScroll:true});};
   const closeRoute = () => {
     close(); const origin = detailOrigin.split('?')[0] + '?period=' + period;
     history.replaceState({},'',location.pathname+location.search+origin); applyRoute();
   };
   const show = (title, body) => {
-    viewGeneration++;
+    resetDetail();
     if (!dialog.open) savedFocus = document.activeElement;
     dialog.innerHTML = `<header><div>${nestedDetails.has(location.hash) ? '<button class="text-button" data-v3-back type="button">← Back</button>' : ''}<h2 id="workspace-evidence-title">${esc(title)}</h2></div><button type="button" data-v3-close aria-label="Close details">×</button></header><div class="workspace-evidence-body">${body}</div>`;
     if (!dialog.open) dialog.showModal();
@@ -180,21 +186,33 @@
 
   const profile = async () => {
     const requested=project();if(!current())return;
-    show('Profile & stories','<p>Reading saved profile assets…</p>');const generation=viewGeneration;
+    show('Profile & stories', `
+      <div data-telegram-stories data-i18n-ignore></div>
+      <details class="profile-archive">
+        <summary>${localized('Earlier profile versions', 'Предыдущие версии профиля')}</summary>
+        <div data-profile-archive>Reading saved profile assets…</div>
+      </details>`);
+    const generation = viewGeneration;
+    const active = () => project() === requested && current() && generation === viewGeneration && dialog.open;
+    const archive = dialog.querySelector('[data-profile-archive]');
+    disposeProfiles = window.PartizanStories.mount(dialog.querySelector('[data-telegram-stories]'),
+      {projectId:requested, active, date, tr:localized, esc});
     const read=async path=>{const r=await fetch(path,{credentials:'same-origin'});if(!r.ok)throw new Error('Saved assets could not be read.');return r.json();};
     try{
       const path=`/customer/workspace/${encodeURIComponent(requested)}/telegram/profile-packs`;
-      const raw=await read(path);if(project()!==requested||!current()||generation!==viewGeneration||!dialog.open)return;if(!Array.isArray(raw))throw new Error('Invalid saved-assets response');const packs=raw.filter(p=>String(p.project_id)===String(requested));
+      const raw=await read(path);if(!active())return;if(!Array.isArray(raw))throw new Error('Invalid saved-assets response');const packs=raw.filter(p=>String(p.project_id)===String(requested));
       const stories=await Promise.allSettled(packs.map(p=>read(path+'/'+encodeURIComponent(p.id)+'/story-publications')));
-      if(project()!==requested||!current()||generation!==viewGeneration||!dialog.open)return;
-      show('Profile & stories', `<p>Retained profile versions and up to 100 stories per profile. Saved applied/published states are shown as recorded; the current remote profile and story availability are not rechecked here.</p>`+
+      if(!active())return;
+      archive.innerHTML = `<p>Retained profile versions and up to 100 stories per profile. Saved applied/published states are shown as recorded; the current remote profile and story availability are not rechecked here.</p>`+
         (packs.length?packs.map((p,i)=>{
           const row=stories[i], items=row.status==='fulfilled'&&Array.isArray(row.value)?row.value.filter(x=>String(x.project_id)===String(requested)&&String(x.pack_id)===String(p.id)):null;
           const avatar=p.avatar?`<img class="v3-avatar" src="${path}/${encodeURIComponent(p.id)}/avatar" alt="Saved profile avatar">`:'';
           return `<section class="v3-profile-asset">${avatar}<h3>${esc(p.display_name||p.name||'Saved profile')}</h3><p class="v3-meta">${esc(p.status)} · ${esc(date(p.applied_at||p.updated_at||p.created_at))}</p><blockquote>${esc(p.bio||'No bio recorded')}</blockquote><p>Product entry: ${esc(p.cta_value||'Not recorded')}</p><h4>Stories</h4>${items===null?'<p>Saved stories could not be read. This is not evidence of an empty history.</p>':items.length?items.map(story=>`<div class="v3-story-asset"><strong>${esc(story.status)}</strong><p>${esc(story.caption||'No caption recorded')}</p>${story.image?`<img loading="lazy" class="v3-story-image" src="/customer/workspace/${encodeURIComponent(requested)}/telegram/story-publications/${encodeURIComponent(story.id)}/image" alt="Saved story visual">`:''}<small>${esc(date(story.published_at||story.created_at))}</small>${story.last_observed_at?`<p>Last observed: ${esc(date(story.last_observed_at))}</p>`:''}</div>`).join(''):'<p>No retained story publication for this profile.</p>'}</section>`;
-        }).join(''):'<p>No saved profile pack is available. The connected account is shown in channel settings; a missing preview is not evidence that its remote profile is empty. Return to Telegram settings to inspect the connected account. Automatic asset generation and installation are not available from this read-only view.</p>'));
-      dialog.querySelectorAll('img').forEach(image=>image.addEventListener('error',()=>{image.hidden=true;}));
-    }catch(_){if(project()===requested&&generation===viewGeneration&&dialog.open)show('Profile & stories','<p>Saved assets could not be read. Reopen this view to retry; no missing or empty profile is inferred.</p>');}
+        }).join(''):`<p>${localized('No earlier profile versions saved.', 'Предыдущих версий профиля нет.')}</p>`);
+      archive.querySelectorAll('img').forEach(image=>image.addEventListener('error',()=>{image.hidden=true;}));
+    }catch(_){
+      if(active())archive.textContent=localized('Saved assets could not be read. Reopen to retry.', 'Не удалось загрузить архив. Откройте раздел ещё раз.');
+    }
   };
 
   const measurement = () => {
@@ -1133,7 +1151,7 @@
       window.dispatchEvent(new CustomEvent('partizan:open-spending-limit', {detail:{projectId:project()}})); return;
     }
     if(el.matches('[data-v3-balance],#growth-balance-details')){event.preventDefault();setHash('balance');balance();return;}
-    if(el.matches('[data-v3-profile],#project-profile')){if(location.hash.startsWith('#/profile?'))profile();else setHash('profile');return;}
+    if(el.matches('[data-v3-profile],#project-profile,[data-telegram-profiles]')){if(location.hash.startsWith('#/profile?'))profile();else setHash('profile');return;}
     if(el.matches('[data-v3-measurement]')){setHash('measurement');measurement();return;}
     if(el.matches('[data-v3-permission]')){
       close();
@@ -1165,7 +1183,10 @@
   });
   dialog.addEventListener('cancel',event=>{event.preventDefault();if(isDetailRoute(location.hash))closeRoute();else close();});
   window.addEventListener('hashchange',applyRoute);
-  window.addEventListener('partizan:languagechange',()=>{if(current())renderHome(current());});
+  window.addEventListener('partizan:languagechange',()=>{
+    if(current())renderHome(current());
+    if (dialog.open && disposeProfiles) profile();
+  });
   window.addEventListener('partizan:workspace-loading', event => {
     if (!current() || latest.projectId !== event.detail?.projectId) clear();
   });

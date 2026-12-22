@@ -1355,3 +1355,81 @@ body.workspace-task-layout #design-budget #balance-available { font:700 35px/1.2
 @media (pointer:coarse) {
   #workspace-outcome-hero[data-metric-kind] #growth-period-control button { min-height:44px; }
 }
+
+/* Telegram profiles. Keep the reference visible alongside the exact story being reviewed. */
+.workspace-v3 #workspace-evidence-dialog:has([data-telegram-stories]) {
+  color:var(--rd-ink); font-family:Inter,Arial,sans-serif; border-radius:18px;
+  background:#f6f8f6; padding:clamp(14px,3vw,26px); overscroll-behavior:contain;
+}
+[data-telegram-stories] { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; }
+[data-telegram-stories] .story-success { margin:0; padding:12px; background:#e4f5e9; border-radius:10px; color:#105441; font-size:14px; }
+.story-card { background:white; border:var(--v5-card); border-radius:14px; padding:clamp(14px,3vw,22px); }
+.story-card header { display:flex; gap:12px; flex-wrap:wrap; align-items:center; justify-content:space-between; }
+.story-card header span { font-size:12px; color:var(--rd-green); font-weight:700; }
+.story-card h3 { margin:3px 0 0; font:700 20px/1.35 var(--v5-display); }
+.story-card h3 small { color:var(--rd-muted); font:400 14px Inter,Arial,sans-serif; }
+.story-card h4 { margin:0 0 12px; font:700 15px/1.35 var(--v5-display); }
+.story-card p { margin:8px 0; font-size:14px; line-height:1.5; color:var(--rd-ink); }
+.story-card p.story-bio { white-space:pre-wrap; unicode-bidi:plaintext; }
+.story-card p.story-small, .story-card figcaption {
+  margin:6px 0 0; color:var(--rd-muted); font-size:12px; line-height:1.5;
+}
+.story-grid:not(:empty) {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:18px; align-items:start;
+  border-top:var(--v5-card); padding-top:18px; margin-top:18px;
+}
+.story-card figure { margin:0; }
+.story-card figure img { width:100%; display:block; border-radius:12px; object-fit:contain; background:#f0f4f2; }
+.story-card .story-portrait { aspect-ratio:1; max-width:232px; }
+.story-card .story-draft { aspect-ratio:9/16; max-width:min(288px,30dvh); }
+.story-thumbs { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
+.story-thumbs button {
+  width:52px; height:52px; display:block; border:2px solid transparent; background:none;
+  padding:2px; border-radius:12px; cursor:pointer; opacity:1;
+}
+.story-thumbs button img { width:100%; height:100%; border-radius:8px; object-fit:cover; }
+.story-thumbs button[data-avatar], .story-thumbs button[data-avatar] img { border-radius:50%; }
+.story-thumbs button[aria-pressed=true] { border-color:var(--rd-green); }
+.story-thumbs button:disabled { cursor:default; }
+[data-telegram-stories] .story-btn {
+  display:inline-block; max-width:100%; border:1px solid #bad2c9; padding:9px 13px; min-height:44px;
+  background:white; color:var(--rd-green); border-radius:10px; font-size:13px; font-weight:700;
+  white-space:normal; cursor:pointer;
+}
+[data-telegram-stories] .story-btn.primary { background:var(--task-green); color:white; border-color:var(--task-green); }
+[data-telegram-stories] .story-btn.primary:disabled { color:#476159; background:#e5edea; border-color:#e5edea; cursor:default; }
+[data-telegram-stories] .story-btn.quiet { border:none; background:none; color:#923b29; }
+[data-telegram-stories] button:not(:disabled):hover { box-shadow:0 0 0 2px #cce6da; }
+[data-telegram-stories] :focus-visible { outline:3px solid #359e82; outline-offset:2px; }
+.story-consent {
+  margin:12px 0; display:flex; align-items:flex-start; gap:10px;
+  cursor:pointer; font-size:13px; line-height:1.5; overflow-wrap:anywhere;
+}
+.story-consent input[type=checkbox] {
+  flex:none; accent-color:var(--rd-green); width:18px; height:18px; min-height:0; margin:1px 0 0;
+}
+.story-card p.story-next, .story-card p.story-progress { color:var(--rd-green); font-weight:600; }
+.story-card p.story-note { padding:12px; border-radius:9px; background:#f3f6f3; }
+[data-telegram-stories] [role=alert] { color:#8f2f24; }
+.story-card details { margin-top:18px; padding-bottom:0; }
+.story-card summary, .workspace-evidence-body .profile-archive summary {
+  font-size:14px; font-weight:600; color:var(--rd-green); overflow-wrap:anywhere;
+}
+.workspace-evidence-body .profile-archive { margin-top:18px; }
+.story-history { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(130px,100%),1fr)); gap:14px; margin-top:12px; }
+.story-history img { aspect-ratio:9/16; }
+@media(min-width:680px) {
+  .story-grid:has(> :nth-child(2)) { grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:24px; }
+  .story-grid > .story-gallery:only-child { display:grid; gap:12px; grid-template-columns:1fr 2fr; }
+  .story-grid > .story-gallery:only-child figure { grid-column:1; grid-row:1 / 3; }
+  .story-grid > .story-gallery:only-child h4 { margin:0; }
+  .story-grid > .story-gallery:only-child .story-thumbs { align-content:start; }
+  .story-grid > .story-gallery:only-child { grid-template-rows:auto 1fr; }
+}
+@media(max-width:679px) {
+  [data-telegram-stories] .story-btn { width:100%; }
+  .story-card .story-draft, .story-card .story-portrait { margin-inline:auto; }
+  .story-card .story-portrait { max-width:176px; }
+  .story-card figcaption { text-align:center; }
+  .story-thumbs { justify-content:center; }
+}

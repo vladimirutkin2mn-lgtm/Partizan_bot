@@ -113,6 +113,47 @@ with TestClient(app) as client:
     html = response.text
 
 
+story_path = "/customer/workspace/project-1/telegram/visual-stories"
+
+
+def story_photo(account, key):
+    return {"id": key, "url": f"{story_path}/{account}/images/{key}"}
+
+
+def story_fixture():
+    return {
+        "project_id": "project-1",
+        "profiles": [
+            dict(
+                id="primary", role="PRIMARY", display_name="Demo account", username="demo_profile",
+                about="Notes from the design studio.\nBehind the scenes and new work.",
+                photos=[story_photo("primary", key) for key in ("a", "b")], avatar_id="a",
+                checked_at=clock.isoformat(), can_generate=False, can_publish=True, history=[],
+                draft=dict(**story_photo("primary", "draft"), photo_id="b", status="DRAFT",
+                           fingerprint="f" * 64, created_at=clock.isoformat()),
+            ),
+            dict(
+                id="extra", role="POOL", display_name="Second account", username="demo_reserve",
+                about="Studio archive", photos=[story_photo("extra", "c")], avatar_id="c",
+                checked_at=clock.isoformat(), can_generate=False, can_publish=False, history=[], draft=None,
+            ),
+        ],
+    }
+
+
+def mock_story_image(path):
+    # Geometric placeholders, using no customer media or external resources.
+    key = path.rsplit("/", 1)[1]
+    shade = {"a": "#b9cfca", "b": "#edcd99", "c": "#c4c7dc", "draft": "#edcd99"}[key]
+    height = 320 if key == "draft" else 180
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="180" height="{height}">'
+        f'<rect width="180" height="{height}" fill="{shade}"/>'
+        f'<circle cx="90" cy="{height//2 - 22}" r="34" fill="#fff9ee"/>'
+        f'<rect x="28" y="{height//2 + 24}" width="124" height="180" rx="56" fill="#fff9ee"/></svg>'
+    )
+
+
 def route(req):
     path = req.request.url.split("partizan.test", 1)[-1].split("?")[0]
     if path.startswith(("/workspace/assets/", "/start/assets/", "/site/assets/")):
@@ -175,6 +216,13 @@ def route(req):
         payload = None
     elif path.endswith("/managed-delivery"):
         payload = []
+    elif path == story_path:
+        assert req.request.headers.get("x-partizan-story") == "1"
+        payload = story_fixture()
+    elif path.startswith(story_path + "/"):
+        assert req.request.method == "GET"
+        req.fulfill(body=mock_story_image(path), content_type="image/svg+xml")
+        return
     elif path.endswith("/telegram/profile-packs"):
         payload = []
     elif path.endswith("/distribution-learning"):
@@ -635,8 +683,34 @@ with sync_playwright() as p:
     page.locator('[data-v3-close]').click()
     page.locator('.ws-nav [data-tab="channels"]').click()
     page.locator('[data-design-manage="TELEGRAM"]').click()
+    before_stories = list(requests)
     page.locator('[data-v3-profile]').click()
-    page.locator('#workspace-evidence-dialog').filter(has_text='No saved profile pack').wait_for()
+    profiles = page.locator('#workspace-evidence-dialog')
+    profiles.filter(has_text='No earlier profile versions saved.').wait_for()
+    sender = profiles.locator('[data-story-account="0"]')
+    sender.get_by_text("Demo account", exact=False).first.wait_for()
+    assert "Notes from the design studio" in sender.inner_text()
+    assert sender.locator(".story-portrait").get_attribute("src") == story_path + "/primary/images/b"
+    assert sender.locator(".story-draft").get_attribute("src") == story_path + "/primary/images/draft"
+    page.wait_for_function('''() => {
+        const box = document.querySelector('.story-consent input');
+        return box && !box.disabled;
+    }''')
+    assert not sender.locator('.story-consent input').is_checked()
+    assert sender.locator('[data-story-action="publish"]').is_disabled()
+    other = profiles.locator('[data-story-account="1"]')
+    assert "Studio archive" in other.inner_text()
+    assert other.locator(".story-portrait").get_attribute("src") == story_path + "/extra/images/c"
+    assert other.locator(".story-compose").count() == 0
+    for width in (1365, 390, 320):
+        page.set_viewport_size({"width": width, "height": 844})
+        assert profiles.evaluate("el => el.scrollWidth <= el.clientWidth && el.offsetWidth <= innerWidth")
+        if width == 390:
+            sender.locator(".story-draft").scroll_into_view_if_needed()
+        if width != 320:
+            page.screenshot(path=str(OUT / f"88-story-review-{width}.png"))
+    assert requests == before_stories
+    page.set_viewport_size({"width": 1365, "height": 950})
     page.locator('[data-v3-close]').click()
     assert page.url.split('#')[-1].startswith('/channels?')
     assert page.locator('.channel-manage-telegram').is_visible()
