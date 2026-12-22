@@ -161,8 +161,10 @@ class _RefreshPreflight:
     def surface_gaps(self, mandate) -> tuple[str, ...]:
         if self.selection is None:
             return ()
+        # A partial mandate cannot establish that either format is enabled.
         return missing_surfaces(
-            mandate.allowed_actions, self.selection.draftable_channels, self.selection.draftable_groups,
+            getattr(mandate, "allowed_actions", ()) or (),
+            self.selection.draftable_channels, self.selection.draftable_groups,
         )
 
     def bind(self, publisher: tuple[UUID, str, str] | None) -> None:
