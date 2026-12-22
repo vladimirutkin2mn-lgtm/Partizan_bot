@@ -98,6 +98,7 @@ def test_reply_uses_only_latest_message_and_needs_fresh_target_check(text, signa
     {"text": "Check this site please? https://example.org"},
     {"text": "Конкурс на площадке example.org, кто с нами?"}, {"text": "Subscribe to the event today?"},
     {"text": "Как насчет скидки на завтра?", "linked_post_urls": [GROUP + "/3"]},
+    {"text": "Как насчет скидки на завтра?", "linked_community_urls": ["https://t.me/partner_channel"]},
     {"is_service": True}, {"text_truncated": True}, {"outgoing": True},
     {"published_at": None}, {"published_at": NOW + timedelta(seconds=1)},
     {"published_at": NOW - timedelta(hours=24)},

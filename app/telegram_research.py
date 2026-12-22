@@ -8,7 +8,7 @@ from enum import StrEnum
 from typing import Literal, Protocol
 
 from app.config import Settings, get_settings
-from app.telegram_public_post_links import referenced_public_posts
+from app.telegram_public_post_links import referenced_public_communities, referenced_public_posts
 
 ACTION_TARGET_FRESHNESS_SECONDS = 14 * 24 * 60 * 60
 # Older group observations could count membership events as recent activity.
@@ -98,6 +98,7 @@ class TelegramRecentContext:
     album_group_id: int | None = None
     album_caption_source_id: int | None = None
     album_members_inspected: int = 1
+    linked_community_urls: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -626,6 +627,7 @@ class TelethonTelegramResearchTransport:
                         caption_source,
                         own_handle=username,
                     ),
+                    linked_community_urls=referenced_public_communities(caption_source, own_handle=username),
                     media_present=getattr(message, "media", None) is not None,
                     media_kind=(
                         type(message.media).__name__[:80]

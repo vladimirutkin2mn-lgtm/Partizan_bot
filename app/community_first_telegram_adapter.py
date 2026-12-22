@@ -340,7 +340,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
 
     async def refresh_registered(
         self, product, icps, *, now: datetime | None = None, batch_report: dict | None = None,
-        joined_only: set[str] | None = None,
+        joined_only: set[str] | None = None, linked_handles: tuple[str, ...] = (),
     ) -> list[PlatformCandidate]:
         """Rotate saved peers or re-read just the verified receipts without advancing the rotation."""
         self._product_id = getattr(product, "id", None)
@@ -459,6 +459,13 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                         and (self._publisher_access.restrictions.latest_access(project, handle) or {}).get(
                             "status") == "JOIN_REQUIRED"):
                     priority.append(handle)
+        # Give one newly reserved referral a chance in the current batch. Leave
+        # room for the ordinary rotation and never displace a post-join check.
+        if joined_only is None and not cursor.get("blocked_until") and len(priority) < batch_size - 1:
+            for handle in linked_handles:
+                if handle in by_handle and handle not in priority:
+                    priority.append(handle)
+                    break
         batch = [*priority, *(handle for handle in order if handle not in priority)][:batch_size]
         if joined_only is not None:
             # Only a matching receipt for this product, account and destination can
