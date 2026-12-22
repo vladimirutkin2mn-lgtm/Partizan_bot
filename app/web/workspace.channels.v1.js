@@ -717,6 +717,11 @@
       help: ['The post or discussion could not be verified in a selected language. Wait for a new check or skip this draft.',
         'Не удалось подтвердить, что пост или обсуждение на одном из языков проекта. Дождитесь новой проверки или пропустите черновик.'],
     },
+    TELEGRAM_COMMENT_RECHECK: {
+      title: ['Comment needs another check', 'Комментарий ждёт повторной проверки'],
+      help: ['This saved comment needs a fresh check of the post and the sender’s access before you can confirm it.',
+        'Перед согласованием сохранённого комментария нужно заново проверить пост и права отправителя.'],
+    },
     GROUP_PLAN_REQUIRED: {
       title: ['No current plan for this group', 'Нет действующего плана для группы'],
       help: ['This draft needs an active plan for this group before it can be reviewed.', 'Для согласования черновика нужен действующий план для этой группы.'],
@@ -1105,7 +1110,7 @@
     action.action_id, action.action_status, action.platform, action.action_type,
     action.target_url, action.content_text, action.context_text, action.review_sender_label, action.review_destination_title,
     action.review_sender_account_id, action.review_blocker_code, action.review_publish_allowed,
-    action.review_group_reason, action.review_preview_only, action.review_archived,
+    action.review_group_reason, action.review_preview_only, action.review_archived, action.review_restored,
     action.review_edit_allowed, action.review_queue_eligible, action.saved_from_previous_plan,
   ]);
   const reconcileOpenReview = actions => {
@@ -1208,6 +1213,9 @@
       : action.review_publish_blocker || 'Choose Use my account in channel settings to publish. Viewing this draft does not approve or send it.';
     $('community-action-policy-note').textContent = !canPublish
       ? (savedOnly ? savedPolicy : blockedPolicy)
+      : comment && action.review_restored === true
+      ? tr('This comment was restored from a previous plan. Review the text and confirm it again before sending.',
+        'Комментарий вернулся из прошлого плана. Проверьте текст и заново подтвердите отправку.')
       : action.platform === 'REDDIT'
       ? 'Reddit policy stays fail-closed. This confirmation does not resolve ambiguous or stale community policy; the backend will still block the publish if policy clearance is missing.'
       : 'Only this message will be sent. Automatic activity stays as configured, including any pause.';

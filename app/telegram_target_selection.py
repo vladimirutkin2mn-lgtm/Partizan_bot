@@ -8,11 +8,20 @@ from typing import Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from app.distribution_policy import DISTRIBUTION_IDENTITY_REQUIRED, TELEGRAM_SLOT_REQUIRED
-from app.telegram_access_failure import AccessFailure, access_failure_code
+from app.telegram_access_failure import (
+    AccessFailure,
+    ChannelReason,
+    DiscussionReason,
+    access_failure_code,
+    discussion_reason,
+)
 from app.telegram_group_draft_history import GroupReviewDecision
 from app.telegram_group_format import GroupFormatReason
 
 _MAX_ROWS = 50
+CommentReview = Literal[
+    "RESTORED", "ARCHIVED_POST_UNVERIFIED", "ARCHIVED_POST_CHANGED", "ARCHIVED_RECHECK", "ARCHIVED_LANGUAGE",
+]
 _HANDLE = re.compile(r"[a-z][a-z0-9_]{4,31}")
 _RESERVED = {
     "joinchat", "share", "proxy", "login", "confirmphone", "addstickers", "addemoji", "invoice",
@@ -27,7 +36,7 @@ _Access = Literal[
 # A blocked duplicate must never hide a viable path or count as another target.
 _Reason = Literal[
     "ELIGIBLE", "GROUP_DRAFT_PENDING", "GROUP_DRAFT_AVAILABLE", "PENDING", "PROCESSED",
-    "SENDER_UNAVAILABLE", "ACTION_NOT_ALLOWED", "POLICY_BLOCKED",
+    "TARGET_LANGUAGE_MISMATCH", "SENDER_UNAVAILABLE", "ACTION_NOT_ALLOWED", "POLICY_BLOCKED",
     "PLAN_BLOCKED", "NOT_IN_PLAN", "JOIN_REQUIRED", "NO_WRITE_ACCESS", "NO_DISCUSSION", "PRECHECK_FAILED",
     "ACCESS_UNVERIFIED", "TARGET_UNVERIFIED", "AUDIENCE_UNCONFIRMED",
 ]
@@ -42,6 +51,8 @@ class TelegramSelectionRow(BaseModel):
     reason: _Reason
     duplicates: int = Field(default=0, ge=0)
     access_failure: AccessFailure | None = Field(default=None, exclude_if=lambda value: value is None)
+    channel_reason: ChannelReason | None = Field(default=None, exclude_if=lambda value: value is None)
+    comment_review: CommentReview | None = Field(default=None, exclude_if=lambda value: value is None)
     format_reason: GroupFormatReason | Literal["EXCLUDED"] | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
@@ -88,6 +99,8 @@ class TelegramTargetSelection(BaseModel):
     total: int = Field(ge=0)
     partial: bool
     targets: list[TelegramSelectionRow] = Field(max_length=_MAX_ROWS)
+    draftable_channels: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    draftable_groups: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
 
     @classmethod
     def from_saved(cls, payload: object, eligible: int) -> TelegramTargetSelection | None:
@@ -102,7 +115,32 @@ class TelegramTargetSelection(BaseModel):
         shown = sum(row.reason == "ELIGIBLE" for row in result.targets)
         if not shown <= eligible <= shown + result.total - len(result.targets):
             return None
+        channels, groups = result.draftable_channels, result.draftable_groups
+        if channels is not None or groups is not None:
+            if channels is None or groups is None or channels + groups != eligible:
+                return None
+            visible_channels = sum(
+                row.reason == "ELIGIBLE" and row.mode == "CHANNEL_COMMENT" for row in result.targets
+            )
+            if channels < visible_channels or groups < shown - visible_channels:
+                return None
         for row in result.targets:
+            if row.comment_review and (
+                not row.handle or row.mode != "CHANNEL_COMMENT"
+                or row.access != "READY" or row.reason != "PENDING"
+            ):
+                return None
+            if row.channel_reason:
+                if row.mode != "CHANNEL_COMMENT" or not row.handle:
+                    return None
+                if row.access == "NO_DISCUSSION":
+                    if (row.reason not in {"NO_DISCUSSION", "AUDIENCE_UNCONFIRMED"}
+                            or row.channel_reason not in get_args(DiscussionReason)):
+                        return None
+                elif row.access != "NOT_CHECKED" or row.reason not in {
+                    "TARGET_UNVERIFIED", "ACCESS_UNVERIFIED", "AUDIENCE_UNCONFIRMED",
+                }:
+                    return None
             if row.access_failure and (
                 row.access != "PRECHECK_FAILED"
                 or row.reason not in {"PRECHECK_FAILED", "AUDIENCE_UNCONFIRMED"}
@@ -110,7 +148,9 @@ class TelegramTargetSelection(BaseModel):
                 return None
             if not row.valid_group_evidence():
                 return None
-            if row.reason == "ELIGIBLE" and row.access != "READY":
+            if row.reason in {"ELIGIBLE", "TARGET_LANGUAGE_MISMATCH"} and (
+                row.access != "READY" or row.mode == "UNKNOWN"
+            ):
                 return None
             if row.reason in {"GROUP_DRAFT_AVAILABLE", "GROUP_DRAFT_PENDING"} and (
                 row.mode not in {"GROUP_REPLY", "STANDALONE_POST"} or row.access != "READY"
@@ -136,6 +176,8 @@ def selection_row(mode, url, observed, *, reason=None) -> TelegramSelectionRow:
             reason = access
     return TelegramSelectionRow(
         handle=handle, mode=mode if mode in get_args(_Mode) else "UNKNOWN", access=access, reason=reason,
+        channel_reason=discussion_reason(getattr(observed, "reason", None))
+        if handle and mode == "CHANNEL_COMMENT" and access == "NO_DISCUSSION" else None,
         access_failure=access_failure_code(getattr(observed, "reason", None))
         if access == "PRECHECK_FAILED" else None,
     )
@@ -168,7 +210,12 @@ class SelectionTrace:
         return sum(row.reason == "ELIGIBLE" for row in self._rows.values())
 
     def snapshot(self) -> TelegramTargetSelection:
+        # Count the complete deduplicated trace, before the UI's row limit.
+        channels = sum(
+            row.reason == "ELIGIBLE" and row.mode == "CHANNEL_COMMENT" for row in self._rows.values()
+        )
         return TelegramTargetSelection(
             total=len(self._rows), partial=len(self._rows) > _MAX_ROWS,
+            draftable_channels=channels, draftable_groups=self.eligible_count - channels,
             targets=sorted(self._rows.values(), key=lambda row: _REASON_PRIORITY[row.reason])[:_MAX_ROWS],
         )

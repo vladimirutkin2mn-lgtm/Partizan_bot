@@ -1000,3 +1000,99 @@ async def test_selected_saved_post_link_enters_normal_peer_verification_before_w
     assert linked["native_snapshot"]["native_research_status"] == "VERIFIED"
     assert engine.last_telegram_stage_queue["stages"][0]["linked_community_count"] == 1
     assert web.calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("another_group", [False, True])
+async def test_saved_groups_do_not_satisfy_channel_shortage_or_fund_more_searches(another_group):
+    from app.telegram_tgstat_catalog import TGStatCatalogExpansion
+
+    class EmptySearch(FakeNative):
+        async def discover(self, *, query, known_handles):
+            self.search_queries.append(query)
+            return []
+
+    class Source:
+        calls = []
+
+        async def fetch(self, *, category, surface):
+            self.calls.append((category, surface))
+            return []
+
+    store, product = MemoryRuntimeStateStore(), _product()
+    for n in range(5):
+        _registered(store, product, f"saved_femdom_{n}", 41 + n)
+    native, web, source = FakeNative() if another_group else EmptySearch(), ForbiddenWeb(), Source()
+    engine = _engine(
+        store, product, native, web,
+        catalog_expansion=TGStatCatalogExpansion(store, source=source, enabled=True),
+    )
+    mandate = store.get(GROWTH_MANDATE_NAMESPACE, str(product.id))
+    mandate["allowed_actions"] = ["COMMENT", "REPLY", "STANDALONE_POST"]
+    store.put(GROWTH_MANDATE_NAMESPACE, str(product.id), mandate)
+    icps = [_icp()]
+    for _ in range(2):
+        found = await engine.discover(product, icps, max_opportunities=20)
+        assert len(found) >= 3
+    assert len(native.search_queries) == 1 and native.search_queries[0].endswith(" channel")
+    assert source.calls == [("erotica", "channels")]
+    assert web.calls == 0
+
+
+def test_registry_only_counts_free_targets_in_the_current_account_and_project_languages():
+    from app.telegram_publisher_access import TelegramPublisherAccessGate
+    from app.telegram_search_surfaces import registry_gaps
+
+    store, product, project = MemoryRuntimeStateStore(), _product(), uuid4()
+    publisher = TelegramPublisherAccessGate(store)
+    store.put(GROWTH_MANDATE_NAMESPACE, str(product.id), {"allowed_actions": ["COMMENT", "REPLY"]})
+    store.put("customer_acquisition_projects", str(project), {
+        "id": str(project), "product_id": str(product.id),
+        "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+    })
+    store.put("customer_telegram_connection", str(project), {"status": "ACTIVE", "telegram_user_id": 8})
+    actor = str(uuid4())
+    store.put("distribution_identity", actor, {
+        "id": actor, "platform": "TELEGRAM",
+        "profile_config": {"customer_project_id": str(project), "telegram_user_id": 8},
+    })
+    now = datetime.now(UTC).isoformat()
+
+    def target(handle, kind, mode, peer):
+        url = f"https://t.me/{handle}/9"
+        return SimpleNamespace(kind=kind, metadata={
+            "handle": handle, "telegram_entity_id": peer, "native_research_status": "VERIFIED",
+            "action_target_mode": mode, "action_target_url": url, "action_target_specific": True,
+            "source_checked_at": now, "recent_context": [{
+                "url": url, "published_at": now, "text": "Where can we find the schedule for this weekend?",
+            }],
+        })
+
+    channel = target("channel_news", "CHANNEL", "CHANNEL_COMMENT", 89)
+    group = target("chat_room", "GROUP", "GROUP_REPLY", 90)
+
+    def gaps():
+        return registry_gaps(store, product.id, [group, channel, channel], ("en", "ru"), publisher)
+
+    assert gaps() == ("CHANNEL", "GROUP")
+    memory = publisher.restrictions
+    for candidate in (group, channel):
+        memory.observe_preflight(
+            project, SimpleNamespace(handle=candidate.metadata["handle"], status="READY", post_id=9),
+            account_key=memory.account_key(project),
+        )
+    assert gaps() == ()
+    store.put("distribution_experiment", "experiment", {"product_id": str(product.id), "action_id": "action"})
+    action = {
+        "status": "PREPARED", "action_type": "COMMENT", "platform": "TELEGRAM",
+        "target_url": "https://t.me/previous_handle/9",
+        "operational_metadata": {"telegram_target_entity_id": 89},
+    }
+    store.put("distribution_action", "action", {**action, "distribution_identity_id": str(uuid4())})
+    assert gaps() == ()
+    store.put("distribution_action", "action", {**action, "distribution_identity_id": actor})
+    assert gaps() == ("CHANNEL",)
+    group.metadata["recent_context"][0]["text"] = "У нас сьогодні буде зустріч для всіх учасників групи"
+    assert gaps() == ("CHANNEL", "GROUP")
+    store.put(GROWTH_MANDATE_NAMESPACE, str(product.id), {"allowed_actions": ["REPLY"]})
+    assert gaps() == ("GROUP",)

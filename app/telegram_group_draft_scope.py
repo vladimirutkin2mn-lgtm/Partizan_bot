@@ -295,7 +295,8 @@ def group_sender_binding(
     kinds = {str(kind).upper() for kind in kinds}
     actions = {str(action).upper() for action in actions}
     # An empty allowlist in DistributionIdentitySelector means unrestricted.
-    can_post = (not kinds or "GROUP" in kinds) and (not actions or action_type in actions)
+    required_kind = "CHANNEL" if action_type == "COMMENT" else "GROUP"
+    can_post = (not kinds or required_kind in kinds) and (not actions or action_type in actions)
     restriction = None
     if not can_post:
         restriction = (
@@ -313,7 +314,7 @@ def _in_window(record, now, start_key, end_key):
 
 
 def _checked_for_connection(
-    store, project_id, product_id, connection, target, preflight, now, *, refresh=None,
+    store, project_id, product_id, connection, target, preflight, now, *, refresh=None, channel=False,
 ):
     handle, _, message = target.removeprefix("https://t.me/").partition("/")
     post_id = preflight.get("post_id")
@@ -322,7 +323,7 @@ def _checked_for_connection(
             return False
     elif post_id is not None:
         return False
-    # The exact message cannot re-open a group dismissed by the owner.
+    # An exact message cannot re-open a community dismissed by the owner.
     for url in (target, target.rsplit("/", 1)[0]) if message else (target,):
         live_id = CustomerLiveOpportunityService.canonical_opportunity_id("TELEGRAM", url)
         live = store.get("customer_live_opportunities", f"{project_id}:{live_id}")
@@ -337,9 +338,13 @@ def _checked_for_connection(
     access = memory.latest_access(project_id, handle) or {}
     if not (
         preflight.get("status") == "READY"
-        and preflight.get("action_target_mode") == ("GROUP_REPLY" if message else "STANDALONE_POST")
+        and preflight.get("action_target_mode") == (
+            "CHANNEL_COMMENT" if channel and message
+            else "GROUP_REPLY" if message else "STANDALONE_POST"
+        )
         and str(preflight.get("handle") or "").casefold() == handle
         and access.get("status") == "READY"
+        and (not channel or access.get("post_id") == post_id)
         and access.get("project_id") == str(project_id)
         and access.get("community_handle") == handle
         and memory.get(project_id, handle) is None

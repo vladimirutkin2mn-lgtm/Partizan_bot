@@ -65,6 +65,7 @@ class InMemoryAudienceIntelligenceService:
         telegram_hints: list[str],
         top_icp_count: int | None = None,
         merge_existing: bool = True,
+        telegram_surface_gaps: tuple[str, ...] | None = None,
         prepare_telegram_groups: Callable[[], Awaitable[set[str]]] | None = None,
     ) -> AudienceDistributionMapView:
         """Run a Telegram-only adaptive pass and merge it into the current map.
@@ -78,6 +79,7 @@ class InMemoryAudienceIntelligenceService:
             telegram_hints=telegram_hints,
             telegram_only=True,
         )
+        engine.telegram_surface_gaps = telegram_surface_gaps
         return await self._discover_with_engine(
             product,
             icp_result,
@@ -89,12 +91,14 @@ class InMemoryAudienceIntelligenceService:
 
     async def prospect_telegram(
         self, product: ProductProfileView, icp_result: ICPGenerationResponse,
+        *, telegram_surface_gaps: tuple[str, ...] | None = None,
     ) -> None:
         """Stage new Telegram research leads when a scheduled run has no adaptive search pass."""
         assert_source_current(self._store, product)
         require_current_result(self._store, product.id, getattr(icp_result, "product_revision_id", None))
         engine = self._build_engine(get_search_provider())
         engine.native_search_icps = list(icp_result.icps)
+        engine.telegram_surface_gaps = telegram_surface_gaps
         await engine.prospect_telegram(product, icp_result.icps[:3])
 
     def _build_engine(self, provider, **kwargs):

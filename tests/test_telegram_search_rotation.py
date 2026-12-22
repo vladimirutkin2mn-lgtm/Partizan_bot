@@ -536,3 +536,50 @@ async def test_default_to_bilingual_preserves_last_russian_attempt_and_english_g
         assert native.queries == ([] if minutes < 1440 else ["FemDom chat"])
     saved = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
     assert saved["last_query_language"] == "en" and saved["last_query_hypothesis"] is None
+
+
+@pytest.mark.asyncio
+async def test_channel_shortage_reorders_shared_queries_without_extra_slots_or_language_changes():
+    store, product, icps = example("ru", "en")
+    native = Native()
+    source = adapter(store, native)
+    for hour in (0, 1, 12, 24, 36, 48):
+        await source.replenish_native(
+            product, icps[:1], confirmed_count=6, language_coverage={"ru": 3, "en": 3},
+            surface_gaps=("CHANNEL",), now=NOW + timedelta(hours=hour),
+        )
+    assert native.queries[:2] == ["FemDom канал", "FemDom channel"]
+    assert len(native.queries) == len(set(native.queries)) == 3
+    # The previous claim also blocks a new request if the shortage changes.
+    await source.replenish_native(
+        product, icps[:1], confirmed_count=6, language_coverage={"ru": 3, "en": 3},
+        surface_gaps=("GROUP",), now=NOW + timedelta(hours=49),
+    )
+    assert len(native.queries) == 3
+
+
+@pytest.mark.asyncio
+async def test_surface_priority_respects_measured_language_gap_and_alternates_if_both_missing():
+    store, product, icps = example("ru", "en")
+    native = Native()
+    source = adapter(store, native)
+    for hour in (0, 12):
+        await source.replenish_native(
+            product, icps[:1], confirmed_count=4, language_coverage={"ru": 4, "en": 0},
+            surface_gaps=("CHANNEL", "GROUP"), now=NOW + timedelta(hours=hour),
+        )
+    assert native.queries == ["FemDom channel", "FemDom chat"]
+
+
+@pytest.mark.asyncio
+async def test_adaptive_hint_keeps_its_actual_phrase_and_attribution_with_channel_priority():
+    store, product, icps = example("en")
+    native = Native()
+    source = adapter(store, native, adaptive_hints=["reading club"])
+    await source.replenish_native(
+        product, icps[:1], confirmed_count=None, language_coverage={"en": 5},
+        surface_gaps=("CHANNEL",), now=NOW, allow_topic_fallback=True,
+    )
+    assert native.queries == ["FemDom reading club channel"]
+    state = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+    assert state["last_query_hypothesis"] == "reading club"

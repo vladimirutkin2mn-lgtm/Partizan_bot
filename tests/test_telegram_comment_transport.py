@@ -12,6 +12,26 @@ from app.telegram_client_publishing import (
     TelegramPublishTarget,
     TelethonClientPublishTransport,
 )
+from app.telegram_participation_target import channel_post_fingerprint
+
+
+@pytest.mark.asyncio
+async def test_restored_comment_rechecks_post_body_and_comments_on_the_same_read() -> None:
+    post = SimpleNamespace(
+        id=321, message="Original post", date=datetime.now(UTC), replies=SimpleNamespace(comments=True),
+    )
+    client = SimpleNamespace(get_messages=AsyncMock(return_value=[post]))
+    channel = SimpleNamespace(id=123, megagroup=False)
+    target = TelegramPublishTarget(
+        "example_channel", post.id, expected_source_community_id=channel.id, expected_sender_id=456,
+        expected_comment_post=channel_post_fingerprint(channel.id, post.id, post.message, post.date),
+    )
+    check = TelethonClientPublishTransport()._require_latest_reply_target
+    await check(client, channel, DistributionActionType.COMMENT, target)
+    client.get_messages.assert_awaited_once_with(channel, limit=1)
+    for post.message, post.replies.comments in (("Edited", True), ("Original post", False)):
+        with pytest.raises(TelegramClientPublishTransportError, match="^TARGET_MESSAGE_CHANGED$"):
+            await check(client, channel, DistributionActionType.COMMENT, target)
 
 
 def test_telethon_transport_uses_comment_to_for_channel_comments() -> None:

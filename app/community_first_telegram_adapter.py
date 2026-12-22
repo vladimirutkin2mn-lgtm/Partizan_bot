@@ -56,8 +56,10 @@ from app.telegram_search_rotation import (
     language_order,
     localized_requests,
     native_requests,
+    surface_rank,
     web_requests,
 )
+from app.telegram_search_surfaces import preferred_surface
 
 COMMUNITY_FIRST_TELEGRAM_QUERY_BUDGET = 3
 TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE = _TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE
@@ -827,19 +829,21 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             prior = self._store.get(TELEGRAM_NATIVE_HINT_NAMESPACE, key)
         return prior if prior and prior.get("scope") == scope else {}
 
-    def _native_query_plan(self, product, icps, hints, *, language=None):
+    def _native_query_plan(self, product, icps, hints, *, language=None, surface=None):
         """Build the exact Telegram topics before deduplication and rotation."""
         languages = search_languages(product)
         if languages and not language:
             return {
                 key: value
                 for code in languages
-                for key, value in self._native_query_plan(product, icps, hints, language=code).items()
+                for key, value in self._native_query_plan(
+                    product, icps, hints, language=code, surface=surface,
+                ).items()
             }
         segment_plans = []
         for icp in icps:
             if language or hints:
-                pairs = localized_requests(product, icp, language, hints=hints)
+                pairs = localized_requests(product, icp, language, hints=hints, preferred_surface=surface)
             else:
                 pairs = [(request, None) for request in self.build_requests(product, icp)]
             segment_plans.append([
@@ -862,6 +866,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         *,
         confirmed_count: int | None,
         language_coverage: dict[str, int] | None = None,
+        surface_gaps: tuple[str, ...] = (),
         now: datetime | None = None,
         prospect_only: bool = False,
         allow_topic_fallback: bool = False,
@@ -901,7 +906,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             measured[code] < TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES for code in languages
         )
         if (
-            confirmed_count is not None
+            not surface_gaps and confirmed_count is not None
             and confirmed_count >= TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES
             and (not languages or (measured is not None and not gap))
         ):
@@ -969,20 +974,21 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         # An adaptive pass may know the language counts but still need more
         # writable targets. Use its measured gap before the hint language.
         due_languages = language_order(
-            languages, measured if (gap or confirmed_count is not None) else None,
+            languages, measured if (gap or (confirmed_count is not None and not surface_gaps)) else None,
             state.get("last_query_language"), TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES,
             previous=state.get("previous_query_language"),
         ) if languages else [None]
         if (
-            gap and confirmed_count is None
+            gap and (confirmed_count is None or surface_gaps)
             and checked_at - last_attempt >= TELEGRAM_NATIVE_REPLENISH_COOLDOWN
         ):
             # Exhausted terms in one language must not suppress an ordinary
             # daily adaptive search for writable targets in the other.
             due_languages.extend(code for code in languages if code not in due_languages)
+        surface = preferred_surface(surface_gaps, state.get("last_query_surface"))
         checked_hashes = []
         for language, pool in cartesian_product(due_languages, pools):
-            plans = self._native_query_plan(product, icps, pool, language=language)
+            plans = self._native_query_plan(product, icps, pool, language=language, surface=surface)
             order = list(plans)
             cursor_key = "last_hinted_query_hash" if pool else "last_base_query_hash"
             if language:
@@ -991,6 +997,10 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             if previous in plans:
                 start = order.index(previous) + 1
                 order = order[start:] + order[:start]
+            if surface:
+                # Stable within the ordinary cursor rotation. Keep the same language,
+                # query history, single claim and cooldown across both formats.
+                order.sort(key=lambda key: surface_rank(plans[key][0], surface))
             digest = next((key for key in order if key not in recent_queries), None)
             if digest is not None:
                 break
@@ -1019,6 +1029,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             "last_query": query,
             "previous_query_language": state.get("last_query_language"),
             "last_query_language": language,
+            "last_query_surface": surface,
             "last_query_kind": "RELATED_TOPIC" if hypothesis else "TOPIC",
             "last_query_hash": digest,
             "last_query_hypothesis": hypothesis,

@@ -16,6 +16,7 @@ import httpx
 
 from app.runtime_store import RuntimeStateStore
 from app.telegram_catalog_import import MAX_CATALOG_ROWS, import_public_catalog
+from app.telegram_search_surfaces import preferred_surface
 
 TGSTAT_CATALOG_RUN_NAMESPACE = "telegram_tgstat_catalog_run"
 TGSTAT_CATALOG_DAILY_CLAIM_NAMESPACE = "telegram_tgstat_catalog_daily_claim"
@@ -182,14 +183,16 @@ class TGStatCatalogExpansion:
         self._source = source or TGStatPublicCatalog()
         self.enabled = enabled
 
-    async def replenish(self, product, icps, *, confirmed_count: int | None, now=None) -> dict:
+    async def replenish(
+        self, product, icps, *, confirmed_count: int | None, now=None, surface_gaps=(),
+    ) -> dict:
         """Consult the catalog within its budget, using a count only for registry-based coverage."""
         product_id = getattr(product, "id", None)
         if not self.enabled:
             return {"status": "DISABLED", "staged_count": 0}
         if product_id is None or not icps:
             return {"status": "NO_PRODUCT", "staged_count": 0}
-        if confirmed_count is not None and confirmed_count >= 3:
+        if not surface_gaps and confirmed_count is not None and confirmed_count >= 3:
             return {"status": "SUFFICIENT_REGISTRY", "staged_count": 0}
         category = _category_for(product, icps)
         if category is None:
@@ -204,6 +207,9 @@ class TGStatCatalogExpansion:
             return {"status": "NOT_DUE", "staged_count": 0}
         # Rotate across chats and channels. No fresh LLM call, no full-page crawl.
         surface = "chats" if int(state.get("attempt_number") or 0) % 2 == 0 else "channels"
+        if surface_gaps:
+            last = {"chats": "GROUP", "channels": "CHANNEL"}.get(state.get("surface"))
+            surface = "channels" if preferred_surface(surface_gaps, last) == "CHANNEL" else "chats"
         claim_key = f"{key}:{checked.date().isoformat()}"
         if not self._store.put_if_absent(
             TGSTAT_CATALOG_DAILY_CLAIM_NAMESPACE,

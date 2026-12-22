@@ -42,6 +42,7 @@ from app.meta_campaign_delivery import (
     read_meta_placement,
 )
 from app.runtime_store import get_runtime_store
+from app.telegram_channel_review import RECHECK_NOTICE, restored_comment_current
 from app.telegram_client_governance import (
     TelegramAutomationAuthorizationRequest,
     TelegramAutomationView,
@@ -154,12 +155,15 @@ class CustomerCommunityActionView(BaseModel):
     execution_fee_usd: float | None = 0.0
     saved_from_previous_plan: bool = False
     review_archived: bool = False
+    review_restored: bool = False
     review_only: bool = False
     review_queue_eligible: bool = False
     review_edit_allowed: bool = False
     review_publish_allowed: bool = False
     review_publish_blocker: str | None = None
-    review_blocker_code: GroupReviewBlocker | Literal["PREVIOUS_PLAN"] | LanguageBlocker | None = None
+    review_blocker_code: (
+        GroupReviewBlocker | Literal["PREVIOUS_PLAN", "TELEGRAM_COMMENT_RECHECK"] | LanguageBlocker | None
+    ) = None
     review_group_reason: GroupSenderReason | None = None
     review_preview_only: bool = False
     review_destination_title: str | None = None
@@ -487,7 +491,10 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                     store, project_id, action, connection, now,
                 )
         if platform == "TELEGRAM" and eligible and review_blocker is None:
-            if language_issue := action_language_blocker(store, product_id, action):
+            if not restored_comment_current(store, project_id, product_id, action):
+                blocker_code = "TELEGRAM_COMMENT_RECHECK"
+                review_blocker = RECHECK_NOTICE
+            elif language_issue := action_language_blocker(store, product_id, action):
                 blocker_code = language_issue
                 review_blocker = PUBLICATION_LANGUAGE_NOTICE
         result.append(
@@ -527,6 +534,7 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 ),
                 saved_from_previous_plan=archived or (pending and item is None and not review_only),
                 review_archived=archived,
+                review_restored=eligible and bool(metadata.get("telegram_comment_previous_play")),
                 review_only=review_only,
                 review_queue_eligible=eligible,
                 review_edit_allowed=(
@@ -1489,6 +1497,10 @@ async def publish_customer_telegram_action(
                 )
             # A single explicit customer send authorizes normal policy-checked approval.
             # Never rewrite publisher provenance or enter the operator-request scope.
+            if reviewed.review_restored and payload.expected_telegram_user_id is None:
+                raise CustomerTelegramClientPublishError(
+                    "Confirm the Telegram account for this restored comment."
+                )
             if is_telegram_group_review_only(action):
                 if payload.expected_telegram_user_id is None:
                     raise CustomerTelegramClientPublishError(

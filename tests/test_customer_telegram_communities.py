@@ -467,3 +467,82 @@ def test_worker_preflight_reads_the_same_registry_before_contacting_old_targets(
     monkeypatch.setattr(engine, '_persist_live_preflight', lambda *args, **kwargs: None)
     asyncio.run(engine._preflight_live_comment_targets(project))
     assert called == ['https://t.me/example/100']
+
+
+@pytest.mark.parametrize(('status', 'reason', 'post_id', 'expected'), [
+    ('NO_DISCUSSION', '', None, 'NO_DISCUSSION'),
+    ('NO_DISCUSSION', 'TARGET_HAS_NO_DISCUSSION', 99, 'POST_NO_DISCUSSION'),
+    ('NO_DISCUSSION', 'TARGET_DISCUSSION_CHANGED', 99, 'DISCUSSION_CHANGED'),
+    ('NO_DISCUSSION', '', 98, 'CHECKED_OTHER_POST'),
+    ('READY', '', 98, 'CHECKED_OTHER_POST'),
+    ('READY', '', 99, None),
+    ('NO_WRITE_ACCESS', 'ChatWriteForbiddenError', None, 'NO_WRITE_ACCESS'),
+    ('NO_WRITE_ACCESS', 'UserBannedInChannelError', None, 'ACCOUNT_RESTRICTED'),
+    ('PRECHECK_FAILED', 'ChannelPrivateError', None, 'COMMUNITY_UNAVAILABLE'),
+    ('PRECHECK_FAILED', 'PRIVATE_ERROR', None, 'ACCESS_FAILED'),
+    ('JOIN_REQUIRED', '', None, 'JOIN_REQUIRED'),
+])
+def test_saved_channel_reason_is_account_and_post_specific(status, reason, post_id, expected):
+    from app.telegram_opportunity_preflight import TelegramOpportunityPreflightResult
+
+    store, project, product = fixture()
+    store.put('customer_telegram_connection', str(project), {'status': 'ACTIVE', 'telegram_user_id': 34567})
+    seed(store, product, checked=datetime.now(UTC).isoformat())
+    service = CustomerTelegramCommunityService(store)
+    service._restrictions.observe_preflight(
+        project, TelegramOpportunityPreflightResult(status, handle='example', post_id=post_id, reason=reason),
+        account_key=service._restrictions.account_key(project),
+    )
+    store.locked = True
+    row, = service.for_project(project)
+    assert row.channel_reason == expected
+    assert row.audience_decision == 'CONFIRMED'
+    assert (row.write_access_state == 'READY') == (expected is None)
+    assert 'PRIVATE_' not in row.model_dump_json() and 'telegram_user_id' not in row.model_dump_json()
+    store.locked = False
+    store.put('customer_telegram_connection', str(project), {'status': 'ACTIVE', 'telegram_user_id': 67890})
+    store.locked = True
+    switched, = service.for_project(project)
+    assert switched.channel_reason == 'ACCESS_NOT_CHECKED'
+    assert switched.write_access_failure is None and switched.write_access_checked_at is None
+
+
+@pytest.mark.parametrize(('status', 'expected'), [
+    ('READY', 'ACCESS_EXPIRED'), ('NO_DISCUSSION', 'NO_DISCUSSION'),
+])
+def test_old_access_and_missing_discussion_are_distinct(monkeypatch, status, expected):
+    store, project, product = fixture()
+    now = datetime.now(UTC)
+    seed(store, product, checked=now.isoformat())
+    service = CustomerTelegramCommunityService(store)
+    monkeypatch.setattr(service._restrictions, 'latest_access', lambda *_: {
+        'status': status, 'checked_at': (now - timedelta(hours=7)).isoformat(),
+    })
+    row, = service.for_project(project, now=now)
+    assert row.write_access_state == 'RECHECK_REQUIRED'
+    assert row.channel_reason == expected
+
+
+@pytest.mark.parametrize(('changes', 'expected'), [
+    ({'action_target_url': None, 'community_only_reason': 'NO_RECENT_POST'}, 'NO_RECENT_POST'),
+    ({'action_target_url': None, 'community_only_reason': 'NO_COMMENT_SURFACE'}, 'NO_COMMENT_SURFACE'),
+    ({'action_target_url': None, 'community_only_reason': 'PRIVATE_ERROR'}, 'POST_UNVERIFIED'),
+    ({'source_checked_at': None}, 'SOURCE_UNVERIFIED'),
+    ({'source_checked_at': '2026-10-01T12:00:00Z'}, 'SOURCE_EXPIRED'),
+    ({'target_published_at': '2026-10-01T12:00:00Z'}, 'POST_OUTDATED'),
+])
+def test_fresh_permission_does_not_establish_a_comment_target(monkeypatch, changes, expected):
+    store, project, product = fixture()
+    now = datetime(2026, 12, 22, 12, tzinfo=UTC)
+    saved = seed(store, product, checked=now.isoformat())
+    saved['native_snapshot'].update(changes)
+    store.put(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, saved['id'], saved)
+    service = CustomerTelegramCommunityService(store)
+    monkeypatch.setattr(service._restrictions, 'latest_access', lambda *_: {
+        'status': 'READY', 'checked_at': now.isoformat(),
+    })
+    store.locked = True
+    row, = service.for_project(project, now=now)
+    assert row.write_access_state == 'READY'
+    assert row.channel_reason == expected
+    assert 'PRIVATE_' not in row.model_dump_json()

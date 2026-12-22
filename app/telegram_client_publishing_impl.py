@@ -49,6 +49,7 @@ from app.telegram_message_cadence import (
     TELEGRAM_CHANNEL_COMMENT_INTERVAL,
     telegram_message_history,
 )
+from app.telegram_participation_target import channel_post_fingerprint
 from app.telegram_publication_language import PUBLICATION_LANGUAGE_NOTICE, action_language_allowed
 from app.telegram_research import latest_group_entry
 
@@ -245,6 +246,7 @@ class TelegramPublishTarget:
     literal_review_text: bool = False
     expected_reply_text_sha256: str | None = None
     expected_sender_id: int | None = None
+    expected_comment_post: str | None = None
 
 
 class TelegramClientPublishTransport(Protocol):
@@ -650,7 +652,9 @@ class TelethonClientPublishTransport:
                     raise TelegramClientPublishTransportError("GROUP_TOO_SMALL")
             sender = target.expected_sender_id
             if action_type == DistributionActionType.REPLY or sender is not None:
-                if not target.expected_source_community_id or not getattr(entity, "megagroup", False):
+                if not target.expected_source_community_id or (
+                    action_type != DistributionActionType.COMMENT and not getattr(entity, "megagroup", False)
+                ):
                     raise TelegramClientPublishTransportError("INVALID_GROUP_MESSAGE_CONTEXT")
                 if (
                     type(sender) is not int or sender <= 0
@@ -738,6 +742,16 @@ class TelethonClientPublishTransport:
             raise TelegramClientPublishTransportError("LATEST_MESSAGE_UNKNOWN")
         if latest_id != target.reply_to_message_id:
             raise TelegramClientPublishTransportError("TARGET_NO_LONGER_LATEST")
+        if target.expected_comment_post:
+            if (
+                action_type != DistributionActionType.COMMENT or getattr(entity, "megagroup", False)
+                or not getattr(getattr(latest, "replies", None), "comments", False)
+                or channel_post_fingerprint(
+                    getattr(entity, "id", None), latest_id, getattr(latest, "message", None),
+                    getattr(latest, "date", None),
+                ) != target.expected_comment_post
+            ):
+                raise TelegramClientPublishTransportError("TARGET_MESSAGE_CHANGED")
         if reply:
             if getattr(getattr(latest, "peer_id", None), "channel_id", None) != peer:
                 raise TelegramClientPublishTransportError("COMMUNITY_TARGET_CHANGED")
@@ -1488,6 +1502,19 @@ class CustomerTelegramClientPublishService:
             if not action_language_allowed(self._store, experiment.product_id, action):
                 raise CustomerTelegramClientPublishError(PUBLICATION_LANGUAGE_NOTICE)
             source_id = self._native_community_id(action, target)
+            if saved_group.get("telegram_comment_previous_play"):
+                from app.telegram_channel_review import RECHECK_NOTICE, restored_comment_current
+
+                if (
+                    source_id != saved_group.get("telegram_target_entity_id")
+                    or payload.expected_telegram_user_id != account_id
+                    or not restored_comment_current(self._store, project_id, experiment.product_id, action)
+                ):
+                    raise CustomerTelegramClientPublishError(RECHECK_NOTICE)
+                target = replace(
+                    target, expected_sender_id=account_id, literal_review_text=True,
+                    expected_comment_post=saved_group["telegram_comment_post_sha256"],
+                )
             if saved_group.get("telegram_group_review_previous_play"):
                 from app.telegram_group_draft_scope import publishable_group_review
 

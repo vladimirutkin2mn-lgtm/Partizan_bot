@@ -31,6 +31,7 @@ from app.telegram_paid_discovery_budget import (
 from app.telegram_paid_discovery_budget import _PaidTelegramDiscoveryBudgetProvider
 from app.telegram_search_languages import search_languages
 from app.telegram_search_rotation import localized_requests, saved_language_coverage
+from app.telegram_search_surfaces import registry_gaps
 from app.telegram_tgstat_catalog import (
     TGSTAT_CATALOG_RUN_NAMESPACE,
     TGStatCatalogExpansion,
@@ -56,6 +57,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         self._store = store or get_runtime_store()
         self._telegram_only = telegram_only
         self.native_search_icps = None
+        self.telegram_surface_gaps: tuple[str, ...] | None = None
         self._writable_deficit = telegram_only and bool(telegram_hints)
         self._catalog_expansion = catalog_expansion or TGStatCatalogExpansion(
             self._store,
@@ -195,10 +197,17 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             # A hinted worker pass follows an observed shortfall in writable targets.
             # Verified audience size alone cannot satisfy that request.
             registry_coverage = None if self._writable_deficit else confirmed_count
+            # An adaptive pass already knows exactly which targets the current
+            # plan can use. On the first pass estimate this from saved evidence.
+            gaps = self.telegram_surface_gaps
+            if gaps is None:
+                gaps = registry_gaps(
+                    self._store, product.id, confirmed, languages, telegram_adapter._publisher_access,
+                )
             new_communities, catalog_result = await self._free_telegram_sources(
                 telegram_adapter, product, icps, queue, confirmed_count=registry_coverage,
                 staged_legacy=bool(legacy_reuse["staged_research_only"]), linked_count=linked_count,
-                language_coverage=coverage,
+                language_coverage=coverage, surface_gaps=gaps,
             )
             registry_raw = [
                 self._candidate_to_seed(icp, candidate)
@@ -416,13 +425,13 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         queue.mark("registry", "SKIPPED_OTHER_SOURCE", reason="PERIODIC_PROSPECTING",
                    source="REGISTRY_NATIVE_REFRESH")
         await self._free_telegram_sources(adapter, product, icps, queue, confirmed_count=None,
-                                          prospect_only=True)
+                                          prospect_only=True, surface_gaps=self.telegram_surface_gaps or ())
         queue.mark("paid", "NOT_APPLICABLE", reason="PERIODIC_PROSPECTING", source="OPENAI_WEB")
         self.last_telegram_stage_queue = queue.snapshot()
 
     async def _free_telegram_sources(
         self, adapter, product, icps, queue, *, confirmed_count, staged_legacy=False,
-        prospect_only=False, linked_count=None, language_coverage=None,
+        prospect_only=False, linked_count=None, language_coverage=None, surface_gaps=(),
     ):
         if linked_count is None:
             linked_count = stage_linked_community_leads(self._store, product.id)
@@ -437,16 +446,22 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             candidates = await adapter.replenish_native(
                 product, self.native_search_icps or icps, confirmed_count=confirmed_count,
                 queue=queue, prospect_only=prospect_only, language_coverage=language_coverage,
-                allow_topic_fallback=self._writable_deficit,
+                allow_topic_fallback=self._writable_deficit, surface_gaps=surface_gaps,
             )
         enough = confirmed_count is not None and confirmed_count >= TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES
+        # A native result of the other type must not consume the missing
+        # format's chance to use the ordinary free catalog slot.
+        remaining = tuple(kind for kind in surface_gaps if not any(c.kind == kind for c in candidates))
         if linked_count:
             catalog = {"status": "LINKED_COMMUNITIES_STAGED", "staged_count": 0}
-        elif enough or candidates:
+        elif not remaining and (enough or candidates):
             reason = "NATIVE_LEADS_STAGED" if prospect_only and candidates else "NATIVE_COVERAGE"
             catalog = {"status": reason, "staged_count": 0}
         else:
-            catalog = await self._catalog_expansion.replenish(product, icps, confirmed_count=confirmed_count)
+            options = {"surface_gaps": remaining} if remaining else {}
+            catalog = await self._catalog_expansion.replenish(
+                product, icps, confirmed_count=confirmed_count, **options,
+            )
         self.last_catalog_status = str(catalog["status"])
         if queue is not None:
             self._record_catalog_stage(queue, catalog)
