@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
 
+from app import telegram_story_image as images
 from app.account_pool_routes import _NO_STORE, _bounded_request
 from app.config import get_settings
 from app.customer_account import (
@@ -34,6 +35,12 @@ class Selection(BaseModel):
 class Generation(Selection):
     photo_id: Key
     confirm_generation: StrictBool
+
+
+class PhotoReview(Selection):
+    photo_id: Key
+    confirm_review: StrictBool
+    content_base64: str = Field(min_length=4, max_length=images.MAX_PHOTO_BASE64, repr=False)
 
 
 class Review(Selection):
@@ -82,10 +89,14 @@ class PrivateRoute(APIRoute):
             try:
                 if not request.cookies.get(CUSTOMER_ACCOUNT_SESSION_COOKIE):
                     raise CustomerAccountAuthenticationError
-                bounded = await _bounded_request(request, max_body=2048)
+                # Authorize the owner before accepting any large payload. All other POSTs
+                # keep the original small cap, even when Content-Length is absent.
+                stories = await run_in_threadpool(_service, request, settings)
+                max_body = 2048 + (images.MAX_PHOTO_BASE64 if self.endpoint is review_photo else 0)
+                bounded = await _bounded_request(request, max_body=max_body)
                 if isinstance(bounded, Response):
                     return bounded
-                bounded.state.stories = await run_in_threadpool(_service, bounded, settings)
+                bounded.state.stories = stories
                 result = await handler(bounded)
                 result.headers.update(_HEADERS)
                 return result
@@ -136,6 +147,20 @@ async def generate(request: Request, payload: Generation, tasks: BackgroundTasks
     stories = request.state.stories
     job = await stories.prepare(payload.profile_id, payload.photo_id)
     tasks.add_task(stories.generate, payload.profile_id, job)
+    return stories.view()
+
+
+@router.post("/review-photo", status_code=202)
+async def review_photo(request: Request, payload: PhotoReview, tasks: BackgroundTasks):
+    if not payload.confirm_review:
+        raise StoryError("REQUEST_REJECTED")
+    stories = request.state.stories
+    try:
+        prepared = await run_in_threadpool(images.prepare_photo, payload.content_base64)
+    except images.StoryImageError as exc:
+        raise StoryError(exc.code) from None
+    job = await stories.prepare(payload.profile_id, payload.photo_id, prepared_photo=prepared)
+    tasks.add_task(stories.generate, payload.profile_id, job, prepared_photo=prepared)
     return stories.view()
 
 

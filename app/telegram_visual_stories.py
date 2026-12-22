@@ -103,8 +103,8 @@ class VisualStories:
                 return "STORY_AVATAR_CHANGED", None
             if self.directory.owned()["product_id"] != draft["product"]:
                 return "STORY_DRAFT_CHANGED", None
-        elif not images.configured():
-            return "STORY_IMAGE_UNAVAILABLE", None
+        elif blocker := images.configuration_blocker():
+            return blocker, None
         return None, None
 
     def _card(self, profile, now):
@@ -195,7 +195,7 @@ class VisualStories:
             raise StoryError(exc.code) from None
         self.directory.save_gallery(profile, old, gallery, _now())
 
-    async def prepare(self, profile_id, photo_id):
+    async def prepare(self, profile_id, photo_id, *, prepared_photo: bytes | None = None):
         profile = self.directory.resolve(profile_id)
         state = self._state(profile)
         limits = self.store.get(LIMITS, profile.account)
@@ -219,21 +219,22 @@ class VisualStories:
             "started": now.isoformat(),
             "product": project["product_id"],
             "photo_id": photo_id,
-            "scene": images.next_scene(state.get("scene")),
+            "scene": images.next_scene(state.get("scene")) if prepared_photo is None else None,
+            "prepared_sha": sha256(prepared_photo).hexdigest() if prepared_photo is not None else None,
             "grant": digest(grant),
         }
         limited = {**(limits or {}), "attempts": append_time(limits or {}, "attempts", now)}
         self._commit(
             profile,
             state,
-            {**state, "job": job, "last_error": None, "scene": job["scene"]},
+            {**state, "job": job, "last_error": None, "scene": job["scene"] or state.get("scene")},
             (LIMITS, profile.account, limits, limited),
             (PROJECT, str(self.project), project, project),
             (GRANT, str(self.project), grant, grant),
         )
         return job["id"]
 
-    async def generate(self, profile_id, job_id):
+    async def generate(self, profile_id, job_id, *, prepared_photo: bytes | None = None):
         # Background task. A stopped process frees the generation slot after five minutes.
         # The already reserved attempt is never automatically retried or charged twice.
         state = self.store.get(PROFILES, profile_id) or {}
@@ -248,12 +249,19 @@ class VisualStories:
             project, grant = self._permission(profile)
             if job["grant"] != digest(grant) or project["product_id"] != job["product"]:
                 raise StoryError("STORY_PAUSED")
+            # A review-only job cannot fall back to an edit or accept another frame.
+            supplied_sha = sha256(prepared_photo).hexdigest() if prepared_photo is not None else None
+            if supplied_sha != job.get("prepared_sha"):
+                raise StoryError("STORY_PHOTO_INVALID")
             content = await images.generate(
                 self.directory.media(profile, job["photo_id"]),
                 job["scene"],
                 project_id=self.project,
                 product_id=UUID(job["product"]),
+                prepared_photo=prepared_photo,
             )
+            if prepared_photo is not None and content != prepared_photo:
+                raise StoryError("STORY_PHOTO_INVALID")
             updated, permission = self._permission(profile)
             if (
                 permission != grant or updated.get("product_id") != job["product"]

@@ -4778,7 +4778,7 @@ test('photo stories poll in-flight requests by GET only and stop on close', asyn
     },
   });
   const panel=ui.d.querySelector('[data-telegram-stories]');
-  assert.match(panel.textContent,/Creating the photo/);
+  assert.match(panel.textContent,/Preparing your draft/);
   assert.ok(!panel.querySelector('[data-story-action]'));
   await queue.shift()();
   assert.match(panel.textContent,/Waiting for Telegram/);
@@ -4825,5 +4825,94 @@ test('photo stories recheck state without retrying a failed publish or retaining
   assert.match(panel.textContent,/Delivery is uncertain/);
   assert.ok(panel.querySelector('[data-story-action="publish"]').disabled);
   assert.equal(panel.querySelector('input').checked,false);
+  assert.deepEqual(ui.errors,[]);
+});
+
+function selectStoryFile(ui, content='local-frame', type='image/png') {
+  const input=ui.d.querySelector('.story-upload input[type=file]');
+  const file=new ui.w.File([content],'photo.png',{type});
+  Object.defineProperty(input,'files',{value:[file], configurable:true});
+  input.dispatchEvent(new ui.w.Event('change',{bubbles:true}));
+}
+function finishStoryPreview(ui, width=941, height=1672) {
+  const img=ui.d.querySelector('.story-upload img');
+  assert.match(img.src,/^data:image\/(png|webp|jpeg);base64,/);
+  Object.defineProperties(img,{complete:{value:true}, naturalWidth:{value:width}, naturalHeight:{value:height}});
+  img.dispatchEvent(new ui.w.Event('load'));
+}
+
+test('photo stories send an existing photo only on separate paid review and never on selection',async t=>{
+  const ui=await openStories(t,call=>({project_id:'project-1',profiles:[
+    call.method==='GET' ? storyAccount() : storyAccount({draft:storyDraft,can_publish:true,can_generate:false}),
+  ]}));
+  const get=selector=>ui.d.querySelector('[data-telegram-stories] '+selector);
+  get('[data-photo="1"]').click();
+  loadPreviews(ui);
+  get('[data-consent-for="generate"]').click();
+  get('.story-upload summary').click();
+  await flush();
+  assert.equal(get('[data-consent-for="generate"]').checked,false);
+  selectStoryFile(ui);
+  await flush();
+  assert.ok(get('[data-consent-for="review-photo"]').disabled);
+  finishStoryPreview(ui);
+  assert.ok(get('[data-story-action="review-photo"]').disabled);
+  get('[data-consent-for="review-photo"]').click();
+  assert.ok(get('[data-story-action="generate"]').disabled);
+  assert.ok(!get('[data-story-action="review-photo"]').disabled);
+  selectStoryFile(ui,'next-frame','image/webp');
+  await flush();
+  finishStoryPreview(ui);
+  assert.equal(get('[data-consent-for="review-photo"]').checked,false);
+  assert.ok(get('[data-story-action="review-photo"]').disabled);
+  assert.equal(mutations(ui).length,0);
+  get('[data-consent-for="review-photo"]').click();
+  get('[data-story-action="review-photo"]').click();
+  await flush();
+  assert.deepEqual(mutations(ui).map(c=>[c.url,c.body]),[
+    [storyBase+'/review-photo',{profile_id:'primary',photo_id:'b',content_base64:ui.w.btoa('next-frame'),confirm_review:true}],
+  ]);
+  assert.equal(get('.story-upload'),null);
+  loadPreviews(ui);
+  assert.equal(get('[data-consent-for="publish"]').checked,false);
+  assert.ok(get('[data-story-action="publish"]').disabled);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('photo stories reject invalid local files and clear photo consent on cancel or portrait change',async t=>{
+  const ui=await openStories(t,()=>({project_id:'project-1',profiles:[storyAccount()]}),{
+    beforeScripts:w=>w.localStorage.setItem('partizan-workspace-ui-language','ru'),
+  });
+  const get=selector=>ui.d.querySelector('[data-telegram-stories] '+selector);
+  loadPreviews(ui);
+  get('.story-upload summary').click();
+  await flush();
+  for(const [data,type] of [['x','image/svg+xml'],['','image/png'],[new Uint8Array(4*1024*1024+1),'image/jpeg']]){
+    selectStoryFile(ui,data,type);
+    assert.equal(get('.story-upload img'),null);
+    assert.match(get('.story-upload [role=alert]').textContent,/4 МиБ/);
+    assert.ok(get('[data-consent-for="review-photo"]').disabled);
+  }
+  for (const [w,h] of [[640,1138],[1600,900],[900,900],[2700,4800]]) {
+    selectStoryFile(ui);
+    await flush();
+    finishStoryPreview(ui,w,h);
+    assert.ok(get('[data-story-action="review-photo"]').disabled);
+    assert.equal(get('.story-upload [role=alert]').hidden,false);
+  }
+  for(const target of ['.story-upload summary','[data-photo="1"]']) {
+    if(!get('.story-upload').open) get('.story-upload summary').click();
+    selectStoryFile(ui);
+    await flush();
+    finishStoryPreview(ui);
+    get('[data-consent-for="review-photo"]').click();
+    assert.ok(!get('[data-story-action="review-photo"]').disabled);
+    get(target).click();
+    await flush();
+    assert.equal(get('.story-upload img'),null);
+    assert.ok(get('[data-story-action="review-photo"]').disabled);
+    assert.equal(get('[data-consent-for="review-photo"]').checked,false);
+  }
+  assert.equal(mutations(ui).length,0);
   assert.deepEqual(ui.errors,[]);
 });

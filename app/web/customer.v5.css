@@ -1412,6 +1412,11 @@ body.workspace-task-layout #design-budget #balance-available { font:700 35px/1.2
 .story-card p.story-note { padding:12px; border-radius:9px; background:#f3f6f3; }
 [data-telegram-stories] [role=alert] { color:#8f2f24; }
 .story-card details { margin-top:18px; padding-bottom:0; }
+.story-compose:has(.story-upload[open]) .story-generate { display:none; }
+.story-card .story-upload[open] { margin-top:0; }
+.story-upload summary { cursor:pointer; padding-block:8px; }
+.story-upload label { font-size:13px; line-height:1.5; }
+.story-upload input[type=file] { display:block; margin:8px 0 12px; width:100%; max-width:100%; min-width:0; }
 .story-card summary, .workspace-evidence-body .profile-archive summary {
   font-size:14px; font-weight:600; color:var(--rd-green); overflow-wrap:anywhere;
 }

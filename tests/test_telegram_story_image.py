@@ -57,7 +57,9 @@ def api(monkeypatch):
     def respond(request):
         state["requests"].append(request)
         if len(state["requests"]) == state.get("fail_at"):
-            return httpx.Response(429, json={"error": {"message": "internal-payload"}})
+            return httpx.Response(
+                state.get("status_code", 429), json={"error": {"message": "internal-payload"}}
+            )
         if request.url.path == "/v1/images/edits":
             return httpx.Response(200, headers={"x-request-id": "image-req"}, json={
                 "created": 10, "data": [{"b64_json": state["image"]}],
@@ -127,14 +129,19 @@ async def test_one_private_reference_edit_and_review_of_exact_normalized_story(a
     assert api["usage"] == [("image-req", model), ("review-id", "vision-test")]
 
 
-@pytest.mark.parametrize(("key", "value"), [
-    ("llm_provider", "mock"), ("creative_provider", "unavailable"),
-    ("creative_image_model", "dall-e-3"), ("openai_api_key", " "),
+@pytest.mark.parametrize(("key", "value", "reason"), [
+    ("llm_provider", "mock", "STORY_REVIEW_DISABLED"),
+    ("creative_provider", "unavailable", "STORY_IMAGES_DISABLED"),
+    ("telegram_story_image_provider", "unavailable", "STORY_IMAGES_DISABLED"),
+    ("creative_image_model", "dall-e-3", "STORY_MODEL_UNAVAILABLE"),
+    ("telegram_story_image_model", "unsupported", "STORY_MODEL_UNAVAILABLE"),
+    ("openai_api_key", " ", "STORY_PROVIDER_MISSING"),
 ])
-async def test_disabled_provider_never_uploads(api, key, value):
+async def test_disabled_provider_never_uploads(api, key, value, reason):
     setattr(api["settings"], key, value)
-    assert not story.configured()
-    with pytest.raises(story.StoryImageError, match="STORY_IMAGE_UNAVAILABLE"):
+    assert story.configuration_blocker() == reason
+    assert story.configuration_report()["status"] == reason
+    with pytest.raises(story.StoryImageError, match=reason):
         await generate()
     assert not api["requests"]
 
@@ -178,9 +185,65 @@ async def test_incomplete_review_with_valid_json_is_not_accepted(api):
 
 
 @pytest.mark.parametrize("fail_at", [1, 2])
-async def test_no_automatic_repeat_on_provider_errors(api, fail_at):
-    api["fail_at"] = fail_at
+@pytest.mark.parametrize("status,reason", [
+    (401, "STORY_PROVIDER_DENIED"), (403, "STORY_PROVIDER_DENIED"),
+    (404, "STORY_PROVIDER_DENIED"), (429, "STORY_PROVIDER_BUSY"), (500, "STORY_IMAGE_FAILED"),
+])
+async def test_no_automatic_repeat_on_provider_errors(api, fail_at, status, reason):
+    api.update(fail_at=fail_at, status_code=status)
     with pytest.raises(story.StoryImageError) as exc:
         await generate()
-    assert exc.value.code == str(exc.value) == "STORY_IMAGE_FAILED"
+    assert exc.value.code == str(exc.value) == reason
     assert len(api["requests"]) == fail_at
+
+
+async def test_local_ad_provider_off_still_allows_an_explicit_story_provider(api):
+    settings = api["settings"]
+    settings.creative_provider = "unavailable"
+    settings.creative_image_model = "legacy-ad-model"
+    settings.telegram_story_image_provider = "openai"
+    settings.telegram_story_image_model = "gpt-image-2"
+    settings.llm_model = " "  # The explicit review task model has precedence.
+    report = story.configuration_report()
+    assert report == {
+        "status": "CONFIGURED",
+        "image_provider_source": "telegram",
+        "shared_image_provider": "unavailable",
+        "shared_image_model": "unsupported",
+        "provider_access": "NOT_TESTED",
+    }
+    assert not api["requests"]
+    await generate()
+    assert api["usage"] == [("image-req", "gpt-image-2"), ("review-id", "vision-test")]
+    assert settings.creative_provider == "unavailable"
+    settings.openai_task_models = ""
+    assert story.configuration_blocker() == "STORY_REVIEW_UNAVAILABLE"
+
+
+async def test_review_an_existing_frame_never_calls_the_image_generator(api):
+    prepared = story.prepare_photo(base64.b64encode(jpeg((941, 1672))).decode())
+    frame = await story.generate(
+        REFERENCE, None, project_id=PROJECT, product_id=PRODUCT, prepared_photo=prepared
+    )
+    assert frame == prepared
+    assert api["usage"] == [("review-id", "vision-test")]
+    assert len(api["requests"]) == 1
+    sent = json.loads(api["requests"][0].content)["input"][0]["content"]
+    assert base64.b64decode(sent[1]["image_url"].split(",")[1]) == frame
+    assert b"private metadata" not in frame
+    api["review"] = json.dumps(dict(ACCEPT, entirely_free_of_text_and_logos=False))
+    with pytest.raises(story.StoryImageError, match="STORY_IMAGE_REJECTED"):
+        await story.generate(REFERENCE, None, project_id=PROJECT, product_id=PRODUCT, prepared_photo=prepared)
+    with pytest.raises(story.StoryImageError, match="STORY_PHOTO_INVALID"):
+        await story.generate(
+            REFERENCE, "rain", project_id=PROJECT, product_id=PRODUCT, prepared_photo=prepared
+        )
+    assert len(api["requests"]) == 2
+
+
+def test_photo_must_be_an_opaque_bounded_vertical_image():
+    out = BytesIO()
+    Image.new("RGBA", (720, 1280), (23, 42, 105, 0)).save(out, "PNG")
+    for raw in (out.getvalue(), jpeg((800, 1220)), jpeg((540, 960)), jpeg((810, 1440)) + b"x" * 4194304):
+        with pytest.raises(story.StoryImageError, match="STORY_PHOTO_INVALID"):
+            story.prepare_photo(base64.b64encode(raw).decode())

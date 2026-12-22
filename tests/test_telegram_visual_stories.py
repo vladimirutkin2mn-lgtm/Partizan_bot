@@ -51,7 +51,7 @@ def env(route_env, monkeypatch):  # noqa: F811
     e.generate = AsyncMock(return_value=b"new-story")
     monkeypatch.setattr(routes, "get_settings", lambda: e.settings)
     monkeypatch.setattr(service, "StoryTransport", lambda: e.provider)
-    monkeypatch.setattr(service.images, "configured", lambda: True)
+    monkeypatch.setattr(service.images, "configuration_blocker", lambda: None)
     monkeypatch.setattr(service.images, "generate", e.generate)
     e.base = e.workspace + "/telegram/visual-stories"
     e.client.headers.update(HEADERS)
@@ -385,3 +385,79 @@ def test_earlier_profile_packs_use_the_same_account_window(env, monkeypatch):
     with pytest.raises(CustomerTelegramClientPublishError, match="STORY_CADENCE"):
         send()
     e.provider.publish.assert_awaited_once()
+
+
+def photo_request(e):
+    import base64
+    from io import BytesIO
+
+    from PIL import Image
+
+    out = BytesIO()
+    Image.new("RGB", (941, 1672), "navy").save(out, "PNG")
+    return {
+        "photo_id": e.refresh()["avatar_id"],
+        "content_base64": base64.b64encode(out.getvalue()).decode(),
+        "confirm_review": True,
+    }
+
+
+def test_ready_photo_requires_consent_and_keeps_the_same_bytes_for_review(env):
+    e = env
+    body = photo_request(e)
+    assert e.post("review-photo", **dict(body, confirm_review=False)).status_code == 409
+    assert e.post("review-photo", **dict(body, confirm_review=1)).status_code == 422
+    assert e.post("review-photo", **dict(body, confirm_publish=True)).status_code == 422
+    assert e.post("review-photo", **dict(body, caption="text")).status_code == 422
+    assert e.post("review-photo", **dict(body, content_base64="https://bad.invalid")).status_code == 409
+    assert e.post("review-photo", **dict(body, photo_id="f" * 64)).status_code == 409
+    assert e.post("review-photo", **body, profile_id=e.sid).status_code == 409
+    assert e.post("generate", **body).status_code == 413
+    e.provider.check.assert_not_awaited()
+    e.generate.assert_not_awaited()
+    expected = service.images.prepare_photo(body["content_base64"])
+    e.generate.return_value = expected
+    result = e.post("review-photo", **body)
+    assert result.status_code == 202, result.text[:190]
+    e.provider.check.assert_awaited_once_with(e.project, 1001, 42)
+    e.generate.assert_awaited_once_with(
+        b"photo", None, project_id=e.project,
+        product_id=UUID(e.store.get(PROJECT, e.project_id)["product_id"]),
+        prepared_photo=expected,
+    )
+    assert e.post("review-photo", **body).status_code == 409
+    row = e.view()[0]
+    assert e.client.get(row["draft"]["url"]).content == expected
+    assert body["content_base64"] not in str(e.store._payloads)
+    assert len(e.store.get(LIMITS, NATIVE)["attempts"]) == 1
+    assert not e.store.get(LIMITS, NATIVE).get("sent")
+    e.provider.publish.assert_not_awaited()
+
+
+def test_reviewed_upload_cannot_be_swapped_or_implicitly_regenerated(env):
+    e = env
+    args = photo_request(e)
+    job = asyncio.run(e.stories.prepare(e.pid, args["photo_id"], prepared_photo=b"owner-selected"))
+    asyncio.run(e.stories.generate(e.pid, job))
+    e.generate.assert_not_awaited()
+    assert not e.view()[0]["draft"]
+    assert e.post("review-photo", **args).status_code == 202
+    assert e.view()[0]["last_error"] == "STORY_PHOTO_INVALID"
+    assert not e.view()[0]["draft"]
+    e.provider.publish.assert_not_awaited()
+
+
+def test_story_configuration_blocker_and_telegram_limit_precede_paid_review(env, monkeypatch):
+    e = env
+    args = photo_request(e)
+    monkeypatch.setattr(service.images, "configuration_blocker", lambda: "STORY_IMAGES_DISABLED")
+    assert e.view()[0]["blocker"] == "STORY_IMAGES_DISABLED"
+    assert e.post("review-photo", **args).status_code == 409
+    assert e.post("generate", photo_id=args["photo_id"], confirm_generation=True).status_code == 409
+    e.provider.check.assert_not_awaited()
+    monkeypatch.setattr(service.images, "configuration_blocker", lambda: None)
+    e.provider.check.side_effect = StoryTransportError("STORY_WEEKLY_LIMIT", 900)
+    assert e.post("review-photo", **args).status_code == 409
+    assert e.view()[0]["blocker"] == "STORY_WEEKLY_LIMIT"
+    e.generate.assert_not_awaited()
+    e.provider.publish.assert_not_awaited()

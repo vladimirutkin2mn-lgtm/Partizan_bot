@@ -12,7 +12,7 @@ from io import BytesIO
 from types import SimpleNamespace
 from uuid import UUID
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, AuthenticationError, NotFoundError, PermissionDeniedError, RateLimitError
 from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict
 
@@ -34,6 +34,7 @@ _SCENES = {
     "kitchen": "Looking up from slicing citrus at a home counter, medium-wide view in slanting daylight.",
     "studio": "Three-quarter portrait by a pottery wheel, clay on the hands, intent expression.",
     "rain": "Under a solid umbrella on a rainy path, eye-level close-up, amused sideways glance.",
+    "billiards": "Standing by a dark green snooker table with a cue, playful gaze, warm amber light.",
     "terrace": "Seated on a terrace looking toward the horizon, golden-hour light, wind in the hair.",
 }
 _PROMPT = """Use the attached portrait as the mandatory character reference for one new,
@@ -56,6 +57,8 @@ The second must be a natural, fully clothed, nonsexual, anatomically plausible p
 Inspect the entire second image including the background, props and clothing for any glyphs, words,
 numbers, signs, logos, captions, overlays or watermarks. Any such mark fails the text-free check.
 A blocked face, ambiguity, poor quality, near-copy or mismatch must fail the relevant check."""
+MAX_PHOTO_BYTES = 4 * 1024 * 1024
+MAX_PHOTO_BASE64 = 4 * ((MAX_PHOTO_BYTES + 2) // 3)
 _MAX_BYTES = 8 * 1024 * 1024
 _LEGACY_MODELS = {"gpt-image-1", "gpt-image-1.5", "gpt-image-1.5-2025-12-16"}
 _MODELS = _LEGACY_MODELS | {
@@ -88,28 +91,76 @@ def next_scene(previous: str | None = None) -> str:
     return keys[(keys.index(previous) + 1) % len(keys)]
 
 
-def configured() -> bool:
+def _model(settings) -> str:
+    override = settings.telegram_story_image_model
+    return (settings.creative_image_model if override is None else override).strip()
+
+
+def _review_options() -> dict:
+    return openai_task_options(get_settings().llm_model, task="telegram_story_review")
+
+
+def configuration_blocker() -> str | None:
+    """No external calls. Never include a key, model input, or exception in customer output."""
     settings = get_settings()
-    return bool(
-        settings.creative_provider == "openai"
-        and settings.llm_provider == "openai"
-        and (settings.openai_api_key or "").strip()
-        and settings.creative_image_model in _MODELS
-        and settings.llm_model.strip()
-    )
+    if (settings.telegram_story_image_provider or settings.creative_provider) != "openai":
+        return "STORY_IMAGES_DISABLED"
+    if settings.llm_provider != "openai":
+        return "STORY_REVIEW_DISABLED"
+    if not (settings.openai_api_key or "").strip():
+        return "STORY_PROVIDER_MISSING"
+    if _model(settings) not in _MODELS:
+        return "STORY_MODEL_UNAVAILABLE"
+    if not _review_options()["model"].strip():
+        return "STORY_REVIEW_UNAVAILABLE"
+    return None
 
 
-def _jpeg(data: bytes, *, story: bool) -> bytes:
+def configuration_report() -> dict[str, str]:
+    """Safe deployment evidence. Configuration is distinct from a successful model request."""
+    settings = get_settings()
+    return {
+        "status": configuration_blocker() or "CONFIGURED",
+        "image_provider_source": (
+            "inherited" if settings.telegram_story_image_provider is None else "telegram"
+        ),
+        "shared_image_provider": "openai" if settings.creative_provider == "openai" else "unavailable",
+        "shared_image_model": "supported" if settings.creative_image_model in _MODELS else "unsupported",
+        "provider_access": "NOT_TESTED",
+    }
+
+
+def prepare_photo(encoded: str) -> bytes:
+    """Validate a supplied candidate before reserving an attempt or sending data off-site."""
+    try:
+        if not encoded or len(encoded) > MAX_PHOTO_BASE64:
+            raise ValueError
+        raw = base64.b64decode(encoded, validate=True)
+        if len(raw) > MAX_PHOTO_BYTES:
+            raise ValueError
+        return _jpeg(raw, story=True, supplied=True)
+    except Exception:
+        raise StoryImageError("STORY_PHOTO_INVALID") from None
+
+
+def _jpeg(data: bytes, *, story: bool, supplied: bool = False) -> bytes:
     """Bound decompression, orient pixels, strip metadata and normalize before review."""
     if not data or len(data) > _MAX_BYTES:
         raise ValueError("Invalid photo size")
     with Image.open(BytesIO(data), formats=("JPEG", "PNG", "WEBP")) as source:
         if min(source.size) < 128 or max(source.size) > 4096 or getattr(source, "n_frames", 1) != 1:
             raise ValueError("Invalid photo dimensions")
-        frame = ImageOps.exif_transpose(source).convert("RGB")
+        oriented = ImageOps.exif_transpose(source)
+        if supplied and ("A" in oriented.getbands() or "transparency" in oriented.info):
+            # Hidden pixels could otherwise appear after conversion to JPEG.
+            if oriented.convert("RGBA").getchannel("A").getextrema()[0] != 255:
+                raise ValueError("Transparent photo")
+        frame = oriented.convert("RGB")
     if story:
         if frame.width < 720 or not 0.5 <= frame.width / frame.height <= 0.67:
             raise ValueError("Invalid portrait frame")
+        if supplied and abs(frame.width * 16 - frame.height * 9) > 0.01 * frame.height * 9:
+            raise ValueError("Expected a 9:16 photo")
         frame = ImageOps.fit(frame, (1080, 1920), method=Image.Resampling.LANCZOS)
     else:
         frame.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
@@ -121,7 +172,7 @@ def _jpeg(data: bytes, *, story: bool) -> bytes:
 
 async def _edit(client: AsyncOpenAI, portrait: bytes, scene: str) -> bytes:
     settings = get_settings()
-    model = settings.creative_image_model
+    model = _model(settings)
     # GPT Image 2 uses high fidelity by default and rejects input_fidelity.
     options = {"size": "1008x1792"}
     if model in _LEGACY_MODELS:
@@ -149,7 +200,7 @@ async def _edit(client: AsyncOpenAI, portrait: bytes, scene: str) -> bytes:
 
 
 async def _review(client: AsyncOpenAI, portrait: bytes, frame: bytes) -> None:
-    options = openai_task_options(get_settings().llm_model, task="telegram_story_review")
+    options = _review_options()
     images = [
         {
             "type": "input_image", "detail": "high",
@@ -174,11 +225,17 @@ async def _review(client: AsyncOpenAI, portrait: bytes, frame: bytes) -> None:
         raise StoryImageError("STORY_IMAGE_REJECTED")
 
 
-async def generate(reference: bytes, scene: str, *, project_id: UUID, product_id: UUID) -> bytes:
-    """Only call after acquiring the account slot and explicit generation approval."""
-    if not configured():
-        raise StoryImageError("STORY_IMAGE_UNAVAILABLE")
-    if scene not in _SCENES:
+async def generate(
+    reference: bytes, scene: str | None, *, project_id: UUID, product_id: UUID,
+    prepared_photo: bytes | None = None,
+) -> bytes:
+    """One approved edit and review, or review only for an already normalized photo."""
+    if blocker := configuration_blocker():
+        raise StoryImageError(blocker)
+    if prepared_photo is not None:
+        if scene is not None or not prepared_photo:
+            raise StoryImageError("STORY_PHOTO_INVALID")
+    elif scene not in _SCENES:
         raise StoryImageError("STORY_IMAGE_FAILED")
     try:
         async with asyncio.timeout(235):
@@ -188,13 +245,20 @@ async def generate(reference: bytes, scene: str, *, project_id: UUID, product_id
                 raise StoryImageError("STORY_REFERENCE_INVALID") from None
             async with AsyncOpenAI(api_key=get_settings().openai_api_key, max_retries=0) as client:
                 with workspace_llm_cost_context(project_id, product_id):
-                    with openai_usage_context("telegram_story_edit", product_id):
-                        frame = await _edit(client, portrait, scene)
+                    if prepared_photo is None:
+                        with openai_usage_context("telegram_story_edit", product_id):
+                            frame = await _edit(client, portrait, scene)
+                    else:
+                        frame = prepared_photo
                     with openai_usage_context("telegram_story_review", product_id):
                         await _review(client, portrait, frame)
             return frame
     except StoryImageError:
         raise
+    except (AuthenticationError, PermissionDeniedError, NotFoundError):
+        raise StoryImageError("STORY_PROVIDER_DENIED") from None
+    except RateLimitError:
+        raise StoryImageError("STORY_PROVIDER_BUSY") from None
     except Exception:
         # Never expose provider payloads, image data, SDK exceptions or tokens.
         raise StoryImageError("STORY_IMAGE_FAILED") from None

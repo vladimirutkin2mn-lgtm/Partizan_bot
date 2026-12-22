@@ -13,13 +13,21 @@
     STORY_UNAVAILABLE:['Telegram stories are unavailable right now.', 'Истории Telegram сейчас недоступны.'],
     STORY_UNCONFIRMED:['Delivery is uncertain. Check Telegram before taking any further action.', 'Статус публикации неизвестен. Проверьте историю в Telegram.'],
     STORY_IMAGE_UNAVAILABLE:['Image generation is unavailable.', 'Создание фотографий сейчас недоступно.'],
+    STORY_IMAGES_DISABLED:['Story images are turned off in Partizan.', 'Создание фото для историй выключено в Партизане.'],
+    STORY_REVIEW_DISABLED:['Photo checks are turned off in Partizan.', 'Проверка фото выключена в Партизане.'],
+    STORY_PROVIDER_MISSING:['Partizan needs a connection to OpenAI for stories.', 'Для историй в Партизане нужно настроить подключение к OpenAI.'],
+    STORY_MODEL_UNAVAILABLE:['Partizan needs a supported image model for stories.', 'Для историй в Партизане нужна совместимая модель создания фото.'],
+    STORY_REVIEW_UNAVAILABLE:['Partizan needs a model that can check photos.', 'В Партизане нужно настроить модель для проверки фото.'],
+    STORY_PROVIDER_DENIED:['OpenAI denied access to the model. Ask support to check access.', 'OpenAI не дал доступ к модели. Обратитесь в поддержку Партизана.'],
+    STORY_PROVIDER_BUSY:['OpenAI reached a usage limit. Partizan will not retry automatically.', 'Достигнут лимит OpenAI. Партизан не будет повторять запрос автоматически.'],
+    STORY_PHOTO_INVALID:['Choose a 9:16 JPEG, PNG or WebP up to 4 MiB, at least 720 px wide and at most 4096 px tall. Avoid animation and transparency.', 'Выберите фото 9:16 в JPEG, PNG или WebP до 4 МиБ, шириной от 720 пикселей и высотой до 4096 пикселей. Используйте фото без анимации и прозрачности.'],
     STORY_REFERENCE_INVALID:['Choose a clear portrait of one adult character.', 'Выберите чёткий портрет одного взрослого персонажа.'],
-    STORY_IMAGE_FAILED:['Could not create a photo. Check the reference before trying again.', 'Не удалось создать фото. Перед новой попыткой проверьте образец.'],
+    STORY_IMAGE_FAILED:['Could not prepare the draft. Check the reference before trying again.', 'Не удалось подготовить черновик. Перед новой попыткой проверьте образец.'],
     STORY_IMAGE_REJECTED:['The image did not pass visual checks. Try another reference.', 'Изображение не прошло проверку. Попробуйте другой образец.'],
     STORY_PAUSED:['Story creation and publishing are paused.', 'Создание и публикация историй приостановлены.'],
     STORY_REFRESH_REQUIRED:['Refresh the profile from Telegram first.', 'Сначала обновите данные из Telegram.'],
     STORY_POOL_READ_ONLY:['This pool account is available for viewing only.', 'Профиль аккаунта из пула доступен только для просмотра.'],
-    STORY_GENERATION_LIMIT:['The limit of 3 generations in 24 hours was reached.', 'Достигнут лимит в 3 генерации за 24 часа.'],
+    STORY_GENERATION_LIMIT:['The limit of 3 draft attempts in 24 hours was reached.', 'Достигнут лимит в 3 попытки подготовки черновика за 24 часа.'],
     STORY_CADENCE:['Please wait for the next story window.', 'С момента последней публикации прошло слишком мало времени.'],
     STORY_BUSY:['Another operation is in progress.', 'Другая операция ещё выполняется.'],
     STORY_DRAFT_CHANGED:['The draft changed. Check the new preview.', 'Черновик изменился. Проверьте новый вариант.'],
@@ -51,8 +59,24 @@
       `<button type="button" class="story-btn ${style}" data-story-action="${action}">${label}</button>`;
     const preview = (url, alt, kind) => `<img class="story-${kind}" data-story-preview src="${esc(url)}" alt="${esc(alt)}">`;
     const confirm = (action, consent, label) => `
-      <label class="story-consent"><input type="checkbox" autocomplete="off" disabled>${consent}</label>
+      <label class="story-consent"><input type="checkbox" data-consent-for="${action}" autocomplete="off" disabled>${consent}</label>
       <button type="button" class="story-btn primary" data-story-action="${action}" disabled>${label}</button>`;
+
+    const uploadOption = () => `
+      <details class="story-upload">
+        <summary>${tr('Use a photo you already have','У меня есть готовое фото')}</summary>
+        <p>${tr('Keep this photo and check it against the portrait. Only you will see the draft.',
+          'Проверим готовое фото по выбранному портрету. Черновик увидите только вы.')}</p>
+        <label>${tr('Vertical photo · 9:16 · JPEG, PNG or WebP · up to 4 MiB',
+          'Вертикальное фото · 9:16 · JPEG, PNG или WebP · до 4 МиБ')}
+          <input type="file" accept="image/jpeg,image/png,image/webp" autocomplete="off">
+        </label>
+        <figure></figure><p role="alert" hidden></p>
+        ${confirm('review-photo',
+          tr('I have permission to use both photos. Send this photo and the selected portrait to OpenAI for a paid check.',
+            'У меня есть права на оба фото. Разрешаю передать готовое фото и выбранный портрет в OpenAI для платной проверки.'),
+          tr('Check photo', 'Проверить фото'))}
+      </details>`;
 
     function gallery(row) {
       if (!row.photos.length) return '';
@@ -85,7 +109,7 @@
       let content = '';
       if (pending(row)) {
         content = `<p role="status" class="story-progress">${row.generating ?
-          tr('Creating the photo. This can take several minutes.', 'Создаём фото. Это может занять несколько минут.') :
+          tr('Preparing your draft. This can take several minutes.', 'Готовим черновик. Это может занять несколько минут.') :
           tr('Waiting for Telegram to confirm publication.', 'Ждём подтверждения публикации от Telegram.')}</p>`;
       } else if (draft && draft.status !== 'DRAFT') {
         content = `<p role="alert">${problem('STORY_UNCONFIRMED')}</p>` + next;
@@ -104,12 +128,12 @@
             tr('Publish story', 'Опубликовать историю'));
           content += button('discard', tr('Discard draft','Удалить черновик'),'quiet');
         } else if (ready && row.can_generate === true) {
-          content += `<p>${tr('Pick a portrait as the reference. The draft will be private, with no text or caption.',
+          content += `<div class="story-generate"><p>${tr('Pick a portrait as the reference. The draft will be private, with no text or caption.',
             'Выберите портрет как образец. Черновик будет виден только вам, без надписи и подписи.')}</p>`;
           content += confirm('generate',
             tr('I have permission to use the selected photo and agree to send it to OpenAI for paid generation.',
                'У меня есть право использовать выбранное фото. Разрешаю передать его в OpenAI для платной генерации.'),
-            tr('Create a draft', 'Создать черновик'));
+            tr('Create a draft', 'Создать черновик')) + '</div>' + uploadOption();
         }
       }
       return `<section class="story-compose">
@@ -149,11 +173,53 @@
     }
 
     function sync(card) {
-      const box = card.querySelector('.story-consent input');
-      if (!box) return;
       const ready = [...card.querySelectorAll('[data-story-preview]')].every(img => img.complete && img.naturalWidth > 0);
-      box.disabled = !ready;
-      card.querySelector('.story-btn.primary').disabled = !ready || !box.checked;
+      const upload = card.querySelector('.story-upload');
+      card.querySelectorAll('[data-consent-for]').forEach(box => {
+        const action = box.dataset.consentFor;
+        const enabled = ready && (action === 'review-photo' ?
+          upload.open && !!upload.querySelector('img[data-validated]') : !upload?.open);
+        box.disabled = !enabled;
+        if (!enabled) box.checked = false;
+        card.querySelector(`[data-story-action="${action}"]`).disabled = !enabled || !box.checked;
+      });
+    }
+
+    function selectFile(input) {
+      const upload = input.closest('.story-upload');
+      const card = upload.closest('.story-card');
+      const frame = upload.querySelector('figure');
+      const warning = upload.querySelector('[role=alert]');
+      frame.replaceChildren();
+      warning.hidden = true;
+      sync(card);
+      const file = input.files[0];
+      if (!file || !upload.open) return;
+      // Keep bytes in this preview only. A changed file or detached card invalidates late reads.
+      const img = document.createElement('img');
+      const current = () => visible() && upload.open && frame.contains(img);
+      const invalid = () => {
+        if (!current()) return;
+        frame.replaceChildren();
+        warning.textContent = problem('STORY_PHOTO_INVALID');
+        warning.hidden = false;
+        sync(card);
+      };
+      img.alt = tr('Selected photo', 'Выбранное фото');
+      img.className = 'story-draft';
+      frame.append(img);
+      if (!['image/jpeg','image/png','image/webp'].includes(file.type) || !file.size || file.size > 4 * 1024 * 1024) return invalid();
+      img.onload = () => {
+        if (!current()) return;
+        const {naturalWidth:w, naturalHeight:h} = img;
+        if (w < 720 || !h || h > 4096 || Math.abs(16*w - 9*h) > 0.01 * 9*h) return invalid();
+        img.dataset.validated = 'true';
+        sync(card);
+      };
+      const reader = new FileReader();
+      reader.onload = () => { if (current()) img.src = reader.result; };
+      img.onerror = reader.onerror = invalid;
+      reader.readAsDataURL(file);
     }
     function render() {
       root.innerHTML = profiles.length ?
@@ -163,7 +229,7 @@
     }
     function media(event) {
       const card = event.target.closest('.story-card');
-      if (!card || !visible()) return;
+      if (!card || !visible() || event.target.closest('.story-upload')) return;
       if (event.type === 'error') card.querySelector('.story-media-error').hidden = false;
       sync(card);
     }
@@ -179,6 +245,7 @@
         const progress = {
           refresh:tr('Reading Telegram profiles…','Читаем данные из Telegram…'),
           generate:tr('Checking availability…','Проверяем доступность…'),
+          'review-photo':tr('Checking your photo…','Проверяем ваше фото…'),
           publish:tr('Publishing story…','Публикуем историю…'),
           discard:tr('Discarding draft…','Удаляем черновик…'),
         };
@@ -203,7 +270,7 @@
         if (data?.project_id !== projectId || !Array.isArray(data.profiles) || !data.profiles.every(valid)) throw new Error();
         const changed = !polling || JSON.stringify(profiles) !== JSON.stringify(data.profiles);
         profiles = data.profiles;
-        if (body && action !== 'generate') choices.delete(body.profile_id);
+        if (body && action !== 'generate' && action !== 'review-photo') choices.delete(body.profile_id);
         if (changed) render();
         if (warning) {
           const message = document.createElement('p');
@@ -247,11 +314,11 @@
         const selected = row.photos[control.dataset.photo];
         if (!selected) return;
         choices.set(row.id,selected.id);
-        const history = card.querySelector('details')?.open;
+        const history = card.querySelector(':scope > details')?.open;
         const index = Number(card.dataset.storyAccount);
         card.outerHTML = cardMarkup(row,index);
         const now = root.querySelectorAll('.story-card')[index];
-        if (history) now.querySelector('details').open = true;
+        if (history) now.querySelector(':scope > details').open = true;
         sync(now);
         now.querySelector('[aria-pressed=true]')?.focus({preventScroll:true});
         return;
@@ -262,15 +329,31 @@
       if (draft?.status === 'DRAFT' || dismiss) Object.assign(payload, {draft_id:draft.id, fingerprint:draft.fingerprint});
       if (action === 'discard' && payload.draft_id) return load(action,payload);
       sync(card);
-      if (!card.querySelector('.story-consent input:checked') || control.disabled) return;
-      if (action === 'generate' && !draft && row.can_generate === true && portrait(row)) {
-        return load(action,{...payload, photo_id:portrait(row).id, confirm_generation:true});
+      if (control.disabled || !card.querySelector(`[data-consent-for="${action}"]:checked`)) return;
+      if (!draft && !row.blocker && row.can_generate === true && portrait(row)) {
+        payload.photo_id = portrait(row).id;
+        if (action === 'generate') return load(action,{...payload, confirm_generation:true});
+        if (action === 'review-photo') {
+          const image = card.querySelector('.story-upload[open] img[data-validated]');
+          if (image) return load(action,{...payload, confirm_review:true, content_base64:image.src.split(',')[1]});
+        }
       }
       if (action === 'publish' && payload.draft_id && row.can_publish === true) {
         return load(action,{...payload, confirm_publish:true});
       }
     });
+    root.addEventListener('toggle',event => {
+      const upload = event.target;
+      if (!upload.matches('.story-upload')) return;
+      if (!upload.open) {
+        upload.querySelector('input[type=file]').value = '';
+        upload.querySelector('figure').replaceChildren();
+        upload.querySelector('[role=alert]').hidden = true;
+      }
+      sync(upload.closest('.story-card'));
+    },true);
     root.addEventListener('change',event => {
+      if (event.target.matches('.story-upload input[type=file]')) selectFile(event.target);
       if (event.target.matches('.story-consent input')) sync(event.target.closest('.story-card'));
     });
     root.addEventListener('load',media,true);
