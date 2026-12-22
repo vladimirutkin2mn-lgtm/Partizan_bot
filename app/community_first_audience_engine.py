@@ -30,11 +30,12 @@ from app.telegram_paid_discovery_budget import (
 )
 from app.telegram_paid_discovery_budget import _PaidTelegramDiscoveryBudgetProvider
 from app.telegram_search_languages import search_languages
-from app.telegram_search_rotation import localized_requests, saved_language_coverage
-from app.telegram_search_surfaces import registry_gaps
+from app.telegram_search_rotation import localized_requests, saved_language_coverage, surface_rank
+from app.telegram_search_surfaces import previous_shortage, registry_gaps
 from app.telegram_tgstat_catalog import (
     TGSTAT_CATALOG_RUN_NAMESPACE,
     TGStatCatalogExpansion,
+    recent_catalog_miss,
 )
 
 GROWTH_MANDATE_NAMESPACE = "growth_mandate"
@@ -65,6 +66,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         )
         self.last_catalog_status = "NOT_ATTEMPTED"
         self.last_paid_fallback_gate = "NOT_APPLICABLE"
+        self._paid_scope = None
         self.last_telegram_stage_queue: dict | None = None
         # Adaptive hints change the native query plan, not the permission to bypass
         # saved communities and issue new paid web searches.
@@ -100,6 +102,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         # language. Keep all three angles for the eligible language only.
         languages = search_languages(product)
         attempted_language = None
+        native = {}
         if any(job[2].platform == DistributionPlatform.TELEGRAM for job in jobs):
             native = self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id)) or {}
             if self._native_no_fit_confirmed(product, self.native_search_icps or icps, state=native):
@@ -116,12 +119,25 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                     ]
             else:
                 other_jobs.append(job)
+        if self._paid_scope:
+            surface, expected_hash, language = self._paid_scope
+            if (attempted_language != language or native.get("last_query_hash") != expected_hash
+                    or native.get("last_explicit_surface") != surface):
+                self.last_paid_fallback_gate = "NATIVE_FORMAT_NOT_CONFIRMED"
+                return other_jobs
+            telegram_by_icp = {
+                key: [job for job in group if job[2].query_language == language
+                      and job[2].kind == surface and surface_rank(job[2], surface) == 0]
+                for key, group in telegram_by_icp.items()
+            }
         query_jobs = {}
         for across_icps in zip_longest(*telegram_by_icp.values()):
             for job in across_icps:
                 if job is not None:
                     query_jobs.setdefault(job[2].discovery_query.query, job)
         query = self._provider.select_query(list(query_jobs))
+        if not query_jobs and self.last_paid_fallback_gate == "NATIVE_NO_FIT_CONFIRMED":
+            self.last_paid_fallback_gate = "NO_ELIGIBLE_WEB_QUERY"
         self._paid_query_language = attempted_language if query else None
         return [query_jobs[query], *other_jobs] if query is not None else other_jobs
 
@@ -163,6 +179,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         self.last_paid_fallback_gate = "NOT_APPLICABLE"
         self.last_telegram_stage_queue = None
         self._paid_query_language = None
+        self._paid_scope = None
         self.last_legacy_reuse: dict | None = None
         queue = (
             TelegramDiscoveryStageQueue(self._store, product.id)
@@ -204,6 +221,9 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 gaps = registry_gaps(
                     self._store, product.id, confirmed, languages, telegram_adapter._publisher_access,
                 )
+            # Rejected or unavailable saved peers can produce zero refreshed candidates.
+            # That is still an existing registry, not a first search.
+            saved = bool(registered) or bool(gaps and telegram_adapter._registry.list_for_product(product.id))
             new_communities, catalog_result = await self._free_telegram_sources(
                 telegram_adapter, product, icps, queue, confirmed_count=registry_coverage,
                 staged_legacy=bool(legacy_reuse["staged_research_only"]), linked_count=linked_count,
@@ -220,13 +240,19 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 )
                 for icp in icps
             ]
-            if (self._writable_deficit or registered or new_communities
+            if (self._writable_deficit or saved or new_communities
                     or catalog_result["staged_count"] or catalog_result.get("linked_count")):
-                eligible = [
-                    adapter
-                    for adapter in eligible
-                    if adapter.platform != DistributionPlatform.TELEGRAM
-                ]
+                # Saved communities alone do not prove a writable format is available.
+                # Reuse the same daily/monthly budget provider only for a verified deficit.
+                self.last_paid_fallback_gate = self._registry_web_gate(
+                    product, icps, telegram_adapter, queue, gaps, catalog_result, new_communities,
+                )
+                if self.last_paid_fallback_gate != "NATIVE_NO_FIT_CONFIRMED":
+                    eligible = [
+                        adapter
+                        for adapter in eligible
+                        if adapter.platform != DistributionPlatform.TELEGRAM
+                    ]
             elif isinstance(self._provider, OpenAIWebSearchProvider):
                 # A native transport failure, FloodWait or skipped/cooldown
                 # attempt must never be interpreted as an empty result set.
@@ -459,6 +485,13 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             catalog = {"status": reason, "staged_count": 0}
         else:
             options = {"surface_gaps": remaining} if remaining else {}
+            if remaining and getattr(self._catalog_expansion, "enabled", False):
+                options.update(
+                    project_id=adapter._publisher_access.project_id(product.id),
+                    audience_scope=native_audience_scope(
+                        self._store, product, self.native_search_icps or icps,
+                    ),
+                )
             catalog = await self._catalog_expansion.replenish(
                 product, icps, confirmed_count=confirmed_count, **options,
             )
@@ -474,11 +507,13 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         status = {
             "STAGED_UNVERIFIED": "STAGED_UNVERIFIED",
             "NOT_DUE": "DEFERRED_COOLDOWN",
+            "RECENT_CATALOG_NO_NEW_COMMUNITIES": "DEFERRED_COOLDOWN",
             "ALREADY_CLAIMED": "DEFERRED_COOLDOWN",
             "SOURCE_THROTTLED": "DEFERRED_RATE_LIMIT",
             "RETRYABLE_FAILED": "FAILED_RETRYABLE",
             "FORMAT_UNKNOWN": "FAILED_RETRYABLE",
             "SOURCE_UNAVAILABLE": "FAILED_RETRYABLE",
+            "RESPONSE_TOO_LARGE": "FAILED_RETRYABLE",
             "SOURCE_HTTP_ERROR": "FAILED_RETRYABLE",
             "NO_VALID_COMMUNITIES": "FAILED_RETRYABLE",
             "DISABLED": "SKIPPED_DISABLED",
@@ -497,7 +532,8 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             query=(
                 f"{source_state.get('category') or ''}:{source_state.get('surface') or ''}"
                 if source_state.get("category")
-                and status in {"STAGED_UNVERIFIED", "DEFERRED_RATE_LIMIT", "FAILED_RETRYABLE"}
+                and (source_status in {"NO_NEW_COMMUNITIES", "RECENT_CATALOG_NO_NEW_COMMUNITIES"}
+                     or status in {"STAGED_UNVERIFIED", "DEFERRED_RATE_LIMIT", "FAILED_RETRYABLE"})
                 else None
             ),
             gate="CATALOG_UNVERIFIED_REQUIRES_NATIVE",
@@ -517,11 +553,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
     def _record_paid_stage(
         self, queue: TelegramDiscoveryStageQueue, paid_provider
     ) -> None:
-        result = (
-            str(paid_provider.last_paid_status)
-            if paid_provider is not None
-            else "NOT_APPLICABLE"
-        )
+        result = str(paid_provider.last_paid_status) if paid_provider is not None else "NOT_ATTEMPTED"
         if result == "NOT_ATTEMPTED":
             result = self.last_paid_fallback_gate
         status = {
@@ -532,6 +564,12 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             "MONTHLY_BUDGET_INSUFFICIENT": "BUDGET_EXHAUSTED",
             "COST_ENVELOPE_NOT_CONFIGURED": "BLOCKED",
             "PAID_SEARCH_DISABLED": "SKIPPED_DISABLED",
+            "WEB_PROVIDER_UNAVAILABLE": "SKIPPED_DISABLED",
+            "ADAPTIVE_FREE_ONLY": "SKIPPED_OTHER_SOURCE",
+            "FREE_LEADS_PENDING": "SKIPPED_OTHER_SOURCE",
+            "NATIVE_FORMAT_NOT_CONFIRMED": "BLOCKED",
+            "SHORTAGE_UNCONFIRMED": "BLOCKED",
+            "NO_ELIGIBLE_WEB_QUERY": "BLOCKED",
             "NATIVE_SEARCH_NOT_COMPLETED": "BLOCKED",
             "CATALOG_NOT_EXHAUSTED": "BLOCKED",
         }.get(result, "NOT_APPLICABLE")
@@ -545,6 +583,43 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             gate="OPERATOR_OPT_IN_AND_MONTHLY_ENVELOPE",
             query_language=self._paid_query_language,
         )
+
+    def _registry_web_gate(self, product, icps, adapter, queue, gaps, catalog, candidates) -> str:
+        """A saved-registry search cannot spend on hints, cooldowns or estimated shortages alone."""
+        if self._writable_deficit:
+            return "ADAPTIVE_FREE_ONLY"
+        if not gaps:
+            return "NOT_APPLICABLE"
+        if candidates or catalog.get("staged_count") or catalog.get("linked_count"):
+            return "FREE_LEADS_PENDING"
+        if getattr(get_settings(), "telegram_paid_discovery_enabled", False) is not True:
+            return "PAID_SEARCH_DISABLED"
+        if not isinstance(self._provider, OpenAIWebSearchProvider):
+            return "WEB_PROVIDER_UNAVAILABLE"
+        native = self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id)) or {}
+        surface = native.get("last_explicit_surface")
+        language = native.get("last_query_language")
+        digest = native.get("last_query_hash")
+        observed = next((row for row in queue.snapshot()["stages"] if row["stage"] == "native"), {})
+        if (not self._native_no_fit_confirmed(product, self.native_search_icps or icps, state=native)
+                or observed.get("status") != "NO_FIT" or observed.get("query") != native.get("last_query")
+                or surface not in gaps or not digest or language not in {"ru", "en"}
+                or language != observed.get("query_language")):
+            return "NATIVE_FORMAT_NOT_CONFIRMED"
+        project_id = adapter._publisher_access.project_id(product.id)
+        if not previous_shortage(self._store, product.id, project_id, surface):
+            return "SHORTAGE_UNCONFIRMED"
+        # Catalog and Telegram clocks run independently. Only TGStat may supply
+        # a cached duplicate-only page. The native miss must be from this run.
+        if catalog["status"] not in {"NO_NEW_COMMUNITIES", "NOT_DUE"} or not recent_catalog_miss(
+            self._store, product, icps, project_id=project_id,
+            audience_scope=native.get("audience_scope"), surface=surface,
+        ):
+            return "CATALOG_NOT_EXHAUSTED"
+        if catalog["status"] == "NOT_DUE":
+            self._record_catalog_stage(queue, {"status": "RECENT_CATALOG_NO_NEW_COMMUNITIES"})
+        self._paid_scope = (surface, digest, language)
+        return "NATIVE_NO_FIT_CONFIRMED"
 
     def _native_no_fit_confirmed(self, product, icps, *, state=None) -> bool:
         if state is None:

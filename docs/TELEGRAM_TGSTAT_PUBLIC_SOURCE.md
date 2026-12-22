@@ -1,16 +1,15 @@
-# Bounded TGStat public catalog source (opt-in)
+# Bounded TGStat public catalog source
 
-This adds the first automatic catalog source to the existing Telegram
-registry-first → Telethon native → catalog → paid-web flow. It reuses the
-canonical alias-aware `TelegramCommunityRegistry` from PR #508; it does
-**not** create another registry, sender or Growth AutoResearch.
+Telegram discovery can supplement its saved communities and native Telegram
+search with TGStat. Only the canonical `TelegramCommunityRegistry` receives
+these leads. Publication and paid web research retain separate permissions.
 
 ## Read path
 
 `TGSTAT_PUBLIC` reads at most **one public ranking HTML page per product
 per UTC day**, from the fixed host `tgstat.com`. Pages use only a
-conservatively selected topical category, alternating between groups and
-channels on later eligible runs. No LLM, API token, login, user roster, or
+supported topical category and the public listing for the missing format.
+When both formats are missing, successive attempts alternate channels and groups. No LLM, API token, login, user roster, or
 CAPTCHA bypass is used. Unknown categories are reported and skipped.
 
 The category map is deliberately small: erotica, tech, business, marketing,
@@ -18,16 +17,18 @@ education. A missing match never falls back to a generic unrelated ranking.
 Page parsing accepts only TGStat `/chat/@handle` and
 `/channel/@handle` references and stores a source-bound URL.
 
-The source is **OFF by default**:
+Production Compose enables this source when the deployment variable is absent.
+Local and non-Compose settings retain their default of `false`. Set the following
+in the deployment environment to disable the source and recreate the services.
 
 ```env
 TELEGRAM_CATALOG_DISCOVERY_ENABLED=false
 ```
 
-Changing this to true authorizes read-only public category requests and
-**does not** authorize Telegram publication, Telegram account mutation,
-or paid web search. Ensure permitted usage and access are reviewed before
-enabling the source in production.
+Older environment templates set this value explicitly. Deployment preserves
+that setting and prints a warning if the worker reads `false`. Check the
+effective worker value before expecting requests. Only an operator who
+wants to enable it should remove an old override or set it to `true`.
 
 ## Fail closed and restore
 
@@ -38,14 +39,18 @@ status/progress is persisted in `telegram_tgstat_catalog_run`:
   next allowed attempt;
 - status `RUNNING`, `STAGED_UNVERIFIED`, `SOURCE_THROTTLED`,
   `FORMAT_UNKNOWN`, `SOURCE_UNAVAILABLE`, `RETRYABLE_FAILED`,
-  `NO_VALID_COMMUNITIES`, or `NOT_DUE`;
+  `NO_VALID_COMMUNITIES`, `NO_NEW_COMMUNITIES`, `RESPONSE_TOO_LARGE` or `NOT_DUE`;
 - number of catalog requests and staged candidate handles.
 
 The next run respects the 24-hour cooldown and a longer numeric
 Retry-After when provided. A 403, HTTP 429, changed markup, non-HTML
 response or empty/invalid candidate page is NOT a successful catalog
 lookup. There is no silent paid-web fallback after such failures.
-The source does not sleep or block other projects.
+If a valid page contains only known handles, the worker may reuse that
+observation during its 24-hour cooldown. The product, project, audience,
+languages, format, category and request reservation must still match.
+This avoids waiting for both Telegram and TGStat to become due together.
+The paid web stage continues to require its own permissions and budget.
 
 A staged candidate is `NOT_CHECKED` and `RESEARCH_ONLY`, never
 `VERIFIED` or `READY`. The existing batched Telethon known-peer

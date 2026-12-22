@@ -697,6 +697,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     metadata, observed, now=as_of, event_id=getattr(snapshot, "group_event_only_id", None),
                 )
                 metadata.pop("group_language_evidence", None)
+                metadata.pop("group_size_checked_at", None)
                 if metadata.get("group_suitability") not in (None, "ELIGIBLE"):
                     metadata.pop("publisher_target_eligible", None)
                 metadata.pop("group_suitability", None)
@@ -1030,6 +1031,9 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             "previous_query_language": state.get("last_query_language"),
             "last_query_language": language,
             "last_query_surface": surface,
+            # The preferred format can fall back to a neutral title after
+            # deduplication. Only the actual format may justify a web query.
+            "last_explicit_surface": surface if surface and surface_rank(request, surface) == 0 else None,
             "last_query_kind": "RELATED_TOPIC" if hypothesis else "TOPIC",
             "last_query_hash": digest,
             "last_query_hypothesis": hypothesis,

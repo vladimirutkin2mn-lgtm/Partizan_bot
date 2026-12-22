@@ -1096,3 +1096,137 @@ def test_registry_only_counts_free_targets_in_the_current_account_and_project_la
     assert gaps() == ("CHANNEL", "GROUP")
     store.put(GROWTH_MANDATE_NAMESPACE, str(product.id), {"allowed_actions": ["REPLY"]})
     assert gaps() == ("GROUP",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("scenario", "expected"), [
+    ("ready", "COMPLETED_BILLING_UNKNOWN"),
+    ("cached", "COMPLETED_BILLING_UNKNOWN"),
+    ("cached_stale", "CATALOG_NOT_EXHAUSTED"),
+    ("cached_wrong_project", "CATALOG_NOT_EXHAUSTED"),
+    ("cached_other_surface", "CATALOG_NOT_EXHAUSTED"),
+    ("cached_other_category", "CATALOG_NOT_EXHAUSTED"),
+    ("cached_changed_audience", "CATALOG_NOT_EXHAUSTED"),
+    ("cached_missing_context", "CATALOG_NOT_EXHAUSTED"),
+    ("cached_error", "CATALOG_NOT_EXHAUSTED"),
+    ("cached_missing_claim", "CATALOG_NOT_EXHAUSTED"),
+    ("disabled", "PAID_SEARCH_DISABLED"),
+    ("no_budget", "COST_ENVELOPE_NOT_CONFIGURED"),
+    ("exhausted", "MONTHLY_BUDGET_INSUFFICIENT"),
+    ("no_report", "SHORTAGE_UNCONFIRMED"),
+    ("legacy_report", "SHORTAGE_UNCONFIRMED"),
+    ("stale_report", "SHORTAGE_UNCONFIRMED"),
+    ("paused", "SHORTAGE_UNCONFIRMED"),
+    ("opted_out", "SHORTAGE_UNCONFIRMED"),
+    ("expired", "SHORTAGE_UNCONFIRMED"),
+    ("revoked", "SHORTAGE_UNCONFIRMED"),
+    ("disconnected", "SHORTAGE_UNCONFIRMED"),
+    ("catalog_disabled", "CATALOG_NOT_EXHAUSTED"),
+    ("catalog_error", "CATALOG_NOT_EXHAUSTED"),
+    ("staged", "FREE_LEADS_PENDING"),
+    ("adaptive", "ADAPTIVE_FREE_ONLY"),
+])
+async def test_saved_groups_do_not_mask_channel_deficit_or_unlock_web(monkeypatch, scenario, expected):
+    from test_autonomous_opportunity_refresh import _mandate
+
+    from app.community_first_telegram_adapter import native_audience_scope
+    from app.telegram_tgstat_catalog import (
+        TGSTAT_CATALOG_DAILY_CLAIM_NAMESPACE,
+        TGSTAT_CATALOG_RUN_NAMESPACE,
+        TGStatCatalogError,
+        TGStatCatalogExpansion,
+    )
+
+    store, product, project = MemoryRuntimeStateStore(), _product(), str(uuid4())
+    product.telegram_search_languages = ["ru", "en"]
+    native, web, key = EmptyNative(), PaidSearchSpy(), str(product.id)
+    TelegramCommunityRegistry(store).upsert(
+        product_id=product.id, canonical_key="telegram:42:community", title="FemDom",
+        url="https://t.me/saved_femdom_1", kind="GROUP",
+        metadata={"handle": "saved_femdom_1", "telegram_entity_id": 42, "native_research_status": "VERIFIED",
+                  "community_fit_pass": True, "access_state": "PUBLIC"},
+    )
+
+    class Source:
+        async def fetch(self, *, category, surface):
+            assert (category, surface) == ("erotica", "channels")
+            if scenario == "catalog_error":
+                raise TGStatCatalogError("RESPONSE_TOO_LARGE")
+            handle = "new_channel" if scenario == "staged" else "saved_femdom_1"
+            return [{"username": handle, "title": "FemDom", "type": "channel",
+                     "source_url": f"https://tgstat.com/ru/channel/@{handle}"}]
+
+    monkeypatch.setattr("app.community_first_audience_engine.get_settings", lambda: SimpleNamespace(
+        telegram_catalog_discovery_enabled=scenario != "catalog_disabled",
+        telegram_paid_discovery_enabled=scenario != "disabled",
+        telegram_paid_discovery_monthly_budget_usd=None if scenario == "no_budget" else "1.00",
+        telegram_paid_discovery_query_reservation_usd="2" if scenario == "exhausted" else "0.25",
+    ))
+    catalog = TGStatCatalogExpansion(store, source=Source(), enabled=scenario != "catalog_disabled")
+    engine = _engine(store, product, native, web, catalog_expansion=catalog, telegram_only=True,
+                     telegram_hints=["reading clubs"] if scenario == "adaptive" else [])
+    mandate = _mandate().model_dump(mode="json")
+    if scenario == "expired":
+        mandate["effective_until"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    store.put(GROWTH_MANDATE_NAMESPACE, key, {**mandate, "product_id": key})
+    store.put("customer_telegram_connection", project, {
+        "status": "DISCONNECTED" if scenario == "disconnected" else "ACTIVE",
+    })
+    if scenario == "revoked":
+        store.put("customer_telegram_automation_authorization", project, {"status": "REVOKED"})
+    store.put("customer_acquisition_projects", project, {
+        "id": project, "product_id": key, "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+        "channel_preferences": {"TELEGRAM": "OFF" if scenario == "opted_out" else "AUTO"},
+        "status": "PAUSED" if scenario == "paused" else "ACTIVE",
+    })
+    if scenario != "no_report":
+        checked = datetime.now(UTC) - timedelta(days=7 if scenario == "stale_report" else 0)
+        store.put("autonomous_opportunity_refresh", key, {
+            "status": "REFRESHED", "product_id": key, "telegram_preflight_project_id": project,
+            "last_success_at": checked.isoformat(), "telegram_draftable_target_count": 0,
+            "telegram_target_selection": {
+                "partial": False, "total": 0, "targets": [],
+                **({} if scenario == "legacy_report" else {"draftable_groups": 0, "draftable_channels": 0}),
+            },
+        })
+    icps = [_icp()]
+    if scenario.startswith("cached"):
+        # TGStat ran six hours before Telegram's own cooldown expired.
+        checked = datetime.now(UTC) - timedelta(hours=6)
+        result = await catalog.replenish(
+            product, icps, confirmed_count=1, now=checked, surface_gaps=("CHANNEL",),
+            project_id=project, audience_scope=native_audience_scope(store, product, icps),
+        )
+        assert result["status"] == "NO_NEW_COMMUNITIES"
+        state = store.get(TGSTAT_CATALOG_RUN_NAMESPACE, key)
+        state.update({
+            "cached_stale": {"last_attempt_at": (checked - timedelta(days=2)).isoformat()},
+            "cached_wrong_project": {"project_id": str(uuid4())},
+            "cached_other_surface": {"surface": "chats"},
+            "cached_other_category": {"category": "education"},
+            "cached_changed_audience": {"audience_scope": ["old", "en"]},
+            "cached_missing_context": {"audience_scope": None},
+            "cached_error": {"status": "FORMAT_UNKNOWN"},
+        }.get(scenario, {}))
+        store.put(TGSTAT_CATALOG_RUN_NAMESPACE, key, state)
+        if scenario == "cached_missing_claim":
+            store.delete(TGSTAT_CATALOG_DAILY_CLAIM_NAMESPACE, f"{key}:{checked.date().isoformat()}")
+    await engine.discover(product, icps, max_opportunities=9)
+    stages = {row["stage"]: row for row in engine.last_telegram_stage_queue["stages"]}
+    assert stages["paid"]["reason"] == expected, stages
+    assert stages["paid"]["status"] != "NOT_APPLICABLE"
+    assert len(web.calls) == len(store.list_namespace(TELEGRAM_PAID_DISCOVERY_CLAIM_NAMESPACE)) == (
+        1 if scenario in {"ready", "cached"} else 0
+    )
+    if scenario == "catalog_error":
+        assert stages["catalog"]["status"] == "FAILED_RETRYABLE"
+    if scenario == "cached":
+        assert stages["catalog"]["reason"] == "RECENT_CATALOG_NO_NEW_COMMUNITIES"
+        assert stages["catalog"]["next_attempt_at"] == state["next_attempt_at"]
+        assert store.get(TGSTAT_CATALOG_RUN_NAMESPACE, key) == state
+    if scenario in {"ready", "cached"}:
+        assert "Telegram канал" in web.calls[0]
+        assert stages["paid"]["query_language"] == stages["native"]["query_language"] == "ru"
+        await engine.discover(product, icps, max_opportunities=9)
+        assert len(web.calls) == 1
+        assert engine.last_paid_fallback_gate == "NATIVE_FORMAT_NOT_CONFIRMED"

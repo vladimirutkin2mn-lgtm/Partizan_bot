@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import ValidationError
+from pydantic import HttpUrl, ValidationError
 
 from app.distribution_schemas import AudienceDistributionMapView
 from app.distribution_types import DistributionPlatform, OpportunityKind
@@ -237,10 +237,12 @@ def sync_verified_telegram_opportunity(
             if observed.get("community_fit_pass") is not True
             else "LATEST_NATIVE_TARGET_NOT_ELIGIBLE"
         )
+    # model_copy skips validation. Preserve the typed URL when the registry returns a string.
+    url = getattr(candidate, "url", None)
     updated = old.model_copy(update={
         "metadata": new, "kind": candidate_kind,
         "title": str(getattr(candidate, "title", None) or old.title)[:300],
-        "url": getattr(candidate, "url", None) or old.url,
+        "url": HttpUrl(url) if url else old.url,
     })
     # Validate nested content and the complete map before persistence.
     validated = mapping.model_copy(update={

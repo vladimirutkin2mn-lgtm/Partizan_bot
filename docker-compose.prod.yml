@@ -16,6 +16,9 @@ x-partizan-service: &partizan-service
     # Only new/unknown peers need a model call; settled decisions bypass it.
     # The existing per-product daily cap applies; false is an explicit opt-out.
     TELEGRAM_AUDIENCE_SEMANTIC_ENABLED: ${TELEGRAM_AUDIENCE_SEMANTIC_ENABLED:-true}
+    # Public, unauthenticated TGStat listings only. Explicit false disables
+    # the catalog. Paid web research still requires its own opt-in and limits.
+    TELEGRAM_CATALOG_DISCOVERY_ENABLED: ${TELEGRAM_CATALOG_DISCOVERY_ENABLED:-true}
     # Partizan-on-Partizan has a stable internal Product identity. Operators may
     # override it explicitly, but ordinary production no longer needs a secret/env
     # edit before the idempotent self-dogfood bootstrap can create the Product row.

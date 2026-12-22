@@ -4888,8 +4888,10 @@ test('Search separates eligible posts and conversations from pending comments an
   const activity=activityExample();
   const result={completed_at:activity.last_success_at, draftable_targets:1,
     access:{checked:2, ready:2, join_required:0, excluded:0, blocked:0, check_failed:0, other:0},
-    target_selection:{total:7, partial:false, draftable_channels:0, draftable_groups:1, targets:[
+    target_selection:{total:9, partial:false, draftable_channels:0, draftable_groups:1, targets:[
       {handle:'reading_club',mode:'GROUP_REPLY',access:'READY',reason:'ELIGIBLE'},
+      {handle:'lost_post',mode:'CHANNEL_COMMENT',access:'READY',reason:'PENDING',comment_review:'ARCHIVED_ACCESS_REPLACED'},
+      {handle:'old_sender',mode:'CHANNEL_COMMENT',access:'READY',reason:'PENDING',comment_review:'ARCHIVED_ACCOUNT'},
       {handle:'wrong_language',mode:'CHANNEL_COMMENT',access:'READY',reason:'TARGET_LANGUAGE_MISMATCH'},
       {handle:'reading_channel',mode:'CHANNEL_COMMENT',access:'READY',reason:'PENDING'},
       {handle:'changed_post',mode:'CHANNEL_COMMENT',access:'READY',reason:'PENDING',comment_review:'ARCHIVED_POST_CHANGED'},
@@ -4905,6 +4907,8 @@ test('Search separates eligible posts and conversations from pending comments an
   const list=d.querySelector('[data-target-selection]');
   assert.match(counts.textContent,/Channel posts · 0. Group conversations · 1/);
   assert.match(list.textContent,/@reading_channel.*already awaiting a decision/s);
+  assert.match(list.textContent,/@lost_post.*A channel check replaced the post access check/s);
+  assert.match(list.textContent,/@old_sender.*original Telegram account/s);
   assert.match(list.textContent,/@changed_post.*The post changed/s);
   assert.match(list.textContent,/@same_post.*returned to review/s);
   assert.match(list.textContent,/@wrong_language.*Language is unknown/s);
@@ -4914,6 +4918,8 @@ test('Search separates eligible posts and conversations from pending comments an
   picker.value='ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
   assert.match(counts.textContent,/Посты каналов · 0. Обсуждения в группах · 1/);
   assert.match(list.textContent,/@reading_channel.*уже ожидал решения/s);
+  assert.match(list.textContent,/@lost_post.*проверка канала заменила проверку прав/s);
+  assert.match(list.textContent,/@old_sender.*исходный аккаунт Telegram/s);
   assert.match(list.textContent,/@changed_post.*Пост изменился/s);
   assert.match(list.textContent,/@same_post.*вернулся на согласование/s);
   assert.match(list.textContent,/@wrong_language.*Язык текста не определён/s);
@@ -4947,4 +4953,28 @@ test('A restored channel comment requires fresh confirmation and a lost check bl
   assert.match(d.getElementById('community-action-policy-note').textContent,/заново проверить пост и права/);
   assert.equal(publish.hidden,true);
   assert.deepEqual(mutations(ui),[]);assert.deepEqual(ui.errors,[]);
+});
+
+test('Telegram search shows catalog and web gates for missing formats in both locales', async t => {
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture(), respond:call => {
+    if (call.url.endsWith('/telegram-discovery')) return {
+      activity:activityExample(), last_run_complete:true, stages:[
+        {stage:'catalog', label:'Public catalog', status:'DEFERRED_COOLDOWN', source:'TGStat public catalog',
+          detail:'The latest valid catalog check found only saved communities'},
+        {stage:'paid', label:'Optional web search', status:'BLOCKED',
+          detail:'Telegram must complete a search for the missing format with no match'},
+      ],
+    };
+  }}); t.after(ui.close);
+  const {d,w} = ui;
+  const copy = () => d.querySelector('.tg-discovery-list').textContent;
+  assert.match(copy(), /latest valid catalog check/);
+  assert.match(copy(), /missing format with no match/);
+  assert.doesNotMatch(copy(), /Not needed/);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change', {bubbles:true})); await flush();
+  assert.match(copy(), /Использована недавняя проверка каталога/);
+  assert.match(copy(), /поиск нужного формата/);
+  assert.doesNotMatch(copy(), /Не требуется|Not needed|missing format/);
+  assert.deepEqual(ui.errors, []);
 });

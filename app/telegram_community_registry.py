@@ -32,6 +32,7 @@ _DYNAMIC_METADATA_KEYS = {
     "community_registry_key",
     "group_evidence_version",
     "group_language_evidence",
+    "group_size_checked_at",
     "group_suitability",
     "handle",
     "last_activity_at",
@@ -68,6 +69,19 @@ class TelegramCommunityRegistry:
 
     def __init__(self, store: RuntimeStateStore | None = None) -> None:
         self._store = store or get_runtime_store()
+
+    def replace_group_context(self, saved: dict, context: dict) -> bool:
+        """Persist an exact recheck only if no discovery or audience edit superseded it."""
+        if saved.get("kind") != "GROUP" or not isinstance(saved.get("native_snapshot"), dict):
+            return False
+        updated = {
+            **saved, "metadata": {**saved["metadata"], **context},
+            "native_snapshot": {**saved["native_snapshot"], **context},
+            "updated_at": datetime.now(UTC).isoformat(),
+        }
+        return self._store.compare_and_swap(
+            TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, saved["id"], saved, updated,
+        )
 
     def list_for_product(self, product_id: object) -> list[dict]:
         rows = [

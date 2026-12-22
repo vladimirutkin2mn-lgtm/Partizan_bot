@@ -17,6 +17,25 @@ allowances have been reviewed. A logical query may cause multiple internal
 web-search invocations, so monthly ceilings here bound **planned
 reservations**, not an invoice.
 
+## Searches with saved communities
+
+A registry can have groups and still lack a channel that accepts comments.
+The first pass may consider the missing format only when the current registry
+check and a recent completed search for the same active project agree on the
+shortage. The project must allow automatic Telegram discovery and the growth
+mandate must explicitly allow that action. Additional passes with hints remain
+free.
+
+A new, conclusive Telegram miss must match the format and language of the
+web query. A duplicate-only TGStat page for that format must also be available.
+Telegram and TGStat have independent schedules. A TGStat observation may be
+reused during its original 24-hour cooldown only with matching category,
+product, project, audience, languages and daily claim. A stalled Telegram
+query, disabled catalog, new leads or unknown outcome keeps this path closed.
+
+The source report distinguishes these cases from an actual absence of need.
+The existing operator opt-in and all reservations below apply unchanged.
+
 ## Atomic safeguards
 
 1. Only the genuine `site:t.me` web fallback is gated; the existing

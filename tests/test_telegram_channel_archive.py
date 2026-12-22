@@ -1,5 +1,6 @@
 """Exercise a previously prepared channel comment through discovery and the owner queue."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,12 +11,15 @@ import test_telegram_group_review_end_to_end as fixture
 from fastapi.testclient import TestClient
 from test_autonomous_opportunity_refresh_adaptive import _icps
 from test_telegram_channel_post_refresh import CHANNEL, Publisher
+from test_telegram_native_registry_replenishment import _icp, _snapshot
 from test_telegram_sender_formats import legacy_sender
 
 from app import autonomous_opportunity_refresh as refresh
 from app.action_drafting import distribution_action_drafting_service
 from app.action_preparation_basis import ACTION_BASIS_NAMESPACE
 from app.audience_intelligence_service import audience_intelligence_service
+from app.community_first_telegram_adapter import CommunityFirstTelegramDiscoveryAdapter
+from app.customer_telegram_discovery_diagnostics import CustomerTelegramDiscoveryService
 from app.distribution_execution_schemas import DistributionExecutionPrepareRequest
 from app.distribution_execution_service import distribution_execution_service as execution
 from app.distribution_play_service import DISTRIBUTION_PLAY_NAMESPACE, distribution_play_service
@@ -27,6 +31,13 @@ from app.telegram_client_publishing import customer_telegram_client_publish_serv
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
 from app.telegram_opportunity_preflight import TelegramOpportunityPreflightService
+from app.telegram_publisher_access import TelegramPublisherAccessGate
+from app.telegram_research import (
+    SurfaceAvailability,
+    TelegramKnownCommunityInspection,
+    TelegramRecentContext,
+    TelegramSurfaceKind,
+)
 
 POST = CHANNEL + "/42"
 SOURCE = "В четверг мы встречаемся в читальном зале, чтобы обсудить роман недели."
@@ -156,6 +167,7 @@ async def archived(monkeypatch):
         access.reset_mock()
         yield SimpleNamespace(
             store=store, project=project, product=product, reader=reader, access=access, original=original,
+            source=source, worker=worker, preflight=preflight,
             search=search, review=review, client=client,
             endpoint=f"/customer/workspace/{project}/telegram/actions/{original.action.id}",
         )
@@ -218,6 +230,69 @@ async def test_checked_comment_returns_once_and_requires_the_owner_to_review_it(
     assert case.review()["content_text"] == edited
 
 
+@pytest.mark.parametrize("observation", ["same", "community", "other_post", "revoked", "edited"])
+async def test_channel_access_during_adaptive_search_cannot_replace_post_access(
+    archived, monkeypatch, observation,
+):
+    case = archived
+    _drop_legacy_digest(case)
+    memory = TelegramCommunityRestrictionMemory(case.store)
+
+    async def next_pass(*args, **kwargs):
+        assert memory.latest_access(case.project, "book_group")["post_id"] == 42
+        if observation == "other_post":
+            case.reader.latest = 41
+            result = await case.preflight.check_target(
+                case.project, CHANNEL + "/41", "CHANNEL_COMMENT", require_latest=True,
+            )
+            assert result.status == "READY" and result.post_id == 41
+            case.reader.latest = 42
+        elif observation == "community":
+            # Refresh the same community via the real registry between two planning passes.
+            snapshot = replace(
+                _snapshot("book_group", 400), kind=TelegramSurfaceKind.CHANNEL, linked_discussion_id=900,
+                last_activity_at=case.reader.date, action_target_url=POST,
+                comment_surface=SurfaceAvailability.AVAILABLE,
+                recent_context=(TelegramRecentContext(
+                    message_id=42, url=POST, text=SOURCE, published_at=case.reader.date,
+                ),),
+            )
+            checked = TelegramKnownCommunityInspection("book_group", "VERIFIED", snapshot)
+            inspect = AsyncMock(return_value=[checked])
+            adapter = CommunityFirstTelegramDiscoveryAdapter(
+                research_connector=SimpleNamespace(inspect_known=inspect, inspect_latest_known=inspect),
+                store=case.store,
+                publisher_access_gate=TelegramPublisherAccessGate(case.store, case.preflight),
+            )
+            product = case.product.model_copy(update={"telegram_search_languages": ["ru", "en"]})
+            await adapter.refresh_registered(product, [_icp()])
+            inspect.assert_awaited_once()
+            assert memory.latest_access(case.project, "book_group")["post_id"] is None
+        elif observation != "same":
+            result = await case.preflight.check_community(case.project, "book_group")
+            assert result.status == "READY"
+            assert memory.latest_access(case.project, "book_group")["post_id"] is None
+            if observation == "revoked":
+                case.access.return_value = SimpleNamespace(status="NO_WRITE_ACCESS", linked_chat_id=900)
+            if observation == "edited":
+                case.reader.text = "Заменили исходный пост другим объявлением о встрече."
+        return _save_source(case.store, case.product, case.reader.date)
+
+    case.source.discover_with_hints = next_pass
+    monkeypatch.setattr(case.worker, "_adaptive_discovery_hints", lambda **kwargs: ["one extra pass"])
+    result = await case.search()
+    [target] = result["telegram_target_selection"]["targets"]
+    assert result["adaptive_discovery_rounds"] == 2
+    assert len(case.reader.read) == {"same": 1, "other_post": 3}.get(observation, 2)
+    assert memory.latest_access(case.project, "book_group")["post_id"] == 42
+    if observation == "revoked":
+        assert target["access"] == "NO_WRITE_ACCESS"
+    else:
+        expected = "ARCHIVED_POST_CHANGED" if observation == "edited" else "RESTORED"
+        assert target["comment_review"] == expected
+    assert case.review()["review_publish_allowed"] is (observation not in {"revoked", "edited"})
+
+
 async def test_legacy_comment_cannot_use_overwritten_source_as_its_own_proof(archived):
     case = archived
     _drop_legacy_digest(case)
@@ -230,6 +305,63 @@ async def test_legacy_comment_cannot_use_overwritten_source_as_its_own_proof(arc
     assert play.status == "READY" and play.opportunity_id == action.opportunity_id
     assert play.id != before.experiment.distribution_play_id
     assert execution.get_plan(action.id) == before
+    assert case.review()["saved_from_previous_plan"]
+
+
+@pytest.mark.parametrize("later", ["same_run", "next_run", "no_evidence", "different_sender"])
+async def test_old_search_only_explains_a_recorded_access_replacement_in_its_own_run(archived, later):
+    case = archived
+    record = await case.search()
+    key = str(case.product.id)
+    # Recreate the old search output. A generic channel check occurred after the exact check.
+    [row] = record["telegram_target_selection"]["targets"]
+    row["comment_review"] = "ARCHIVED_RECHECK"
+    access_key = f"{case.project}:book_group"
+    access = case.store.get("telegram_publisher_access", access_key)
+    if later != "no_evidence":
+        access["post_id"] = None
+    if later == "different_sender":
+        access["publisher_account_key"] = "different"
+    if later == "next_run":
+        after = datetime.fromisoformat(record["last_success_at"]) + timedelta(hours=1)
+        access["checked_at"] = after.isoformat()
+    else:
+        access["checked_at"] = record["last_success_at"]
+    case.store.put("telegram_publisher_access", access_key, access)
+    case.store.put(refresh.REFRESH_NAMESPACE, key, record)
+    before = execution.get_plan(case.original.action.id)
+    view = CustomerTelegramDiscoveryService(case.store).for_project(case.project)
+    [target] = view.latest_search.target_selection.targets
+    assert target.comment_review == (
+        "ARCHIVED_ACCESS_REPLACED" if later == "same_run" else "ARCHIVED_RECHECK"
+    )
+    assert case.store.get(refresh.REFRESH_NAMESPACE, key) == record
+    assert execution.get_plan(case.original.action.id) == before
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ("sender", "ARCHIVED_ACCOUNT"), ("plan", "ARCHIVED_NO_PLAN"), ("basis", "ARCHIVED_BASIS"),
+    ("revision", "ARCHIVED_REVISION"), ("slot", "ARCHIVED_SLOT"),
+])
+async def test_report_explains_the_failed_archive_check_without_restoring(archived, change, reason):
+    case = archived
+    key = str(case.original.action.id)
+    action = case.store.get("distribution_action", key)
+    if change == "sender":
+        action["operational_metadata"]["telegram_draft_account_id"] = str(fixture.ACCOUNT_ID + 1)
+    elif change == "plan":
+        action["operational_metadata"]["tactic_id"] = "previous_tactic"
+    elif change == "slot":
+        action["campaign_slot_id"] = str(uuid4())
+    elif change == "basis":
+        case.store.delete(ACTION_BASIS_NAMESPACE, key)
+    elif change == "revision":
+        basis = case.store.get(ACTION_BASIS_NAMESPACE, key)
+        case.store.put(ACTION_BASIS_NAMESPACE, key, {**basis, "product_revision_id": "old"})
+    case.store.put("distribution_action", key, action)
+    result = await case.search()
+    [target] = result["telegram_target_selection"]["targets"]
+    assert target["comment_review"] == reason
     assert case.review()["saved_from_previous_plan"]
 
 
@@ -303,7 +435,8 @@ async def test_concurrent_owner_edit_cannot_leave_a_partially_restored_plan(arch
         return replace(changes)
 
     monkeypatch.setattr(case.store, "replace_snapshots", edit_while_rebinding)
-    await case.search()
+    record = await case.search()
+    assert record["telegram_target_selection"]["targets"][0]["comment_review"] == "ARCHIVED_CONFLICT"
     after = execution.get_plan(original.action.id)
     assert after.action == original.action.model_copy(update={"content_text": edit})
     assert after.experiment == original.experiment

@@ -17,7 +17,8 @@ if [[ -n "${EXPECTED_TELEGRAM_WRITER_V18_ENABLED:-}" ]]; then
   PARTIZAN_ENV_FILE="${ENV_FILE}" \
     docker compose -f docker-compose.prod.yml --env-file "${ENV_FILE}" \
     config --format json > "${prod_writer_config_path}"
-  python - "${prod_writer_config_path}" "${EXPECTED_TELEGRAM_WRITER_V18_ENABLED}" <<'PY'
+  python - "${prod_writer_config_path}" "${EXPECTED_TELEGRAM_WRITER_V18_ENABLED}" \
+    "${ENV_FILE}" "${TELEGRAM_CATALOG_DISCOVERY_ENABLED:-true}" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -25,7 +26,13 @@ from pathlib import Path
 config = json.loads(Path(sys.argv[1]).read_text())
 expected = sys.argv[2].lower()
 for service in ("api", "paid-control-worker", "autonomous-growth-worker"):
-    effective = str(config["services"][service]["environment"]["TELEGRAM_WRITER_V18_ENABLED"]).lower()
+    env = config["services"][service]["environment"]
+    effective = str(env["TELEGRAM_WRITER_V18_ENABLED"]).lower()
+    if sys.argv[3] == ".env.example":
+        if str(env["TELEGRAM_CATALOG_DISCOVERY_ENABLED"]).lower() != sys.argv[4].lower():
+            raise SystemExit(f"Unexpected public Telegram catalog configuration for {service}")
+        if str(env["TELEGRAM_PAID_DISCOVERY_ENABLED"]).lower() != "false":
+            raise SystemExit(f"Example configuration must keep paid Telegram search disabled for {service}")
     if effective != expected:
         raise SystemExit(f"Unexpected Telegram writer configuration for {service}")
 print("production Telegram writer configuration: verified for API and workers")
