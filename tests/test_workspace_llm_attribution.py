@@ -129,5 +129,6 @@ async def test_discovery_rounds_use_unique_pilot_binding(pilot, monkeypatch, sha
     with attribution.scheduled_workspace_llm_work(True):
         result = await service.run_once()
     assert result[0]["status"] == "REFRESHED"
+    assert "telegram_channel_window" not in result[0]  # No explicit comment permission in this fixture.
     expected = None if shared else (project_id, product_id)
     assert scopes == {"initial": expected, "adaptive": expected}

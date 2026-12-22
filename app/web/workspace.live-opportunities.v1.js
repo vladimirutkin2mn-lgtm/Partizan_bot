@@ -457,7 +457,7 @@
       const since = statusTime(recent?.since);
       if (since && isCount(recent?.count)) {
         summary += ' ' + tr(`New channels with a post eligible for a comment since ${since} · ${recent.count}.`,
-          `С ${since} нашли новых каналов, где можно было оставить комментарий, — ${recent.count}.`);
+          `Новые каналы с доступными комментариями с ${since} · ${recent.count}.`);
       }
     }
     setOptionalText(result.querySelector('[data-latest-search-targets]'), isCount(count) ? summary : '');

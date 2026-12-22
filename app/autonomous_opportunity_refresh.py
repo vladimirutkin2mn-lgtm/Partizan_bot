@@ -511,7 +511,7 @@ class AutonomousOpportunityRefreshService:
                         self._store, candidate.product_id, plays, preflight.selection, record,
                     )
                     record["telegram_target_selection"] = preflight.selection.model_dump(mode="json")
-                    if DistributionActionType.COMMENT in candidate.allowed_actions:
+                    if DistributionActionType.COMMENT in (getattr(candidate, "allowed_actions", ()) or ()):
                         try:
                             record["telegram_channel_window"] = channel_window(
                                 self._store, candidate.product_id, project_id,

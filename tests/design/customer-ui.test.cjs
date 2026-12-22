@@ -4919,7 +4919,7 @@ test('Search separates eligible posts and conversations from pending comments an
   const picker=d.getElementById('partizan-ui-language');
   picker.value='ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
   assert.match(counts.textContent,/Посты каналов · 0. Обсуждения в группах · 1/);
-  assert.match(counts.textContent,/09:00 МСК нашли новых каналов, где можно было оставить комментарий, — 2/);
+  assert.match(counts.textContent,/Новые каналы с доступными комментариями с .*09:00 МСК · 2/);
   assert.match(list.textContent,/@reading_channel.*уже ожидал решения/s);
   assert.match(list.textContent,/@lost_post.*проверка канала заменила проверку прав/s);
   assert.match(list.textContent,/@old_sender.*исходный аккаунт Telegram/s);
