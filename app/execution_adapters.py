@@ -40,6 +40,7 @@ from app.meta_preview_binding import resolve_meta_preview
 from app.paid_campaign import PaidCampaignLaunchMode, PaidCampaignSpecService
 from app.paid_provider_connections import MetaAccountMode, PaidProviderConnectionService
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_publication_language import PUBLICATION_LANGUAGE_NOTICE, action_language_allowed
 from app.tiktok_marketing_api import (
     HttpxTikTokMarketingApiClient,
     TikTokMarketingApiClient,
@@ -195,6 +196,12 @@ class TelegramBotExecutionAdapter:
 
         if not str(action.content_text or "").strip():
             return self._unavailable(action, "Telegram standalone post has no approved content")
+        try:
+            experiment = distribution_execution_service.get_experiment(action.experiment_id)
+        except KeyError:
+            return self._unavailable(action, "Telegram action has no DistributionExperiment")
+        if not action_language_allowed(get_runtime_store(), experiment.product_id, action):
+            return self._unavailable(action, PUBLICATION_LANGUAGE_NOTICE)
 
         try:
             token = self._secret_resolver.resolve(token_env)

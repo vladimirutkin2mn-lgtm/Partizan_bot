@@ -616,6 +616,56 @@ async def test_cadence_blocks_one_candidate_before_drafting_and_keeps_searching(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("review_group", [False, True], ids=["channel", "review_group"])
+@pytest.mark.parametrize("mismatch", ["target", "draft"])
+async def test_manual_review_can_try_next_channel_only_before_writer_call(
+    env, monkeypatch, review_group, mismatch,
+):
+    from test_telegram_writer_language import RU, RU_DRAFT, UK, UK_DRAFT, _request
+
+    env.store.put("customer_acquisition_projects", str(uuid4()), {
+        "product_id": str(env.product_id), "telegram_review_policy": "REQUIRE_APPROVAL",
+    })
+    first = play(env.product_id, action="STANDALONE_POST" if review_group else "COMMENT")
+    if review_group:
+        first = first.model_copy(update={
+            "status": DistributionPlayStatus.BLOCKED, "opportunity_kind": OpportunityKind.GROUP,
+        })
+        monkeypatch.setattr(growth, "group_review_candidate", lambda *args: object())
+    items = [SimpleNamespace(play=candidate) for candidate in (first, env.fresh)]
+    monkeypatch.setattr(env.manager, "portfolio", lambda *args, **kwargs: SimpleNamespace(items=items))
+    compose, writer, _ = _request(
+        monkeypatch, first.action_type, [UK if mismatch == "target" else RU], UK_DRAFT,
+    )
+    fallback, next_writer, _ = _request(monkeypatch, env.fresh.action_type, [RU], RU_DRAFT)
+    prepare = env.service._drafting_service.auto_prepare
+
+    async def draft(*, product, play, scope=None):
+        await (compose() if play.id == first.id else fallback())
+        return await prepare(product=product, play=play)
+
+    monkeypatch.setattr(env.service._drafting_service, "auto_prepare", draft)
+    monkeypatch.setattr(env.service._drafting_service, "prepare_telegram_group_review", draft, raising=False)
+    result = await env.service.run_once(product_id=env.product_id)
+    assert result.decisions[0].play_id == first.id
+    assert result.decisions[0].reasons == [f"TELEGRAM_{mismatch.upper()}_LANGUAGE_MISMATCH"]
+    assert result.executed_count == 0
+    if mismatch == "target":
+        assert [d.outcome for d in result.decisions] == ["BLOCKED", "WAITING_APPROVAL"]
+        assert not writer.calls and len(next_writer.calls) == 1
+        assert env.prepared == [env.fresh.id]
+    else:
+        assert [d.outcome for d in result.decisions] == ["ERROR"]
+        assert len(writer.calls) == 1 and not next_writer.calls
+        assert not env.prepared
+        # A later sweep can skip that exact rejected request without a second bill for it.
+        retried = await env.service.run_once(product_id=env.product_id)
+        assert [d.outcome for d in retried.decisions] == ["BLOCKED", "WAITING_APPROVAL"]
+        assert len(writer.calls) == len(next_writer.calls) == 1
+        assert env.prepared == [env.fresh.id]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("race", ["none", "manual_review", "executed"])
 async def test_send_cadence_only_releases_the_unchanged_automatic_draft(env, monkeypatch, race):
     project_id = uuid4()

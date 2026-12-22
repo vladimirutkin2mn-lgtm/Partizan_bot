@@ -212,3 +212,10 @@ The customer workspace uses the Meta, Reddit and TikTok marks as channel identif
 The SVG outlines come from [Simple Icons 15.21.0](https://github.com/simple-icons/simple-icons/tree/15.21.0/icons).
 The Simple Icons project is published under [CC0 1.0 Universal](https://github.com/simple-icons/simple-icons/blob/15.21.0/LICENSE.md).
 The respective brand owners retain rights to their trademarks.
+
+## fastText language identification
+
+The Telegram language check uses the unmodified compact model
+`lid.176.ftz` by Facebook AI Research, bundled with `fast-langdetect`.
+The model is distributed under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
+See the [fastText model documentation](https://fasttext.cc/docs/en/language-identification.html).

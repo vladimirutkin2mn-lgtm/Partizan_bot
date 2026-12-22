@@ -4827,3 +4827,21 @@ test('photo stories recheck state without retrying a failed publish or retaining
   assert.equal(panel.querySelector('input').checked,false);
   assert.deepEqual(ui.errors,[]);
 });
+
+test('language mismatch stays editable in waiting and never offers confirmation in either locale', async t => {
+  const blocked = {...groupPreview, review_preview_only:false, review_group_reason:null,
+    review_blocker_code:'TELEGRAM_LANGUAGE_MISMATCH', review_publish_allowed:false, review_edit_allowed:true};
+  const ui = await reviewFixture(() => [blocked]); t.after(ui.close);
+  const {d,w} = ui;
+  const queue = d.getElementById('workspace-review-queue');
+  assert.equal(d.getElementById('task-review-badge').hidden,true);
+  assert.match(queue.querySelector('[data-draft-state=waiting]').textContent,/Check the message language/);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change', {bubbles:true})); await flush();
+  assert.match(queue.textContent,/Проверьте язык сообщения/);
+  queue.querySelector('button').click();
+  assert.match(d.getElementById('community-action-policy-note').textContent,/языком обсуждения/);
+  for (const id of ['confirm-label','publish','setup']) assert.equal(d.getElementById('community-action-'+id).hidden,true);
+  for (const id of ['save','skip']) assert.equal(d.getElementById('community-action-'+id).hidden,false);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});

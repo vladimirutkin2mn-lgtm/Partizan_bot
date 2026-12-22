@@ -55,6 +55,11 @@ from app.telegram_group_draft_scope import (
 from app.telegram_group_format import latest_group_message
 from app.telegram_processed_targets import telegram_draft_id, telegram_target_peer
 from app.telegram_public_post_links import canonical_public_post
+from app.telegram_publication_language import (
+    PUBLICATION_LANGUAGE_NOTICE,
+    action_language_allowed,
+    comment_language_evidence,
+)
 from app.telegram_results_links import telegram_results_tracking_destination
 
 DISTRIBUTION_ACTION_NAMESPACE = "distribution_action"
@@ -291,6 +296,10 @@ class InMemoryDistributionExecutionService:
         }
         if telegram_post:
             operational_metadata["telegram_target_entity_id"] = telegram_peer
+            if play.action_type == DistributionActionType.COMMENT:
+                evidence = comment_language_evidence(opportunity.metadata, target_url, telegram_peer)
+                if evidence:
+                    operational_metadata["telegram_comment_language"] = evidence
             if play.action_type == DistributionActionType.REPLY and (expected_reply_peer_id or telegram_peer):
                 source = latest_group_message(opportunity.metadata, str(opportunity.url))
                 text = (source or {}).get("text")
@@ -406,6 +415,12 @@ class InMemoryDistributionExecutionService:
         self._experiments[experiment.id] = experiment
         return DistributionExecutionPlanView(action=action, experiment=experiment)
 
+    def _require_telegram_language(
+        self, product_id: UUID, action: DistributionActionView, *, text: str | None = None,
+    ) -> None:
+        if not action_language_allowed(self._store, product_id, action, text=text):
+            raise ValueError(PUBLICATION_LANGUAGE_NOTICE)
+
     def bind_group_review_for_publish(
         self,
         project_id: UUID,
@@ -431,6 +446,7 @@ class InMemoryDistributionExecutionService:
             or experiment.status != DistributionExperimentStatus.DRAFT
         ):
             raise ValueError("This group draft changed. Open the saved message again.")
+        self._require_telegram_language(experiment.product_id, action)
         match = publishable_group_review(self._store, experiment.product_id, project_id, action)
         if not match:
             raise ValueError(TELEGRAM_GROUP_REVIEW_NOTICE)
@@ -551,8 +567,9 @@ class InMemoryDistributionExecutionService:
                 "content_payload": content_payload,
             }
         )
-        self._replace_unchanged_action(action, updated)
         experiment = self.get_experiment(updated.experiment_id)
+        self._require_telegram_language(experiment.product_id, updated)
+        self._replace_unchanged_action(action, updated)
         return DistributionExecutionPlanView(action=updated, experiment=experiment)
 
     def attach_conversion_path(
@@ -592,6 +609,7 @@ class InMemoryDistributionExecutionService:
             raise ValueError("Only PREPARED DistributionAction objects can be approved")
         self._require_customer_publish_confirmation(action)
         experiment = self.get_experiment(action.experiment_id)
+        self._require_telegram_language(experiment.product_id, action)
         play_id = UUID(str(action.operational_metadata["distribution_play_id"]))
         play = self._find_play(experiment.product_id, play_id)
         opportunity = audience_intelligence_service.find_opportunity(action.opportunity_id)
@@ -720,6 +738,8 @@ class InMemoryDistributionExecutionService:
         else:
             if not edited_text.strip() or len(edited_text) > 4000:
                 raise ValueError("Enter Telegram text of 1–4000 characters")
+            experiment = self.get_experiment(action.experiment_id)
+            self._require_telegram_language(experiment.product_id, action, text=edited_text.strip())
             changes = {"content_text": edited_text.strip()}
             if action.operational_metadata.get("telegram_group_review_only"):
                 changes["operational_metadata"] = {

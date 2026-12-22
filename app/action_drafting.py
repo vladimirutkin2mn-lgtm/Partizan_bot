@@ -54,6 +54,7 @@ from app.project_marketing_memory import (
 )
 from app.publication_ratings import rating_examples
 from app.reddit_research import action_target_is_fresh
+from app.runtime_store import get_runtime_store
 from app.schemas import ProductProfileView, product_prompt_facts
 from app.telegram_group_draft_history import TelegramGroupReviewChanged, pending_group_review_opportunities
 from app.telegram_group_draft_scope import TelegramGroupDraftScope, current_group_draft_opportunity
@@ -63,7 +64,9 @@ from app.telegram_processed_targets import (
     telegram_target_keys,
     telegram_target_peer,
 )
+from app.telegram_publication_language import language_for_target, project_languages, text_matches_languages
 from app.telegram_review_policy import telegram_review_policy
+from app.telegram_search_languages import search_languages
 from app.telegram_target_excerpt import compact_telegram_target
 from app.telegram_writer_examples import writer_examples
 from app.telegram_writer_media import SelectedPhoto, read_selected_photo
@@ -457,6 +460,21 @@ class DistributionActionComposer:
             }
         )
         use_v18 = telegram_organic and telegram_v18_enabled()
+        languages = ()
+        expected = None
+        if telegram_organic:
+            # Scheduled pool drafts can use a different store from the default execution service.
+            scope = self._voice_cache or self._voice_profiles or self._execution
+            store = getattr(scope, "_store", None) or get_runtime_store()
+            languages = project_languages(store, product.id) or search_languages(product)
+            expected = language_for_target(
+                play.action_type, target.context_text, getattr(opportunity, "metadata", {}) or {}, languages,
+            )
+
+        def check_language(draft: DistributionContentDraft) -> None:
+            if languages and not text_matches_languages(draft.content_text, languages, expected=expected):
+                raise ValueError("TELEGRAM_DRAFT_LANGUAGE_MISMATCH")
+
         if self._provider is None:
             if use_v18:
                 raise RuntimeError("TELEGRAM_V18_PROVIDER_REQUIRED")
@@ -467,7 +485,7 @@ class DistributionActionComposer:
                 and telegram_organic
             ):
                 raise RuntimeError("VOICE_PROVIDER_REQUIRED")
-            return self._mock_draft(
+            draft = self._mock_draft(
                 product=product,
                 play=play,
                 opportunity=opportunity,
@@ -475,6 +493,8 @@ class DistributionActionComposer:
                 policy=policy,
                 variant=variant,
             )
+            check_language(draft)
+            return draft
         template = next(item for item in TACTIC_CATALOG if item.tactic_id == play.tactic_id)
         marketing_task = marketing_task_for_action(
             play.action_type.value,
@@ -515,6 +535,13 @@ class DistributionActionComposer:
             {field: item[field] for field in ("action_id", "content_version", "revision")} for item in ratings
         ]
         writer_context = {}
+        if expected:
+            writer_context["required_message_language"] = expected
+            writer_context["language_instruction"] = (
+                "Write the entire public message in "
+                + {"ru": "Russian", "en": "English"}[expected]
+                + " even if the group title, description or examples use another language."
+            )
         if ratings:
             writer_context["owner_publication_feedback"] = {
                 "purpose": (
@@ -561,7 +588,10 @@ class DistributionActionComposer:
             compacted = compact_telegram_target(target.context_text)
             conversion_variant = variant or (TELEGRAM_PROFILE_INTEREST if use_v18 else None)
             if use_v18 and play.action_type == DistributionActionType.STANDALONE_POST:
-                writer_context["member_excerpt_for_register_only"] = target.group_register_excerpt
+                excerpt = target.group_register_excerpt
+                if excerpt and not text_matches_languages(excerpt, languages, expected=expected):
+                    excerpt = ""
+                writer_context["member_excerpt_for_register_only"] = excerpt
                 writer_context["previous_own_openers"] = self._execution.recent_telegram_group_posts(
                     product.id, getattr(play, "selected_identity_id", None), target.url or "",
                 )
@@ -706,6 +736,7 @@ class DistributionActionComposer:
                     or cached.voice_profile_content_hash != voice_hash
                 ):
                     raise RuntimeError("VOICE_DRAFT_CACHE_PROVENANCE_CONFLICT")
+                check_language(cached)
                 # The cache key covers the exact user context, including these rating revisions.
                 cached._rating_references = rating_references
                 return cached
@@ -722,6 +753,7 @@ class DistributionActionComposer:
                 cache.stop(reservation, status="PROVIDER_REFUSED" if refused else "PROVIDER_OUTCOME_UNKNOWN")
             raise
         try:
+            check_language(draft)
             if use_v18 and draft.creative_plan is None:
                 raise ValueError("TELEGRAM_CREATIVE_PLAN_REQUIRED")
             # Creative guidance does not own compliance. Reject drafts that

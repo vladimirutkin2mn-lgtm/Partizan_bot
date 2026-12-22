@@ -707,6 +707,16 @@
       title: ['Sender missing from group plan', 'Отправитель не включён в план группы'],
       help: ['The current plan does not include this sender for group messages. A group access check alone cannot enable sending.', 'Текущий план не предусматривает сообщения в группу от этого отправителя. Одной проверки прав в группе недостаточно.'],
     },
+    TELEGRAM_LANGUAGE_MISMATCH: {
+      title: ['Check the message language', 'Проверьте язык сообщения'],
+      help: ['The message must match the discussion and the languages selected for this project. Edit or skip this draft.',
+        'Язык сообщения должен совпадать с языком обсуждения и входить в список языков проекта. Исправьте текст или пропустите черновик.'],
+    },
+    TELEGRAM_LANGUAGE_UNVERIFIED: {
+      title: ['Discussion language unconfirmed', 'Язык обсуждения не подтверждён'],
+      help: ['The post or discussion could not be verified in a selected language. Wait for a new check or skip this draft.',
+        'Не удалось подтвердить, что пост или обсуждение на одном из языков проекта. Дождитесь новой проверки или пропустите черновик.'],
+    },
     GROUP_PLAN_REQUIRED: {
       title: ['No current plan for this group', 'Нет действующего плана для группы'],
       help: ['This draft needs an active plan for this group before it can be reviewed.', 'Для согласования черновика нужен действующий план для этой группы.'],

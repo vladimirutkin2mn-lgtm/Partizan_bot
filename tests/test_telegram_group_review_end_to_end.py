@@ -426,6 +426,29 @@ def test_comment_only_account_gets_one_group_draft_in_real_review_queue(monkeypa
         assert review["review_blocker_code"] is None
         assert not review["review_preview_only"] and review["review_group_reason"] is None
         assert review["review_sender_account_id"] == ACCOUNT_ID
+        # Existing English group, Russian draft, both languages permitted in the same product.
+        # The group language still governs this opener. The owner can fix or skip it.
+        saved_intake = store.get("product_intake", str(product.id))
+        store.put("product_intake", str(product.id), {
+            **saved_intake, "product": {**saved_intake["product"], "telegram_search_languages": ["ru", "en"]},
+        })
+        blocked = current_review()
+        assert blocked["review_queue_eligible"] and blocked["review_edit_allowed"]
+        assert not blocked["review_publish_allowed"] and not blocked["review_preview_only"]
+        assert blocked["review_blocker_code"] == "TELEGRAM_LANGUAGE_MISMATCH"
+        # An exact confirmation from a stale browser tab must not bind, approve or send it.
+        denied = client.post(publish_url, json={
+            "confirm_publish": True, "confirm_approval": True, "expected_target_url": GROUP_URL,
+            "expected_content_text": DRAFT_TEXT, "expected_telegram_user_id": ACCOUNT_ID,
+        })
+        assert denied.status_code == 409
+        assert denied.json()["detail"] == blocked["review_publish_blocker"]
+        assert distribution_execution_service.get_action(prepared.action.id) == prepared.action
+        assert telegram.get_receipt(prepared.action.id) is None
+        native_access.assert_not_awaited()
+        native_send.assert_not_awaited()
+        store.put("product_intake", str(product.id), saved_intake)
+        assert current_review()["review_publish_allowed"]
         owner_text = "Вот исправленный владельцем текст для отправки в выбранную группу."
         assert (
             client.patch(
