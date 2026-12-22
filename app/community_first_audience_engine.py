@@ -35,6 +35,7 @@ from app.telegram_search_surfaces import previous_shortage, registry_gaps
 from app.telegram_tgstat_catalog import (
     TGSTAT_CATALOG_RUN_NAMESPACE,
     TGStatCatalogExpansion,
+    catalog_wait_evidence,
     recent_catalog_miss,
 )
 
@@ -67,6 +68,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         self.last_catalog_status = "NOT_ATTEMPTED"
         self.last_paid_fallback_gate = "NOT_APPLICABLE"
         self._paid_scope = None
+        self._paid_query_language: str | None = None
         self.last_telegram_stage_queue: dict | None = None
         # Adaptive hints change the native query plan, not the permission to bypass
         # saved communities and issue new paid web searches.
@@ -286,6 +288,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 web_provider,
                 self._store,
                 getattr(product, "id", ""),
+                pilot_project_id=getattr(settings, "telegram_paid_discovery_project_id", None),
                 monthly_budget_usd=getattr(
                     settings, "telegram_paid_discovery_monthly_budget_usd", None
                 ),
@@ -510,6 +513,9 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             "RECENT_CATALOG_NO_NEW_COMMUNITIES": "DEFERRED_COOLDOWN",
             "ALREADY_CLAIMED": "DEFERRED_COOLDOWN",
             "SOURCE_THROTTLED": "DEFERRED_RATE_LIMIT",
+            "TGSTAT_HTTP_403": "BLOCKED",
+            "TGSTAT_HTTP_429": "DEFERRED_RATE_LIMIT",
+            "TGSTAT_HTTP_503": "FAILED_RETRYABLE",
             "RETRYABLE_FAILED": "FAILED_RETRYABLE",
             "FORMAT_UNKNOWN": "FAILED_RETRYABLE",
             "SOURCE_UNAVAILABLE": "FAILED_RETRYABLE",
@@ -525,6 +531,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             "NO_NEW_COMMUNITIES": "SKIPPED_NO_CANDIDATES",
         }.get(source_status, "NOT_APPLICABLE")
         source_state = self._store.get(TGSTAT_CATALOG_RUN_NAMESPACE, queue.product_id) or {}
+        waiting = status in {"DEFERRED_COOLDOWN", "DEFERRED_RATE_LIMIT", "FAILED_RETRYABLE", "BLOCKED"}
         queue.mark(
             "catalog", status, reason=source_status,
             candidate_count=int(result.get("staged_count") or 0),
@@ -533,14 +540,15 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 f"{source_state.get('category') or ''}:{source_state.get('surface') or ''}"
                 if source_state.get("category")
                 and (source_status in {"NO_NEW_COMMUNITIES", "RECENT_CATALOG_NO_NEW_COMMUNITIES"}
-                     or status in {"STAGED_UNVERIFIED", "DEFERRED_RATE_LIMIT", "FAILED_RETRYABLE"})
+                     or status in {"STAGED_UNVERIFIED", "DEFERRED_RATE_LIMIT", "FAILED_RETRYABLE", "BLOCKED"})
                 else None
             ),
             gate="CATALOG_UNVERIFIED_REQUIRES_NATIVE",
+            inspection=(catalog_wait_evidence(source_state, queue.product_id, source_status)
+                        if waiting else None),
             next_attempt_at=(
                 str(source_state["next_attempt_at"])
-                if status in {"DEFERRED_COOLDOWN", "DEFERRED_RATE_LIMIT", "FAILED_RETRYABLE"}
-                and source_state.get("next_attempt_at")
+                if waiting and source_state.get("next_attempt_at")
                 else None
             ),
             error_type=(
@@ -564,6 +572,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             "MONTHLY_BUDGET_INSUFFICIENT": "BUDGET_EXHAUSTED",
             "COST_ENVELOPE_NOT_CONFIGURED": "BLOCKED",
             "PAID_SEARCH_DISABLED": "SKIPPED_DISABLED",
+            "PAID_PROJECT_NOT_ALLOWED": "BLOCKED",
             "WEB_PROVIDER_UNAVAILABLE": "SKIPPED_DISABLED",
             "ADAPTIVE_FREE_ONLY": "SKIPPED_OTHER_SOURCE",
             "FREE_LEADS_PENDING": "SKIPPED_OTHER_SOURCE",

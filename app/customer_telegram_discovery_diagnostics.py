@@ -7,6 +7,7 @@ provider exception messages or writeable action targets.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -72,13 +73,17 @@ _PUBLIC_REASON_TEXT = {
     "NO_CATEGORY": "No suitable public catalog category",
     "NOT_DUE": "Waiting for the next permitted catalog check",
     "ALREADY_CLAIMED": "Catalog request already reserved",
-    "SOURCE_THROTTLED": "Public catalog requested a pause",
+    "SOURCE_THROTTLED": "TGStat returned 403, 429 or 503. The exact code was not recorded.",
+    "TGSTAT_HTTP_403": "TGStat denied access to the catalog (HTTP 403).",
+    "TGSTAT_HTTP_429": "TGStat limited the request rate (HTTP 429).",
+    "TGSTAT_HTTP_503": "The TGStat catalog was unavailable (HTTP 503).",
     "FORMAT_UNKNOWN": "Catalog response could not be read",
     "SOURCE_UNAVAILABLE": "Public catalog is temporarily unavailable",
     "SOURCE_HTTP_ERROR": "Public catalog did not respond successfully",
     "NO_VALID_COMMUNITIES": "No valid public communities in the catalog response",
     "RETRYABLE_FAILED": "Research source failed; can retry later",
     "PAID_SEARCH_DISABLED": "Optional paid research is turned off",
+    "PAID_PROJECT_NOT_ALLOWED": "Paid search is not authorized for this project.",
     "WEB_PROVIDER_UNAVAILABLE": "No paid search provider is connected",
     "ADAPTIVE_FREE_ONLY": "Additional passes use free search sources only",
     "FREE_LEADS_PENDING": "New communities from free sources need verification first",
@@ -101,6 +106,13 @@ _PUBLIC_REASON_TEXT = {
 }
 
 
+_PREVIOUS_CATALOG_RESPONSE = {
+    "TGSTAT_HTTP_403": "No new request. TGStat previously denied access (HTTP 403).",
+    "TGSTAT_HTTP_429": "No new request. TGStat previously limited the request rate (HTTP 429).",
+    "TGSTAT_HTTP_503": "No new request. The TGStat catalog was previously unavailable (HTTP 503).",
+}
+
+
 class CustomerTelegramDiscoveryStageView(BaseModel):
     stage: str
     label: str
@@ -116,6 +128,9 @@ class CustomerTelegramDiscoveryStageView(BaseModel):
     inspection_partial: bool | None = None
     registry_batch: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
     candidate_handles: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
+    catalog_wait: Literal["PARTIZAN_24H", "RETRY_AFTER"] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
     next_attempt_at: datetime | None = None
     linked_community_count: int | None = Field(default=None, ge=0)
 
@@ -264,7 +279,15 @@ class CustomerTelegramDiscoveryService:
 
     def _public_stages(self, snapshot: dict, *, product_id=None) -> list[CustomerTelegramDiscoveryStageView]:
         stages = []
-        for row in snapshot.get("stages", []):
+        rows = snapshot.get("stages", [])
+        # A disabled web provider is only one blocker when both free sources were deferred.
+        waiting_native = any(row.get("stage") == "native" and row.get("status") in (
+            "DEFERRED_COOLDOWN", "DEFERRED_RATE_LIMIT",
+        ) for row in rows)
+        failed_catalog = any(row.get("stage") == "catalog" and row.get("status") in (
+            "DEFERRED_RATE_LIMIT", "BLOCKED", "FAILED_RETRYABLE",
+        ) for row in rows)
+        for row in rows:
             stage = str(row.get("stage") or "")
             if stage not in _STAGE_LABELS:
                 continue
@@ -279,6 +302,13 @@ class CustomerTelegramDiscoveryService:
                 detail = "The public catalog returned only saved communities"
             source_code = str(row.get("source") or "")
             query = str(row.get("query") or "").strip()
+            evidence = inspection_diagnostics(stage, stage_status, query, row)
+            previous = evidence.pop("previous_catalog_response", None)
+            if stage == "catalog" and reason == "NOT_DUE" and previous:
+                detail = _PREVIOUS_CATALOG_RESPONSE[previous]
+            if (stage == "paid" and stage_status == "SKIPPED_DISABLED"
+                    and reason == "PAID_SEARCH_DISABLED" and waiting_native and failed_catalog):
+                detail = "Paid search is off. Telegram and TGStat checks are also incomplete."
             stages.append(
                 CustomerTelegramDiscoveryStageView(
                     stage=stage,
@@ -291,7 +321,7 @@ class CustomerTelegramDiscoveryService:
                     **language_diagnostics(
                         stage, stage_status, query, row.get("query_language"), row.get("language_coverage"),
                     ),
-                    **inspection_diagnostics(stage, stage_status, query, row),
+                    **evidence,
                     candidate_count=max(0, int(row.get("candidate_count") or 0)),
                     next_attempt_at=self._timestamp(row.get("next_attempt_at")),
                     linked_community_count=row.get("linked_community_count"),

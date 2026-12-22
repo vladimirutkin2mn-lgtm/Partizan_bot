@@ -62,7 +62,16 @@ def public_candidate_ref(product_id, peer, handle, url) -> str | None:
 
 
 def inspection_diagnostics(stage: str, status: str, query: object, data: object) -> dict:
-    """Only bounded counts. No IDs, messages or invitation URLs."""
+    """Only bounded counts and catalog status codes. No headers, IDs, messages or invitation URLs."""
+    if (stage == "catalog"
+            and status in {"DEFERRED_RATE_LIMIT", "DEFERRED_COOLDOWN", "FAILED_RETRYABLE", "BLOCKED"}
+            and isinstance(data, dict) and data.get("catalog_wait") in ("PARTIZAN_24H", "RETRY_AFTER")):
+        evidence = {"catalog_wait": data["catalog_wait"]}
+        prior = data.get("previous_catalog_response")
+        if (status == "DEFERRED_COOLDOWN"
+                and prior in ("TGSTAT_HTTP_403", "TGSTAT_HTTP_429", "TGSTAT_HTTP_503")):
+            evidence["previous_catalog_response"] = prior
+        return evidence
     if stage == "registry" and isinstance(data, dict):
         batch = data.get("registry_batch")
         if not isinstance(batch, dict) or set(batch) != {"verified", "unavailable", "retry"}:
@@ -280,6 +289,7 @@ class TelegramDiscoveryStageQueue:
             raise RuntimeError("Missing Telegram discovery stage checkpoint")
         for key in (
             "inspected_count", "unseen_count", "inspection_partial", "candidate_refs", "registry_batch",
+            "catalog_wait", "previous_catalog_response",
         ):
             row.pop(key, None)
         row.update(
@@ -320,7 +330,9 @@ class TelegramDiscoveryStageQueue:
         stages = self.snapshot()["stages"]
         attempted = any(
             stage.get("linked_community_count") or
-            (stage.get("query") and stage["status"] in _QUERY_ATTEMPTS) for stage in stages
+            (stage.get("query") and stage["status"] in _QUERY_ATTEMPTS)
+            or (stage["stage"] == "catalog" and stage.get("reason") == "TGSTAT_HTTP_403")
+            for stage in stages
         )
         pointer = {"product_id": self.product_id, "run_id": self.run_id,
                    "started_at": self.started_at.isoformat(), "source_attempted": attempted}

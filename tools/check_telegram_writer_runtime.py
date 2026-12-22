@@ -1,4 +1,4 @@
-"""Read writer configuration from deployed containers; never generate or publish."""
+"""Read Telegram writer and discovery configuration without calling any provider."""
 
 import json
 import os
@@ -11,14 +11,36 @@ import json
 import os
 from datetime import UTC, datetime
 from app.config import get_settings
+from app.openai_usage import openai_task_options
+from app.telegram_paid_discovery_budget import _positive_amount
 from app.telegram_writer_v18 import PROMPT_VERSION, STANDALONE_PROMPT_VERSION
 
 settings = get_settings()
+monthly = _positive_amount(settings.telegram_paid_discovery_monthly_budget_usd)
+estimate = _positive_amount(settings.telegram_paid_discovery_query_reservation_usd)
+model = openai_task_options(settings.search_model, task="telegram_paid_discovery")["model"]
+# The deployment log is public. Report configuration booleans only, without
+# opening a client, reading product state or reserving a query.
 print(json.dumps({
     "observed_at": datetime.now(UTC).isoformat(),
     "release_sha": os.environ.get("PARTIZAN_RELEASE_SHA", "unknown"),
     "telegram_writer_v18_enabled": settings.telegram_writer_v18_enabled,
     "telegram_catalog_discovery_enabled": settings.telegram_catalog_discovery_enabled,
+    "telegram_paid_discovery_configuration": {
+        "operator_enabled": settings.telegram_paid_discovery_enabled,
+        "project_restricted": bool(getattr(settings, "telegram_paid_discovery_project_id", None)),
+        "monthly_budget_positive": monthly is not None,
+        "query_reservation_positive": estimate is not None,
+        "monthly_budget_fits_one_reservation": (
+            monthly is not None and estimate is not None and monthly >= estimate
+        ),
+        "web_provider_configured": (
+            settings.search_provider == "openai"
+            and bool((settings.openai_api_key or "").strip())
+            and bool(model.strip())
+        ),
+        "project_eligibility_checked": False,
+    },
     "selected_writer": "v18.6" if settings.telegram_writer_v18_enabled else "legacy",
     "message_prompt_version": PROMPT_VERSION,
     "standalone_prompt_version": STANDALONE_PROMPT_VERSION,

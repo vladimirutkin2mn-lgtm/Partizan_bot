@@ -17,6 +17,21 @@ allowances have been reviewed. A logical query may cause multiple internal
 web-search invocations, so monthly ceilings here bound **planned
 reservations**, not an invoice.
 
+## Restricting a pilot to one project
+
+The enable flag and estimates are process settings. Daily claims and monthly
+reservations belong to each product. To restrict a pilot, set
+`TELEGRAM_PAID_DISCOVERY_PROJECT_ID` to the intended workspace project UUID
+before enabling any paid research. An absent or empty value preserves the
+existing scope. A malformed value, another project, an ambiguous product
+binding or lost search authorization blocks the Telegram query before any
+reservation. Setting a project ID alone never activates paid search.
+
+The deployment check reports only booleans for opt-in, scope restriction,
+provider configuration, the two positive estimates and whether the full
+month allows one reservation. It does not call the provider, validate a
+specific project's eligibility, read available credit or expose IDs or keys.
+
 ## Searches with saved communities
 
 A registry can have groups and still lack a channel that accepts comments.
@@ -50,9 +65,10 @@ The existing operator opt-in and all reservations below apply unchanged.
    permits at most one query. Adaptive rounds and concurrent workers
    cannot bypass the claim.
 3. An atomic monthly slot is reserved, sized at the configured
-   per-query estimate. The month can have no more than
-   `floor(monthly_budget / per_query_estimate)` reservations (maximum 31).
-   There is no read-modify-write race in the store.
+   per-query estimate. Each occupied slot counts at its own recorded
+   estimate, even if the estimate changes mid-month. A competing worker
+   must count an insert it lost before trying the next slot. The maximum
+   remains 31 slots. Missing or untrusted amounts block a new reservation.
 4. If either estimate is missing, zero, or otherwise invalid, no paid
    request is sent. An explicit denial reason is stored. Exhausted months
    are likewise fail-closed.
