@@ -513,6 +513,10 @@ const productDraft = {
   status: 'PENDING', scan_id: 'draft-1', source_status: 'SAVED_PRODUCT', can_confirm: true,
   proposed: { ...productCard, known_audience: 'Software developers' },
 };
+const productImpact = {
+  segments: 4, communities: 18, confirmed_communities: 2, research_ready: true,
+  preview_found: true, active_telegram: true,
+};
 
 test('product card editing opens saved facts without refreshing the source or applying changes', async t => {
   const ui = await open('/workspace', { respond(call) {
@@ -540,7 +544,12 @@ test('changing the product description does not silently submit old audience and
   } }); t.after(ui.close);
   ui.d.getElementById('product-rescan-start').click(); await flush();
   ui.d.getElementById('product-rescan-description').value = 'An AI negotiation tutor for sales managers.';
+  submit(ui, 'product-rescan-form');
+  assert.match(ui.d.getElementById('product-edit-impact').textContent, /analyse the new description/);
+  assert.doesNotMatch(ui.d.getElementById('product-edit-impact').textContent, /Communities 0/);
   submit(ui, 'product-rescan-form'); await flush(); await flush();
+  assert.equal(mutations(ui).length, 1, 'even repeated Enter must not confirm the old card');
+  ui.d.getElementById('product-impact-save').click(); await flush(); await flush();
   const save = mutations(ui).find(call => call.url.endsWith('/product/confirm'));
   assert.equal(save.body.description, 'An AI negotiation tutor for sales managers.');
   assert.equal(save.body.value_proposition, undefined);
@@ -552,6 +561,87 @@ test('changing the product description does not silently submit old audience and
   assert.deepEqual(ui.errors, []);
 });
 
+test('product impact shows current counts in Russian and saves only the reviewed proposal', async t => {
+  const ui = await open('/workspace', {
+    beforeScripts: w => w.localStorage.setItem('partizan-workspace-ui-language', 'ru'),
+    respond(call) {
+      if (call.url.endsWith('/product')) return {
+        product: productCard, pending: { ...productDraft, impact: productImpact }, pending_review_current: true,
+      };
+      if (call.url.endsWith('/product/confirm')) return { facts_changed: true };
+    },
+  }); t.after(ui.close);
+  const field = id => ui.d.getElementById(id);
+  field('product-rescan-start').click();
+  const value = field('product-rescan-value');
+  const review = field('product-rescan-confirm');
+  const save = field('product-impact-save');
+  const impact = field('product-edit-impact');
+  value.value = 'Private lessons for software engineers';
+  value.dispatchEvent(new ui.w.Event('input', { bubbles: true }));
+  assert.equal(review.textContent, 'Проверить изменения');
+  review.click();
+  assert.equal(mutations(ui).length, 0);
+  assert.equal(impact.classList.contains('hidden'), false);
+  assert.match(impact.textContent, /На момент подготовки черновика/);
+  assert.match(impact.textContent, /Сегменты 4.*Сообщества 18.*Подтверждённые сообщества 2/);
+  assert.match(impact.textContent, /следующий разрешённый поиск в Telegram обновит сегменты и план/);
+  assert.match(impact.textContent, /Возможны расходы на модель/);
+  assert.match(impact.textContent, /Аккаунты и история публикаций сохранятся/);
+  assert.doesNotMatch(impact.textContent, /заново проанализирует/);
+  assert.equal(save.textContent, 'Сохранить изменения');
+  const language = field('partizan-ui-language');
+  language.value = 'en';
+  language.dispatchEvent(new ui.w.Event('change', {bubbles: true})); await flush();
+  assert.match(impact.textContent, /next authorised Telegram search.*AI charges may apply/);
+  assert.equal(save.textContent, 'Save changes');
+  value.value = 'Other lessons';
+  value.dispatchEvent(new ui.w.Event('input', { bubbles: true }));
+  assert.equal(impact.classList.contains('hidden'), true);
+  review.click();
+  value.value = 'Final lessons';
+  save.click();
+  assert.equal(mutations(ui).length, 0, 'silent changes also require another review');
+  save.click(); await flush(); await flush();
+  assert.equal(mutations(ui).length, 1);
+  assert.deepEqual(mutations(ui)[0].body, {scan_id: 'draft-1', name: productCard.name,
+    description: productCard.description, value_proposition: 'Final lessons'});
+  assert.deepEqual(ui.errors, []);
+});
+
+test('product impact resets on failure, dismissal and project switch', async t => {
+  const ui = await open('/workspace', {
+    fail: {'/customer/account/projects/project-1/product/confirm': 409},
+    respond(call) {
+      if (call.url.endsWith('/product')) return {product: productCard, pending: {
+        ...productDraft, analysis: {...productCard, use_cases: ['New suggestion']},
+        impact: {...productImpact, communities: null, confirmed_communities: 0},
+      }};
+    },
+  }); t.after(ui.close);
+  const field = id => ui.d.getElementById(id);
+  field('product-rescan-start').click();
+  const impact = field('product-edit-impact');
+  submit(ui, 'product-rescan-form');
+  assert.match(impact.textContent, /Confirmed communities 0/);
+  assert.doesNotMatch(impact.textContent, /Communities 0|null/);
+  assert.equal(mutations(ui).length, 0);
+  field('product-impact-save').click(); await flush();
+  assert.equal(field('product-rescan-error').classList.contains('hidden'), false);
+  assert.equal(impact.classList.contains('hidden'), true);
+  submit(ui, 'product-rescan-form');
+  field('product-rescan-cancel').click();
+  assert.equal(impact.classList.contains('hidden'), true);
+  field('product-rescan-start').click();
+  submit(ui, 'product-rescan-form');
+  assert.equal(impact.classList.contains('hidden'), false);
+  ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:workspace-loading', {detail:{projectId:'other'}}));
+  field('product-impact-save').click();
+  assert.equal(field('product-rescan-form').classList.contains('hidden'), true);
+  assert.equal(mutations(ui).length, 1);
+  assert.deepEqual(ui.errors, []);
+});
+
 test('the product card saves both Telegram discovery languages and can restore the previous search behavior', async t => {
   let languages = ['en'];
   const ui = await open('/workspace', {
@@ -559,7 +649,7 @@ test('the product card saves both Telegram discovery languages and can restore t
     respond(call) {
       if (call.url.endsWith('/product')) return { product: { ...productCard, telegram_search_languages: languages } };
       if (call.url.endsWith('/product/draft')) return {
-        ...productDraft, proposed: { ...productDraft.proposed, telegram_search_languages: languages },
+        ...productDraft, impact: productImpact, proposed: { ...productDraft.proposed, telegram_search_languages: languages },
       };
       if (call.url.endsWith('/product/confirm')) {
         languages = call.body.telegram_search_languages;
@@ -599,7 +689,7 @@ test('bot correction starts blank and submits only explicit bot facts on the pau
       product: productCard, can_correct_telegram_bot: !corrected, pending_review_current: false,
       pending: corrected ? null : { ...productDraft, scan_id:'stale' },
     };
-    if (call.url.endsWith('/product/draft')) return productDraft;
+    if (call.url.endsWith('/product/draft')) return { ...productDraft, impact: productImpact };
     if (call.url.endsWith('/product/confirm')) { corrected = true; return {facts_changed:true}; }
   }}); t.after(ui.close);
   const field = id => ui.d.getElementById(id);
@@ -619,7 +709,11 @@ test('bot correction starts blank and submits only explicit bot facts on the pau
   field('product-bot-audience').value = 'Coding students';
   field('product-search-languages').value = 'ru,en';
   assert.equal(field('product-rescan-form').checkValidity(), true);
-  submit(ui, 'product-rescan-form'); await flush(); await flush();
+  submit(ui, 'product-rescan-form');
+  assert.equal(mutations(ui).length, 1);
+  assert.match(field('product-edit-impact').textContent, /project will stay paused/);
+  assert.equal(field('product-impact-save').textContent, 'Save bot and replace link');
+  field('product-impact-save').click(); await flush(); await flush();
   assert.deepEqual(mutations(ui)[1].body, {scan_id:'draft-1', name:'CodePractice',
     telegram_bot_url:'@CodePractice_bot', description:'An interactive bot for coding exercises.',
     known_audience:'Coding students', value_proposition:'Practice for interviews', telegram_search_languages:['ru','en']});
@@ -648,6 +742,9 @@ test('source refresh is an explicit product-card action', async t => {
   button.click(); await flush();
   assert.deepEqual(mutations(ui)[0].body, { refresh_source: true });
   assert.match(ui.d.getElementById('product-rescan-source').textContent, /Review the proposed changes/);
+  submit(ui, 'product-rescan-form');
+  assert.equal(ui.d.getElementById('product-edit-impact').classList.contains('hidden'), false);
+  assert.equal(mutations(ui).length, 1);
   assert.deepEqual(ui.errors, []);
 });
 
@@ -666,6 +763,10 @@ test('a new project reviews its prepared product card before researching an audi
   assert.equal(ui.d.getElementById('product-rescan-form').classList.contains('hidden'), false);
   assert.equal(ui.d.querySelector('[data-tab-panel=settings]').classList.contains('hidden'), false);
   assert.equal(mutations(ui).length, 0, 'opening the prepared card must not start analysis or research');
+  ui.d.getElementById('product-rescan-description').value = 'An AI negotiation tutor for sales managers.';
+  submit(ui, 'product-rescan-form'); await flush();
+  assert.equal(mutations(ui).length, 1, 'new product details need only their original confirmation');
+  assert.ok(mutations(ui)[0].url.endsWith('/product/confirm'));
   assert.deepEqual(ui.errors, []);
 });
 

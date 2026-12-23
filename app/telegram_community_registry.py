@@ -84,11 +84,9 @@ class TelegramCommunityRegistry:
         )
 
     def list_for_product(self, product_id: object) -> list[dict]:
-        rows = [
-            row
-            for row in self._store.list_namespace(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE)
-            if str(row.get("product_id") or "") == str(product_id)
-        ]
+        rows = self._store.list_namespace(
+            TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, match={"product_id": str(product_id)},
+        )
         # A username can move to another numeric Telegram peer. Keep each peer's
         # decision for its own identity, and expose only the current owner of the URL.
         owners = {}

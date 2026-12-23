@@ -490,6 +490,27 @@ class ProductRescanService:
             "changed_fields": [key for key in dict.fromkeys((*updated_card, *previous_card))
                                if updated_card.get(key) != previous_card.get(key)],
         }
+        # A release must never start paid regeneration for a historical edit. Bind recovery
+        # to a new card review with an already active Telegram search and its cost notice.
+        if old_product and old_product.get("status") == "CONFIRMED":
+            if changed_facts and (pending.get("impact") or {}).get("active_telegram") is True:
+                history["telegram_refresh_revision_id"] = profile.revision_id
+            elif not changed_facts and project.get("research_requires_refresh"):
+                prior = self.store.get(
+                    HISTORY_NAMESPACE, f"{project_id}:{project.get('product_revision_scan_id')}",
+                ) or {}
+                if (
+                    prior.get("telegram_refresh_revision_id") == profile.revision_id
+                    and prior.get("product_id") == str(product_id)
+                    and prior.get("changed_by") == str(account_id)
+                ):
+                    history["telegram_refresh_revision_id"] = profile.revision_id
+        if changed_facts and old_product and old_product.get("revision_id") == product_revision(old_product):
+            from app.telegram_fit_reuse import validated_audience_revision
+
+            history["previous_audience_revision_id"] = validated_audience_revision(
+                product_id, old_product["revision_id"], self.store.get("icp_generation", str(product_id)),
+            )
         if not self.store.put_if_absent(HISTORY_NAMESPACE, history_key, history):
             raise ValueError("RESCAN_ALREADY_CONFIRMED")
         if old_row:

@@ -81,6 +81,15 @@ class OpenAIResponsesProvider(LLMProvider):
         return parsed
 
 
+def local_template_mode(provider: LLMProvider | None) -> bool:
+    """Only an explicitly offline configuration can simulate reviewed product updates."""
+    settings = get_settings()
+    return (
+        provider is None and settings.llm_provider == "mock"
+        and settings.app_env.lower() not in {"prod", "production"}
+    )
+
+
 def get_llm_provider(
     *, max_output_tokens: int | None = None,
     max_retries: int | None = None,

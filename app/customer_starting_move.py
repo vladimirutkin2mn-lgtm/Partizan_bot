@@ -105,10 +105,7 @@ class CustomerStartingMoveService:
                 "Review the product understanding before researching this channel."
             ) from exc
         with workspace_llm_cost_context(project["id"], product_id):
-            try:
-                icp_result = icp_service.get(product_id)
-            except KeyError:
-                icp_result = await icp_service.generate(product)
+            icp_result = await icp_service.get_or_generate(product)
 
             self._require_current_scope(project, revision)
             if platform == DistributionPlatform.TELEGRAM:
