@@ -156,7 +156,7 @@ def _make_ready_move(client: TestClient, preview: object, monkeypatch) -> dict:
     monkeypatch.setattr(
         customer_starting_move_module.product_intake_service,
         "get_product",
-        lambda _product_id: object(),
+        lambda _product_id: _product(),
     )
     monkeypatch.setattr(
         customer_starting_move_module.icp_service,

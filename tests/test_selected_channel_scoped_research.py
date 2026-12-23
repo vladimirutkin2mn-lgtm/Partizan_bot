@@ -325,12 +325,12 @@ def test_scoped_research_uses_selected_channel_and_does_not_create_execution_int
     monkeypatch.setattr(
         customer_starting_move_module.product_intake_service,
         "get_product",
-        lambda _product_id: object(),
+        lambda _product_id: _product(),
     )
     monkeypatch.setattr(
         customer_starting_move_module.icp_service,
         "get",
-        lambda _product_id: object(),
+        lambda _product_id: _icp_result(),
     )
 
     async def discover_selected(_product, _icp_result, platform):
@@ -383,12 +383,12 @@ def test_scoped_research_no_match_stays_research_only_and_is_remembered(monkeypa
     monkeypatch.setattr(
         customer_starting_move_module.product_intake_service,
         "get_product",
-        lambda _product_id: object(),
+        lambda _product_id: _product(),
     )
     monkeypatch.setattr(
         customer_starting_move_module.icp_service,
         "get",
-        lambda _product_id: object(),
+        lambda _product_id: _icp_result(),
     )
 
     async def no_match(_product, _icp_result, _platform):

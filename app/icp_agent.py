@@ -102,12 +102,15 @@ Return the requested structured schema only.
 class ICPEngine:
     def __init__(self, provider: LLMProvider | None) -> None:
         self._provider = provider
+        self.allow_fallback = True
 
     async def generate(
         self, product_profile: dict[str, Any], *, diagnostics: dict | None = None,
     ) -> ICPRankingResult:
         prompt = []
         if self._provider is None:
+            if not self.allow_fallback:
+                raise ValueError("AUDIENCE_PROVIDER_UNAVAILABLE")
             source = "NO_PROVIDER"
             generation = self._fallback_generation(product_profile)
         else:
@@ -122,6 +125,8 @@ class ICPEngine:
                     )
                     source = "MODEL"
             except Exception:
+                if not self.allow_fallback:
+                    raise ValueError("AUDIENCE_GENERATION_FAILED") from None
                 source = "PROVIDER_ERROR"
                 generation = self._fallback_generation(product_profile)
         # Keep the actual input and all structured candidates in provider order,

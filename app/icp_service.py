@@ -1,10 +1,12 @@
+import logging
 import time
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from app.audience_privacy import audience_capture_enabled
+from app.database_advisory_lock import runtime_advisory_lock
 from app.icp_agent import ICPEngine
-from app.llm import get_llm_provider
+from app.llm import get_llm_provider, local_template_mode
 from app.models import ProductProfileStatus
 from app.openai_usage import capture_audience_usage
 from app.product_revisions import assert_source_current, require_current_result
@@ -23,14 +25,38 @@ ICP_NAMESPACE = "icp_generation"
 class InMemoryICPService:
     def __init__(self, store: RuntimeStateStore | None = None) -> None:
         self._store = store or get_runtime_store()
-        self._results: dict[UUID, ICPGenerationResponse] = {}
+
+    async def get_or_generate(self, product: ProductProfileView) -> ICPGenerationResponse:
+        """Share work between preview, full research and the scheduled worker."""
+        assert_source_current(self._store, product)
+        try:
+            return self.get(product.id)
+        except KeyError:
+            pass
+        with runtime_advisory_lock(self._store, "icp_generation_inflight", str(product.id)) as acquired:
+            if not acquired:
+                raise ValueError("AUDIENCE_GENERATION_IN_PROGRESS")
+            assert_source_current(self._store, product)
+            try:
+                return self.get(product.id)
+            except KeyError:
+                pass
+            return await self.generate(product)
 
     async def generate(self, product: ProductProfileView) -> ICPGenerationResponse:
+        key = str(product.id)
+        source = self._store.get("product_intake", key)
+        previous = self._store.get(ICP_NAMESPACE, key)
         revision = assert_source_current(self._store, product)
         if product.status != ProductProfileStatus.CONFIRMED:
             raise ValueError("ProductProfile must be CONFIRMED before ICP generation")
 
-        engine = ICPEngine(get_llm_provider())
+        provider = get_llm_provider()
+        engine = ICPEngine(provider)
+        revised = bool((source or {}).get("starting_move_legacy_invalidated"))
+        if revised and not local_template_mode(provider):
+            # A provider outage must not replace an existing product's audience with test data.
+            engine.allow_fallback = False
         profile = product.model_dump(mode="json")
         diagnostics = {}
         if audience_capture_enabled(self._store, product.id):
@@ -84,25 +110,32 @@ class InMemoryICPService:
         if diagnostics and audience_capture_enabled(self._store, product.id):
             payload["generation_diagnostics"] = diagnostics
         assert_source_current(self._store, product)
-        self._store.put(ICP_NAMESPACE, str(product.id), payload)
-        self._results[product.id] = response
+        changes = [(ICP_NAMESPACE, key, previous, payload)]
+        if source is not None:
+            changes.append(("product_intake", key, source, source))
+        if not self._store.replace_snapshots(changes):
+            raise ValueError("PRODUCT_CHANGED_DURING_ANALYSIS")
+        if revised:
+            from app.telegram_fit_reuse import carry_forward_confirmations
+
+            try:
+                carry_forward_confirmations(self._store, product.id)
+            except Exception:
+                # A malformed historical record cannot authorize reuse or invalidate a fresh ranking.
+                logging.getLogger(__name__).warning("Skipped Telegram audience confirmation reuse")
         return response
 
     def get(self, product_id: UUID) -> ICPGenerationResponse:
-        cached = self._results.get(product_id)
-        if cached is not None:
-            require_current_result(self._store, product_id, cached.product_revision_id)
-            return cached
         payload = self._store.get(ICP_NAMESPACE, str(product_id))
         if payload is None:
             raise KeyError(product_id)
         result = ICPGenerationResponse.model_validate(payload)
         require_current_result(self._store, product_id, result.product_revision_id)
-        self._results[product_id] = result
+        if result.product_id != product_id or any(item.product_id != product_id for item in result.icps):
+            raise KeyError("PRODUCT_DEPENDENCY_STALE")
         return result
 
     def reset(self) -> None:
-        self._results.clear()
         if self._store.ephemeral:
             self._store.clear_namespace(ICP_NAMESPACE)
 

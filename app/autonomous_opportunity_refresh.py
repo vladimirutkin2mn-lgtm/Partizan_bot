@@ -29,7 +29,9 @@ from app.distribution_play_service import distribution_play_service
 from app.distribution_types import DistributionActionType, DistributionPlatform, OpportunityKind
 from app.icp_service import icp_service
 from app.product_intake import product_intake_service
+from app.reviewed_product_change import reviewed_product_mandate
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.schemas import ICPGenerationResponse, ProductProfileView
 from app.telegram_autonomous_membership_recovery import (
     TelegramAutonomousJoinBlocked,
     TelegramAutonomousMembershipRecovery,
@@ -83,7 +85,7 @@ from app.telegram_search_requests import (
 from app.telegram_search_surfaces import missing_surfaces, target_language_allowed
 from app.telegram_sender_formats import reconcile_reviewed_sender
 from app.telegram_target_selection import SelectionTrace, TelegramTargetSelection, plan_blocker, selection_row
-from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
+from app.workspace_llm_attribution import is_scheduled_workspace_work, scheduled_workspace_llm_cost_context
 
 AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE = REFRESH_NAMESPACE
 DISTRIBUTION_LEARNING_NAMESPACE = "distribution_learning_entry"
@@ -244,6 +246,53 @@ class AutonomousOpportunityRefreshService:
             ))
         return results
 
+    def _require_reviewed_revision(
+        self, project_id: UUID, candidate: GrowthMandateView, product: ProductProfileView,
+        *, generating: bool,
+    ) -> None:
+        """Only a confirmed change to an existing, active project may trigger paid ICP work."""
+        project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) or {}
+        if (
+            reviewed_product_mandate(
+                self._store, project_id, project, expected=product, require_refresh_marker=generating,
+            ) != candidate
+            or not TelegramSearchRequests(self._store).discovery_allowed(
+                project_id, product.id, now=datetime.now(UTC),
+            )
+        ):
+            raise ValueError("TELEGRAM_DISCOVERY_NOT_AUTHORIZED")
+
+    async def _search_segments(
+        self, project_id: UUID | None, candidate: GrowthMandateView, product: ProductProfileView,
+        *, recurring: bool,
+    ) -> ICPGenerationResponse:
+        try:
+            icps = icp_service.get(candidate.product_id)
+        except KeyError:
+            # Never bootstrap an unresearched project, a CLI check or a forced run.
+            if not recurring or not is_scheduled_workspace_work() or project_id is None:
+                raise
+            self._require_reviewed_revision(project_id, candidate, product, generating=True)
+            with scheduled_workspace_llm_cost_context(self._store, product.id):
+                icps = await icp_service.get_or_generate(product)
+            # A parallel edit or pause must stop the search before any membership work.
+            self._require_reviewed_revision(project_id, candidate, product, generating=True)
+        else:
+            project = self._store.get(CUSTOMER_PROJECT_NAMESPACE, str(project_id)) if project_id else None
+            if (
+                not project or not project.get("research_requires_refresh")
+                or project.get("research_state") != "NOT_STARTED"
+            ):
+                return icps
+            # Another process may have completed ICP work while permission was being withdrawn.
+            self._require_reviewed_revision(project_id, candidate, product, generating=False)
+        if (
+            icps.product_id != product.id or icps.product_revision_id != product.revision_id
+            or not icps.icps or any(item.product_id != product.id for item in icps.icps)
+        ):
+            raise ValueError("TELEGRAM_PRODUCT_SEGMENTS_MISMATCH")
+        return icps
+
     async def _refresh_product(
         self, candidate: GrowthMandateView, *, interval_seconds: int, force: bool,
         prepare_group_memberships: bool, prospect_telegram: bool,
@@ -283,11 +332,11 @@ class AutonomousOpportunityRefreshService:
             discovery_options = {}
             try:
                 product = product_intake_service.get_product(candidate.product_id)
-                icps = icp_service.get(candidate.product_id)
                 project_id = self._project_id_for_product(candidate.product_id)
                 if not due and str(project_id) != request["binding"]["project_id"]:
                     requests.finish(key, request, "CANCELLED", datetime.now(UTC))
                     return {"product_id": key, "status": "NOT_DUE", "reason": "PROJECT_CHANGED"}
+                icps = await self._search_segments(project_id, candidate, product, recurring=consume_requests)
                 if (
                     prepare_group_memberships
                     and project_id is not None

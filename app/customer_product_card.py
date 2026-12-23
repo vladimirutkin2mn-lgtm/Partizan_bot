@@ -12,10 +12,11 @@ from app.customer_product_rescan import (
     _card_history,
     _digest,
 )
-from app.llm import get_llm_provider
+from app.llm import get_llm_provider, local_template_mode
 from app.models import ProductProfileStatus
 from app.product_agent import ProductIntakeAgent
 from app.product_intake import PRODUCT_INTAKE_NAMESPACE, product_intake_service
+from app.product_revision_impact import product_change_impact
 from app.product_revisions import (
     REVISION_NAMESPACE,
     carry_forward_product_change,
@@ -68,12 +69,14 @@ class ProductCardService(ProductRescanService):
                 except ProductSourceReadError:
                     source_status = "SOURCE_UNAVAILABLE"
         if analyze or refresh_source or not current:
-            analysis = await ProductIntakeAgent(get_llm_provider()).analyze(
+            provider = get_llm_provider()
+            analysis = await ProductIntakeAgent(provider).analyze(
                 brief=(
                     f"Name: {name}\nMarket: {project.get('market') or ''}\n"
                     f"Goal: {project.get('goal') or ''}\n" + product_analysis_brief(source, brief)
                 ),
                 reference_links=[source.link] if source.link else [],
+                allow_fallback=current.get("status") != "CONFIRMED" or local_template_mode(provider),
             )
             proposed = analysis.model_dump(mode="json")
             proposed["name"] = analysis.name or name
@@ -89,6 +92,7 @@ class ProductCardService(ProductRescanService):
             if isinstance(audiences, list) and audiences
             else (audiences if isinstance(audiences, str) else "")
         )
+        impact = product_change_impact(self.store, project, current)
         if self.store.get("customer_acquisition_projects", str(project_id)) != project:
             raise ValueError("PROJECT_CHANGED_DURING_ANALYSIS")
         if self.store.get("product_intake", str(project.get("product_id"))) != row:
@@ -106,6 +110,7 @@ class ProductCardService(ProductRescanService):
             "source_excerpt": source.description[:1500],
             "proposed": proposed,
             "analysis": analysis_snapshot,
+            "impact": impact,
             "can_confirm": bool(
                 proposed.get("description")
                 and proposed.get("value_proposition")
@@ -159,12 +164,14 @@ class ProductCardService(ProductRescanService):
         # Editing the description triggers the same analyzer as first intake.
         # The previous product is never an implicit source of the new facts.
         if payload.description.strip() != str(pending["proposed"].get("description") or "").strip():
-            analysis = await ProductIntakeAgent(get_llm_provider()).analyze(
+            provider = get_llm_provider()
+            analysis = await ProductIntakeAgent(provider).analyze(
                 brief=(
                     f"Name: {payload.name}\nDescription: {payload.description}\n"
                     f"Market: {project.get('market') or ''}\nGoal: {project.get('goal') or ''}"
                 ),
                 reference_links=[],
+                allow_fallback=(product or {}).get("status") != "CONFIRMED" or local_template_mode(provider),
             )
             facts = analysis.model_dump(mode="json")
         facts.update(supplied)

@@ -789,10 +789,7 @@ class CustomerFunnelService:
     async def _finish_research(self, project: dict, product_id: UUID) -> CustomerResearchResponse:
         baseline = self._store.get(CUSTOMER_PROJECT_NAMESPACE, project["id"])
         product = product_intake_service.get_product(product_id)
-        try:
-            icp_result = icp_service.get(product_id)
-        except KeyError:
-            icp_result = await icp_service.generate(product)
+        icp_result = await icp_service.get_or_generate(product)
         try:
             distribution = audience_intelligence_service.get(product_id)
         except KeyError:
@@ -1132,10 +1129,7 @@ class CustomerFunnelService:
                 "FOUND", "Partizan already found a concrete public-web opportunity with evidence.", existing,
                 (project.get("preview") or {}).get("web_measurements"),
             )
-        try:
-            icp_result = icp_service.get(product.id)
-        except KeyError:
-            icp_result = await icp_service.generate(product)
+        icp_result = await icp_service.get_or_generate(product)
         if not audience_capture_enabled(self._store, product.id):
             return (*await self._run_free_research(product, icp_result), None)
 

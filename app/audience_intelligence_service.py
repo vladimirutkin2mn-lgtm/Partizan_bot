@@ -35,7 +35,6 @@ AUDIENCE_OPPORTUNITY_NAMESPACE = "audience_distribution_opportunity"
 class InMemoryAudienceIntelligenceService:
     def __init__(self, store: RuntimeStateStore | None = None) -> None:
         self._store = store or get_runtime_store()
-        self._results: dict[UUID, AudienceDistributionMapView] = {}
         self._opportunities: dict[UUID, DistributionOpportunityView] = {}
 
     async def discover(
@@ -121,6 +120,8 @@ class InMemoryAudienceIntelligenceService:
         merge_existing: bool,
         prepare_telegram_groups: Callable[[], Awaitable[set[str]]] | None = None,
     ) -> AudienceDistributionMapView:
+        key = str(product.id)
+        source = self._store.get("product_intake", key)
         revision = assert_source_current(self._store, product)
         require_current_result(self._store, product.id, getattr(icp_result, "product_revision_id", None))
         top_icps = icp_result.icps[:3 if top_icp_count is None else top_icp_count]
@@ -144,6 +145,7 @@ class InMemoryAudienceIntelligenceService:
         )
         diagnostics = self._diagnostics(engine)
 
+        previous = self._store.get(AUDIENCE_MAP_NAMESPACE, key)
         opportunities = discovered
         if merge_existing:
             existing = self._existing_map(product.id)
@@ -169,8 +171,11 @@ class InMemoryAudienceIntelligenceService:
             diagnostics=diagnostics,
         )
         assert_source_current(self._store, product)
-        self._results[product.id] = response
-        self._persist_map(response)
+        changes = [(AUDIENCE_MAP_NAMESPACE, key, previous, response.model_dump(mode="json"))]
+        if source is not None:
+            changes.append(("product_intake", key, source, source))
+        if not self._store.replace_snapshots(changes):
+            raise ValueError("PRODUCT_CHANGED_DURING_ANALYSIS")
         for opportunity in opportunities:
             self._opportunities[opportunity.id] = opportunity
             self._persist_opportunity(opportunity)
@@ -360,16 +365,13 @@ class InMemoryAudienceIntelligenceService:
         }
 
     def get(self, product_id: UUID) -> AudienceDistributionMapView:
-        cached = self._results.get(product_id)
-        if cached is not None:
-            require_current_result(self._store, product_id, cached.product_revision_id)
-            return cached
         payload = self._store.get(AUDIENCE_MAP_NAMESPACE, str(product_id))
         if payload is None:
             raise KeyError(product_id)
         result = AudienceDistributionMapView.model_validate(payload)
         require_current_result(self._store, product_id, result.product_revision_id)
-        self._results[product_id] = result
+        if result.product_id != product_id:
+            raise KeyError("PRODUCT_DEPENDENCY_STALE")
         for opportunity in result.opportunities:
             self._opportunities[opportunity.id] = opportunity
         return result
@@ -407,8 +409,8 @@ class InMemoryAudienceIntelligenceService:
         self._opportunities[opportunity.id] = opportunity
         self._persist_opportunity(opportunity)
 
-        updated_map = None
-        for product_map in self._all_maps():
+        for payload in self._store.list_namespace(AUDIENCE_MAP_NAMESPACE):
+            product_map = AudienceDistributionMapView.model_validate(payload)
             if not any(item.id == opportunity.id for item in product_map.opportunities):
                 continue
             opportunities = [
@@ -416,12 +418,13 @@ class InMemoryAudienceIntelligenceService:
                 for item in product_map.opportunities
             ]
             updated_map = product_map.model_copy(update={"opportunities": opportunities})
-            self._results[product_map.product_id] = updated_map
-            self._persist_map(updated_map)
+            if self._store.compare_and_swap(
+                AUDIENCE_MAP_NAMESPACE, str(product_map.product_id), payload,
+                updated_map.model_dump(mode="json"),
+            ):
+                return opportunity
             break
-        if updated_map is None:
-            raise KeyError(opportunity.id)
-        return opportunity
+        raise KeyError(opportunity.id)
 
     def reconcile_telegram_communities(
         self, product_id: UUID, *, entity_id: int | None = None,
@@ -440,7 +443,6 @@ class InMemoryAudienceIntelligenceService:
             require_current_result(self._store, product_id, mapping.product_revision_id)
             rows, aliases = coalesce_communities(mapping.opportunities, entity_id=entity_id)
             if rows == mapping.opportunities:
-                self._results[product_id] = mapping
                 for row in mapping.opportunities:
                     self._opportunities[row.id] = row
                 return mapping
@@ -455,26 +457,11 @@ class InMemoryAudienceIntelligenceService:
                 AUDIENCE_MAP_NAMESPACE, str(product_id), raw, updated.model_dump(mode="json"),
             ):
                 continue
-            self._results[product_id] = updated
             for row in rows:
                 self._opportunities[row.id] = row
                 self._persist_opportunity(row)
             return updated
         raise RuntimeError("TELEGRAM_OPPORTUNITY_RECONCILIATION_CONFLICT")
-
-    def _all_maps(self) -> list[AudienceDistributionMapView]:
-        maps = dict(self._results)
-        for payload in self._store.list_namespace(AUDIENCE_MAP_NAMESPACE):
-            product_map = AudienceDistributionMapView.model_validate(payload)
-            maps[product_map.product_id] = product_map
-        return list(maps.values())
-
-    def _persist_map(self, product_map: AudienceDistributionMapView) -> None:
-        self._store.put(
-            AUDIENCE_MAP_NAMESPACE,
-            str(product_map.product_id),
-            product_map.model_dump(mode="json"),
-        )
 
     def _persist_opportunity(self, opportunity: DistributionOpportunityView) -> None:
         self._store.put(
@@ -484,7 +471,6 @@ class InMemoryAudienceIntelligenceService:
         )
 
     def reset(self) -> None:
-        self._results.clear()
         self._opportunities.clear()
         if self._store.ephemeral:
             self._store.clear_namespace(AUDIENCE_MAP_NAMESPACE)

@@ -34,6 +34,10 @@
 .product-rescan-advanced>summary{cursor:pointer;font-size:11px;font-weight:700;color:var(--soft)}
 .product-rescan-advanced-fields{display:grid;gap:12px;margin-top:12px}
 .product-rescan-disclaimer{margin:0;color:var(--muted);font-size:11px;line-height:1.5}
+#product-edit-impact{display:grid;gap:6px;min-width:0;padding:14px;border:1px solid var(--line-strong);border-radius:12px;overflow-wrap:anywhere}
+#product-edit-impact strong{font-size:14px;color:var(--text)}
+#product-edit-impact p{margin:0;font-size:13px;line-height:1.5;color:var(--text)}
+#product-edit-impact p:last-child{color:var(--muted)}
 .product-rescan-actions{display:flex;justify-content:flex-end;gap:9px;align-items:center}
 .product-rescan-actions button{min-width:0}
 @media(max-width:640px){.product-rescan-panel{padding:13px}.product-rescan-head{align-items:flex-start;flex-wrap:wrap}.product-rescan-head button{width:100%}.product-rescan-inference>div{grid-template-columns:1fr;gap:3px}.product-rescan-actions{display:grid;grid-template-columns:1fr 1fr}.product-rescan-actions button{width:100%;white-space:normal}}

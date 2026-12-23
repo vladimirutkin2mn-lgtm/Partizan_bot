@@ -34,6 +34,7 @@ from app.paid_provider_connections import (
     paid_provider_connection_service,
 )
 from app.product_intake import product_intake_service
+from app.reviewed_product_change import reviewed_product_mandate
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.telegram_review_policy import telegram_review_policy
 
@@ -140,6 +141,14 @@ class CustomerAutopilotService:
         status: str,
     ) -> CustomerAutopilotOverview:
         project = customer_funnel_service.get_project_payload(project_id, customer_token)
+        if status == "PAUSED" and project.get("research_state") == "NOT_STARTED":
+            existing = reviewed_product_mandate(self._store, project_id, project)
+            if (
+                existing and existing.status == GrowthMandateStatus.ACTIVE
+                and not project.get("autopilot_pause_reason")
+            ):
+                self._pause_during_research(project_id, project, existing)
+                return self.overview(project_id, customer_token)
         product_id = self._require_researched_product(project)
         auto_platforms = customer_channel_service.autonomous_platforms(project)
         previous_pause_reason = str(project.get("autopilot_pause_reason") or "") or None
@@ -291,6 +300,27 @@ class CustomerAutopilotService:
 
         raise ValueError("Unsupported Autopilot status")
 
+    def _pause_during_research(self, project_id: UUID, project: dict, mandate: GrowthMandateView) -> None:
+        """Stop existing work without materializing staged settings or rebuilding a mandate."""
+        key = str(mandate.product_id)
+        current = self._store.get(GROWTH_MANDATE_NAMESPACE, key)
+        now = datetime.now(UTC).isoformat()
+        if not current or GrowthMandateView.model_validate(current) != mandate:
+            raise ValueError("Mandate changed before pause. Refresh and try again.")
+        if not self._store.replace_snapshots([
+            (CUSTOMER_PROJECT_NAMESPACE, str(project_id), project, {
+                **project, "autopilot_pause_reason": "CUSTOMER", "updated_at": now,
+            }),
+            (GROWTH_MANDATE_NAMESPACE, key, current, {
+                **current, "status": "PAUSED", "version": mandate.version + 1, "updated_at": now,
+            }),
+        ]):
+            raise ValueError("Project or mandate changed before pause. Refresh and try again.")
+        self._pause_paid_execution_surface(
+            project_id, mandate.product_id, rail_reason="CUSTOMER",
+            provider_reason=AUTOPILOT_CUSTOMER_PAUSE_REASON,
+        )
+
     def meta_connected(self, project_id: UUID, customer_token: str) -> CustomerAutopilotOverview:
         project = customer_funnel_service.get_project_payload(project_id, customer_token)
         product_id_raw = project.get("product_id")
@@ -351,7 +381,12 @@ class CustomerAutopilotService:
         paid_auto = self._has_paid_auto_platform(auto_platforms)
 
         if not research_ready:
-            balance = self._balance.summary(project_id, 0.0)
+            existing = reviewed_product_mandate(self._store, project_id, project)
+            # Real payments and historical spend survive the edit. Never expose old plans as current.
+            analytics = (
+                distribution_analytics_service.product_analytics(existing.product_id) if existing else None
+            )
+            balance = self._balance.summary(project_id, self._provider_distribution_spend(analytics))
             staged_meta = self._staged_meta_view(project)
             blockers: list[str] = []
             if not auto_platforms:
@@ -367,22 +402,26 @@ class CustomerAutopilotService:
                 blockers.append("Growth Balance is not funded")
             if paid_auto and not balance.settlement_ready:
                 blockers.append("Paid execution payment path is not ready yet")
-            paused = project.get("autopilot_pause_reason") == "CUSTOMER"
-            blockers.append(
-                "The owner paused this project. Refresh research before resuming."
-                if paused else "Partizan is researching acquisition opportunities before execution"
-            )
+            status = "RESEARCHING"
+            if project.get("autopilot_pause_reason") == "CUSTOMER":
+                status = "PAUSED"
+                blockers.append("The owner paused this project. Refresh research before resuming.")
+            elif existing and not project.get("autopilot_pause_reason"):
+                status = existing.status.value
+                blockers.append("Refresh research for the updated product.")
+            else:
+                blockers.append("Partizan is researching acquisition opportunities before execution")
             return CustomerAutopilotOverview(
                 project_id=project_id,
-                product_id=None,
-                autopilot_status="PAUSED" if paused else "RESEARCHING",
+                product_id=existing.product_id if existing else None,
+                autopilot_status=status,
                 setup_complete=False,
                 blockers=blockers,
                 growth_balance=self._growth_view(balance),
-                paid_customers=0,
-                revenue_usd=0.0,
-                cac_usd=None,
-                roas=None,
+                paid_customers=analytics.total_paid_users if analytics else 0,
+                revenue_usd=round(analytics.total_revenue, 2) if analytics else 0.0,
+                cac_usd=analytics.blended_cac if analytics else None,
+                roas=analytics.blended_roas if analytics else None,
                 meta=staged_meta,
                 running_experiments=[],
                 waiting_experiments=[],

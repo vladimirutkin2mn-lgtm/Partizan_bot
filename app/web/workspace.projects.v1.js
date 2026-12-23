@@ -452,10 +452,12 @@
           </label>
           <label class="product-change-reason"><span>Why this correction? Optional</span><input id="product-change-reason" maxlength="1000" placeholder="What changed or needed correcting"></label>
           <p class="product-rescan-disclaimer">Review and save your product details. Your updates guide future audience research and writing.</p>
+          <section id="product-edit-impact" class="hidden" data-i18n-ignore tabindex="-1" aria-labelledby="product-impact-heading"></section>
           <div id="product-rescan-error" class="project-form-error hidden" role="alert"></div>
           <div class="product-rescan-actions">
             <button id="product-rescan-cancel" class="button button-secondary" type="button">Cancel</button>
-            <button id="product-rescan-confirm" class="button button-primary" type="submit">Confirm product details</button>
+            <button id="product-rescan-confirm" class="button button-primary" type="submit" data-i18n-ignore>Confirm product details</button>
+            <button id="product-impact-save" class="button button-primary hidden" type="submit" data-i18n-ignore></button>
           </div>
         </form>
       </section>
@@ -714,9 +716,45 @@
     const currentFields = document.getElementById('product-current-fields');
     const botFields = document.getElementById('product-bot-fields');
     const changeBot = document.getElementById('product-change-bot');
+    const refreshSourceButton = document.getElementById('product-card-refresh-source');
+    const cancel = document.getElementById('product-rescan-cancel');
+    const confirm = document.getElementById('product-rescan-confirm');
+    const save = document.getElementById('product-impact-save');
+    const impact = document.getElementById('product-edit-impact');
+    const t = (en, ru) => window.PartizanLocale?.t(en, ru) ?? en;
+    const analysisError = error => String(error.message).includes('PRODUCT_ANALYSIS_UNAVAILABLE')
+      ? t('Analysis is unavailable. Your saved details are unchanged. Try again later.',
+        'Анализ временно недоступен. Сохранённые сведения не изменились. Попробуйте позже.')
+      : error.message;
+    let draftVersion = 0;
+    let activeDraft = null;
+    let reviewed = null;
+    const setBusy = busy => {
+      for (const control of [rescanStart, changeBot, refreshSourceButton, confirm, save, cancel]) control.disabled = busy;
+    };
+    const closeEditor = () => {
+      draftVersion++;
+      activeDraft = reviewed = null;
+      impact.replaceChildren();
+      impact.classList.add('hidden');
+      rescanForm.classList.add('hidden');
+      rescanStart.textContent = card.savedPending ? 'Review prepared clarification' : 'Edit product';
+      setBusy(false);
+    };
+    card.closeProductEditor = closeEditor;
+    window.addEventListener('partizan:workspace-loading', ({detail}) => {
+      if (detail?.projectId && detail.projectId !== card.dataset.projectId) closeEditor();
+    });
+    window.addEventListener('partizan:workspace-refresh-failed', ({detail}) => {
+      if (detail?.accessLost && detail.projectId === card.dataset.projectId) closeEditor();
+    });
     const showRescan = (draft, changeDestination = false) => {
-      if (!draft || draft.status !== 'PENDING') return;
+      if (!draft || draft.status !== 'PENDING' || confirm.disabled) return;
+      if (draft.project_id && draft.project_id !== card.dataset.projectId) return;
       if (changeDestination && card.savedProductEvidence?.can_correct_telegram_bot !== true) return;
+      activeDraft = draft;
+      reviewed = null;
+      draftVersion++;
       currentFields.disabled = changeDestination;
       currentFields.classList.toggle('hidden', changeDestination);
       botFields.disabled = !changeDestination;
@@ -724,8 +762,6 @@
       botFields.querySelectorAll('input, textarea').forEach(field => { field.value = ''; });
       searchLanguages.value = (draft.proposed.telegram_search_languages
         ?? card.savedProductEvidence?.product?.telegram_search_languages ?? []).join(',');
-      document.getElementById('product-rescan-confirm').textContent = changeDestination
-        ? 'Save bot and replace link' : 'Confirm product details';
       rescanInitial = { ...draft.proposed };
       document.getElementById('product-change-reason').value = '';
       document.getElementById('product-rescan-scan-id').value = draft.scan_id;
@@ -733,6 +769,7 @@
       rescanStatus.textContent = changeDestination ? '' : 'Review the short description and confirm when ready.';
       rescanError.classList.add('hidden');
       if (changeDestination) {
+        renderReview();
         document.getElementById('product-bot-url').focus();
         return;
       }
@@ -775,14 +812,16 @@
           ? 'Audience suggestions are hypotheses for you to review.'
           : 'Missing facts are shown as not established yet.');
       document.getElementById('product-rescan-advanced').open = !draft.can_confirm;
+      renderReview();
     };
     card.showProductRescan = showRescan;
 
     const openProductDraft = async (refreshSource = false, changeDestination = false) => {
-      const projectId = document.getElementById('project-details-card').dataset.projectId;
-      if (!projectId) return;
-      rescanStart.disabled = true;
-      changeBot.disabled = true;
+      const projectId = card.dataset.projectId;
+      if (!projectId || rescanStart.disabled) return;
+      resetReview();
+      const version = ++draftVersion;
+      setBusy(true);
       rescanStart.textContent = refreshSource ? 'Updating…' : 'Opening…';
       rescanError.classList.add('hidden');
       try {
@@ -790,12 +829,15 @@
           `/customer/account/projects/${encodeURIComponent(projectId)}/product/draft`,
           { method: 'POST', body: JSON.stringify({ refresh_source: refreshSource }) },
         );
-        if (card.dataset.projectId === String(projectId)) showRescan(draft, changeDestination);
+        if (version !== draftVersion || card.dataset.projectId !== projectId) return;
+        card.savedPending = draft;
+        setBusy(false);
+        rescanStart.textContent = 'Edit product';
+        showRescan(draft, changeDestination);
       } catch (error) {
-        rescanStatus.textContent = error.message;
-      } finally {
-        rescanStart.disabled = false;
-        changeBot.disabled = false;
+        if (version !== draftVersion) return;
+        setBusy(false);
+        rescanStatus.textContent = analysisError(error);
         rescanStart.textContent = 'Edit product';
       }
     };
@@ -805,15 +847,18 @@
       if (card.savedPending) showRescan(card.savedPending, true);
       else openProductDraft(false, true);
     });
-    document.getElementById('product-card-refresh-source').addEventListener('click', () => openProductDraft(true));
-    document.getElementById('product-rescan-cancel').addEventListener('click', () => {
-      rescanForm.classList.add('hidden');
+    refreshSourceButton.addEventListener('click', () => openProductDraft(true));
+    cancel.addEventListener('click', () => {
+      closeEditor();
       rescanStatus.textContent = 'No product changes applied.';
     });
     const collectProductEdits = () => {
       const languages = searchLanguages.value ? searchLanguages.value.split(',') : [];
+      const reason = document.getElementById('product-change-reason').value.trim();
+      const base = {scan_id: document.getElementById('product-rescan-scan-id').value};
+      if (reason) base.change_reason = reason;
       if (!botFields.disabled) return {
-        scan_id: document.getElementById('product-rescan-scan-id').value,
+        ...base,
         telegram_bot_url: document.getElementById('product-bot-url').value.trim(),
         name: document.getElementById('product-bot-name').value.trim(),
         description: document.getElementById('product-bot-description').value.trim(),
@@ -822,7 +867,7 @@
         telegram_search_languages: languages,
       };
       const payload = {
-        scan_id: document.getElementById('product-rescan-scan-id').value,
+        ...base,
         name: document.getElementById('product-rescan-name').value.trim(),
         description: document.getElementById('product-rescan-description').value.trim(),
       };
@@ -849,24 +894,103 @@
       if (JSON.stringify(uses) !== JSON.stringify(rescanInitial.use_cases || [])) payload.use_cases = uses;
       return payload;
     };
+    const descriptionEdited = payload => payload.description !== (rescanInitial.description || '').trim();
+    const needsReview = payload => {
+      const product = card.savedProductEvidence?.product;
+      if (!activeDraft.impact && (!product || (product.status && product.status !== 'CONFIRMED'))) return false;
+      if (!botFields.disabled || (activeDraft.source_status && activeDraft.source_status !== 'SAVED_PRODUCT')) return true;
+      if (descriptionEdited(payload) || payload.name !== (rescanInitial.name || '').trim()) return true;
+      const alwaysSentOrNonFactual = ['scan_id', 'name', 'description', 'telegram_search_languages', 'change_reason'];
+      if (Object.keys(payload).some(key => !alwaysSentOrNonFactual.includes(key))) return true;
+      // A prepared analysis can change facts without changing the short description.
+      if (!product) return false;
+      const facts = activeDraft.analysis || rescanInitial;
+      return Object.keys(facts).some(key => {
+        if (key === 'telegram_search_languages') return false;
+        let saved = product[key];
+        if (key === 'known_audience' && !activeDraft.analysis && typeof facts[key] === 'string') {
+          saved = Array.isArray(saved) ? saved[0] || product.customer_hypotheses?.[0] || '' : saved || '';
+        }
+        return JSON.stringify(facts[key]) !== JSON.stringify(saved);
+      });
+    };
+    const renderReview = () => {
+      if (!activeDraft || confirm.disabled) return;
+      confirm.classList.toggle('hidden', !!reviewed);
+      impact.classList.toggle('hidden', !reviewed);
+      save.classList.toggle('hidden', !reviewed);
+      impact.replaceChildren();
+      const replaceBot = t('Save bot and replace link', 'Сохранить бота и заменить ссылку');
+      if (!reviewed) {
+        confirm.textContent = needsReview(collectProductEdits()) ? t('Review changes', 'Проверить изменения')
+          : botFields.disabled ? t('Confirm product details', 'Подтвердить сведения о продукте') : replaceBot;
+        return;
+      }
+      save.textContent = botFields.disabled ? t('Save changes', 'Сохранить изменения') : replaceBot;
+      const add = (tag, text) => {
+        const node = document.createElement(tag);
+        node.textContent = text;
+        impact.append(node);
+        return node;
+      };
+      add('strong', t('Before you save', 'Перед сохранением')).id = 'product-impact-heading';
+      const current = activeDraft.impact || {};
+      const counts = [
+        [current.segments, t('Segments', 'Сегменты')],
+        [current.communities, t('Communities', 'Сообщества')],
+        [current.confirmed_communities, t('Confirmed communities', 'Подтверждённые сообщества')],
+      ].filter(([count]) => Number.isInteger(count) && count >= 0);
+      if (counts.length) add('p', t('When this draft was prepared', 'На момент подготовки черновика') + ' · '
+        + counts.map(([count, label]) => label + ' ' + count).join(' · '));
+      if (!botFields.disabled) {
+        add('p', t('The bot will replace the current link. The project will stay paused.',
+          'Ссылка на бота заменит текущую. Проект останется на паузе.'));
+      } else if (descriptionEdited(reviewed)) {
+        add('p', t('Partizan will analyse the new description when you save. The audience and value suggestions may change.',
+          'При сохранении Partizan заново проанализирует описание. Предложения по аудитории и ценности продукта могут измениться.'));
+      }
+      if (current.research_ready || current.preview_found) add('p', t(
+        'Previous research or suggested placements may become outdated.',
+        'Исследование или предложенные площадки могут потерять актуальность.'));
+      if (current.active_telegram) add('p', t(
+        'If the facts change, the next authorised Telegram search will update the segments and plan. AI charges may apply.',
+        'Если сведения изменятся, следующий разрешённый поиск в Telegram обновит сегменты и план. Возможны расходы на модель.'));
+      add('p', t('Review previous plans and drafts. You may need to confirm communities again.',
+        'Перепроверьте прежние планы и черновики. Возможно, понадобится снова подтвердить площадки.'));
+      add('p', t('Your accounts and publication history will be kept.', 'Аккаунты и история публикаций сохранятся.'));
+    };
+    const resetReview = () => { reviewed = null; renderReview(); };
+    rescanForm.addEventListener('input', resetReview);
+    rescanForm.addEventListener('change', resetReview);
+    window.addEventListener('partizan:languagechange', renderReview);
     rescanForm.addEventListener('submit', async (event) => {
       event.preventDefault();
-      const projectId = document.getElementById('project-details-card').dataset.projectId;
-      const confirm = document.getElementById('product-rescan-confirm');
-      if (!projectId || confirm.disabled) return;
+      const projectId = card.dataset.projectId;
+      if (!projectId || !activeDraft || confirm.disabled || rescanForm.classList.contains('hidden')) return;
       if (!botFields.disabled && card.savedProductEvidence?.can_correct_telegram_bot !== true) return;
-      confirm.disabled = true;
-      confirm.textContent = 'Saving…';
+      const payload = collectProductEdits();
+      if (payload.scan_id !== activeDraft.scan_id) return;
       rescanError.classList.add('hidden');
+      // Only the explicit save button can apply the exact proposal shown above.
+      if ((reviewed || needsReview(payload))
+          && (event.submitter !== save || JSON.stringify(payload) !== JSON.stringify(reviewed))) {
+        reviewed = payload;
+        renderReview();
+        impact.focus();
+        impact.scrollIntoView({block: 'nearest'});
+        return;
+      }
+      const version = draftVersion;
+      setBusy(true);
+      (reviewed ? save : confirm).textContent = t('Saving…', 'Сохраняем…');
       try {
-        const payload = collectProductEdits();
-        const reason = document.getElementById('product-change-reason').value.trim();
-        if (reason) payload.change_reason = reason;
         await api(
           `/customer/account/projects/${encodeURIComponent(projectId)}/product/confirm`,
-          { method: 'POST', body: JSON.stringify(payload) },
+          { method: 'POST', body: JSON.stringify(reviewed || payload) },
         );
-        if (card.dataset.projectId !== projectId) return;
+        if (version !== draftVersion || card.dataset.projectId !== projectId) return;
+        card.savedPending = null;
+        activeDraft = reviewed = null;
         rescanForm.classList.add('hidden');
         if (payload.telegram_bot_url) {
           changeBot.classList.add('hidden');
@@ -874,16 +998,30 @@
         }
         rescanStatus.textContent = 'Saved. Partizan will use the updated product for future research.';
         const current = await api(`/customer/account/projects/${encodeURIComponent(projectId)}/product`);
-        if (card.dataset.projectId === String(projectId)) {
-          card.renderProductSummary(current.product);
-          card.renderProjectEvidence(current);
-        }
+        if (version !== draftVersion || card.dataset.projectId !== projectId) return;
+        card.renderProductSummary(current.product);
+        card.renderProjectEvidence(current);
+        rescanStart.textContent = card.savedPending ? 'Review prepared clarification' : 'Edit product';
         await refreshProjectLabels();
         await refreshSavedVoices(projectId);
         // The bot update already reloads the workspace and emits a populated
         // ready event. A second empty event discards the fresh project snapshot.
         if (!payload.telegram_bot_url) window.dispatchEvent(new CustomEvent('partizan:workspace-ready'));
       } catch (error) {
+        if (version !== draftVersion) return;
+        if (!activeDraft) {
+          rescanStatus.textContent = t('Saved. Reload the page to see the latest details.',
+            'Сохранено. Обновите страницу, чтобы увидеть изменения.');
+          return;
+        }
+        if (/PROJECT_CHANGED|PRODUCT_CHANGED|RESCAN_|PRODUCT_DRAFT/.test(error.message)) {
+          card.savedPending = null;
+          rescanStart.textContent = 'Edit product';
+          rescanError.textContent = t('The project or product changed. Reopen the product card and review the latest details.',
+            'Проект или карточка изменились. Снова откройте карточку продукта и проверьте актуальные сведения.');
+          rescanError.classList.remove('hidden');
+          return;
+        }
         if (!botFields.disabled) {
           const message = String(error.message);
           const copy = message.includes('TELEGRAM_BOT_EXPLICIT_FACTS_REQUIRED')
@@ -898,12 +1036,14 @@
         const needsFact = String(error.message).includes('PRODUCT_FACTS_NOT_INFERABLE');
         rescanError.textContent = needsFact
           ? 'Please add one sentence about your product or who it helps. You can also open optional details.'
-          : error.message;
+          : analysisError(error);
         if (needsFact) document.getElementById('product-rescan-advanced').open = true;
         rescanError.classList.remove('hidden');
       } finally {
-        confirm.disabled = false;
-        confirm.textContent = botFields.disabled ? 'Confirm product details' : 'Save bot and replace link';
+        if (version === draftVersion) {
+          setBusy(false);
+          resetReview();
+        }
       }
     });
 
@@ -963,10 +1103,10 @@
     document.getElementById('project-details-budget').textContent = `$${Number(project.budget_usd || 0).toLocaleString('en-US')}`;
     document.getElementById('project-details-brief').textContent = project.brief || 'No description added.';
     if (card.dataset.rescanLoadedFor !== String(project.project_id)) {
+      card.closeProductEditor();
       card.renderProjectEvidence(null);
       card.renderProductSummary(null);
       card.dataset.rescanLoadedFor = String(project.project_id);
-      document.getElementById('product-rescan-form').classList.add('hidden');
       document.getElementById('product-rescan-status').textContent = '';
       void api(`/customer/account/projects/${encodeURIComponent(project.project_id)}/product`)
         .then((result) => {

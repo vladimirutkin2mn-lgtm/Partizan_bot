@@ -130,10 +130,14 @@ class ProductIntakeAgent:
         reference_links: list[str],
         answers: list[tuple[str, str, str]] | None = None,
         answered_fields: set[str] | None = None,
+        *,
+        allow_fallback: bool = True,
     ) -> ProductAnalysis:
         answers = answers or []
         answered_fields = answered_fields or set()
         if self._provider is None:
+            if not allow_fallback:
+                raise ValueError("PRODUCT_ANALYSIS_UNAVAILABLE")
             analysis = self._fallback_analysis(brief, answers)
         else:
             try:
@@ -143,6 +147,8 @@ class ProductIntakeAgent:
                         response_model=ProductAnalysis,
                     )
             except Exception:
+                if not allow_fallback:
+                    raise ValueError("PRODUCT_ANALYSIS_UNAVAILABLE") from None
                 analysis = self._fallback_analysis(brief, answers)
         analysis = self._normalize(analysis, brief)
         analysis.clarifications = self._select_clarifications(analysis, answered_fields, brief)
