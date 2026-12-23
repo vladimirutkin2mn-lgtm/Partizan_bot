@@ -241,6 +241,41 @@ def _estimated_cost(
     ) / _MILLION + web_calls * rates.web_search_per_call
 
 
+def price_openai_response(payload: dict, *, settings: Settings) -> dict:
+    """Return response-level measurements without attributing or recording any spend."""
+    # Price the actual returned model/tier, never the requested alias or a fallback.
+    model = _label(payload.get("response_model"))
+    tier = _label(payload.get("service_tier"))
+    input_tokens = _count(payload.get("input_tokens"))
+    cached_tokens = _count(payload.get("cached_input_tokens"))
+    output_tokens = _count(payload.get("output_tokens"))
+    web_calls = _count(payload.get("web_search_calls"))
+    version, rates = _price_book(settings.workspace_llm_cost_tariffs_json)
+    amount = None
+    if model is not None and tier is not None and payload.get("unsupported_usage") is not True and (
+        cached_tokens is not None or payload.get("cached_input_tokens") is None
+    ):
+        amount = _estimated_cost(
+            rates.get((model, tier)), input_tokens, cached_tokens, output_tokens, web_calls,
+            cache_write_tokens=payload.get("cache_write_tokens"),
+            cache_write_30m_tokens=payload.get("cache_write_30m_tokens"),
+            cache_write_12h_tokens=payload.get("cache_write_12h_tokens"),
+        )
+    return {
+        "model": model,
+        "service_tier": tier,
+        "input_tokens": input_tokens,
+        "cached_input_tokens": cached_tokens,
+        "cache_write_tokens": _count(payload.get("cache_write_tokens")),
+        "cache_write_30m_tokens": _count(payload.get("cache_write_30m_tokens")),
+        "cache_write_12h_tokens": _count(payload.get("cache_write_12h_tokens")),
+        "output_tokens": output_tokens,
+        "web_search_calls": web_calls,
+        "tariff_version": version if amount is not None else None,
+        "estimated_cost_usd": str(amount) if amount is not None else None,
+    }
+
+
 def record_openai_response(
     project_id: UUID,
     payload: dict,
@@ -262,24 +297,6 @@ def record_openai_response(
         return False
     response_key = sha256(f"openai:{response_id}".encode()).hexdigest()
     observed_at = _response_time(payload.get("provider_created_at"), _utc(now))
-    # Price the actual returned model/tier, never the requested alias or a fallback.
-    model = _label(payload.get("response_model"))
-    tier = _label(payload.get("service_tier"))
-    input_tokens = _count(payload.get("input_tokens"))
-    cached_tokens = _count(payload.get("cached_input_tokens"))
-    output_tokens = _count(payload.get("output_tokens"))
-    web_calls = _count(payload.get("web_search_calls"))
-    version, rates = _price_book(settings.workspace_llm_cost_tariffs_json)
-    amount = None
-    if model is not None and tier is not None and payload.get("unsupported_usage") is not True and (
-        cached_tokens is not None or payload.get("cached_input_tokens") is None
-    ):
-        amount = _estimated_cost(
-            rates.get((model, tier)), input_tokens, cached_tokens, output_tokens, web_calls,
-            cache_write_tokens=payload.get("cache_write_tokens"),
-            cache_write_30m_tokens=payload.get("cache_write_30m_tokens"),
-            cache_write_12h_tokens=payload.get("cache_write_12h_tokens"),
-        )
     category = _TASK_CATEGORIES.get(_label(payload.get("task")) or "", "OTHER")
     return (store or get_runtime_store()).put_if_absent(
         _day_namespace(project_id, observed_at.date()),
@@ -289,17 +306,7 @@ def record_openai_response(
             "response_key": response_key,
             "observed_at": observed_at.isoformat(),
             "task": category,
-            "model": model,
-            "service_tier": tier,
-            "input_tokens": input_tokens,
-            "cached_input_tokens": cached_tokens,
-            "cache_write_tokens": _count(payload.get("cache_write_tokens")),
-            "cache_write_30m_tokens": _count(payload.get("cache_write_30m_tokens")),
-            "cache_write_12h_tokens": _count(payload.get("cache_write_12h_tokens")),
-            "output_tokens": output_tokens,
-            "web_search_calls": web_calls,
-            "tariff_version": version if amount is not None else None,
-            "estimated_cost_usd": str(amount) if amount is not None else None,
+            **price_openai_response(payload, settings=settings),
         },
     )
 

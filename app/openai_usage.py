@@ -1,6 +1,6 @@
 import json
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -24,6 +24,9 @@ _run_id: ContextVar[str | None] = ContextVar("openai_usage_run_id", default=None
 _step_id: ContextVar[str | None] = ContextVar("openai_usage_step_id", default=None)
 _query_id: ContextVar[str | None] = ContextVar("openai_usage_query_id", default=None)
 _collector: ContextVar[list[dict] | None] = ContextVar("openai_usage_collector", default=None)
+_audience_capture: ContextVar[Callable[[Any, dict, Any], None] | None] = ContextVar(
+    "openai_audience_capture", default=None,
+)
 _workspace_cost_scope: ContextVar[tuple[UUID, str] | None] = ContextVar(
     "openai_workspace_cost_scope", default=None,
 )
@@ -63,6 +66,28 @@ def _usage_field(value: Any, field: str) -> Any:
     return value.get(field) if isinstance(value, Mapping) else getattr(value, field, None)
 
 
+def _pricing_payload(response: Any, payload: dict, input_details: Any) -> dict:
+    cache_write_details = _usage_field(input_details, "cache_write_tokens_details")
+    return {
+        **payload,
+        "response_model": getattr(response, "model", None),
+        "service_tier": getattr(response, "service_tier", None),
+        "provider_created_at": getattr(response, "created_at", None),
+        "cache_write_tokens": _usage_field(input_details, "cache_write_tokens"),
+        "cache_write_30m_tokens": _usage_field(cache_write_details, "ttl_30m_tokens"),
+        "cache_write_12h_tokens": _usage_field(cache_write_details, "ttl_12h_tokens"),
+        # This pilot prices text and hosted web search. Other hosted tool
+        # charges cannot safely be folded into the token subtotal.
+        "unsupported_usage": any(
+            getattr(item, "type", None) in {
+                "file_search_call", "image_generation_call",
+                "code_interpreter_call", "computer_call",
+            }
+            for item in getattr(response, "output", None) or []
+        ),
+    }
+
+
 def _record_workspace_response(response: Any, payload: dict, input_details: Any) -> None:
     scope = _workspace_cost_scope.get()
     if scope is None:
@@ -73,31 +98,54 @@ def _record_workspace_response(response: Any, payload: dict, input_details: Any)
     try:
         from app.workspace_llm_costs import record_openai_response
 
-        cache_write_details = _usage_field(input_details, "cache_write_tokens_details")
         record_openai_response(
             project_id,
-            {
-                **payload,
-                "response_model": getattr(response, "model", None),
-                "service_tier": getattr(response, "service_tier", None),
-                "provider_created_at": getattr(response, "created_at", None),
-                "cache_write_tokens": _usage_field(input_details, "cache_write_tokens"),
-                "cache_write_30m_tokens": _usage_field(cache_write_details, "ttl_30m_tokens"),
-                "cache_write_12h_tokens": _usage_field(cache_write_details, "ttl_12h_tokens"),
-                # This pilot prices text and hosted web search. Other hosted tool
-                # charges cannot safely be folded into the token subtotal.
-                "unsupported_usage": any(
-                    getattr(item, "type", None) in {
-                        "file_search_call", "image_generation_call",
-                        "code_interpreter_call", "computer_call",
-                    }
-                    for item in getattr(response, "output", None) or []
-                ),
-            },
+            _pricing_payload(response, payload, input_details),
             settings=get_settings(),
         )
     except Exception as exc:
         _logger.warning("Workspace LLM usage was not saved (%s)", type(exc).__name__)
+
+
+@contextmanager
+def capture_audience_usage(task: str, product_id: UUID | str) -> Iterator[list[dict]]:
+    """Observe one task within a product without changing its own usage context or ledger."""
+    rows: list[dict] = []
+    seen: set[str] = set()
+    active = True
+
+    def collect(response: Any, payload: dict, input_details: Any) -> None:
+        if not active or payload["task"] != task or payload["product_id"] != str(product_id):
+            return
+        from app.workspace_llm_costs import _count, _label, price_openai_response
+
+        response_id = _label(payload["response_id"])
+        if response_id is None or response_id in seen:
+            return
+        observed = _pricing_payload(response, payload, input_details)
+        if getattr(response, "output", None) is None:
+            observed["web_search_calls"] = None
+        priced = price_openai_response(observed, settings=get_settings())
+        rows.append({
+            "model": priced["model"],
+            "reasoning_effort": _label(payload["reasoning_effort"]),
+            "input_tokens": priced["input_tokens"],
+            "cached_input_tokens": priced["cached_input_tokens"],
+            "output_tokens": priced["output_tokens"],
+            "reasoning_tokens": _count(payload["reasoning_tokens"]),
+            "duration_ms": _count(payload["duration_ms"]),
+            "web_search_calls": priced["web_search_calls"],
+            "estimated_cost_usd": priced["estimated_cost_usd"],
+            "pricing_version": priced["tariff_version"],
+        })
+        seen.add(response_id)
+
+    token = _audience_capture.set(collect)
+    try:
+        yield rows
+    finally:
+        active = False  # A child task may still hold a copy of this context.
+        _audience_capture.reset(token)
 
 
 @contextmanager
@@ -228,6 +276,12 @@ def log_openai_usage(
             collector.append(dict(payload))
         _logger.info(json.dumps(payload))
         _record_workspace_response(response, payload, input_details)
+        capture = _audience_capture.get()
+        if capture is not None:
+            try:
+                capture(response, payload, input_details)
+            except Exception as exc:
+                _logger.warning("Audience usage unavailable (%s)", type(exc).__name__)
     except Exception as exc:
         # JsonFormatter drops tracebacks, so keep the error itself in the message.
         _logger.exception(
