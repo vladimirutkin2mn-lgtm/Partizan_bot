@@ -169,7 +169,8 @@ def test_llm_cost_report_requires_session_and_both_allowlisted_ids(monkeypatch) 
 def test_legacy_workspace_preview_research_migrates_project_without_product_id(
     monkeypatch,
 ) -> None:
-    async def fake_icp(_product):
+    async def fake_icp(_product, *, preview):
+        assert preview is True
         return SimpleNamespace(icps=[])
 
     async def no_opportunity(_product, _icp_result):

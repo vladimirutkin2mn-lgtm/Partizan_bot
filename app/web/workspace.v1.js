@@ -251,7 +251,9 @@
       previewResearchStatus === 'NEEDS_MORE_RESEARCH'
       || previewResearchStatus === 'UNAVAILABLE'
     ) {
-      $('activation-heading').textContent = 'Partizan still needs stronger evidence.';
+      $('activation-heading').textContent = previewResearchStatus === 'UNAVAILABLE'
+        ? financeText('Public sources were unavailable.', 'Открытые источники были недоступны.')
+        : financeText('Search complete. No matching opportunity found.', 'Поиск завершён. Подходящих площадок нет.');
       $('activation-copy').textContent = 'The starting directions below are hypotheses, not proof. Keep the research going until Partizan can name a concrete public-web opportunity.';
       $('activation-research-title').textContent = 'Researching first opportunity';
       $('activation-research-copy').textContent = previewResearchStatus === 'UNAVAILABLE'
@@ -535,7 +537,7 @@
       $('research-state').classList.add('warn');
       $('research-title').textContent = previewResearchStatus === 'UNAVAILABLE'
         ? 'Public-web research is temporarily unavailable'
-        : 'Partizan is still looking for a concrete opportunity';
+        : financeText('Search complete. No matching opportunity found.', 'Поиск завершён. Подходящих площадок нет.');
       $('research-copy').textContent = previewResearchMessage || 'Partizan will not invent a named opportunity. Keep researching without adding acquisition funding.';
       $('research-button').textContent = 'Keep free research going →';
       $('research-button').classList.remove('hidden');
@@ -686,6 +688,9 @@
       data.preview_research_message || '',
     );
     renderActivation(project, overview, data);
+    $('activation-primary').toggleAttribute('data-free-preview', activationAction === 'preview-research'
+      && ['NOT_CONFIGURED', 'RESEARCHING'].includes(overview.autopilot_status)
+      && !project.launch_unlocked && overview.growth_balance.funded_usd === 0);
 
     const paused = overview.autopilot_status === 'PAUSED';
     // Legacy snapshots without an explicit setup flag still support normal resume.
@@ -706,6 +711,7 @@
     $('paused-research-button')?.classList.toggle('hidden', !needsResearch);
 
     renderResearchStatus(project, overview, data);
+    restorePreview(data);
     if (
       project.research_state === 'NEEDS_INPUT'
       && Array.isArray(data.research_clarifications)
@@ -811,9 +817,10 @@
     refreshWorkspaceWithoutResearch().catch((error) => showNotice(error.message, true));
   });
 
-  window.addEventListener('partizan:telegram-bot-updated', (event) => {
+  const refreshProduct = event => {
     if (!account || !projectId || event.detail?.projectId !== projectId) return;
-    // A saved report or a late response may still refer to the old destination.
+    // A saved report or a late response may still refer to the previous product.
+    resetPreview();
     ++researchGeneration;
     lastResearchResult = null;
     for (const id of ['research-results', 'clarification']) {
@@ -824,7 +831,9 @@
     $('research-button').disabled = false;
     $('resume-button').classList.add('hidden');
     refreshWorkspaceWithoutResearch().catch((error) => showNotice(error.message, true));
-  });
+  };
+  window.addEventListener('partizan:telegram-bot-updated', refreshProduct);
+  window.addEventListener('partizan:product-confirmed', refreshProduct);
 
   const surfaceLabels = {
     EXECUTION_PLATFORM: 'Execution platform',
@@ -1071,12 +1080,12 @@
 
   $('overview-fund-button').addEventListener('click', openFundingControls);
   $('activation-primary').addEventListener('click', () => {
-    if (activationAction === 'opportunity' && activationOpportunityUrl) {
-      window.open(activationOpportunityUrl, '_blank', 'noopener,noreferrer');
+    if (preview || activationAction === 'preview-research') {
+      retryPreviewResearch().catch(() => {});
       return;
     }
-    if (activationAction === 'preview-research') {
-      retryPreviewResearch().catch(() => {});
+    if (activationAction === 'opportunity' && activationOpportunityUrl) {
+      window.open(activationOpportunityUrl, '_blank', 'noopener,noreferrer');
       return;
     }
     if (activationAction === 'fund') {
@@ -1312,37 +1321,125 @@
     trigger.setAttribute('aria-haspopup', 'dialog');
     trigger.addEventListener('click', (event) => requestStatusChange(status, event));
   }
+  // A preview is started only by an explicit click. On reload, follow a running
+  // preview using status reads, without resubmitting the original request.
+  let preview = null;
+  const previewActive = stage => stage === 'AUDIENCE' || stage === 'SEARCH';
+  const currentPreview = run => preview === run && account && run.id === projectId
+    && run.id === new URLSearchParams(location.search).get('project');
+  const resetPreview = () => {
+    if (!preview) return;
+    window.clearTimeout(preview.timer);
+    preview = null;
+    delete $('activation-primary').dataset.previewStage;
+    $('research-button').disabled = false;
+  };
+  const paintPreview = () => {
+    if (!preview || !currentPreview(preview)) return;
+    const stage = preview.stage;
+    const label = stage === 'AUDIENCE'
+      ? financeText('Preparing audience segments…', 'Формируем сегменты аудитории…')
+      : stage === 'SEARCH' ? financeText('Searching public sources…', 'Ищем открытые площадки…')
+      : stage === 'STARTING' ? financeText('Starting the search…', 'Запускаем поиск…')
+      : stage === 'UNKNOWN' ? financeText('Check search status', 'Проверить статус поиска')
+      : financeText('Checking search status…', 'Проверяем статус поиска…');
+    const primary = $('activation-primary');
+    primary.dataset.previewStage = stage;
+    primary.disabled = $('research-button').disabled = stage !== 'UNKNOWN';
+    primary.textContent = $('research-button').textContent = label;
+    $('activation-heading').textContent = label;
+    $('activation-copy').textContent = stage === 'UNKNOWN'
+      ? financeText('We could not read the result. Check the status without restarting the search.',
+        'Не удалось прочитать результат. Проверьте статус без повторного запуска.')
+      : financeText('This can take a few minutes. You can return to this project later.',
+        'Это может занять несколько минут. К проекту можно вернуться позже.');
+    $('activation-note').textContent = $('activation-copy').textContent;
+    if (researchAction === 'preview' || workspace?.project?.research_state === 'NOT_STARTED') {
+      $('research-title').textContent = label;
+      $('research-copy').textContent = $('activation-copy').textContent;
+      $('research-state').textContent = stage === 'UNKNOWN'
+        ? financeText('Check status', 'Проверить статус') : financeText('In progress', 'В процессе');
+    }
+  };
+  const finishPreview = async run => {
+    if (!currentPreview(run) || run.finishing) return;
+    run.finishing = true;
+    window.clearTimeout(run.timer);
+    run.stage = 'CHECKING';
+    paintPreview();
+    try {
+      await refreshWorkspaceWithoutResearch();
+    } catch {
+      if (!currentPreview(run)) return;
+      run.finishing = false;
+      run.stage = 'UNKNOWN';
+      paintPreview();
+    }
+  };
+  const schedulePreviewRead = run => {
+    window.clearTimeout(run.timer);
+    run.timer = window.setTimeout(async () => {
+      if (!currentPreview(run) || run.finishing) return;
+      try {
+        const {stage} = await api(`/customer/workspace/${encodeURIComponent(run.id)}/preview-status`,
+          {cache:'no-store', timeoutMs:10000});
+        if (!currentPreview(run) || run.finishing) return;
+        if (stage === 'IDLE') {
+          // A status GET can overtake a slow POST before it reaches the service.
+          if (!run.submitting || run.observed) return finishPreview(run);
+        } else if (previewActive(stage)) {
+          run.observed = true;
+          run.stage = stage;
+          paintPreview();
+        } else throw new Error('Invalid preview status');
+      } catch {
+        if (!currentPreview(run) || run.finishing) return;
+        run.stage = run.submitting ? 'CHECKING' : 'UNKNOWN';
+        paintPreview();
+        if (!run.submitting) return;
+      }
+      schedulePreviewRead(run);
+    }, 5000);
+  };
+  const restorePreview = data => {
+    if (preview && (!currentPreview(preview) || preview.finishing)) resetPreview();
+    if (!preview && previewActive(data.preview_stage)) {
+      preview = {id:projectId, stage:data.preview_stage, observed:true};
+      schedulePreviewRead(preview);
+    }
+    paintPreview();
+  };
+  window.addEventListener('partizan:languagechange', paintPreview);
   const retryPreviewResearch = async () => {
-    const button = $('research-button');
-    const activationButton = $('activation-primary');
-    const originalResearch = (window.PartizanLocale?.originalText(button) ?? button.textContent);
-    const originalActivation = (window.PartizanLocale?.originalText(activationButton) ?? activationButton.textContent);
-    button.disabled = true;
-    activationButton.disabled = true;
-    button.textContent = 'Researching public evidence…';
-    activationButton.textContent = 'Researching public evidence…';
+    if (preview) {
+      if (preview.stage === 'UNKNOWN') await finishPreview(preview);
+      return;
+    }
+    if (!account || !projectId || projectId !== new URLSearchParams(location.search).get('project')
+        || workspace?.project?.project_id !== projectId || workspace.project.understanding_confirmed === false) return;
+    const run = preview = {id:projectId, stage:'STARTING', submitting:true};
+    paintPreview();
+    schedulePreviewRead(run);
     try {
       const result = await api(`/customer/workspace/${projectId}/preview-research`, {
-        method: 'POST',
+        method: 'POST', timeoutMs: 5 * 60 * 1000,
       });
+      if (!currentPreview(run) || run.finishing) return;
       if (result.free_opportunity) {
         showNotice('Partizan found a concrete public-web opportunity with evidence.');
       } else {
         showNotice(result.research_message || 'Partizan still needs stronger public evidence.');
       }
-      await loadWorkspace();
     } catch (error) {
-      showNotice(error.message, true);
-    } finally {
-      button.disabled = false;
-      activationButton.disabled = false;
-      button.textContent = originalResearch;
-      activationButton.textContent = originalActivation;
+      if (!currentPreview(run) || run.finishing) return;
+      if (error.status !== 408 && error.message !== 'PREVIEW_ALREADY_RUNNING') showNotice(error.message, true);
     }
+    run.submitting = false;
+    await finishPreview(run);
   };
 
   $('research-button').addEventListener('click', () => {
-    if (researchAction === 'preview') {
+    if (preview || researchAction === 'preview') {
       retryPreviewResearch().catch(() => {});
       return;
     }
@@ -1404,6 +1501,7 @@
 
   const signOut = async () => {
     try { await api('/customer/account/logout', { method: 'POST' }); } catch (_) { /* ignore */ }
+    resetPreview();
     account = null;
     workspace = null;
     projectId = null;

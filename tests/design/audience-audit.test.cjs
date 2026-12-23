@@ -126,3 +126,30 @@ test('wrong project, failures, ungenerated and stale results never display priva
   assert.match(p.textContent,/No saved audience/); assert.doesNotMatch(p.textContent,/Some trigger/);
   p.open = false; await tick(); await ui.open(); assert.equal(ui.panel(),null);
 });
+
+test('empty Telegram run still exposes its real queries, failures and separate cache reads in both languages', async t => {
+  const attempts = [
+    {rank:1,language:'ru',query:'site:t.me "Orchard" сад <img src=x>',surface:'chat',cached:false,
+      outcome:'results',duration_ms:1120,results:[{reason:'invite'},{reason:'language_mismatch',target:'@orchard/17',language:'en',tracking_removed:true}]},
+    {rank:2,language:'en',query:'orchard chat',surface:'chat',cached:false,outcome:'empty',results:[]},
+    {rank:3,language:'ru',query:'сад',surface:'channel',cached:false,outcome:'error',results:[]},
+    {rank:4,language:'en',query:'orchard channel',surface:'channel',cached:true,outcome:'no_cached_hits',results:[]},
+  ];
+  const ui = setup(t, () => response({...saved,preview:{status:'NEEDS_MORE_RESEARCH',attempts}}));
+  ui.receive('one'); await ui.open();
+  const panel = ui.panel();
+  assert.equal(panel.querySelectorAll('.audit-query').length,4);
+  assert.equal(panel.querySelector('img'),null);
+  assert.match(panel.textContent,/New queries3Cache reads1Links returned by new queries2/);
+  assert.match(panel.textContent,/No sources returned/); assert.match(panel.textContent,/Request failed/);
+  assert.match(panel.textContent,/No saved matches/); assert.match(panel.textContent,/1.12 s/);
+  assert.match(panel.textContent,/@orchard\/17Language outside selection · EN · UTM tags removed/);
+  assert.equal(panel.querySelector('.audit-phrase').textContent,attempts[0].query);
+  panel.querySelector('.audit-query').open = true;
+  ui.d.documentElement.lang = 'ru'; ui.emit('languagechange');
+  assert.equal(panel.querySelector('.audit-query').open,true);
+  assert.match(panel.textContent,/Закрытая ссылка или приглашение/);
+  assert.match(panel.textContent,/Ошибка запроса/);
+  assert.match(panel.textContent,/Проверки кеша1/);
+  assert.equal(ui.calls.length,1);
+});

@@ -746,7 +746,8 @@ def test_preview_research_backfills_missing_confirmation_for_confirmed_legacy_pr
 
 
 def test_preview_research_migrates_oldest_project_without_product_id(monkeypatch) -> None:
-    async def fake_icp(_product):
+    async def fake_icp(_product, *, preview):
+        assert preview is True
         return SimpleNamespace(icps=[])
 
     async def no_opportunity(_product, _icp_result):

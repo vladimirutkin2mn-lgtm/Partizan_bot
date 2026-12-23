@@ -26,7 +26,9 @@ class InMemoryICPService:
     def __init__(self, store: RuntimeStateStore | None = None) -> None:
         self._store = store or get_runtime_store()
 
-    async def get_or_generate(self, product: ProductProfileView) -> ICPGenerationResponse:
+    async def get_or_generate(
+        self, product: ProductProfileView, *, preview: bool = False,
+    ) -> ICPGenerationResponse:
         """Share work between preview, full research and the scheduled worker."""
         assert_source_current(self._store, product)
         try:
@@ -41,9 +43,11 @@ class InMemoryICPService:
                 return self.get(product.id)
             except KeyError:
                 pass
-            return await self.generate(product)
+            return await self.generate(product, preview=preview)
 
-    async def generate(self, product: ProductProfileView) -> ICPGenerationResponse:
+    async def generate(
+        self, product: ProductProfileView, *, preview: bool = False,
+    ) -> ICPGenerationResponse:
         key = str(product.id)
         source = self._store.get("product_intake", key)
         previous = self._store.get(ICP_NAMESPACE, key)
@@ -53,6 +57,7 @@ class InMemoryICPService:
 
         provider = get_llm_provider()
         engine = ICPEngine(provider)
+        engine.preview = preview
         revised = bool((source or {}).get("starting_move_legacy_invalidated"))
         if revised and not local_template_mode(provider):
             # A provider outage must not replace an existing product's audience with test data.
@@ -109,6 +114,9 @@ class InMemoryICPService:
         # same snapshot as the ranking, never in the public response or cache.
         if diagnostics and audience_capture_enabled(self._store, product.id):
             payload["generation_diagnostics"] = diagnostics
+        elif preview and provider is not None:
+            # Reconstruct the right template if audit is enabled later. No prompt or usage data.
+            payload["preview_prompt"] = True
         assert_source_current(self._store, product)
         changes = [(ICP_NAMESPACE, key, previous, payload)]
         if source is not None:

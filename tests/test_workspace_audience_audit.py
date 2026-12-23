@@ -214,7 +214,7 @@ def test_actual_model_and_preview_have_distinct_metrics_and_redacted_content(cas
     assert case.provider.count == 1
 
 
-def test_new_workspace_telegram_card_preview_and_revision_match(case, monkeypatch):
+def _telegram_workspace(case, monkeypatch):
     from app.product_agent import ProductAnalysis
     from app.product_source import ProductSourceContext, ProductSourceType
 
@@ -255,6 +255,11 @@ def test_new_workspace_telegram_card_preview_and_revision_match(case, monkeypatc
         "description": pending["proposed"]["description"],
     })
     assert confirmed.status_code == 200, confirmed.text
+    return key, workspace, confirmed
+
+
+def test_new_workspace_telegram_card_preview_and_revision_match(case, monkeypatch):
+    key, workspace, confirmed = _telegram_workspace(case, monkeypatch)
     assert case.client.post(workspace + "/preview-research").json()["research_status"] == "FOUND"
     report = case.client.get(workspace + "/audience-audit").json()
     assert report["status"] == "READY"
@@ -262,6 +267,16 @@ def test_new_workspace_telegram_card_preview_and_revision_match(case, monkeypatc
     assert report["preview"]["telegram_invite"] is False
     assert "site:t.me" in report["preview"]["query"] and "English" in report["preview"]["query"]
     assert len(report["preview"]["calls"]) == case.provider.count == 2
+    first, second = report["preview"]["attempts"]
+    assert (first["language"], second["language"]) == ("ru", "en")
+    assert first["rank"] == 1 and first["results"][0]["reason"] == "invite"
+    assert second["query"] == report["preview"]["query"]
+    assert second["results"][0]["target"] == "@urban_gardeners/42"
+    assert "private_invitation" not in str(report)
+    snapshot = case.client.get(workspace)
+    assert snapshot.json()["preview_product_revision_id"] == report["revision"]
+    assert snapshot.json()["preview_stage"] == "IDLE"
+    assert "web_measurements" not in snapshot.text and "urban_gardeners/42" not in str(first)
     assert case.client.get(case.audit).json()["status"] == "NOT_GENERATED"
 
     # Previously saved invitations remain readable without exposing the token or rerunning research.
@@ -272,3 +287,68 @@ def test_new_workspace_telegram_card_preview_and_revision_match(case, monkeypatc
     assert historical.json()["preview"]["telegram_invite"] is True
     assert "historical_secret" not in historical.text
     assert case.provider.count == 2
+
+
+def test_preview_empty_trace_survives_read_only_audit(case, monkeypatch):
+    _, workspace, _ = _telegram_workspace(case, monkeypatch)
+    queries = []
+
+    async def empty(query, *, limit):
+        queries.append(query.query)
+        return []
+
+    monkeypatch.setattr(case.provider, "search", empty)
+    response = case.client.post(workspace + "/preview-research")
+    assert response.json()["research_status"] == "NEEDS_MORE_RESEARCH"
+    assert "attempts" not in response.text
+    for _ in range(2):
+        report = case.client.get(workspace + "/audience-audit").json()["preview"]
+        assert [a["query"] for a in report["attempts"]] == queries
+        assert [a["outcome"] for a in report["attempts"]] == ["empty"] * 6
+    assert len(queries) == 6
+    assert case.client.get(workspace + "/preview-status").json() == {"stage": "IDLE"}
+
+
+def test_preview_status_and_duplicate_run_are_project_scoped(case):
+    from app.preview_progress import preview_run
+
+    status = case.path + "/preview-status"
+    other = _register("somebody@example.com")
+    with preview_run(case.store, UUID(case.key)) as run:
+        response = case.client.get(status)
+        assert response.headers["cache-control"] == "private, no-store"
+        assert response.json()["stage"] == "AUDIENCE"
+        assert set(response.json()) == {"stage", "started_at"}
+        assert TestClient(app).get(status).status_code == 401
+        assert other.client.get(status).status_code == 403
+        assert other.client.get(other.path + "/preview-status").json() == {"stage": "IDLE"}
+        run.searching()
+        assert case.client.get(status).json()["stage"] == "SEARCH"
+        assert case.client.get(case.path).json()["preview_stage"] == "SEARCH"
+        duplicate = case.client.post(case.path + "/preview-research")
+        assert duplicate.status_code == 409 and "PREVIEW_ALREADY_RUNNING" in duplicate.text
+        assert case.provider.count == 0
+    assert case.client.get(status).json() == {"stage": "IDLE"}
+
+
+def test_cached_negative_decisions_stay_separate_from_new_attempts(case, monkeypatch):
+    _, workspace, _ = _telegram_workspace(case, monkeypatch)
+    queries = []
+
+    async def reject(query, *, limit):
+        queries.append(query.query)
+        return [SearchHit(
+            "Private", "https://t.me/+synthetic_private_marker", "Test", query.query, query.source_class,
+        )] if len(queries) == 1 else []
+
+    monkeypatch.setattr(case.provider, "search", reject)
+    for _ in range(2):
+        result = case.client.post(workspace + "/preview-research")
+        assert result.json()["research_status"] == "NEEDS_MORE_RESEARCH"
+    response = case.client.get(workspace + "/audience-audit")
+    rows = response.json()["preview"]["attempts"]
+    assert rows[0]["outcome"] == "cached_rejections" and rows[0]["cached"]
+    assert rows[0]["results"][0]["reason"] == "invite"
+    assert all(r["cached"] and r["outcome"] == "empty" for r in rows[1:6])
+    assert "synthetic_private_marker" not in response.text
+    assert len(queries) == len(set(queries)) == len(rows)

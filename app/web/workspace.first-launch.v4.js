@@ -213,15 +213,22 @@
     if (!visible) { panel.replaceChildren(); lastHtml = null; return; }
     const project = data.project;
     const needsProductReview = project.understanding_confirmed === false;
-    const previousStrategy = productCard?.dependent_research_status === 'REFRESH_REQUIRED';
-    const opportunity = needsProductReview || previousStrategy ? null : data.preview_opportunity;
+    // The paid/full research marker can stay stale after a successful free search.
+    // Never show a lead from another product revision, or dispatch its old action.
+    const needsFullRefresh = productCard?.dependent_research_status === 'REFRESH_REQUIRED';
+    const revision = productCard?.product_revision_id;
+    const currentPreview = Boolean(revision && revision === data.preview_product_revision_id);
+    const previousStrategy = !currentPreview && (needsFullRefresh || Boolean(revision && data.preview_product_revision_id));
+    const stage = nativeAction?.dataset.previewStage;
+    const status = previousStrategy ? 'NOT_RUN' : data.preview_research_status;
+    const opportunity = needsProductReview || previousStrategy || stage ? null : data.preview_opportunity;
     const evidence = (opportunity?.provenance || []).filter(item => webUrl(item.url));
     const target = webUrl(opportunity?.url), confirmed = Boolean(opportunity && evidence.length);
     const destination = target || (confirmed ? webUrl(evidence[0].url) : null);
     const telegram = confirmed && ['t.me','telegram.me','www.t.me','www.telegram.me'].includes(destination?.hostname);
     const channel = telegram ? telegramChannel() : null;
     const website = webUrl(project.product_link) || webUrl(project.website_url);
-    const direction = needsProductReview || previousStrategy ? null : data.preview_directions?.[0];
+    const direction = needsProductReview || previousStrategy || stage ? null : data.preview_directions?.[0];
     const reviewed = productCard?.product?.status === 'CONFIRMED' && !/^Promoted asset:/i.test(productCard.product.description || '');
     const description = (reviewed && productCard.product.description) || project.brief;
     const projectBrief = `<details class="first-launch-brief"><summary>${t('Product brief','Описание продукта')}</summary>
@@ -234,10 +241,15 @@
       <p>${t('After reading a reply, someone can open the sender’s profile. A link there could take them to',
         'Прочитав ответ, человек может открыть профиль отправителя. Если добавить туда ссылку, он сможет перейти на')} ${authored(website.hostname)}.</p></div>` : '';
     const pendingProduct = needsProductReview || previousStrategy;
+    const canRefresh = previousStrategy && productCard?.product?.status === 'CONFIRMED'
+      && !data.preview_opportunity && !project.launch_unlocked && data.autopilot.growth_balance.funded_usd === 0
+      && project.research_state === 'NOT_STARTED' && nativeAction?.hasAttribute('data-free-preview');
     const evidenceNotice = needsProductReview ? t('Review the product description to start audience research.',
       'Исследование аудитории начнётся после проверки описания продукта.') :
+      stage ? t('You can return to this project later to see the result.', 'За результатом можно вернуться в этот проект позже.') :
       previousStrategy ? t('The saved research belongs to an earlier product description.', 'Сохранённое исследование относится к прошлому описанию продукта.') :
-      data.preview_research_status === 'UNAVAILABLE' ? t('Public sources were unavailable during the last search.', 'Во время последнего поиска открытые источники были недоступны.') :
+      status === 'NEEDS_MORE_RESEARCH' ? t('Search complete. No suitable public source was confirmed.', 'Поиск завершён. Подходящих открытых площадок не найдено.') :
+      status === 'UNAVAILABLE' ? t('Public sources were unavailable during the last search.', 'Во время последнего поиска открытые источники были недоступны.') :
       t('Research has yet to confirm a specific opportunity.', 'Поиск пока не подтвердил конкретную возможность.');
     const proof = confirmed ? `<span class="first-launch-kicker">${t('Research evidence','Результат исследования')}</span>
       <h3>${authored(opportunity.title)}</h3><p>${authored(opportunity.rationale)}</p>
@@ -250,13 +262,29 @@
         'Partizan возьмёт за основу описание продукта и проверит открытые источники.')}</p>
       <p>${evidenceNotice}</p>`;
     let steps;
-    if (needsProductReview || previousStrategy) {
+    if (!needsProductReview && stage) {
+      const unknown = stage === 'UNKNOWN';
+      const statusText = stage === 'AUDIENCE' ? t('Preparing audience segments', 'Формируем сегменты аудитории') :
+        stage === 'SEARCH' ? t('Searching public sources', 'Ищем площадки в открытых источниках') :
+        stage === 'STARTING' ? t('Starting the search', 'Запускаем поиск') :
+        unknown ? t('Search status unavailable', 'Статус поиска недоступен') :
+        t('Checking search status', 'Проверяем статус поиска');
+      steps = `<div role="status"><h3>${statusText}</h3>
+        ${unknown ? `<p>${t('Check the saved state without starting another search.',
+          'Проверьте состояние поиска без повторного запуска.')}</p>
+          ${button('research', t('Check status','Проверить статус'), true)}` :
+        `<progress class="first-launch-progress" aria-label="${statusText}"></progress>
+        <p>${t('This can take a few minutes. The result will appear here automatically.',
+          'Это может занять несколько минут. Результат появится здесь автоматически.')}</p>`}</div>`;
+    } else if (needsProductReview || previousStrategy) {
       steps = `<h3>${needsProductReview ? t('Review the product brief','Проверьте описание продукта') :
         t('Update the research','Обновите исследование')}</h3>
         <p>${needsProductReview ? t('Check the product details before Partizan researches your audience.',
           'Уточните описание продукта, чтобы Partizan мог искать подходящую аудиторию.') :
           t('The saved product details have changed since the last research.', 'После последнего исследования описание продукта изменилось.')}</p>
-        ${button('product', t('Review product details','Посмотреть данные о продукте'), true)}`;
+        ${!needsProductReview && canRefresh
+          ? button('research', t('Find the first opportunity', 'Найти первую возможность'), true, nativeAction.disabled)
+          : button('product', t('Review product details','Посмотреть данные о продукте'), true)}`;
     } else if (confirmed && channel) {
       steps = telegramSetup(channel, opportunity.execution_requirement);
     } else if (confirmed) {
@@ -279,13 +307,13 @@
         ${button('strategy', t('View strategy','Посмотреть стратегию'))}</div>`;
     } else {
       const needsInput = project.research_state === 'NEEDS_INPUT', ready = project.research_state === 'READY';
-      const retrying = ['UNAVAILABLE','NEEDS_MORE_RESEARCH'].includes(data.preview_research_status);
+      const retrying = ['UNAVAILABLE','NEEDS_MORE_RESEARCH'].includes(status);
       const full = !retrying && (project.launch_unlocked || data.autopilot.growth_balance.funded_usd > 0);
       const label = retrying ? t('Continue research','Продолжить поиск') :
         needsInput ? t('Answer the research question','Ответить на вопрос') :
         ready ? t('Open research findings','Посмотреть результаты исследования') :
         full ? t('Open market research','Открыть исследование рынка') : t('Find the first opportunity','Найти первую возможность');
-      steps = `<h3>${t('Verify a starting point','Проверить гипотезу')}</h3>
+      steps = `<h3>${retrying ? t('Search again', 'Повторный поиск') : t('Verify a starting point','Проверить гипотезу')}</h3>
         <p>${t('Review the evidence before choosing an account, enabling posting or funding a paid action.',
           'Сначала изучите источники. После этого можно выбрать аккаунт, разрешить публикации или пополнить баланс для платного действия.')}</p>
         ${opportunity ? button('strategy', t('View strategy','Посмотреть стратегию'), true) :
@@ -293,7 +321,7 @@
     }
     const handoff = ['execution-request-card','channel-choice-card'].map(id => document.getElementById(id))
       .find(card => card && !card.classList.contains('hidden'));
-    if (handoff && !pendingProduct) {
+    if (handoff && !pendingProduct && !stage) {
       steps += `<div class="first-launch-plan">${button('handoff', t('Review the prepared launch plan', 'Посмотреть подготовленный план запуска'))}</div>`;
     }
     const html = `<header class="first-launch-intro"><span class="first-launch-kicker">${t('First launch','Первый запуск')}</span>
@@ -366,7 +394,7 @@
   window.addEventListener('partizan:languagechange', render);
   const plans = document.getElementById('design-next-content');
   if (plans) new MutationObserver(render).observe(plans, {childList:true, subtree:true, attributes:true, attributeFilter:['class']});
-  if (nativeAction) new MutationObserver(render).observe(nativeAction, {attributes:true, attributeFilter:['disabled']});
+  if (nativeAction) new MutationObserver(render).observe(nativeAction, {attributes:true, attributeFilter:['disabled','data-preview-stage','data-free-preview']});
   panel.addEventListener('click', event => {
     const action = event.target.closest('[data-launch-action]')?.dataset.launchAction;
     if (!action || !beforeLaunch()) return;

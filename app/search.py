@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import re
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -23,6 +24,12 @@ class SourceClass(StrEnum):
 class DiscoveryQuery:
     source_class: SourceClass
     query: str
+
+
+@dataclass(frozen=True, slots=True)
+class TelegramPreviewQuery(DiscoveryQuery):
+    language: str
+    surface: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +133,12 @@ class OpenAIWebSearchProvider(SearchProvider):
             "because it contains matching keywords. If no source clears that evidence bar, return "
             "no citations rather than inventing or stretching relevance."
         )
+        if isinstance(discovery_query, TelegramPreviewQuery):
+            prompt += (
+                " For each direct public t.me source, quote a short relevant excerpt in its original "
+                "language (at most 20 words). Use one line per source, with one citation immediately "
+                "after the excerpt. Skip translated summaries, join prompts and generic descriptions."
+            )
         response = await self._create_response(prompt)
         hits = self._extract_hits(response, discovery_query)
         return hits[:limit]
@@ -201,17 +214,22 @@ class OpenAIWebSearchProvider(SearchProvider):
         for output_item in getattr(response, "output", []) or []:
             for content in getattr(output_item, "content", []) or []:
                 content_text = str(getattr(content, "text", "") or fallback_text)
-                for annotation in getattr(content, "annotations", []) or []:
+                annotations = getattr(content, "annotations", []) or []
+                for annotation in annotations:
                     url = self._read(annotation, "url")
                     if not url or url in seen:
                         continue
                     seen.add(url)
                     title = self._read(annotation, "title") or url
-                    snippet, binding = self._annotation_snippet(
-                        content_text,
-                        annotation,
-                        fallback=str(title),
-                    )
+                    if isinstance(discovery_query, TelegramPreviewQuery):
+                        # Offsets refer to this content part, never to the combined answer.
+                        snippet, binding = self._telegram_snippet(
+                            str(getattr(content, "text", "") or ""), annotation, annotations, str(title),
+                        )
+                    else:
+                        snippet, binding = self._annotation_snippet(
+                            content_text, annotation, fallback=str(title),
+                        )
                     hits.append(
                         SearchHit(
                             title=str(title),
@@ -223,6 +241,53 @@ class OpenAIWebSearchProvider(SearchProvider):
                         )
                     )
         return hits
+
+    def _telegram_snippet(self, text: str, annotation: Any, annotations: list, title: str) -> tuple[str, str]:
+        """Keep a short excerpt with a trailing citation, without borrowing another source's text."""
+        start = self._read(annotation, "start_index")
+        end = self._read(annotation, "end_index")
+        if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(text):
+            return title, "TITLE_ONLY"
+
+        left = text.rfind("\n", 0, start) + 1
+        right = text.find("\n", start)
+        if right == -1:
+            right = len(text)
+        line = text[left:right].removesuffix("\r")
+        if end > right or len(line.splitlines()) > 1:
+            return title, "TITLE_ONLY"
+        for other in annotations:
+            if other is annotation:
+                continue
+            a, b = self._read(other, "start_index"), self._read(other, "end_index")
+            if type(a) is not int or type(b) is not int or not 0 <= a < b <= len(text):
+                return title, "TITLE_ONLY"
+            if a < right and b > left:
+                return title, "TITLE_ONLY"
+
+        # Some responses place the citation after the period. The normal
+        # sentence window would then contain only the citation's Markdown.
+        url = str(self._read(annotation, "url"))
+        reference = re.compile(r"https?://|(?:t\.me|telegram\.me)/|@|\]\(", re.I)
+        if url in line:
+            # Providers may annotate the full Markdown link or only its URL.
+            pos = line.index(url)
+            if start > left + pos or end < left + pos + len(url):
+                return title, "TITLE_ONLY"
+            before, after = line[:pos], line[pos + len(url):]
+            before = re.sub(r"\[[\w .-]{1,120}\]\($", "", before).rstrip(" (\t")
+            if after.strip(" ).!?\t") or reference.search(before):
+                return title, "TITLE_ONLY"
+            boundary = self._source_boundary(before, len(before), backwards=True)
+            previous = before[boundary:].strip()
+            if previous:
+                return previous, "ANNOTATION_WINDOW"
+            return title, "TITLE_ONLY"
+        # An annotation can cover the supporting text itself, not a link.
+        # Never substitute an unrelated sentence from before that text.
+        if reference.search(line):
+            return title, "TITLE_ONLY"
+        return self._annotation_snippet(text, annotation, fallback=title)
 
     def _annotation_snippet(
         self,

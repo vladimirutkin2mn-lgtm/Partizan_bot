@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
@@ -76,6 +77,8 @@ class CustomerWorkspaceView(BaseModel):
     audience_audit_available: bool = False
     telegram_pool_available: bool = False
     preview_directions: list[CustomerDirectionView] = Field(default_factory=list)
+    preview_stage: Literal["IDLE", "AUDIENCE", "SEARCH"] = "IDLE"
+    preview_product_revision_id: str | None = None
     preview_research_status: str = "NOT_RUN"
     preview_research_message: str = ""
     preview_opportunity: CustomerFreeOpportunityView | None = None

@@ -8,11 +8,11 @@ from urllib.parse import urlsplit
 
 from app.runtime_store import RuntimeStateStore
 from app.schemas import ICPView, ProductProfileView
-from app.search import DiscoveryQuery, SearchHit, SourceClass
-from app.telegram_public_post_links import is_community_candidate
-from app.telegram_publication_language import text_matches_languages
+from app.search import SearchHit
+from app.telegram_preview_evidence import evaluate_hit
+from app.telegram_preview_topics import TelegramPreviewQuery, preview_topics
 from app.telegram_search_languages import default_topic_language
-from app.telegram_search_rotation import assert_language_selection, localized_requests
+from app.telegram_search_rotation import assert_language_selection
 
 _RU = r"(?:ru|russian|russian-speaking|русск(?:ие|ий|ом|оязычные|оговорящие))"
 _EN = r"(?:en|english|english-speaking|английск(?:ий|ом)|англоязычные|англоговорящие)"
@@ -23,15 +23,6 @@ _TELEGRAM_KIND = re.compile(
     r"\b(?:bot|channel|community|group|chat|бот|канал|сообщество|чат|группа)"
     r"[- ]+(?:(?:in|on|в) )?(?:telegram|телеграмм?е?)\b"
 )
-_BOILERPLATE = re.compile(
-    r"^(?:if you have telegram,? you can|you are invited to (?:a |join)|"
-    r"join (?:group|channel|group chat)|view in telegram|telegram[: ]+contact|"
-    r"присоединиться к (?:чату|группе|каналу)|открыть в telegram|вас приглашают в)\b",
-    re.I,
-)
-_INVITE = re.compile(r"(?:t\.me|telegram\.me|telegram\.dog)/(?:\+|%2b|joinchat/)", re.I)
-_PUBLIC = re.compile(r"/(?:s/)?([a-z][a-z0-9_]{4,31})(?:/[1-9][0-9]{0,14})?/?")
-_LINK = re.compile(r"(?:https?://|www\.|t\.me/|telegram\.me/|@)\S+", re.I)
 
 
 def _bilingual_market(market: str | None) -> tuple[str, ...]:
@@ -70,47 +61,29 @@ class TelegramPreview:
     languages: tuple[str, ...]
     excluded: set[str]
 
-    def queries(self, icps: list[ICPView]) -> list[tuple[ICPView, DiscoveryQuery]]:
+    def queries(self, icps: list[ICPView]) -> list[tuple[ICPView, TelegramPreviewQuery]]:
         # Give each segment a turn before trying another surface for the same segment.
         # Rotate channels and chats within each language even for brand-only topics.
         icps = sorted(icps, key=lambda item: item.rank)
-        plans = []
-        for icp in icps:
-            # In fallback segments the pain is just a copy of the brief. It cannot
-            # corroborate additional topic words such as "people who like".
-            source = icp
-            if icp.rationale == ["Deterministic local fallback for contract testing."]:
-                source = icp.model_copy(update={"title": "", "pain": ""})
-            plans.append([localized_requests(self.product, source, lang) for lang in self.languages])
-        queries = []
+        used = {lang: set() for lang in self.languages}
         width = len(self.languages)
+        # Choose terms in search order. An unused translation must not reserve
+        # a phrase before the highest ranked segment searching in that language.
+        plans = []
+        for offset in range(width):
+            for index, icp in enumerate(icps):
+                language = self.languages[(index + offset) % width]
+                requests = preview_topics(self.product, icp, language, used[language])
+                if requests:
+                    plans.append((icp, index // width, requests))
+        queries = []
         for surface in range(3):
-            for offset in range(width):
-                for index, variants in enumerate(plans):
-                    requests = variants[(index + offset) % width]
-                    if requests:
-                        request, _ = requests[(index // width + surface) % len(requests)]
-                        queries.append((icps[index], request.discovery_query))
+            for icp, first, requests in plans:
+                queries.append((icp, requests[(first + surface) % len(requests)]))
         return queries
 
     def accepts(self, hit: SearchHit) -> bool:
-        if (
-            hit.source_class != SourceClass.COMMUNITY or not (hit.title or "").strip()
-            or not (hit.query or "").strip() or not hit.url or len(hit.url) > 2000
-            or not hit.url.lower().startswith("https://") or re.search(r"[\s?#]", hit.url)
-            or (hit.metadata or {}).get("evidence_binding") == "TITLE_ONLY"
-            or _INVITE.search(hit.title) or _INVITE.search(hit.snippet or "")
-        ):
-            return False
-        match = _PUBLIC.fullmatch(_telegram_path(hit.url))
-        if not match or not is_community_candidate(match[1]) or match[1] in self.excluded:
-            return False
-        snippet = " ".join(_LINK.sub("", (hit.snippet or "")[:1200]).split())
-        if not snippet or snippet.casefold() == hit.title.strip().casefold():
-            return False
-        if _BOILERPLATE.search(snippet):
-            return False
-        return text_matches_languages(snippet, self.languages)
+        return evaluate_hit(hit, self.excluded, self.languages)[0] is not None
 
 
 def telegram_preview(
