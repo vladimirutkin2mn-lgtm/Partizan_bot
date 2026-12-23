@@ -43,6 +43,7 @@
   };
 
   const legacyPaidFundingAction = () => /^Set up this /.test((window.PartizanLocale?.originalText(button) ?? button.textContent) || '');
+  const previewOwnsButton = () => button.hasAttribute('data-free-preview') || button.hasAttribute('data-preview-stage');
   const ownsAction = () => (
     pendingProposal !== null
     || recommendationMode === 'paid'
@@ -130,7 +131,7 @@
     const recommendation = await requestJson(
       `/customer/workspace/${encodeURIComponent(currentProjectId)}/recommended-action`,
     );
-    if (generation !== recommendationGeneration || currentProjectId !== projectId()) return;
+    if (generation !== recommendationGeneration || currentProjectId !== projectId() || previewOwnsButton()) return;
     renderRecommendation(recommendation, currentProjectId);
   };
 
@@ -159,7 +160,7 @@
   };
 
   button.addEventListener('click', async (event) => {
-    if (!ownsAction() || busy) return;
+    if (previewOwnsButton() || !ownsAction() || busy) return;
 
     event.preventDefault();
     event.stopPropagation();
@@ -238,9 +239,9 @@
   window.addEventListener('partizan:workspace-ready', (event) => {
     const nextProjectId = event.detail && event.detail.projectId;
     if (!nextProjectId) return;
-    // The product-review card owns the next step until its saved facts are confirmed.
+    // The product-review and free-preview controls own the next step until research is ready.
     // Shared bootstrap reads must not let a later recommendation overwrite it.
-    if (event.detail?.data?.project?.understanding_confirmed === false) {
+    if (event.detail?.data?.project?.understanding_confirmed === false || previewOwnsButton()) {
       recommendationGeneration += 1;
       activeProjectId = nextProjectId;
       resetRecommendation();
@@ -248,7 +249,7 @@
     }
     if (activeProjectId && activeProjectId !== nextProjectId) recommendationGeneration += 1;
     loadRecommendation(nextProjectId).catch(() => {
-      if (nextProjectId !== projectId()) return;
+      if (nextProjectId !== projectId() || previewOwnsButton()) return;
       resetRecommendation();
       note.textContent = 'Partizan could not refresh the ranked next action. The research view remains available and no acquisition funding was requested.';
     });

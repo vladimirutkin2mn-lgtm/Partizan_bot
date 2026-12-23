@@ -494,3 +494,82 @@ async def test_language_edit_during_a_telegram_preview_stops_before_a_second_cal
     with pytest.raises(ValueError, match="PRODUCT_CHANGED_DURING_ANALYSIS"):
         await BroadResearchService(store, provider).discover_preview(product, icps)
     assert len(provider.queries) == 1
+
+
+@pytest.mark.parametrize("base", [_POST, "https://telegram.me/ledger_group", "https://t.me/Ledger_Group/1"])
+async def test_telegram_attribution_is_stripped_before_cache_evidence_and_audit(base):
+    product, icps = _telegram_case()
+    store = MemoryRuntimeStateStore()
+    url = base + "?utm_source=openai&utm_medium=web&utm_campaign=campaign_value"
+    provider = PreviewProvider([
+        ("https://t.me/+invite_marker", _NOTE), (url, _NOTE + f" ([t.me]({url}))"),
+    ])
+    service = BroadResearchService(store, provider)
+    attempts = []
+    found = await service.discover_preview(product, icps, attempts=attempts)
+    assert found.url == found.provenance[0].url == base
+    assert len(provider.queries) == 1
+    [row] = attempts
+    assert row["query"] == provider.queries[0].query and row["rank"] == 1
+    assert row["language"] == "ru" and row["surface"] == "chat"
+    assert row["outcome"] == "results" and not row["cached"]
+    assert [candidate["reason"] for candidate in row["results"]] == ["invite", "accepted"]
+    assert row["results"][1]["tracking_removed"] and row["results"][1]["language"] == "en"
+    for forbidden in ("utm_", "campaign_value", "invite_marker"):
+        assert forbidden not in str([found, attempts, store.get(BROAD_WEB_QUERY_NAMESPACE, str(product.id))])
+    replay = []
+    assert await service.discover_preview(product, icps, attempts=replay) == found
+    assert len(provider.queries) == 1 and replay[0]["cached"]
+    assert not replay[0]["results"][0]["tracking_removed"]
+
+
+@pytest.mark.parametrize(("url", "reason"), [
+    (_POST + "?utm_source=openai&start=private_marker", "parameters"),
+    (_POST + "?utm_source=one&utm_source=two", "parameters"),
+    (_POST + "?utm_term=private_marker%26start%3D1", "parameters"),
+    (_POST + "?utm_source=https://example.com", "parameters"),
+    (_POST + "?utm_source=openai#private_marker", "parameters"),
+    (_POST + "?utm_content=", "parameters"),
+    ("https://t.me/+private_marker?utm_source=openai", "invite"),
+    ("https://t.me/c/123456/4?utm_source=openai", "invite"),
+    ("https://t.me/ledger_help?utm_source=openai", "own_product"),
+    ("https://t.me/contact_bot?utm_source=openai", "bot"),
+    ("https://t.me/share?utm_source=openai", "service"),
+    ("https://t.me.example.com/ledger_group?utm_source=openai", "unsupported_address"),
+])
+async def test_telegram_attribution_cannot_bypass_address_rules(url, reason):
+    product, icps = _telegram_case()
+    provider = PreviewProvider([(url, _NOTE), (_POST, _NOTE)])
+    attempts = []
+    service = BroadResearchService(MemoryRuntimeStateStore(), provider)
+    assert (await service.discover_preview(product, icps, attempts=attempts)).url == _POST
+    assert attempts[0]["results"][0]["reason"] == reason
+    assert attempts[0]["results"][0]["target"] is None
+    assert "private_marker" not in str(attempts)
+
+
+async def test_telegram_trace_distinguishes_no_hits_filters_and_provider_failure():
+    product, icps = _telegram_case()
+    product.telegram_search_languages = ["ru"]
+    provider = PreviewProvider([], [(_POST, _NOTE), (_POST, "Join Group Chat")], [
+        (_POST, "Bookkeeping community"), (_POST, "123"),
+    ])
+    service = BroadResearchService(MemoryRuntimeStateStore(), provider)
+    attempts = []
+    assert await service.discover_preview(product, icps, attempts=attempts) is None
+    assert [row["query"] for row in attempts] == [q.query for q in provider.queries]
+    assert [row["outcome"] for row in attempts] == ["empty", "results", "results", "empty", "empty", "empty"]
+    assert [hit["reason"] for row in attempts for hit in row["results"]] == [
+        "language_mismatch", "boilerplate", "missing_evidence", "language_unknown",
+    ]
+
+    class FailedSearch(PreviewProvider):
+        async def search(self, discovery_query, limit=5):
+            raise RuntimeError("private_marker")
+
+    failing = BroadResearchService(MemoryRuntimeStateStore(), FailedSearch())
+    attempts = []
+    with pytest.raises(PreviewResearchUnavailableError):
+        await failing.discover_preview(product, icps, attempts=attempts)
+    assert [row["outcome"] for row in attempts] == ["error"] * 6
+    assert "private_marker" not in str(attempts)

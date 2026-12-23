@@ -58,6 +58,58 @@
       ]);
     }
   }
+  function searchAttempts(parent, attempts) {
+    if (!attempts?.length) return;
+    const surfaces = {chat:t('Chat','Чат'), channel:t('Channel','Канал'), community:t('Community','Сообщество')};
+    const outcomes = {
+      error:t('Request failed','Ошибка запроса'),
+      empty:t('No sources returned','Источник не вернул ссылок'),
+      cached_rejections:t('Previously rejected links','Ранее отклонённые ссылки'),
+      no_cached_hits:t('No saved matches','В кеше нет подходящих ссылок'),
+    };
+    const reasons = {
+      accepted:t('Passed the web filters','Прошёл фильтры веб-поиска'),
+      invite:t('Private link or invitation','Закрытая ссылка или приглашение'),
+      unsupported_address:t('Not a public Telegram address','Неподходящий адрес Telegram'),
+      parameters:t('Unsupported link parameters','Недопустимые параметры ссылки'),
+      own_product:t('Product’s own address','Ссылка на свой продукт'),
+      bot:t('Bot','Бот'), service:t('Service page','Служебная страница'),
+      missing_evidence:t('No supporting text','Нет содержательного фрагмента'),
+      boilerplate:t('Generic Telegram message','Служебный текст Telegram'),
+      language_unknown:t('Language unclear or unsupported','Язык не определён или не поддерживается'),
+      language_mismatch:t('Language outside selection','Язык вне выбранных'),
+    };
+    const fresh = attempts.filter(attempt => !attempt.cached);
+    const hits = fresh.flatMap(attempt => attempt.results);
+    parent.append(el('h4',t('Telegram queries','Запросы по Telegram')));
+    facts(parent, [
+      [t('New queries','Новые запросы'),fresh.length],
+      [t('Cache reads','Проверки кеша'),attempts.length - fresh.length],
+      [t('Links returned by new queries','Получено ссылок по новым запросам'),hits.length],
+      [t('Passed filters on new queries','Прошли фильтры по новым запросам'),
+        hits.filter(hit => hit.reason === 'accepted').length],
+    ]);
+    parent.append(note(t('Each query shows up to two cited links. The model can use web search several times per query.',
+      'Для каждого запроса показаны до двух ссылок из ответа. За один ответ модель может обратиться к веб-поиску несколько раз.')));
+    for (const [index, item] of attempts.entries()) {
+      const result = outcomes[item.outcome] || t('Links checked', 'Проверено ссылок') + ' · ' + item.results.length;
+      const title = [(index + 1) + '. ' + item.language.toUpperCase(), surfaces[item.surface],
+        item.cached ? t('Cache','Кеш') : t('New','Новый'), result].join(' · ');
+      const row = disclosure(parent, title);
+      row.className = 'audit-query';
+      row.append(el('p',item.query,'audit-phrase'));
+      const fields = [[t('Segment rank','Номер сегмента'),item.rank],
+        [t('Duration','Время'),duration(item.duration_ms)]];
+      for (const [n, hit] of item.results.entries()) {
+        const label = hit.target || t('Link','Ссылка') + ' ' + (n + 1);
+        fields.push([label, [reasons[hit.reason],hit.language?.toUpperCase(),
+          hit.tracking_removed && t('UTM tags removed','UTM-метки удалены')].filter(Boolean).join(' · ')]);
+      }
+      facts(row,fields);
+    }
+    parent.append(note(t('Check the discussion and posting permissions in Telegram before using a lead.',
+      'Обсуждение и право писать нужно проверить отдельно в Telegram.')));
+  }
   function segment(parent, item) {
     const row = disclosure(parent, item.rank + '. ' + item.title);
     const score = item.score == null ? '—' : item.score.toLocaleString(locale()) + ' / 100';
@@ -115,8 +167,11 @@
       };
       const webStep = disclosure(parent, [t('First web search','Первичный веб-поиск'),
         states[web.status] || missing(), duration(web.duration_ms)].join(' · '));
-      facts(webStep, [[t('Search query','Запрос'), web.query], [t('Result','Результат'), web.title],
-        [t('Rationale','Обоснование'), web.rationale]]);
+      if (web.title || web.query || web.rationale || !web.attempts?.length) {
+        facts(webStep, [[t('Search query','Запрос'), web.query], [t('Result','Результат'), web.title],
+          [t('Rationale','Обоснование'), web.rationale]]);
+      }
+      searchAttempts(webStep, web.attempts);
       if (web.telegram_invite) webStep.append(note(t(
         'This result is a Telegram invite. It does not establish audience fit or posting rights.',
         'Найдена ссылка-приглашение в Telegram. По ней нельзя подтвердить состав аудитории и право писать.'

@@ -259,12 +259,11 @@
       return;
     }
 
-    document.getElementById('activation-heading').textContent = researchComplete
-      ? 'Choose how you want to reach customers.'
-      : 'Partizan is finding where your customers already are.';
-    document.getElementById('activation-copy').textContent = researchComplete
-      ? 'Research comes first. Now choose the channel you want to use. Partizan will ask for money, an account or permission only after that choice, and only if that channel actually needs it.'
-      : 'Partizan starts from your product and researches real distribution opportunities before asking you to connect a channel or add acquisition budget.';
+    if (researchComplete) {
+      document.getElementById('activation-heading').textContent = 'Choose how you want to reach customers.';
+      document.getElementById('activation-copy').textContent =
+        'Research comes first. Now choose the channel you want to use. Partizan will ask for money, an account or permission only after that choice, and only if that channel actually needs it.';
+    }
 
     if (progress) progress.textContent = researchComplete ? '2 of 3' : '1 of 3';
     if (actionPanel) actionPanel.classList.toggle('hidden', researchComplete);
@@ -984,17 +983,21 @@
       setBusy(true);
       (reviewed ? save : confirm).textContent = t('Saving…', 'Сохраняем…');
       try {
-        await api(
+        const saved = await api(
           `/customer/account/projects/${encodeURIComponent(projectId)}/product/confirm`,
           { method: 'POST', body: JSON.stringify(reviewed || payload) },
         );
         if (version !== draftVersion || card.dataset.projectId !== projectId) return;
+        const reload = saved?.facts_changed === true || workspaceSnapshot?.data?.project?.understanding_confirmed === false;
         card.savedPending = null;
         activeDraft = reviewed = null;
         rescanForm.classList.add('hidden');
         if (payload.telegram_bot_url) {
           changeBot.classList.add('hidden');
           window.dispatchEvent(new CustomEvent('partizan:telegram-bot-updated', {detail: { projectId }}));
+        } else if (reload) {
+          // Reload the confirmed revision without starting research, even if the card read fails.
+          window.dispatchEvent(new CustomEvent('partizan:product-confirmed', {detail: { projectId }}));
         }
         rescanStatus.textContent = 'Saved. Partizan will use the updated product for future research.';
         const current = await api(`/customer/account/projects/${encodeURIComponent(projectId)}/product`);
@@ -1004,9 +1007,7 @@
         rescanStart.textContent = card.savedPending ? 'Review prepared clarification' : 'Edit product';
         await refreshProjectLabels();
         await refreshSavedVoices(projectId);
-        // The bot update already reloads the workspace and emits a populated
-        // ready event. A second empty event discards the fresh project snapshot.
-        if (!payload.telegram_bot_url) window.dispatchEvent(new CustomEvent('partizan:workspace-ready'));
+        if (!payload.telegram_bot_url && !reload) window.dispatchEvent(new CustomEvent('partizan:workspace-ready'));
       } catch (error) {
         if (version !== draftVersion) return;
         if (!activeDraft) {

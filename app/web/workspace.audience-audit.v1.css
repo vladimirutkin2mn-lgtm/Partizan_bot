@@ -32,3 +32,9 @@
   #workspace-audience-audit { padding:4px 14px; }
   #workspace-audience-audit dl { grid-template-columns:minmax(0,1fr); padding:10px; }
 }
+#workspace-audience-audit .audit-query {
+  padding-inline-start:12px; border-inline-start:3px solid #dceae0;
+}
+#workspace-audience-audit .audit-phrase {
+  font:13px/1.55 ui-monospace,monospace; color:inherit; user-select:text;
+}

@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     search_provider: str = "mock"
     search_model: str = "gpt-5.6-terra"
     # Per-task overrides as "task=value,task=value". Unlisted tasks keep LLM_MODEL /
-    # SEARCH_MODEL and send no reasoning parameter.
+    # SEARCH_MODEL. Only first-preview ICP has a default reasoning effort on supported models.
     openai_task_models: str = ""
     openai_task_reasoning_effort: str = ""
     openai_api_key: str | None = None

@@ -52,6 +52,7 @@ from app.customer_schemas import (
     CustomerResearchResponse,
 )
 from app.growth_balance import growth_balance_service
+from app.preview_progress import PreviewAlreadyRunning
 from app.product_source import ProductSourceReadError
 from app.self_dogfood import SELF_DOGFOOD_ATTRIBUTION_COOKIE, self_dogfood_service
 from app.stripe_objects import stripe_field
@@ -231,6 +232,8 @@ async def confirm_customer_preview(
         )
     except (CustomerProjectNotFoundError, CustomerProjectAccessError) as exc:
         raise _project_error(exc) from exc
+    except PreviewAlreadyRunning as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -351,6 +354,8 @@ async def continue_customer_preview_research(
         CustomerProjectAccessError,
     ) as exc:
         raise _project_error(exc) from exc
+    except PreviewAlreadyRunning as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (ValueError, RuntimeError) as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 

@@ -5186,3 +5186,143 @@ test('TGStat names the response and distinguishes the Partizan minimum from a lo
   assert.doesNotMatch(copy(), /No new request|incomplete|unavailable/);
   assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
 });
+
+function firstSearchFixture() {
+  const data = acquisitionFixture();
+  data.project.understanding_confirmed = true;
+  data.autopilot = {...data.autopilot, autopilot_status:'RESEARCHING', paid_customers:0,
+    growth_balance:{...data.autopilot.growth_balance, acquisition_spend_usd:0, funded_usd:0, available_usd:0, used_usd:0, reserved_usd:0}};
+  data.performance.all_time_spent_usd = 0;
+  for (const p of Object.values(data.performance.periods)) {
+    p.publication_count = 0; p.publications = []; p.acquisition.count = 0;
+  }
+  return data;
+}
+
+async function openFirstSearch(t, data, respond) {
+  let tick;
+  const ui = await open('/workspace', {
+    query:'?project=project-1', fixture:data,
+    beforeScripts(w) {
+      const original = w.setTimeout.bind(w);
+      w.setTimeout = (fn, ms, ...args) => {
+        if (ms === 5000) { tick = fn; return 99999; }
+        return original(fn, ms, ...args);
+      };
+    },
+    respond(call) {
+      if (call.url.endsWith('/telegram-discovery')) return {status:'NOT_RUN', activity:{state:'RESEARCH_ONLY'}};
+      if (call.url.endsWith('/channels')) return channels.map(c => ({...c, experiment_count:0}));
+      const result = respond(call);
+      if (result !== undefined) return result;
+      if (call.url.endsWith('/product')) return {product:{...productCard,status:'CONFIRMED'}, product_revision_id:'v2', dependent_research_status:'REFRESH_REQUIRED'};
+    },
+  });
+  t.after(ui.close);
+  const panel = ui.d.getElementById('workspace-first-launch');
+  assert.equal(panel.hidden, false);
+  return {...ui, panel, search: () => panel.querySelector('[data-launch-action="research"]'),
+    poll: async () => {const fn = tick; tick = null; assert.ok(fn); await fn(); await flush();}};
+}
+
+test('revised product launches one free search from Overview and shows its current empty result', async t => {
+  const data = firstSearchFixture();
+  let release, stage = 'AUDIENCE';
+  const ui = await openFirstSearch(t, data, call => {
+    if (call.url.endsWith('/preview-research')) return new Promise(resolve => {release = resolve;});
+    if (call.url.endsWith('/preview-status')) return {stage};
+  });
+  assert.equal(mutations(ui).length, 0);
+  assert.match(ui.search().textContent, /Find the first opportunity/);
+  ui.search().click();
+  ui.d.getElementById('activation-primary').click();
+  ui.d.getElementById('research-button').click();
+  await flush();
+  assert.deepEqual(mutations(ui).map(c => c.url), ['/customer/workspace/project-1/preview-research']);
+  assert.ok(ui.panel.querySelector('progress'));
+  assert.equal(ui.search(), null);
+  await ui.poll();
+  assert.match(ui.panel.textContent, /Preparing audience segments/);
+  stage = 'SEARCH';
+  await ui.poll();
+  assert.match(ui.panel.textContent, /Searching public sources/);
+  data.preview_product_revision_id = 'v2';
+  data.preview_research_status = 'NEEDS_MORE_RESEARCH';
+  release({research_status:'NEEDS_MORE_RESEARCH'});
+  await flush(); await flush();
+  assert.match(ui.panel.textContent, /Search complete/);
+  assert.doesNotMatch(ui.panel.textContent, /earlier product|Update the research/);
+  assert.match(ui.search().textContent, /Continue research/);
+  assert.equal(ui.search().disabled, false);
+  assert.equal(ui.d.getElementById('activation-primary').textContent, 'Keep researching →');
+  assert.equal(mutations(ui).length, 1);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('a running first search survives a reload and shows the fresh lead without a new POST', async t => {
+  const data = firstSearchFixture();
+  data.preview_stage = 'SEARCH';
+  const ui = await openFirstSearch(t, data, call => {
+    if (call.url.endsWith('/preview-status')) {
+      data.preview_stage = 'IDLE';
+      data.preview_product_revision_id = 'v2';
+      data.preview_research_status = 'FOUND';
+      data.preview_opportunity = {title:'A new public lead', surface:'COMMUNITY', url:'https://t.me/fiction_group',
+        rationale:'Public book discussions', recommended_action:'Read the rules', estimated_cost_max_usd:0,
+        provenance:[{title:'Public discussion',url:'https://t.me/fiction_group/12'}]};
+      return {stage:'IDLE'};
+    }
+  });
+  assert.match(ui.panel.textContent, /Searching public sources/);
+  assert.equal(ui.search(), null);
+  const lang = ui.d.getElementById('partizan-ui-language');
+  lang.value = 'ru';
+  lang.dispatchEvent(new ui.w.Event('change', {bubbles:true}));
+  await flush();
+  assert.match(ui.panel.textContent, /Ищем площадки в открытых источниках/);
+  await ui.poll();
+  assert.match(ui.panel.textContent, /A new public lead/);
+  assert.doesNotMatch(ui.panel.textContent, /Обновите исследование/);
+  assert.equal(mutations(ui).length, 0);
+  assert.equal(ui.calls.filter(c => c.url.endsWith('/preview-status')).length, 1);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('failed preview status offers a read-only check, with no resubmission', async t => {
+  const data = firstSearchFixture();
+  data.preview_stage = 'AUDIENCE';
+  const ui = await openFirstSearch(t, data, call => {
+    if (call.url.endsWith('/preview-status')) return {};
+  });
+  await ui.poll();
+  assert.match(ui.panel.textContent, /Search status unavailable/);
+  assert.equal(ui.search().textContent, 'Check status');
+  data.preview_stage = 'IDLE';
+  data.preview_product_revision_id = 'v2';
+  data.preview_research_status = 'UNAVAILABLE';
+  ui.search().click(); await flush(); await flush();
+  assert.match(ui.panel.textContent, /public sources were unavailable/i);
+  assert.equal(mutations(ui).length, 0);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('a newly confirmed product offers first research without automatically launching it', async t => {
+  const data = firstSearchFixture();
+  data.project.understanding_confirmed = false;
+  const ui = await openFirstSearch(t, data, call => {
+    if (call.url.endsWith('/product') && !data.project.understanding_confirmed) {
+      return {product:null, pending:productDraft, voice:{versions:[]}};
+    }
+    if (call.url.endsWith('/product/confirm')) {
+      data.project.understanding_confirmed = true;
+      return {facts_changed:false};
+    }
+  });
+  assert.equal(ui.search(), null);
+  ui.d.getElementById('activation-review-product').click();
+  submit(ui, 'product-rescan-form');
+  await flush(); await flush();
+  assert.match(ui.search()?.textContent || '', /Find the first opportunity/);
+  assert.deepEqual(mutations(ui).map(c => c.url), ['/customer/account/projects/project-1/product/confirm']);
+  assert.deepEqual(ui.errors, []);
+});

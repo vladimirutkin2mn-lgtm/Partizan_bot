@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import time
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -24,9 +25,11 @@ from app.search import (
     SearchHit,
     SearchProvider,
     SourceClass,
+    TelegramPreviewQuery,
     get_search_provider,
 )
 from app.telegram_free_preview import telegram_preview
+from app.telegram_preview_evidence import PreviewAttempt, evaluate_hit, save_attempt
 from app.telegram_search_rotation import assert_language_selection
 
 BROAD_RESEARCH_NAMESPACE = "broad_research_maps"
@@ -208,6 +211,8 @@ class BroadResearchService:
         self,
         product: ProductProfileView,
         icp_result: ICPGenerationResponse,
+        *,
+        attempts: list[dict] | None = None,
     ) -> BroadResearchOpportunityView | None:
         """Return one bounded real public-web opportunity for the free scan.
 
@@ -258,16 +263,27 @@ class BroadResearchService:
                         if attempted == _PREVIEW_QUERY_LIMIT:
                             break
                         attempted += 1
+                    attempt = None
+                    if telegram and attempts is not None:
+                        request = query.discovery_query
+                        attempt = PreviewAttempt(
+                            rank=query.icp.rank, query=request.query, language=request.language,
+                            surface=request.surface, cached=key in history,
+                        )
+                        started = time.perf_counter()
                     try:
                         hits = await self._public_web_search(
                             provider, query, key, history, product.id, revision,
-                            telegram=telegram,
+                            telegram=telegram, attempt=attempt,
                         )
                     except Exception:
                         if key not in history:
                             failed += 1
                         continue
                     finally:
+                        if attempt is not None:
+                            attempt.duration_ms = round((time.perf_counter() - started) * 1000)
+                            save_attempt(attempts, attempt)
                         if telegram:
                             assert_source_current(self._store, product)
                             assert_language_selection(self._store, product)
@@ -292,6 +308,9 @@ class BroadResearchService:
                 type(provider).__name__, options,
                 query.discovery_query.source_class.value, query.discovery_query.query, _BROAD_WEB_HIT_LIMIT,
             ]
+            if isinstance(query.discovery_query, TelegramPreviewQuery):
+                # Old filtered-empty rows cannot be rechecked after a citation or prompt change.
+                args.append("telegram-preview-citations-v2")
             key = hashlib.sha256(json.dumps(args, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
             unique.setdefault(key, query)
         return unique
@@ -306,15 +325,29 @@ class BroadResearchService:
         }
 
     async def _public_web_search(
-        self, provider, query, key, history, product_id, revision, *, telegram=None,
+        self, provider, query, key, history, product_id, revision, *, telegram=None, attempt=None,
     ) -> list[SearchHit]:
         cached = history.get(key)
         if cached is not None:
             hits = [SearchHit(**hit) for hit in cached["hits"]]
-            return [hit for hit in hits if telegram.accepts(hit)] if telegram else hits
-        hits = await provider.search(query.discovery_query, limit=_BROAD_WEB_HIT_LIMIT)
+        else:
+            hits = await provider.search(query.discovery_query, limit=_BROAD_WEB_HIT_LIMIT)
         if telegram:
-            hits = [hit for hit in hits if telegram.accepts(hit)]
+            accepted = []
+            for hit in hits[:_BROAD_WEB_HIT_LIMIT]:
+                clean, result = evaluate_hit(hit, telegram.excluded, telegram.languages)
+                if attempt is not None:
+                    attempt.results.append(result)
+                if clean is not None:
+                    accepted.append(clean)
+            hits = accepted
+            if attempt is not None:
+                if attempt.results:
+                    attempt.outcome = "results"
+                else:
+                    attempt.outcome = "no_cached_hits" if cached is not None else "empty"
+        if cached is not None:
+            return hits
         history[key] = {"checked_at": datetime.now(UTC).timestamp(), "hits": [asdict(hit) for hit in hits]}
         # A partial scan can be interrupted. Each successful query is reusable
         # by a retry or the other research entry point as soon as it returns.

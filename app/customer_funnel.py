@@ -36,6 +36,7 @@ from app.customer_schemas import (
 from app.icp_service import icp_service
 from app.models import ProductProfileStatus
 from app.openai_usage import capture_audience_usage
+from app.preview_progress import PreviewRun, preview_run
 from app.product_agent import GAP_RULES
 from app.product_intake import product_intake_service
 from app.product_revisions import (
@@ -55,6 +56,7 @@ from app.product_source import (
 )
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import ClarificationAnswerRequest, ProductCreateRequest
+from app.telegram_preview_evidence import restore_cached_reasons
 from app.voice_profiles import VoiceProfileService, voice_source_readiness_issues
 
 CUSTOMER_PROJECT_NAMESPACE = "customer_acquisition_projects"
@@ -283,6 +285,16 @@ class CustomerFunnelService:
     ) -> CustomerPreviewConfirmationResponse:
         """Confirm product understanding, then spend a bounded call on one real opportunity."""
         project = self._authorized_project(project_id, customer_token)
+        with preview_run(self._store, project_id) as run:
+            return await self._confirm_preview(project_id, project, payload, run)
+
+    async def _confirm_preview(
+        self,
+        project_id: UUID,
+        project: dict,
+        payload: CustomerPreviewConfirmRequest,
+        run: PreviewRun,
+    ) -> CustomerPreviewConfirmationResponse:
         product_id_raw = project.get("product_id")
         if not product_id_raw:
             raise CustomerProjectNotFoundError("Product analysis is missing")
@@ -304,7 +316,7 @@ class CustomerFunnelService:
             raise ValueError("PROJECT_CHANGED_DURING_RESEARCH")
         project = dict(baseline)
         research_status, research_message, free_opportunity, web_metrics = await self._preview_search(
-            project, product,
+            project, product, run,
         )
         revision = assert_source_current(self._store, product)
         direction_payload = CustomerPreviewRequest(
@@ -383,6 +395,15 @@ class CustomerFunnelService:
     ) -> CustomerPreviewConfirmationResponse:
         """Retry evidence-backed preview research without requiring acquisition funding."""
         project = self._authorized_project(project_id, customer_token)
+        with preview_run(self._store, project_id) as run:
+            return await self._continue_preview_research(project_id, project, run)
+
+    async def _continue_preview_research(
+        self,
+        project_id: UUID,
+        project: dict,
+        run: PreviewRun,
+    ) -> CustomerPreviewConfirmationResponse:
         if project.get("understanding_confirmed") is False:
             raise ValueError(
                 "Confirm the product understanding before continuing research."
@@ -485,7 +506,7 @@ class CustomerFunnelService:
             )
 
         research_status, research_message, free_opportunity, web_metrics = await self._preview_search(
-            project, product,
+            project, product, run,
         )
         if not self._saved_free_opportunity(project):
             preview.pop("web_measurements", None)
@@ -1121,7 +1142,7 @@ class CustomerFunnelService:
         return None
 
     async def _preview_search(
-        self, project, product,
+        self, project, product, run: PreviewRun,
     ) -> tuple[str, str, CustomerFreeOpportunityView | None, dict | None]:
         existing = self._saved_free_opportunity(project)
         if existing is not None:
@@ -1129,28 +1150,42 @@ class CustomerFunnelService:
                 "FOUND", "Partizan already found a concrete public-web opportunity with evidence.", existing,
                 (project.get("preview") or {}).get("web_measurements"),
             )
-        icp_result = await icp_service.get_or_generate(product)
+        icp_result = await icp_service.get_or_generate(product, preview=True)
+        run.searching()
         if not audience_capture_enabled(self._store, product.id):
             return (*await self._run_free_research(product, icp_result), None)
 
         # Time the existing call only. The web result and its measurements
         # are committed together by the caller's project compare-and-swap.
+        attempts = []
         started = time.perf_counter()
         with capture_audience_usage("preview_scan", product.id) as calls:
-            result = await self._run_free_research(product, icp_result)
+            result = await self._run_free_research(product, icp_result, attempts=attempts)
         elapsed_ms = round((time.perf_counter() - started) * 1000)
         metrics = None
         if audience_capture_enabled(self._store, product.id):
-            metrics = {"duration_ms": elapsed_ms, "calls": calls}
+            preview = project.get("preview") or {}
+            if attempts and preview.get("research_product_revision_id") == assert_source_current(
+                self._store, product,
+            ):
+                restore_cached_reasons(attempts, preview.get("web_measurements"))
+            metrics = {"duration_ms": elapsed_ms, "calls": calls, "attempts": attempts}
         return (*result, metrics)
 
     async def _run_free_research(
         self,
         product,
         icp_result,
+        *,
+        attempts: list[dict] | None = None,
     ) -> tuple[str, str, CustomerFreeOpportunityView | None]:
         try:
-            opportunity = await self._broad_research.discover_preview(product, icp_result)
+            if attempts is None:
+                opportunity = await self._broad_research.discover_preview(product, icp_result)
+            else:
+                opportunity = await self._broad_research.discover_preview(
+                    product, icp_result, attempts=attempts,
+                )
         except PreviewResearchUnavailableError:
             return (
                 "UNAVAILABLE",

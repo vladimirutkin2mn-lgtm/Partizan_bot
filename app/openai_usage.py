@@ -19,6 +19,7 @@ _logger.setLevel(logging.INFO)
 _logger.propagate = False
 
 _task: ContextVar[str] = ContextVar("openai_usage_task", default="unknown")
+_preview: ContextVar[bool] = ContextVar("openai_usage_preview", default=False)
 _product_id: ContextVar[str | None] = ContextVar("openai_usage_product_id", default=None)
 _run_id: ContextVar[str | None] = ContextVar("openai_usage_run_id", default=None)
 _step_id: ContextVar[str | None] = ContextVar("openai_usage_step_id", default=None)
@@ -155,9 +156,11 @@ def openai_usage_context(
     *,
     run_id: str | None = None,
     collector: list[dict] | None = None,
+    preview: bool = False,
 ) -> Iterator[None]:
     """Label OpenAI calls with task/product and optional diagnostic-run context."""
     task_token = _task.set(task)
+    preview_token = _preview.set(preview)
     product_token = _product_id.set(str(product_id) if product_id is not None else None)
     run_token = _run_id.set(run_id)
     collector_token = _collector.set(collector)
@@ -167,6 +170,7 @@ def openai_usage_context(
         _collector.reset(collector_token)
         _run_id.reset(run_token)
         _product_id.reset(product_token)
+        _preview.reset(preview_token)
         _task.reset(task_token)
 
 
@@ -222,13 +226,21 @@ def _task_map(raw: str) -> dict[str, str]:
 
 
 def openai_task_options(default_model: str, *, task: str | None = None) -> dict[str, Any]:
-    """Model and reasoning for the current task; unconfigured tasks keep today's request."""
+    """Resolve the selected model and effort for one task without changing process settings."""
     settings = get_settings()
     task = task if task is not None else _task.get()
     options: dict[str, Any] = {
         "model": _task_map(settings.openai_task_models).get(task, default_model),
     }
     effort = _task_map(settings.openai_task_reasoning_effort).get(task)
+    # The initial ranking runs on the customer's critical path. Keep the configured model,
+    # the original usage category, and any explicitly lower effort.
+    if (
+        task == "icp_generation" and _preview.get()
+        and options["model"] in {"gpt-6.1-sol", "gpt-5.6-luna", "gpt-6-luna"}
+        and effort in {None, "medium", "high", "xhigh", "max"}
+    ):
+        effort = "low"
     if effort:
         options["reasoning"] = {"effort": effort}
     return options

@@ -61,6 +61,7 @@ from app.customer_schemas import (
     CustomerResearchResponse,
 )
 from app.growth_balance import growth_balance_service
+from app.preview_progress import preview_status
 from app.runtime_store import get_runtime_store
 from app.self_dogfood import self_dogfood_service
 from app.stripe_objects import stripe_field
@@ -223,6 +224,9 @@ def get_customer_workspace(
     session_token: Annotated[str | None, Depends(_session_cookie)] = None,
 ) -> CustomerWorkspaceView:
     account, customer_token = _project_access(session_token, project_id)
+    # A run may finish while the workspace is assembled. Keep polling if it
+    # was active when we read the project, even if that snapshot is now stale.
+    stage = preview_status(get_runtime_store(), project_id)["stage"]
     try:
         project_payload = customer_funnel_service.get_project_payload(project_id, customer_token)
         project = customer_funnel_service.get_project(project_id, customer_token)
@@ -281,6 +285,8 @@ def get_customer_workspace(
         ),
         telegram_pool_available=pool_available(settings, account.account_id, project_id),
         preview_directions=preview_directions,
+        preview_stage=stage,
+        preview_product_revision_id=preview_payload.get("research_product_revision_id"),
         preview_research_status=str(preview_payload.get("free_research_status") or "NOT_RUN"),
         preview_research_message=str(preview_payload.get("free_research_message") or ""),
         preview_opportunity=preview_opportunity,
@@ -289,6 +295,26 @@ def get_customer_workspace(
         target_max_cac=float(target_max_cac_raw) if target_max_cac_raw is not None else None,
         autonomous_spend_confirmed=bool(project_payload.get("autopilot_spend_confirmed")),
     )
+
+
+@router.get("/customer/workspace/{project_id}/preview-status")
+def get_preview_status(
+    project_id: UUID,
+    response: Response,
+    session_token: Annotated[str | None, Depends(_session_cookie)] = None,
+) -> dict:
+    try:
+        project = customer_account_service.read_project_for_session(
+            session_token=session_token, project_id=project_id,
+        )
+    except (
+        CustomerAccountAuthenticationError, CustomerProjectNotFoundError, CustomerProjectAccessError,
+    ) as exc:
+        raise _account_error(exc) from exc
+    if project.get("archived_at"):
+        raise HTTPException(status_code=404, detail="Customer project not found")
+    response.headers["Cache-Control"] = "private, no-store"
+    return preview_status(get_runtime_store(), project_id)
 
 
 @router.get("/customer/workspace/{project_id}/audience-audit")

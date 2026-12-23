@@ -15,6 +15,7 @@ from app.product_intake import PRODUCT_INTAKE_NAMESPACE
 from app.product_revisions import product_revision, starting_move_result_current
 from app.runtime_store import RuntimeStateStore
 from app.schemas import ICPGenerationResponse, ProductProfileView
+from app.telegram_preview_evidence import PreviewAttempt
 
 
 class _Message(BaseModel):
@@ -38,6 +39,10 @@ class _Call(BaseModel):
 class _Measurements(BaseModel):
     duration_ms: int | None = Field(default=None, ge=0)
     calls: list[_Call] = Field(default_factory=list)
+
+
+class _WebMeasurements(_Measurements):
+    attempts: list[PreviewAttempt] = Field(default_factory=list)
 
 
 class _RedactedCandidate(ICPCandidate):
@@ -65,7 +70,9 @@ def _generation(row: dict, product: ProductProfileView, ranking: ICPGenerationRe
     template = bool(ranking.icps) and all(
         item.rationale == ["Deterministic local fallback for contract testing."] for item in ranking.icps
     )
-    messages = [] if template else ICPEngine(None)._build_messages(product.model_dump(mode="json"))
+    engine = ICPEngine(None)
+    engine.preview = row.get("preview_prompt") is True
+    messages = [] if template else engine._build_messages(product.model_dump(mode="json"))
     return {
         "source": "LEGACY_TEMPLATE" if template else "UNKNOWN",
         "created_at": None, "duration_ms": None, "calls": [], "candidates": [],
@@ -97,7 +104,7 @@ def _preview(store: RuntimeStateStore, project: dict) -> dict | None:
         "title": text(opportunity.get("title")),
         "rationale": text(opportunity.get("rationale")),
         "query": text(evidence[0].get("query")) if evidence else None,
-        **_Measurements.model_validate(preview.get("web_measurements") or {}).model_dump(),
+        **_WebMeasurements.model_validate(preview.get("web_measurements") or {}).model_dump(),
     }
 
 
