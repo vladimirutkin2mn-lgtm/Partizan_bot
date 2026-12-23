@@ -3,10 +3,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import secrets
+import time
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from app.audience_intelligence_service import audience_intelligence_service
+from app.audience_privacy import audience_capture_enabled
 from app.broad_research import (
     BroadResearchService,
     BroadResearchUnavailableError,
@@ -33,6 +35,7 @@ from app.customer_schemas import (
 )
 from app.icp_service import icp_service
 from app.models import ProductProfileStatus
+from app.openai_usage import capture_audience_usage
 from app.product_agent import GAP_RULES
 from app.product_intake import product_intake_service
 from app.product_revisions import (
@@ -300,7 +303,9 @@ class CustomerFunnelService:
         if not baseline or baseline.get("deleted_at") or baseline.get("product_id") != str(product_id):
             raise ValueError("PROJECT_CHANGED_DURING_RESEARCH")
         project = dict(baseline)
-        research_status, research_message, free_opportunity = await self._preview_search(project, product)
+        research_status, research_message, free_opportunity, web_metrics = await self._preview_search(
+            project, product,
+        )
         revision = assert_source_current(self._store, product)
         direction_payload = CustomerPreviewRequest(
             brief=product.description[:6000],
@@ -331,6 +336,7 @@ class CustomerFunnelService:
             "fastest_signal": directions[0].name,
             "directions": [item.model_dump(mode="json") for item in directions],
             "research_product_revision_id": revision,
+            **({"web_measurements": web_metrics} if web_metrics else {}),
             "free_research_status": research_status,
             "free_research_message": research_message,
             "free_opportunity": (
@@ -478,8 +484,13 @@ class CustomerFunnelService:
                 )
             )
 
-        research_status, research_message, free_opportunity = await self._preview_search(project, product)
+        research_status, research_message, free_opportunity, web_metrics = await self._preview_search(
+            project, product,
+        )
         if not self._saved_free_opportunity(project):
+            preview.pop("web_measurements", None)
+            if web_metrics:
+                preview["web_measurements"] = web_metrics
             preview.update(
                 research_product_revision_id=assert_source_current(self._store, product),
                 free_research_status=research_status, free_research_message=research_message,
@@ -1112,17 +1123,32 @@ class CustomerFunnelService:
             return CustomerFreeOpportunityView.model_validate(free)
         return None
 
-    async def _preview_search(self, project, product) -> tuple[str, str, CustomerFreeOpportunityView | None]:
+    async def _preview_search(
+        self, project, product,
+    ) -> tuple[str, str, CustomerFreeOpportunityView | None, dict | None]:
         existing = self._saved_free_opportunity(project)
         if existing is not None:
             return (
                 "FOUND", "Partizan already found a concrete public-web opportunity with evidence.", existing,
+                (project.get("preview") or {}).get("web_measurements"),
             )
         try:
             icp_result = icp_service.get(product.id)
         except KeyError:
             icp_result = await icp_service.generate(product)
-        return await self._run_free_research(product, icp_result)
+        if not audience_capture_enabled(self._store, product.id):
+            return (*await self._run_free_research(product, icp_result), None)
+
+        # Time the existing call only. The web result and its measurements
+        # are committed together by the caller's project compare-and-swap.
+        started = time.perf_counter()
+        with capture_audience_usage("preview_scan", product.id) as calls:
+            result = await self._run_free_research(product, icp_result)
+        elapsed_ms = round((time.perf_counter() - started) * 1000)
+        metrics = None
+        if audience_capture_enabled(self._store, product.id):
+            metrics = {"duration_ms": elapsed_ms, "calls": calls}
+        return (*result, metrics)
 
     async def _run_free_research(
         self,

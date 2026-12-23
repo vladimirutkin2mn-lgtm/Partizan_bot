@@ -153,8 +153,10 @@ def starting_move_result_current(store: RuntimeStateStore, project: dict, revisi
 
 
 def cleared_research_preview(preview: dict | None) -> dict:
+    remaining = dict(preview or {})
+    remaining.pop("web_measurements", None)
     return {
-        **(preview or {}), "free_research_status": "NOT_RUN", "free_research_message": "",
+        **remaining, "free_research_status": "NOT_RUN", "free_research_message": "",
         "free_opportunity": None, "directions": [],
     }
 

@@ -1,9 +1,11 @@
+import logging
 import re
 from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, Field
 
+from app.audience_privacy import redact_audience_data
 from app.llm import LLMMessage, LLMProvider
 from app.marketing_intelligence import MarketingTask, render_marketing_guidance
 from app.openai_usage import openai_usage_context
@@ -101,18 +103,38 @@ class ICPEngine:
     def __init__(self, provider: LLMProvider | None) -> None:
         self._provider = provider
 
-    async def generate(self, product_profile: dict[str, Any]) -> ICPRankingResult:
+    async def generate(
+        self, product_profile: dict[str, Any], *, diagnostics: dict | None = None,
+    ) -> ICPRankingResult:
+        prompt = []
         if self._provider is None:
+            source = "NO_PROVIDER"
             generation = self._fallback_generation(product_profile)
         else:
             try:
                 with openai_usage_context("icp_generation", product_profile.get("id")):
+                    messages = self._build_messages(product_profile)
+                    if diagnostics is not None:
+                        prompt = [{"role": m.role, "content": m.content} for m in messages]
                     generation = await self._provider.parse(
-                        messages=self._build_messages(product_profile),
+                        messages=messages,
                         response_model=ICPGeneration,
                     )
+                    source = "MODEL"
             except Exception:
+                source = "PROVIDER_ERROR"
                 generation = self._fallback_generation(product_profile)
+        # Keep the actual input and all structured candidates in provider order,
+        # including those rank() drops. Never save provider errors or raw responses.
+        if diagnostics is not None:
+            diagnostics.update(source=source, messages=[], candidates=[])
+            try:
+                diagnostics.update(redact_audience_data({
+                    "messages": prompt,
+                    "candidates": [item.model_dump(mode="json") for item in generation.candidates],
+                }))
+            except Exception:
+                logging.getLogger(__name__).warning("Audience diagnostic text omitted")
         return self.rank(generation.candidates)
 
     def rank(self, candidates: list[ICPCandidate]) -> ICPRankingResult:

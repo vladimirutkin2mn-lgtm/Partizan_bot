@@ -6,7 +6,9 @@ from uuid import UUID
 import stripe
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 
+from app.audience_audit import read_audience_audit
 from app.audience_intelligence_service import audience_intelligence_service
+from app.audience_privacy import audience_operator
 from app.broad_research import BroadResearchUnavailableError
 from app.config import Settings, get_settings
 from app.customer_account import (
@@ -59,6 +61,7 @@ from app.customer_schemas import (
     CustomerResearchResponse,
 )
 from app.growth_balance import growth_balance_service
+from app.runtime_store import get_runtime_store
 from app.self_dogfood import self_dogfood_service
 from app.stripe_objects import stripe_field
 from app.workspace_llm_costs import (
@@ -271,6 +274,7 @@ def get_customer_workspace(
         performance=customer_performance_service.for_project(
             project_id, project.product_id, autopilot.growth_balance.model_dump(),
         ),
+        audience_audit_available=audience_operator(settings, account.account_id),
         llm_costs_available=(
             workspace_llm_costs_enabled(project_id, settings)
             and account.account_id == settings.workspace_llm_cost_operator_account_id
@@ -285,6 +289,27 @@ def get_customer_workspace(
         target_max_cac=float(target_max_cac_raw) if target_max_cac_raw is not None else None,
         autonomous_spend_confirmed=bool(project_payload.get("autopilot_spend_confirmed")),
     )
+
+
+@router.get("/customer/workspace/{project_id}/audience-audit")
+def get_audience_audit(
+    project_id: UUID,
+    response: Response,
+    settings: Annotated[Settings, Depends(get_settings)],
+    session_token: Annotated[str | None, Depends(_session_cookie)] = None,
+) -> dict:
+    try:
+        project = customer_account_service.read_project_for_session(
+            session_token=session_token, project_id=project_id,
+        )
+    except (
+        CustomerAccountAuthenticationError, CustomerProjectNotFoundError, CustomerProjectAccessError,
+    ) as exc:
+        raise _account_error(exc) from exc
+    if not audience_operator(settings, project["customer_account_id"]) or project.get("archived_at"):
+        raise HTTPException(status_code=404, detail="Audience diagnostics unavailable")
+    response.headers["Cache-Control"] = "private, no-store"
+    return read_audience_audit(get_runtime_store(), project)
 
 
 @router.get("/customer/workspace/{project_id}/llm-costs", response_model=WorkspaceLlmCostsView)

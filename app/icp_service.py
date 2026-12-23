@@ -1,8 +1,12 @@
+import time
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+from app.audience_privacy import audience_capture_enabled
 from app.icp_agent import ICPEngine
 from app.llm import get_llm_provider
 from app.models import ProductProfileStatus
+from app.openai_usage import capture_audience_usage
 from app.product_revisions import assert_source_current, require_current_result
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.schemas import (
@@ -27,7 +31,19 @@ class InMemoryICPService:
             raise ValueError("ProductProfile must be CONFIRMED before ICP generation")
 
         engine = ICPEngine(get_llm_provider())
-        result = await engine.generate(product.model_dump(mode="json"))
+        profile = product.model_dump(mode="json")
+        diagnostics = {}
+        if audience_capture_enabled(self._store, product.id):
+            started = time.perf_counter()
+            with capture_audience_usage("icp_generation", product.id) as calls:
+                result = await engine.generate(profile, diagnostics=diagnostics)
+            diagnostics.update(
+                duration_ms=round((time.perf_counter() - started) * 1000),
+                created_at=datetime.now(UTC).isoformat(),
+                calls=calls,
+            )
+        else:
+            result = await engine.generate(profile)
         icps = [
             ICPView(
                 id=uuid4(),
@@ -62,13 +78,14 @@ class InMemoryICPService:
                 for canonical, duplicates in result.duplicate_clusters.items()
             ],
         )
+        payload = response.model_dump(mode="json")
+        # Recheck the owner after the provider call. Keep the trace in the
+        # same snapshot as the ranking, never in the public response or cache.
+        if diagnostics and audience_capture_enabled(self._store, product.id):
+            payload["generation_diagnostics"] = diagnostics
         assert_source_current(self._store, product)
+        self._store.put(ICP_NAMESPACE, str(product.id), payload)
         self._results[product.id] = response
-        self._store.put(
-            ICP_NAMESPACE,
-            str(product.id),
-            response.model_dump(mode="json"),
-        )
         return response
 
     def get(self, product_id: UUID) -> ICPGenerationResponse:
