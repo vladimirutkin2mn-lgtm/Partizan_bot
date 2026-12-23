@@ -25,12 +25,17 @@ class Search:
         self.count += 1
         log_openai_usage(
             SimpleNamespace(
-                id="internal-response-id", model="example-web", service_tier="default",
+                id=f"internal-response-id-{self.count}", model="example-web", service_tier="default",
                 output=[SimpleNamespace(type="web_search_call")],
                 usage=SimpleNamespace(input_tokens=70, output_tokens=11),
             ),
             options={"model": "example-web"}, duration_seconds=0.25,
         )
+        if self.count > 1:
+            return [SearchHit(
+                "Orchard growers", "https://t.me/urban_gardeners/42",
+                "Orchard growers discuss apple trees for small balconies.", query.query, query.source_class,
+            )]
         return [SearchHit(
             "Growers t.me/+private_invitation", "https://t.me/+private_invitation",
             "Apples for urban gardeners", query.query, query.source_class,
@@ -254,6 +259,16 @@ def test_new_workspace_telegram_card_preview_and_revision_match(case, monkeypatc
     report = case.client.get(workspace + "/audience-audit").json()
     assert report["status"] == "READY"
     assert report["revision"] == confirmed.json()["product_revision_id"]
-    assert report["preview"]["query"] and report["preview"]["telegram_invite"]
+    assert report["preview"]["telegram_invite"] is False
+    assert "site:t.me" in report["preview"]["query"] and "English" in report["preview"]["query"]
+    assert len(report["preview"]["calls"]) == case.provider.count == 2
     assert case.client.get(case.audit).json()["status"] == "NOT_GENERATED"
-    assert case.provider.count == 1
+
+    # Previously saved invitations remain readable without exposing the token or rerunning research.
+    project = case.store.get(CUSTOMER_PROJECT_NAMESPACE, key)
+    project["preview"]["free_opportunity"]["url"] = "https://t.me/+historical_secret"
+    case.store.put(CUSTOMER_PROJECT_NAMESPACE, key, project)
+    historical = case.client.get(workspace + "/audience-audit")
+    assert historical.json()["preview"]["telegram_invite"] is True
+    assert "historical_secret" not in historical.text
+    assert case.provider.count == 2

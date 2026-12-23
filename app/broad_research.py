@@ -26,6 +26,8 @@ from app.search import (
     SourceClass,
     get_search_provider,
 )
+from app.telegram_free_preview import telegram_preview
+from app.telegram_search_rotation import assert_language_selection
 
 BROAD_RESEARCH_NAMESPACE = "broad_research_maps"
 BROAD_WEB_QUERY_NAMESPACE = "broad_web_query_results"
@@ -229,16 +231,27 @@ class BroadResearchService:
             ResearchSurface.PARTNERSHIP,
             ResearchSurface.SEARCH,
         )
-        queries = []
-        for icp in icp_result.icps:
-            by_surface = {query.surface: query for query in self._queries(product, icp)}
-            queries.extend(by_surface[surface] for surface in preferred)
+        telegram = telegram_preview(self._store, product, icp_result.icps[0])
+        if telegram:
+            require_current_result(self._store, product.id, getattr(icp_result, "product_revision_id", None))
+            queries = [
+                _ResearchQuery(ResearchSurface.COMMUNITY, "PUBLIC_COMMUNITY", icp, request)
+                for icp, request in telegram.queries(icp_result.icps)
+            ]
+        else:
+            queries = []
+            for icp in icp_result.icps:
+                by_surface = {query.surface: query for query in self._queries(product, icp)}
+                queries.extend(by_surface[surface] for surface in preferred)
         requests = self._unique_web_queries(provider, queries, task="preview_scan")
         attempted, failed = 0, 0
         with runtime_advisory_lock(self._store, _BROAD_WEB_RESEARCH_INFLIGHT, str(product.id)) as acquired:
             if not acquired:
                 raise RuntimeError("Public-web research is already running for this product.")
             history = self._web_history(product.id, revision)
+            if telegram:
+                # Check reusable evidence before spending any of the six new requests.
+                requests = dict(sorted(requests.items(), key=lambda pair: pair[0] not in history))
             with openai_usage_context("preview_scan", product.id):
                 for key, query in requests.items():
                     if key not in history:
@@ -248,10 +261,16 @@ class BroadResearchService:
                     try:
                         hits = await self._public_web_search(
                             provider, query, key, history, product.id, revision,
+                            telegram=telegram,
                         )
                     except Exception:
-                        failed += 1
+                        if key not in history:
+                            failed += 1
                         continue
+                    finally:
+                        if telegram:
+                            assert_source_current(self._store, product)
+                            assert_language_selection(self._store, product)
                     if hits:
                         if query.surface == ResearchSurface.SEARCH:
                             return self._search_cluster(product, query, hits)
@@ -287,12 +306,15 @@ class BroadResearchService:
         }
 
     async def _public_web_search(
-        self, provider, query, key, history, product_id, revision,
+        self, provider, query, key, history, product_id, revision, *, telegram=None,
     ) -> list[SearchHit]:
         cached = history.get(key)
         if cached is not None:
-            return [SearchHit(**hit) for hit in cached["hits"]]
+            hits = [SearchHit(**hit) for hit in cached["hits"]]
+            return [hit for hit in hits if telegram.accepts(hit)] if telegram else hits
         hits = await provider.search(query.discovery_query, limit=_BROAD_WEB_HIT_LIMIT)
+        if telegram:
+            hits = [hit for hit in hits if telegram.accepts(hit)]
         history[key] = {"checked_at": datetime.now(UTC).timestamp(), "hits": [asdict(hit) for hit in hits]}
         # A partial scan can be interrupted. Each successful query is reusable
         # by a retry or the other research entry point as soon as it returns.

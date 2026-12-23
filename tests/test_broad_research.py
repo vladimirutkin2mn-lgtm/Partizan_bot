@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import asdict
 from uuid import UUID, uuid4
 
 import pytest
 
 from app.broad_research import (
+    BROAD_WEB_QUERY_NAMESPACE,
     BroadResearchService,
     BroadResearchUnavailableError,
     PreviewResearchUnavailableError,
@@ -287,3 +289,208 @@ def test_execution_requirements_are_explicit_and_never_claim_live_connection() -
     assert ResearchExecutionStatus.OUTREACH_POSSIBLE.value == "OUTREACH_POSSIBLE"
     assert ResearchExecutionStatus.MANUAL_HANDOFF.value == "MANUAL_HANDOFF"
     assert ResearchExecutionStatus.RESEARCH_ONLY.value == "RESEARCH_ONLY"
+
+
+class PreviewProvider(SearchProvider):
+    def __init__(self, *batches):
+        self.batches = iter(batches)
+        self.queries = []
+
+    async def search(self, discovery_query, limit=5):
+        self.queries.append(discovery_query)
+        assert limit == 2
+        return [
+            SearchHit(
+                "Bookkeeping community", url, snippet, discovery_query.query, discovery_query.source_class,
+            )
+            for url, snippet in next(self.batches, [])
+        ]
+
+
+def _telegram_case():
+    product, icps = _product(), _icp_result()
+    product.product_type = "Telegram channel"
+    product.reference_links = ["https://telegram.me/Ledger_Help"]
+    product.market = "Русские и англоговорящие"
+    for icp, title in zip(icps.icps, [
+        "Бухгалтеры", "Consultants", "Аудиторы", "Contractors", "Фрилансеры", "Artists",
+        "Юристы", "Teachers", "Программисты", "Photographers",
+    ], strict=True):
+        icp.title = title
+    return product, icps
+
+
+_NOTE = "Freelancers share bookkeeping tips and tax advice for contractors."
+_POST = "https://t.me/s/independent_accounts/176"
+
+
+async def test_telegram_preview_spreads_six_new_calls_across_ranked_segments_and_languages():
+    product, icps = _telegram_case()
+    titles = [row.title for row in icps.icps[:6]]
+    icps.icps.reverse()
+    provider = PreviewProvider()
+    service = BroadResearchService(MemoryRuntimeStateStore(), provider)
+    assert await service.discover_preview(product, icps) is None
+    assert product.telegram_search_languages == []
+    assert len(set(provider.queries)) == len(provider.queries) == 6
+    for i, query in enumerate(provider.queries):
+        assert query.source_class == SourceClass.COMMUNITY
+        assert "site:t.me" in query.query and titles[i] in query.query
+        assert ("русский" if not i % 2 else "English") in query.query
+    assert "чат" in provider.queries[0].query and "канал" in provider.queries[2].query
+    assert "chat" in provider.queries[1].query and "channel" in provider.queries[3].query
+    assert await service.discover_preview(product, icps) is None
+    assert len(set(provider.queries)) == len(provider.queries) == 12
+
+
+@pytest.mark.parametrize(("settings", "market", "first", "second"), [
+    (["en"], "Русские и англоговорящие", "English", "English"),
+    (["ru"], "English and Russian", "русский", "русский"),
+    (["en", "ru"], "RU / EN", "English", "русский"),
+    ([], "RU and EN", "русский", "English"),
+    ([], "United Kingdom and Russia", "English", "English"),
+    ([], "Russian only, not English", "English", "English"),
+])
+async def test_telegram_preview_language_selection_is_local_and_explicit_settings_win(
+    settings, market, first, second,
+):
+    product, icps = _telegram_case()
+    product.telegram_search_languages = settings
+    product.market = market
+    before = product.model_dump(mode="json")
+    provider = PreviewProvider()
+    service = BroadResearchService(MemoryRuntimeStateStore(), provider)
+    assert await service.discover_preview(product, icps) is None
+    assert first in provider.queries[0].query and second in provider.queries[1].query
+    assert product.model_dump(mode="json") == before
+
+
+@pytest.mark.parametrize(("url", "snippet"), [
+    ("https://t.me/+secret", _NOTE), ("https://t.me/joinchat/private", _NOTE),
+    ("https://t.me/%2Bprivate", _NOTE), ("https://t.me/ledger_HELP/42", _NOTE),
+    ("https://telegram.me/s/LEDGER_HELP", _NOTE), ("https://t.me/Test_BOT", _NOTE),
+    ("https://t.me/another_bot/start", _NOTE), ("https://t.me/share/url", _NOTE),
+    ("https://t.me/share", _NOTE), ("https://t.me/c/155001/42", _NOTE),
+    ("https://example.org/ledger", _NOTE), ("https://t.me.example.org/ledger", _NOTE),
+    ("https://somebody@t.me/ledger", _NOTE), ("https://t.me/ledger?start=test", _NOTE),
+    ("https://t.me/ledger/0", _NOTE), ("https://t.me/ledger/start", _NOTE),
+    (_POST, ""), (_POST, "   "), (_POST, _POST), (_POST, "Bookkeeping community"),
+    (_POST, "Join Group Chat"), (_POST, "https://t.me/+private"),
+    (_POST, "If you have Telegram, you can view and join Ledger Group right away."),
+    (_POST, "You are invited to a group chat on Telegram. Click to join."),
+    (_POST, "Accounting for independent contractors. Details at t.me/+secret"),
+    (_POST, "Ми обговорюємо, як можна вести бухгалтерію для підприємців."),
+])
+async def test_telegram_preview_skips_invalid_result_and_uses_second_hit_in_same_call(url, snippet):
+    product, icps = _telegram_case()
+    provider = PreviewProvider([(url, snippet), ("https://telegram.me/ledger_group", _NOTE)])
+    result = await BroadResearchService(MemoryRuntimeStateStore(), provider).discover_preview(product, icps)
+    assert result.url == "https://telegram.me/ledger_group"
+    assert result.surface == ResearchSurface.COMMUNITY and result.icp_id == icps.icps[0].id
+    assert result.execution_status == ResearchExecutionStatus.MANUAL_HANDOFF
+    assert len(provider.queries) == 1
+
+
+async def test_telegram_preview_rechecks_cache_and_charges_only_new_requests():
+    product, icps = _telegram_case()
+    store = MemoryRuntimeStateStore()
+    provider = PreviewProvider(
+        [("https://t.me/+private", _NOTE)], [("https://t.me/s/ledger_help", _NOTE)], [(_POST, _NOTE)],
+    )
+    service = BroadResearchService(store, provider)
+    found = await service.discover_preview(product, icps)
+    assert found.icp_id == icps.icps[2].id and found.url == _POST
+    assert await service.discover_preview(product, icps) == found
+    assert len(provider.queries) == 3
+    history = store.get(BROAD_WEB_QUERY_NAMESPACE, str(product.id))
+    assert "+private" not in str(history)
+    # Simulate invalid historical hits in a cache built before validation.
+    for row in history["queries"].values():
+        row["hits"] = [asdict(SearchHit(
+            "Old evidence", "https://t.me/+secret", _NOTE, "private group", SourceClass.COMMUNITY,
+        ))]
+    store.put(BROAD_WEB_QUERY_NAMESPACE, str(product.id), history)
+    assert await service.discover_preview(product, icps) is None
+    assert len(set(provider.queries)) == len(provider.queries) == 9
+
+
+async def test_telegram_preview_rechecks_language_when_settings_change_without_a_new_revision():
+    product, icps = _telegram_case()
+    provider = PreviewProvider([(_POST, _NOTE)])
+    service = BroadResearchService(MemoryRuntimeStateStore(), provider)
+    assert (await service.discover_preview(product, icps)).url == _POST
+    product.telegram_search_languages = ["ru"]
+    assert await service.discover_preview(product, icps) is None
+    assert all("русский" in q.query for q in provider.queries)
+
+
+async def test_telegram_preview_never_sends_sensitive_fields_or_falls_back_to_other_sites():
+    product, icps = _telegram_case()
+    product.name = "Product"
+    product.product_type = "Telegram bot"
+    product.problem_or_desire = "support email user@example.org"
+    for icp in icps.icps:
+        icp.title = "Contact @private_person"
+        icp.pain = "api token: abc123"
+    provider = PreviewProvider()
+    assert await BroadResearchService(MemoryRuntimeStateStore(), provider).discover_preview(
+        product, icps,
+    ) is None
+    assert not provider.queries
+
+
+async def test_only_free_telegram_preview_is_scoped_and_ordinary_products_keep_broad_queries():
+    product, icps = _telegram_case()
+    provider = PreviewProvider()
+    service = BroadResearchService(MemoryRuntimeStateStore(), provider)
+    assert (await service.discover(product, icps)).successful_query_count > 0
+    assert {q.source_class for q in provider.queries} == set(SourceClass)
+    provider.queries.clear()
+    service.reset()
+    product.product_type = "SaaS for Telegram admins"
+    product.allowed_channels = ["Telegram"]
+    assert await service.discover_preview(product, icps) is None
+    assert {q.source_class for q in provider.queries} == set(SourceClass)
+
+
+async def test_numbered_copy_with_a_short_brief_and_fallback_ranking_can_search_the_public_subject():
+    from app.icp_service import InMemoryICPService
+
+    product, _ = _telegram_case()
+    product.name = "Orchard_2"
+    product.description = product.input_brief = product.problem_or_desire = "Для тех кому нравится Orchard"
+    store = MemoryRuntimeStateStore()
+    icps = await InMemoryICPService(store).generate(product)
+    provider = PreviewProvider()
+    assert await BroadResearchService(store, provider).discover_preview(product, icps) is None
+    assert len(set(provider.queries)) == 6
+    assert all('site:t.me "Orchard" ' in request.query for request in provider.queries)
+    assert sum("русский" in request.query for request in provider.queries) == 3
+    assert sum("English" in request.query for request in provider.queries) == 3
+    assert product.name == "Orchard_2"
+    for unsafe in ("Unmentioned_2", "secret_2", "@Orchard_2", "https://t.me/Orchard_2"):
+        product.name = unsafe
+        provider = PreviewProvider()
+        assert await BroadResearchService(store, provider).discover_preview(product, icps) is None
+        assert provider.queries == []
+
+
+async def test_language_edit_during_a_telegram_preview_stops_before_a_second_call():
+    from app.product_revisions import product_revision
+
+    product, icps = _telegram_case()
+    key = str(product.id)
+    data = product.model_dump(mode="json")
+    data["revision_id"] = icps.product_revision_id = product_revision(data)
+    store = MemoryRuntimeStateStore()
+    store.put("product_intake", key, {"product": data})
+
+    class LanguageEdit(PreviewProvider):
+        async def search(self, query, limit=5):
+            store.put("product_intake", key, {"product": {**data, "telegram_search_languages": ["en"]}})
+            return await super().search(query, limit)
+
+    provider = LanguageEdit()
+    with pytest.raises(ValueError, match="PRODUCT_CHANGED_DURING_ANALYSIS"):
+        await BroadResearchService(store, provider).discover_preview(product, icps)
+    assert len(provider.queries) == 1
