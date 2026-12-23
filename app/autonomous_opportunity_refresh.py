@@ -63,6 +63,7 @@ from app.telegram_opportunity_preflight import (
     telegram_opportunity_preflight_service,
 )
 from app.telegram_participation_target import TelegramParticipationMode, latest_linked_comment_target
+from app.telegram_previous_group_drafts import restore_group_reviews
 from app.telegram_processed_targets import (
     telegram_target_dispositions,
     telegram_target_key,
@@ -545,6 +546,7 @@ class AutonomousOpportunityRefreshService:
                 self._store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, key, record)
             if project_id is not None and plays and record["telegram_play_ids"]:
                 restore_channel_comments(self._store, project_id, candidate.product_id, preflight, record)
+                restore_group_reviews(self._store, project_id, candidate.product_id, record)
             return record
 
     async def _join_newly_checked_groups(

@@ -954,6 +954,13 @@ class DistributionActionDraftingService:
         if keys.intersection(processed_telegram_target_keys(
             distribution_execution_service._store, product.id, identity_id=identity_id,
         )):
+            if review_scope and play.status == "READY" and play.action_type == "STANDALONE_POST":
+                from app.telegram_group_draft_scope import ready_group_replacement_scope
+
+                if review_scope == ready_group_replacement_scope(
+                    distribution_execution_service._store, product.id, play,
+                ):
+                    return
             raise ValueError(
                 "Telegram target already has a prepared, attempted, skipped or executed "
                 "action for this identity; reconcile it instead of drafting again"

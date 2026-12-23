@@ -219,13 +219,35 @@ def _evaluate_review(
             continue
         if decision == "REPLACE":
             return "PROTECTED", None
-        decision = _replacement_decision(store, play, scope, group_url, action, exp, now)
+        if "telegram_group_original_identity" in meta and (
+            meta.get("telegram_group_original_identity") not in (None, str(scope.identity_id))
+            or meta.get("telegram_group_original_slot") not in (None, str(scope.campaign_slot_id))
+        ):
+            return "PROTECTED", None
+        previous = action
+        if not meta.get("telegram_group_review_only"):
+            from app.telegram_previous_group_drafts import previous_group_review
+
+            if (
+                play.status != "READY" or action.get("campaign_slot_id") != str(scope.campaign_slot_id)
+                or meta.get("telegram_target_entity_id") != scope.peer_id
+            ):
+                return "PROTECTED", None
+            recovered = previous_group_review(store, play.product_id, scope.project_id, action, exp, now)
+            if not recovered:
+                return "PROTECTED", None
+            previous, guards = recovered
+            if previous["operational_metadata"]["telegram_draft_account_id"] != str(scope.telegram_user_id):
+                return "PROTECTED", None
+            if new_id:
+                changes.extend(guards)
+        decision = _replacement_decision(store, play, scope, group_url, previous, exp, now)
         if decision != "REPLACE":
             return decision, None
         if new_id is None:
             continue
         archived = {**action, "status": "SKIPPED", "operational_metadata": {
-            **meta, "telegram_group_review_archived": True,
+            **previous["operational_metadata"], "telegram_group_review_archived": True,
             "telegram_group_replaced_at": now.isoformat(), "telegram_group_replaced_by": str(new_id),
         }}
         changes.extend([
@@ -256,9 +278,8 @@ def telegram_group_review_already_handled(store, play, scope) -> bool:
     return group_review_changes(store, play, scope) is None
 
 
-def pending_group_review_scopes(store, product_id):
-    """Pending replies and standalone messages reserve the same chat for this sender."""
-    reserved = set()
+def pending_group_reservations(store, product_id):
+    """Keep individual reservations distinguishable when recovering a missing plan."""
     for exp in store.list_namespace("distribution_experiment", match={"product_id": str(product_id)}):
         if exp.get("status") not in {"DRAFT", "APPROVED"}:
             continue
@@ -278,13 +299,18 @@ def pending_group_review_scopes(store, product_id):
             project, account = profile.get("customer_project_id"), profile.get("telegram_user_id")
         target = group_destination(action.get("target_url"))
         if project and account and target:
-            reserved.add((str(project), str(account), target))
+            keys = {(str(project), str(account), target)}
             peer = group_peer_key(
                 meta.get("telegram_draft_entity_id") or meta.get("telegram_target_entity_id")
             )
             if peer:
-                reserved.add((str(project), str(account), peer))
-    return reserved
+                keys.add((str(project), str(account), peer))
+            yield exp, action, keys
+
+
+def pending_group_review_scopes(store, product_id):
+    """Pending replies and standalone messages reserve the same chat for this sender."""
+    return {key for _, _, keys in pending_group_reservations(store, product_id) for key in keys}
 
 
 def pending_group_review_opportunities(store, product_id):

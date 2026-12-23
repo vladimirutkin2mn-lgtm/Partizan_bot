@@ -8,7 +8,7 @@ from enum import StrEnum
 from typing import Literal, Protocol
 
 from app.config import Settings, get_settings
-from app.telegram_public_post_links import referenced_public_communities, referenced_public_posts
+from app.telegram_public_post_links import message_references
 
 ACTION_TARGET_FRESHNESS_SECONDS = 14 * 24 * 60 * 60
 # Older group observations could count membership events as recent activity.
@@ -99,6 +99,7 @@ class TelegramRecentContext:
     album_caption_source_id: int | None = None
     album_members_inspected: int = 1
     linked_community_urls: tuple[str, ...] = ()
+    linked_url_exclusions: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -614,6 +615,7 @@ class TelethonTelegramResearchTransport:
                         text = str(caption_source.message).strip()
             message_url = f"{canonical_url}/{message_id}"
             matched = tuple(sorted(terms & self._tokens(text))[:12])
+            posts, communities, exclusions = message_references(caption_source, own_handle=username)
             recent.append(
                 TelegramRecentContext(
                     message_id=message_id,
@@ -623,11 +625,9 @@ class TelethonTelegramResearchTransport:
                     matched_terms=matched,
                     source_text_chars=len(text),
                     text_truncated=len(text) > SAVED_TELEGRAM_POST_MAX_CHARS,
-                    linked_post_urls=referenced_public_posts(
-                        caption_source,
-                        own_handle=username,
-                    ),
-                    linked_community_urls=referenced_public_communities(caption_source, own_handle=username),
+                    linked_post_urls=posts,
+                    linked_community_urls=communities,
+                    linked_url_exclusions=tuple(exclusions.items()),
                     media_present=getattr(message, "media", None) is not None,
                     media_kind=(
                         type(message.media).__name__[:80]

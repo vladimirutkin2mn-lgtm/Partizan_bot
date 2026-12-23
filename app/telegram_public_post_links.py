@@ -6,6 +6,7 @@ A linked post is a research lead, NOT a verified target or permission to send.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from urllib.parse import urlsplit
 
 _LINK = re.compile(
@@ -46,30 +47,19 @@ def _attached_urls(message):
                     yield str(target.url)
 
 
+def excluded_link_reason(path: str, handle: str = "") -> str:
+    """Non-sensitive reason only. Never retain private invite paths or parameters."""
+    first = path.lstrip("/").partition("/")[0].casefold()
+    if first.startswith("+") or first in {"joinchat", "c", "privatepost"}:
+        return "private"
+    return "bot" if handle.endswith("bot") else "unsupported"
+
+
 def referenced_public_communities(
     message: object, *, own_handle: str, max_refs: int = 6,
 ) -> tuple[str, ...]:
     """Only direct public destinations hidden behind text or buttons. Never follow the URL."""
-    found: dict[str, None] = {}
-    for raw in _attached_urls(message):
-        if len(found) >= max_refs:
-            break
-        if not raw.lower().startswith(("https://", "t.me/", "telegram.me/")):
-            continue
-        try:
-            parsed = urlsplit(raw if raw.lower().startswith("https://") else "https://" + raw)
-        except ValueError:
-            continue
-        if parsed.scheme != "https" or parsed.netloc.lower() not in {"t.me", "telegram.me"}:
-            continue
-        match = _COMMUNITY.fullmatch(parsed.path)
-        if not match:
-            continue
-        handle = match[1].casefold()
-        if handle != own_handle.casefold() and is_community_candidate(handle):
-            # Do not store tracking parameters, fragments, or the underlying button.
-            found[f"https://t.me/{handle}"] = None
-    return tuple(found)
+    return message_references(message, own_handle=own_handle, max_refs=max_refs)[1]
 
 
 def canonical_public_post(raw: object, *, exclude_handle: str = "") -> str | None:
@@ -103,15 +93,51 @@ def referenced_public_posts(
     message: object, *, own_handle: str, max_refs: int = 6,
 ) -> tuple[str, ...]:
     """Read native body, hyperlink entities and URL buttons, not older posts."""
-    candidates: list[str] = []
-    body = str(getattr(message, "message", "") or "")
-    candidates.extend(match.group(0) for match in _LINK.finditer(body))
-    candidates.extend(_attached_urls(message))
-    found: list[str] = []
-    for raw in candidates:
-        normalized = canonical_public_post(raw, exclude_handle=own_handle)
-        if normalized and normalized not in found:
-            found.append(normalized)
-            if len(found) >= max_refs:
-                break
-    return tuple(found)
+    return message_references(message, own_handle=own_handle, max_refs=max_refs)[0]
+
+
+def message_references(
+    message: object, *, own_handle: str, max_refs: int = 6,
+) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, int]]:
+    """Keep only public URLs and counts of discarded Telegram button/entity links.
+
+    The visible text is counted by the registry scan, not by this transport.
+    Preserve the independent limits and ordering of posts and communities.
+    """
+    own = own_handle.casefold()
+    posts: dict[str, None] = {}
+    peers: dict[str, None] = {}
+    dropped: Counter[str] = Counter()
+    for match in _LINK.finditer(str(getattr(message, "message", "") or "")):
+        if len(posts) >= max_refs:
+            break
+        post = canonical_public_post(match.group(), exclude_handle=own)
+        if post:
+            posts[post] = None
+    for raw in _attached_urls(message):
+        post = canonical_public_post(raw)
+        if post:
+            normalized, destinations = post, posts
+        else:
+            if not raw.lower().startswith(("https://", "http://", "t.me/", "telegram.me/")):
+                continue
+            try:
+                url = urlsplit(raw if raw.lower().startswith(("https://", "http://")) else "https://" + raw)
+            except ValueError:
+                continue
+            if url.netloc.lower() not in {"t.me", "telegram.me"}:
+                continue
+            match = _COMMUNITY.fullmatch(url.path)
+            if url.scheme != "https" or not match or not is_community_candidate(match[1].casefold()):
+                dropped[excluded_link_reason(url.path, match[1].casefold() if match else "")] += 1
+                continue
+            normalized, destinations = f"https://t.me/{match[1].casefold()}", peers
+        if normalized.split("/")[3] == own:
+            dropped["self_link"] += 1
+        elif normalized in destinations:
+            dropped["duplicate"] += 1
+        elif len(destinations) >= max_refs:
+            dropped["deferred"] += 1
+        else:
+            destinations[normalized] = None
+    return tuple(posts), tuple(peers), dict(dropped)

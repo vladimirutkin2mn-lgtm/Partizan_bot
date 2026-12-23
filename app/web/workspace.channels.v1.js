@@ -1213,6 +1213,9 @@
       : action.review_publish_blocker || 'Choose Use my account in channel settings to publish. Viewing this draft does not approve or send it.';
     $('community-action-policy-note').textContent = !canPublish
       ? (savedOnly ? savedPolicy : blockedPolicy)
+      : action.platform === 'TELEGRAM' && !comment && action.review_restored === true
+      ? tr('This group draft was restored from a previous plan. Check the text and destination before confirming again.',
+        'Текст для группы вернулся из прошлого плана. Проверьте сообщение и адресата перед повторным подтверждением.')
       : comment && action.review_restored === true
       ? tr('This comment was restored from a previous plan. Review the text and confirm it again before sending.',
         'Комментарий вернулся из прошлого плана. Проверьте текст и заново подтвердите отправку.')

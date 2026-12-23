@@ -506,7 +506,7 @@
         return [summary, searchLanguages(stage)].filter(Boolean).join(' · ').replace(/\.$/, '');
       });
     const links = sources.find(stage => stage.stage === 'registry')?.linked_community_count;
-    if (links > 0) detail.unshift(tr(`${countText(links, 'new community reference')} saved for verification`,`На проверку добавлено ссылок на сообщества · ${links}`));
+    if (isCount(links) && links > 0) detail.unshift(tr(`${countText(links, 'new community reference')} saved for verification`,`На проверку добавлено ссылок на сообщества · ${links}`));
     const prospectText = time ? tr(`Additional community search · ${time} MSK. ${detail.join('. ')}`,`Дополнительный поиск сообществ · ${time} МСК. ${detail.join('. ')}`) : '';
     setOptionalText(result.querySelector('[data-additional-community-search]'), prospectText);
     const counts = result.querySelector('[data-latest-search-counts]');
@@ -774,6 +774,38 @@
     renderSources(panel, data);
   };
 
+  const linkDiagnostics = stage => {
+    const links = stage?.stage === 'registry' && stage.link_diagnostics;
+    if (!links) return '';
+    const reasons = {
+      duplicate: tr('Repeated destinations', 'Повторные ссылки на тот же адрес'),
+      self_link: tr('Links back to the source', 'Ссылки на само сообщество'),
+      restricted: tr('Restricted communities', 'Сообщества с ограничениями'),
+      private: tr('Private links and invites', 'Закрытые ссылки и приглашения'),
+      bot: tr('Bot links', 'Ссылки на ботов'),
+      unsupported: tr('Service or unsupported links', 'Служебные или неподдерживаемые ссылки'),
+      deferred: tr('Over the link limit', 'Сверх лимита ссылок'),
+    };
+    // Each link in this snapshot has exactly one outcome. Never fill gaps in an older report with zeros.
+    const outcomes = ['added', 'known', ...Object.keys(reasons)];
+    if (!['sources', 'found', ...outcomes].every(key => isCount(links[key]))
+        || outcomes.reduce((sum, key) => sum + links[key], 0) !== links.found
+        || (!links.sources && links.found)
+        || (stage.linked_community_count != null && links.added !== stage.linked_community_count)) return '';
+    const summary = links.sources ? [
+      tr('Communities scanned', 'Проверено сообществ') + ' · ' + links.sources,
+      tr('Telegram links found', 'Найдено ссылок Telegram') + ' · ' + links.found,
+      tr('Already in the registry', 'Уже в базе') + ' · ' + links.known,
+      tr('New addresses saved for verification', 'Новых адресов добавлено для проверки') + ' · ' + links.added,
+    ].join('. ') : tr('No suitable communities to scan for links.', 'Нет подходящих сообществ для поиска по ссылкам.');
+    const breakdown = Object.entries(reasons).filter(([key]) => links[key])
+      .map(([key, label]) => label + ' · ' + links[key]).join('. ');
+    return `<div data-link-diagnostics data-i18n-ignore>
+      <small><b>${tr('Links in saved posts, buttons and descriptions', 'Ссылки в сохранённых постах, кнопках и описаниях')}</b></small>
+      <small>${escapeHtml(summary)}</small>${breakdown ? `<small>${escapeHtml(breakdown)}</small>` : ''}
+    </div>`;
+  };
+
   const stageCounts = stage => {
     const parts = [];
     const batch = stage.registry_batch;
@@ -802,9 +834,10 @@
       if (handles.length) parts.push(tr('New public communities found', 'Новые публичные сообщества')
         + ' · ' + handles.map(name => '@' + name).join(', '));
     }
-    if (stage.linked_community_count > 0)
+    const links = linkDiagnostics(stage);
+    if (!links && isCount(stage.linked_community_count) && stage.linked_community_count > 0)
       parts.push(tr('New community links found', 'Найдено новых ссылок на сообщества') + ' · ' + stage.linked_community_count);
-    return parts.map(part => `<small>${escapeHtml(part)}</small>`).join('');
+    return parts.map(part => `<small>${escapeHtml(part)}</small>`).join('') + links;
   };
 
   const renderSources = (panel, data) => {
@@ -855,6 +888,11 @@
         started:lastQuery.started_at, stages:[queryStage], queryOnly:true,
       });
     }
+    const extra = data?.additional_community_search;
+    const extraTime = statusTime(extra?.started_at);
+    const extraLinks = extraTime && Array.isArray(extra.stages)
+      ? linkDiagnostics(extra.stages.find(stage => stage?.stage === 'registry')) : '';
+    const showHeadings = batches.length > 1 || Boolean(extraLinks) || batches[0]?.queryOnly;
     if (!batches.length) {
       count.textContent = data?.additional_community_search ? tr('No target check yet','Проверок пока нет') : tr('Not started','Не запущено');
       const empty = data?.additional_community_search
@@ -869,11 +907,15 @@
           ? tr('Saved run completed','Проход завершён') : tr('Saved run incomplete','Проход не завершён');
       list.innerHTML = batches.map(batch => {
         const stamp = statusTime(batch.started);
-        const heading = batches.length > 1 || batch.queryOnly ? `<strong>${batch.title} · ${escapeHtml(stamp)}</strong>` : '';
+        const heading = showHeadings ? `<strong>${batch.title} · ${escapeHtml(stamp)}</strong>` : '';
         return heading + rows(batch.stages);
       }).join('');
     }
-    const lastRun = batches.length === 1 && !batches[0].queryOnly ? statusTime(batches[0].started) : '';
+    if (extraLinks) {
+      const title = tr('Additional community search', 'Дополнительный поиск сообществ');
+      list.insertAdjacentHTML('beforeend', `<strong>${title} · ${escapeHtml(extraTime)}</strong><div class="tg-discovery-row">${extraLinks}</div>`);
+    }
+    const lastRun = batches.length === 1 && !showHeadings ? statusTime(batches[0].started) : '';
     meta.textContent = lastRun ? tr('Saved run started · ','Начало прохода · ') + lastRun : '';
   };
 

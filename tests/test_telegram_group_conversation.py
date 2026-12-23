@@ -40,12 +40,13 @@ NEXT_STATEMENT = "В новом клубе стало тише, можно по�
 def _refresh(
     m, monkeypatch, text=QUESTION, number=42, *, access="READY", adaptive=False, duplicate=False,
     group_access="READY", refresh_status="VERIFIED", from_cache=False, access_reason=None,
+    expected_draftable=0, published_at=None,
 ):
     project = UUID(m.identity.profile_config["customer_project_id"])
     now = datetime.now(UTC)
     message = {
         "url": f"{GROUP_URL}/{number}", "message_id": number, "text": text,
-        "published_at": (now - timedelta(minutes=3)).isoformat(),
+        "published_at": published_at or (now - timedelta(minutes=3)).isoformat(),
     }
     meta = {**m.group.metadata, "recent_context": [message], "source_checked_at": now.isoformat()}
     group = m.group.model_copy(update={"id": uuid4(), "metadata": meta})
@@ -104,7 +105,7 @@ def _refresh(
     [result] = asyncio.run(service.run_once(product_id=m.product.id, force=True))
     assert result["status"] == "REFRESHED", result
     assert result["adaptive_discovery_rounds"] == (2 if adaptive else 1)
-    assert result["telegram_draftable_target_count"] == 0
+    assert result["telegram_draftable_target_count"] == expected_draftable
     [row] = result["telegram_target_selection"]["targets"]
     assert row["handle"] == HANDLE
     assert len(calls) == 1, calls

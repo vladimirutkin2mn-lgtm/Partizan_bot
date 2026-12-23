@@ -1557,6 +1557,62 @@ test('Telegram search languages distinguish query intent from saved text evidenc
   assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
 });
 
+test('Telegram link diagnostics explain each pass separately in both locales without exposing addresses', async t => {
+  const activity = activityExample();
+  const empty = {sources:4,found:0,known:0,added:0,duplicate:0,self_link:0,restricted:0,private:0,bot:0,unsupported:0,deferred:0};
+  const registry = stats => ({stage:'registry', label:'Saved communities', status:'COMPLETED',
+    candidate_count:18, linked_community_count:stats.added, link_diagnostics:stats});
+  const first = registry({sources:6,found:12,known:2,added:3,duplicate:1,self_link:1,restricted:1,private:1,bot:1,
+    unsupported:1,deferred:1,raw:'https://t.me/+hiddenToken'});
+  const second = registry(empty);
+  const result = {completed_at:activity.last_success_at, rounds:[
+    {started_at:activity.last_attempt_at, stages:[first]}, {started_at:activity.last_success_at, stages:[second]},
+  ]};
+  const data = {activity, latest_search:result, last_run_complete:true, last_run_at:activity.last_success_at,
+    stages:[second], additional_community_search:{started_at:activity.last_publication_at, stages:[registry({...empty,sources:0})]}};
+  const ui = await open('/workspace', {query:'?project=project-1',fixture:acquisitionFixture(),
+    respond:call => call.url.endsWith('/telegram-discovery') ? data : undefined});
+  t.after(ui.close);
+  const {d,w} = ui;
+  const detail = d.querySelector('.discovery-source-details');
+  detail.open = true;
+  const scans = () => [...detail.querySelectorAll('[data-link-diagnostics]')].map(row => row.textContent);
+  assert.equal(scans().length,3);
+  assert.match(scans()[0],/Communities scanned · 6.*Telegram links found · 12.*Already in the registry · 2.*saved for verification · 3/);
+  assert.match(scans()[0],/Repeated destinations · 1.*Links back to the source · 1.*Restricted communities · 1.*Private links and invites · 1.*Bot links · 1.*unsupported links · 1.*Over the link limit · 1/);
+  assert.match(scans()[1],/Communities scanned · 4.*Telegram links found · 0/);
+  assert.doesNotMatch(scans()[1],/Over the link limit|invites/);
+  assert.match(detail.textContent,/Additional community search · .*MSK.*No suitable communities to scan for links/s);
+  assert.doesNotMatch(detail.innerHTML,/hiddenToken|New community links found|Joined and verified/);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.equal(detail.open,true);
+  assert.match(scans()[0],/Проверено сообществ · 6.*Найдено ссылок Telegram · 12.*Уже в базе · 2.*добавлено для проверки · 3/);
+  assert.match(scans()[0],/Повторные ссылки.*Ссылки на само сообщество.*с ограничениями.*приглашения.*на ботов.*неподдерживаемые ссылки.*Сверх лимита ссылок/);
+  assert.match(scans()[1],/Проверено сообществ · 4.*Найдено ссылок Telegram · 0/);
+  assert.match(detail.textContent,/Дополнительный поиск сообществ · .*МСК.*Нет подходящих сообществ для поиска по ссылкам/s);
+  assert.doesNotMatch(detail.innerHTML,/hiddenToken|Communities scanned|Telegram links found/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('incomplete Telegram link reports never turn into an observed zero or reveal malformed values', async t => {
+  const stage = {stage:'registry', label:'Saved communities', status:'COMPLETED', candidate_count:10};
+  const invalid = {sources:3,found:1,known:0,added:0,duplicate:0,self_link:0,restricted:0,private:0,bot:0,unsupported:0,deferred:0};
+  const data = {activity:activityExample(), stages:[
+    {...stage,linked_community_count:2}, {...stage,linked_community_count:0},
+    {...stage,link_diagnostics:invalid}, {...stage,link_diagnostics:{...invalid,known:1,bot:'privateToken'}},
+    {...stage,link_diagnostics:{sources:3,found:0}}, {...stage,link_diagnostics:{...invalid,known:1},stage:'native'},
+  ]};
+  const ui = await open('/workspace', {query:'?project=project-1',fixture:acquisitionFixture(),
+    respond:call => call.url.endsWith('/telegram-discovery') ? data : undefined});
+  t.after(ui.close);
+  const detail = ui.d.querySelector('.discovery-source-details');
+  assert.equal(detail.querySelector('[data-link-diagnostics]'),null);
+  assert.match(detail.textContent,/New community links found · 2/);
+  assert.doesNotMatch(detail.innerHTML,/privateToken|New community links found · 0|Telegram links found|Already in the registry/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
 test('latest Telegram search separates access checks, source coverage and the current review queue', async t => {
   const data = acquisitionFixture(); data.autopilot.autopilot_status = 'ACTIVE';
   const activity = activityExample();
@@ -4929,6 +4985,23 @@ test('Search separates eligible posts and conversations from pending comments an
   assert.match(list.textContent,/@closed_channel.*не было связанного обсуждения/s);
   assert.equal(list.querySelector('a,button'),null);
   assert.deepEqual(mutations(ui),[]);assert.deepEqual(ui.errors,[]);
+});
+
+test('A restored group draft is identified and still needs confirmation', async t => {
+  const ui = await reviewFixture(() => [{...reviewComment, action_type:'STANDALONE_POST',
+    review_only:true, review_restored:true, target_url:'https://t.me/sample_space'}]);
+  t.after(ui.close);
+  const {d,w} = ui;
+  const queue = d.getElementById('workspace-review-queue');
+  assert.match(queue.textContent, /Restored · confirm again/);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value='ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.match(queue.textContent, /Из прошлого плана · подтвердите заново/);
+  queue.querySelector('button').click();
+  assert.match(d.getElementById('community-action-policy-note').textContent, /Текст для группы вернулся/);
+  assert.equal(d.getElementById('community-action-confirm').checked, false);
+  assert.equal(d.getElementById('community-action-publish').disabled, true);
+  assert.deepEqual(mutations(ui), []); assert.deepEqual(ui.errors, []);
 });
 
 test('A restored channel comment requires fresh confirmation and a lost check blocks it again', async t => {

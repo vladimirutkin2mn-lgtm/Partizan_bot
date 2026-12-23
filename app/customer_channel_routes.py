@@ -534,7 +534,10 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 ),
                 saved_from_previous_plan=archived or (pending and item is None and not review_only),
                 review_archived=archived,
-                review_restored=eligible and bool(metadata.get("telegram_comment_previous_play")),
+                review_restored=eligible and bool(
+                    metadata.get("telegram_comment_previous_play")
+                    or metadata.get("telegram_group_original_identity")
+                ),
                 review_only=review_only,
                 review_queue_eligible=eligible,
                 review_edit_allowed=(
@@ -1499,7 +1502,7 @@ async def publish_customer_telegram_action(
             # Never rewrite publisher provenance or enter the operator-request scope.
             if reviewed.review_restored and payload.expected_telegram_user_id is None:
                 raise CustomerTelegramClientPublishError(
-                    "Confirm the Telegram account for this restored comment."
+                    "Confirm the Telegram account for this restored draft."
                 )
             if is_telegram_group_review_only(action):
                 if payload.expected_telegram_user_id is None:

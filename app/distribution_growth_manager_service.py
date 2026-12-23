@@ -296,7 +296,14 @@ class InMemoryDistributionGrowthManagerService:
                 if used and target_url and used.intersection(
                     telegram_target_keys(play.action_type, target_url, peer)
                 ):
-                    continue
+                    # Standalone posts share the chat URL even after the topic changes.
+                    # Only the verified manual replacement may supersede that reservation.
+                    if not (
+                        include_telegram_review_drafts and play.status == DistributionPlayStatus.READY
+                        and mode == "STANDALONE_POST"
+                        and group_review_candidate(self._store, product_id, play)
+                    ):
+                        continue
             signals = metadata.get("research_signals")
             learning_adjustment, learning_reason = self._learning_adjustment(
                 play,

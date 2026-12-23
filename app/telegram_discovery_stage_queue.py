@@ -19,6 +19,7 @@ from hashlib import sha256
 from uuid import uuid4
 
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_linked_community_leads import public_link_diagnostics
 
 TELEGRAM_DISCOVERY_STAGE_NAMESPACE = "telegram_discovery_stage"
 TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE = "telegram_discovery_latest_run"
@@ -318,11 +319,14 @@ class TelegramDiscoveryStageQueue:
             self._record_prospecting()
         return row
 
-    def record_linked_leads(self, count: int) -> None:
+    def record_linked_leads(self, count: int, *, diagnostics: dict | None = None) -> None:
         self.start()
         key = self._key("registry")
         row = self._store.get(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, key)
         row["linked_community_count"] = count
+        row.pop("link_diagnostics", None)
+        if evidence := public_link_diagnostics("registry", count, diagnostics):
+            row["link_diagnostics"] = evidence
         self._store.put(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, key, row)
 
     def _record_prospecting(self) -> None:
