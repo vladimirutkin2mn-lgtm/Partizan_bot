@@ -555,3 +555,115 @@ def test_malformed_searxng_diagnostics_never_recorded(changes):
         "surface": "CHANNEL", "found_count": 7, "staged_count": 1, **changes,
     })
     assert "searxng" not in queue.snapshot()["stages"][0]
+
+
+def test_owner_sees_latest_worker_attempt_and_reserve_without_credentials_or_raw_results():
+    owner = TestClient(app)
+    project = _register(owner, "web-reserve@example.com")
+    product = _product_for(project.project_id)
+    store = get_runtime_store()
+    url = f"/customer/workspace/{project.project_id}/telegram-discovery"
+    now = datetime.now(UTC)
+    response = {
+        "attempted": True, "engine": "bing", "surface": "CHANNEL", "language": "ru",
+        "query_kind": "POSTS", "status": "RESERVED", "found_count": 16, "reserved_count": 12,
+        "reserve_size": 20, "recorded_at": (now - timedelta(minutes=10)).isoformat(),
+    }
+    good = {"attempts": 3, "completed": 2, "errors": 1, "reserved": 22, "released": 4}
+    since = (now - timedelta(hours=8)).isoformat()
+    state = {
+        "project_id": str(project.project_id), "reserve_size": 18, "stats_since": since,
+        "reserve": ["private_value"], "last_result": {**response, "query": "private_value"},
+        "stats": {
+            "POSTS": {**good, "term": "private_value"}, "CHANNEL": {**good, "attempts": 1},
+            "WEB": {**good, "errors": True}, "GROUP": {**good, "released": 30},
+            "RELATED": {**good, "reserved": 41}, "private_value": good,
+        },
+    }
+    for other in (None, str(uuid4())):
+        store.put("telegram_searxng_discovery", str(product), {**state, "project_id": other})
+        assert "searxng" not in str(owner.get(url).json())
+    store.put("telegram_searxng_discovery", str(product), state)
+    payload = owner.get(url).json()
+    assert payload["last_searxng"] == response
+    assert payload["searxng_summary"] == {"reserve_size": 18, "stats_since": since, "stats": {"POSTS": good}}
+    assert payload["stages"] == [] and payload["latest_search"] is None
+    assert "private_value" not in str(payload)
+    assert store.get("telegram_searxng_discovery", str(product)) == state
+
+    queue = TelegramDiscoveryStageQueue(store, product)
+    queue.record_searxng({"attempted": False, "status": "RELEASED", "staged_count": 2, "reserve_size": 18})
+    payload = owner.get(url).json()
+    assert payload["last_searxng"] == response
+    released = payload["stages"][0]["searxng"]
+    assert not released["attempted"] and released["staged_count"] == 2 and "found_count" not in released
+
+    queue.record_searxng({**response, "recorded_at": datetime.now(UTC).isoformat(), "query_kind": "WEB"})
+    assert owner.get(url).json()["last_searxng"]["query_kind"] == "WEB"
+    store.put(CUSTOMER_PROJECT_NAMESPACE, "other", {"id": "other", "product_id": str(product)})
+    assert "searxng" not in str(owner.get(url).json())
+
+
+@pytest.mark.parametrize("status", ["ENGINE_BLOCKED", "ENGINE_RATE_LIMITED", "ENGINE_UNAVAILABLE"])
+def test_searxng_engine_pause_is_distinct_from_project_schedule(status):
+    queue = TelegramDiscoveryStageQueue(MemoryRuntimeStateStore(), uuid4())
+    now = datetime.now(UTC)
+    retry, due = (now + timedelta(days=2)).isoformat(), (now + timedelta(hours=2)).isoformat()
+    queue.record_searxng({
+        "attempted": True, "engine": "duckduckgo", "language": "en", "surface": "GROUP",
+        "query_kind": "RELATED", "status": status, "engine_retry_at": retry, "next_attempt_at": due,
+        "reserved_count": 0, "found_count": 0, "error": "private",
+    })
+    info = queue.snapshot()["stages"][0]["searxng"]
+    assert info["engine_retry_at"] == retry and info["next_attempt_at"] == due
+    assert "found_count" not in info and "reserved_count" not in info and "private" not in str(info)
+
+
+@pytest.mark.parametrize("status", ["WRONG_TURN", "RESERVE_FULL", "SUFFICIENT"])
+def test_skipped_worker_checks_do_not_imply_an_attempt(status):
+    queue = TelegramDiscoveryStageQueue(MemoryRuntimeStateStore(), uuid4())
+    queue.record_searxng({"attempted": False, "status": status, "staged_count": 0, "reserved_count": 1})
+    info = queue.snapshot()["stages"][0]["searxng"]
+    assert info["status"] == status and set(info) == {"status", "attempted", "recorded_at"}
+
+
+@pytest.mark.parametrize("bad", [
+    {"query_kind": "private"}, {"reserved_count": 5}, {"reserved_count": True}, {"reserve_size": 51},
+    {"reserve_size": 2}, {"status": "RELEASED", "attempted": False, "staged_count": 0},
+    {"status": "NO_PUBLIC_LINKS"}, {"status": "NO_NEW_COMMUNITIES"}, {"status": "STAGED_UNVERIFIED"},
+])
+def test_invalid_reserve_records_are_omitted(bad):
+    queue = TelegramDiscoveryStageQueue(MemoryRuntimeStateStore(), uuid4())
+    queue.start()
+    queue.record_searxng({
+        "attempted": True, "engine": "bing", "language": "ru", "surface": "GROUP", "query_kind": "GROUP",
+        "status": "RESERVED", "found_count": 4, "reserved_count": 3, "reserve_size": 16, **bad,
+    })
+    assert "searxng" not in queue.snapshot()["stages"][0]
+
+
+def test_searxng_background_transfer_is_distinct_from_missing_or_future_attempts():
+    store, project, product = MemoryRuntimeStateStore(), uuid4(), uuid4()
+    store.put(CUSTOMER_PROJECT_NAMESPACE, str(project), {"id": str(project), "product_id": str(product)})
+    now = datetime.now(UTC)
+    future = (now + timedelta(minutes=15)).isoformat()
+    transfer = {
+        "attempted": False, "status": "RELEASED", "recorded_at": now.isoformat(),
+        "staged_count": 3, "reserve_size": 0,
+    }
+    store.put("telegram_searxng_discovery", str(product), {
+        "project_id": str(project), "stats_since": future, "reserve_size": True,
+        "stats": {"WEB": {"attempts": 2, "completed": 2, "errors": 0, "reserved": 3, "released": 3}},
+        "last_result": {
+            "attempted": True, "status": "NO_PUBLIC_LINKS", "language": "ru", "surface": "CHANNEL",
+            "query_kind": "WEB", "engine": "bing", "found_count": 0, "reserved_count": 0,
+            "reserve_size": 0, "recorded_at": future,
+        },
+        "last_release": {**transfer, "addresses": ["private_value"]},
+    })
+    view = CustomerTelegramDiscoveryService(store)
+    before = view.for_project(project, now=now)
+    assert before.last_searxng is None and before.searxng_summary == {"last_release": transfer}
+    after = view.for_project(project, now=now + timedelta(minutes=20))
+    assert after.last_searxng["status"] == "NO_PUBLIC_LINKS" and after.last_searxng["reserved_count"] == 0
+    assert "staged_count" not in after.last_searxng and after.searxng_summary["stats_since"] == future

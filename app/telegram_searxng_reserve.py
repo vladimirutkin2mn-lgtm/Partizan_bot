@@ -1,0 +1,107 @@
+"""A private backlog of public addresses. No Telegram client or LLM is used."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+from app.customer_telegram_activity import timestamp
+from app.telegram_community_registry import TelegramCommunityRegistry
+from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
+from app.telegram_public_post_links import is_community_candidate
+
+SEARXNG_RUN = "telegram_searxng_discovery"
+CAPACITY = 50
+# Several adaptive passes and worker restarts cannot multiply the review batch.
+REVIEW_INTERVAL = timedelta(hours=6)
+
+
+def add_stats(state, kind, **increments):
+    stats = dict(state.get("stats", {}))
+    counts = {"attempts": 0, "completed": 0, "errors": 0, "reserved": 0, "released": 0}
+    counts.update(stats.get(kind, {}))
+    for name, amount in increments.items():
+        counts[name] += amount
+    stats[kind] = counts
+    return {**state, "stats": stats}
+
+
+def reserve(store, candidate, state, handles, plan, engine, now):
+    registry = TelegramCommunityRegistry(store)
+    restrictions = TelegramCommunityRestrictionMemory(store)
+    entries = list(state.get("reserve", []))
+    known = {row["handle"] for row in entries}
+    before = len(entries)
+    for handle in handles:
+        if len(entries) >= CAPACITY:
+            break
+        if (handle in known or not is_community_candidate(handle)
+                or registry.knows_public_handle(candidate.key, handle)
+                or restrictions.get(candidate.project, handle)):
+            continue
+        entries.append({
+            "handle": handle, "observed_at": now.isoformat(), "query_kind": plan.kind,
+            "surface": plan.surface, "language": plan.language, "engine": engine,
+        })
+        known.add(handle)
+    return {**state, "reserve": entries, "reserve_size": len(entries)}, len(entries) - before
+
+
+def can_release(state, now):
+    due = timestamp(state.get("release_due"))
+    return bool(state.get("reserve")) and (not due or now >= due)
+
+
+def release(store, candidate, prior, now):
+    """Transfer only a measured shortage. The backlog and the registry commit together."""
+    if (not can_release(prior, now) or prior.get("scope") != candidate.scope
+            or prior.get("released_for") == candidate.measured_at or not candidate.demand.needed):
+        return
+    registry = TelegramCommunityRegistry(store)
+    restrictions = TelegramCommunityRestrictionMemory(store)
+    # Bound pending work without permanently blocking the queue on a dead
+    # public address. An unresolved handle may never get a native snapshot.
+    pending = 0
+    for entry in registry.list_for_product(candidate.key):
+        meta = entry.get("metadata") or {}
+        released = timestamp(meta.get("searxng_released_at") or meta.get("searxng_observed_at"))
+        if (released and released > now - timedelta(days=1)
+                and meta.get("native_research_status") == "NOT_CHECKED"
+                and meta.get("handle") and not restrictions.get(candidate.project, meta["handle"])):
+            pending += 1
+    limit = candidate.demand.needed - pending
+    if limit <= 0:
+        return
+    # The query's intended format is a priority only. Telegram determines the true type later.
+    choices = sorted(prior["reserve"], key=lambda row: row["surface"] not in candidate.demand.gaps)
+    left, changes, seen = [], [], set()
+    state = prior
+    for row in choices:
+        handle = row["handle"]
+        if not is_community_candidate(handle) or handle in seen:
+            continue
+        if len(seen) >= limit:
+            left.append(row)
+            continue
+        if restrictions.get(candidate.project, handle):
+            continue
+        records = registry.research_rows_if_new(
+            product_id=candidate.key, handle=handle, title=handle, kind="UNKNOWN",
+            metadata={
+                "source_type": "SEARXNG", "searxng_observed_at": row["observed_at"],
+                "searxng_engine": row["engine"], "searxng_query_kind": row["query_kind"],
+                "searxng_language": row["language"], "searxng_released_at": now.isoformat(),
+            },
+        )
+        if records:
+            changes.extend((ns, key, None, value) for ns, key, value in records)
+            state = add_stats(state, row["query_kind"], released=1)
+            seen.add(handle)
+    updated = {**state, "reserve": left, "reserve_size": len(left)}
+    if seen:
+        updated["release_due"] = (now + REVIEW_INTERVAL).isoformat()
+        updated.update(released_for=candidate.measured_at, last_release={
+            "status": "RELEASED", "attempted": False, "staged_count": len(seen),
+            "reserve_size": len(left), "recorded_at": now.isoformat(),
+        })
+    # An alias claimed by native discovery in the meantime aborts the whole batch.
+    store.replace_snapshots([(SEARXNG_RUN, candidate.key, prior, updated), *changes])

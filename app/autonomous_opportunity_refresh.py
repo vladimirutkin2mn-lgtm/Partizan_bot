@@ -87,6 +87,7 @@ from app.telegram_search_requests import (
     TelegramSearchRequests,
 )
 from app.telegram_search_surfaces import missing_surfaces, target_language_allowed
+from app.telegram_searxng import scheduled_scope
 from app.telegram_sender_formats import reconcile_reviewed_sender
 from app.telegram_target_selection import SelectionTrace, TelegramTargetSelection, plan_blocker, selection_row
 from app.workspace_llm_attribution import is_scheduled_workspace_work, scheduled_workspace_llm_cost_context
@@ -341,6 +342,12 @@ class AutonomousOpportunityRefreshService:
                     requests.finish(key, request, "CANCELLED", datetime.now(UTC))
                     return {"product_id": key, "status": "NOT_DUE", "reason": "PROJECT_CHANGED"}
                 icps = await self._search_segments(project_id, candidate, product, recurring=consume_requests)
+                web_scope = None
+                if consume_requests:
+                    try:
+                        web_scope = scheduled_scope(self._store, product.id, project_id, started_at)
+                    except Exception as exc:
+                        logging.getLogger(__name__).warning("Web scope unavailable (%s)", type(exc).__name__)
                 if (
                     prepare_group_memberships
                     and project_id is not None
@@ -521,9 +528,12 @@ class AutonomousOpportunityRefreshService:
                 and not statuses
                 else None
             )
-            next_attempt = source_retry_at or (
-                completed_at + timedelta(seconds=interval_seconds)
-            )
+            regular = completed_at + timedelta(seconds=interval_seconds)
+            # The independent web queue may supply addresses while Telegram or
+            # the catalog is waiting. Keep their guards, never accelerate LLM work.
+            if web_scope and source_retry_at and source_retry_at > regular:
+                source_retry_at = None
+            next_attempt = source_retry_at or regular
             record = {
                 "product_id": str(candidate.product_id),
                 "status": "REFRESHED",
@@ -554,6 +564,8 @@ class AutonomousOpportunityRefreshService:
                 "last_success_at": completed_at.isoformat(),
                 "updated_at": completed_at.isoformat(),
             }
+            if web_scope:
+                record["telegram_searxng_scope"] = web_scope
             if membership:
                 record["telegram_group_membership"] = membership
             # Store only references to the exact source rounds and this generation's

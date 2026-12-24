@@ -1,4 +1,5 @@
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -69,6 +70,8 @@ def test_only_the_unscoped_recurring_worker_can_prepare_memberships(
         "app.autonomous_growth_worker.customer_autopilot_service.reconcile_safety_policy",
         lambda **kwargs: None,
     )
+    web = AsyncMock()
+    monkeypatch.setattr("app.telegram_searxng.scheduled_searxng", web)
     refresh, sweep = FakeRefreshService(), FakeSweepService()
     sweep.store.ephemeral = once  # Represent the recurring worker's required durable store.
     worker = AutonomousGrowthWorker(
@@ -87,3 +90,7 @@ def test_only_the_unscoped_recurring_worker_can_prepare_memberships(
         emit=lambda _: None,
     ) == 0
     assert refresh.calls == [(product_id, 21600, prepare_memberships, prepare_memberships)]
+    if prepare_memberships:
+        web.assert_awaited_once_with(sweep.store)
+    else:
+        web.assert_not_awaited()

@@ -181,3 +181,39 @@ async def test_total_deadline_covers_streaming(monkeypatch):
     monkeypatch.setattr(api, "_TIMEOUT", 0.02)
     with pytest.raises(SearxngError, match="TIMEOUT"):
         await _search(httpx.Response(200, stream=Body(), headers={"Content-Type": "application/json"}))
+
+
+@pytest.mark.parametrize(("reason", "status"), [
+    ("too many requests", "ENGINE_RATE_LIMITED"),
+    ("Suspended: too many requests", "ENGINE_RATE_LIMITED"),
+    ("HTTP error 429", "ENGINE_RATE_LIMITED"),
+    ("Приостановлено: слишком много запросов", "ENGINE_RATE_LIMITED"),
+    ("access denied", "ENGINE_BLOCKED"),
+    ("HTTP error 403", "ENGINE_BLOCKED"),
+    ("Suspended: CAPTCHA", "ENGINE_BLOCKED"),
+    ("Приостановлено: доступ запрещён", "ENGINE_BLOCKED"),
+    ("КАПЧА", "ENGINE_BLOCKED"),
+    ("timeout", "ENGINE_UNAVAILABLE"),
+    ("HTTP error", "ENGINE_UNAVAILABLE"),
+    ("private upstream 14290", "ENGINE_UNAVAILABLE"),
+    ({"internal": "CAPTCHA"}, "ENGINE_UNAVAILABLE"),
+])
+async def test_single_engine_refusal_in_success_response_is_not_a_service_refusal(reason, status, caplog):
+    response = httpx.Response(200, headers={"Retry-After": "190000"}, json={
+        "results": [{"url": "https://t.me/do_not_enqueue"}],
+        "unresponsive_engines": [["bing", reason]],
+    })
+    with pytest.raises(SearxngError) as error:
+        await _search(response, engine="bing")
+    assert error.value.status == str(error.value) == status
+    assert error.value.retry_after_seconds == 190000
+    assert "private" not in caplog.text and QUERY not in caplog.text
+
+
+async def test_unrelated_engine_error_cannot_trigger_a_refusal_for_requested_engine():
+    response = httpx.Response(200, json={
+        "results": [], "unresponsive_engines": [["duckduckgo", "CAPTCHA"], ["bing", "timeout"]],
+    })
+    with pytest.raises(SearxngError) as error:
+        await _search(response, engine="bing")
+    assert error.value.status == "ENGINE_UNAVAILABLE"

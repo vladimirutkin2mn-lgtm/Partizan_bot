@@ -48,6 +48,8 @@
       .tg-discovery-list{display:grid;gap:7px}.tg-discovery-row{padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:rgba(0,0,0,.08)}
       .tg-discovery-row-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.tg-discovery-row-head b{font-size:11px;font-weight:650}.tg-discovery-row-head span{font-size:9px;color:var(--muted);font-weight:600}
       .tg-discovery-row p{margin:5px 0 0;color:var(--soft);font-size:10px;line-height:1.5}.tg-discovery-row small{display:block;margin-top:5px;color:var(--muted);font-size:9px;overflow-wrap:anywhere}
+      [data-searxng-summary] .results-performance-table thead th{overflow-wrap:anywhere;padding:6px 2px}
+      [data-searxng-summary] .results-performance-table tbody :is(td,th){padding:7px 2px}
       .tg-discovery-meta{margin:9px 0 0;color:var(--muted);font-size:10px;line-height:1.5}.tg-discovery-meta b{color:var(--soft);font-weight:650}
       .tg-discovery-row .tg-discovery-muted{color:var(--muted)}.tg-discovery-row .tg-discovery-warn{color:var(--warn)}
       .telegram-search-result{border-top:1px solid var(--rd-line,var(--line));margin-top:16px;padding-top:14px}
@@ -849,10 +851,51 @@
     return parts.map(part => `<small>${escapeHtml(part)}</small>`).join('') + links;
   };
 
+  const webKinds = () => ({
+    CHANNEL: tr('Channels', 'Каналы'), GROUP: tr('Groups', 'Группы'), POSTS: tr('Posts', 'Публикации'),
+    RELATED: tr('Related topics', 'Смежные темы'), WEB: tr('Other sites', 'Другие сайты'),
+  });
+
+  const webSummary = summary => {
+    if (!summary) return '';
+    const size = summary.reserve_size;
+    const balance = isCount(size) && size <= 50 ? tr('In reserve now', 'Сейчас в резерве') + ' · ' + size + ' / 50' : '';
+    const start = statusTime(summary.stats_since);
+    const rows = start && Object.entries(webKinds()).map(([kind,label]) => {
+      const record = summary.stats?.[kind];
+      if (!record) return '';
+      const {attempts, completed, errors, reserved, released} = record;
+      if (![attempts, completed, errors, reserved, released].every(isCount) || !attempts
+          || attempts !== completed + errors || released > reserved || reserved > completed * 20) return '';
+      const failed = errors ? '<small>' + tr('Incomplete', 'Не завершено') + ' · ' + errors + '</small>' : '';
+      return `<tr><th scope="row">${label}</th><td>${completed} / ${attempts}${failed}</td>
+        <td>${completed ? reserved : '—'}</td><td>${completed ? released : '—'}</td></tr>`;
+    }).join('');
+    if (!balance && !rows) return '';
+    const table = rows ? `<small>${tr('Since ', 'С ')}${escapeHtml(start)}</small>
+      <table class="results-performance-table" aria-label="${tr('SearXNG activity by search type', 'Результаты SearXNG по типу поиска')}">
+      <thead><tr><th scope="col">${tr('Search type','Тип поиска')}</th><th scope="col">${tr('Results / attempts','Ответы / попытки')}</th>
+      <th scope="col">${tr('Saved','В резерв')}</th><th scope="col">${tr('Queued','На проверку')}</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+      <small>${tr('Saved addresses wait in reserve until Telegram checks are needed.', 'Сохранённые адреса ждут в резерве. Partizan передаёт их на проверку в Telegram по мере необходимости.')}</small>` : '';
+    return `<div data-searxng-summary data-i18n-ignore class="tg-discovery-row"><div class="tg-discovery-row-head">
+      <b>SearXNG</b><span>${balance}</span></div>${table}</div>`;
+  };
+
   const webCheck = (info, now, shown) => {
-    if (!info || typeof info.attempted !== 'boolean' || shown.has(info.recorded_at)) return '';
+    if (!info || typeof info.attempted !== 'boolean' || typeof info.status !== 'string') return '';
+    // One worker pass can release previously saved addresses and make a new search at the same time.
+    const event = info.recorded_at + '/' + (info.attempted ? 'request' : info.status);
+    if (shown.has(event)) return '';
     const stamp = statusTime(info.recorded_at);
     const outcomes = {
+      RESERVED: tr('New addresses saved for later checks', 'Новые адреса сохранены в резерв'),
+      RELEASED: tr('Addresses from reserve queued for Telegram checks', 'Адреса из резерва переданы на проверку в Telegram'),
+      RESERVE_FULL: tr('The address reserve is full', 'Резерв адресов заполнен'),
+      SUFFICIENT: tr('Enough targets available', 'Доступных площадок пока достаточно'),
+      WRONG_TURN: tr('Waiting for the next turn', 'Проект ждёт своей очереди'),
+      ENGINE_BLOCKED: tr('The search engine denied access', 'Поисковая система ограничила доступ'),
+      ENGINE_RATE_LIMITED: tr('The search engine imposed a rate limit', 'Поисковая система ограничила частоту запросов'),
       STAGED_UNVERIFIED: tr('New addresses queued for Telegram checks', 'Новые адреса ждут проверки в Telegram'),
       NO_NEW_COMMUNITIES: tr('No new eligible addresses', 'Новых адресов для проверки нет'),
       NO_PUBLIC_LINKS: tr('No public Telegram links found', 'Публичных ссылок Telegram не найдено'),
@@ -870,27 +913,46 @@
     };
     if (!stamp || !Object.hasOwn(outcomes, info.status)) return '';
     const parts = [stamp];
+    const kinds = webKinds();
     if (info.attempted) {
       if (!['duckduckgo', 'bing'].includes(info.engine) || !['ru', 'en'].includes(info.language)
-          || !['CHANNEL', 'GROUP'].includes(info.surface)) return '';
-      parts.push(info.engine === 'bing' ? 'Bing' : 'DuckDuckGo', info.language.toUpperCase(),
-        info.surface === 'CHANNEL' ? tr('Channels', 'Каналы') : tr('Groups', 'Группы'));
+          || !['CHANNEL', 'GROUP'].includes(info.surface)
+          || (info.query_kind !== undefined && !Object.hasOwn(kinds, info.query_kind))) return '';
+      parts.push(info.engine === 'bing' ? 'Bing' : 'DuckDuckGo', info.language.toUpperCase(), kinds[info.surface]);
+      if (info.query_kind && info.query_kind !== info.surface) parts.push(kinds[info.query_kind]);
     }
-    const completed = ['STAGED_UNVERIFIED','NO_NEW_COMMUNITIES','NO_PUBLIC_LINKS'].includes(info.status);
+    const completed = ['STAGED_UNVERIFIED','RESERVED','NO_NEW_COMMUNITIES','NO_PUBLIC_LINKS'].includes(info.status);
+    const released = info.status === 'RELEASED';
+    const size = info.reserve_size, added = info.staged_count;
     if (completed) {
-      const found = info.found_count, added = info.staged_count;
-      if (!info.attempted || !isCount(found) || !isCount(added) || found > 20 || added > Math.min(3, found)
-          || (info.status === 'NO_PUBLIC_LINKS') !== (found === 0)
-          || (info.status === 'STAGED_UNVERIFIED') !== (added > 0)) return '';
-      parts.push(tr('Public addresses found', 'Найдено публичных адресов') + ' · ' + found,
-        tr('Queued for verification', 'Добавлено для проверки') + ' · ' + added);
+      const found = info.found_count;
+      if (!info.attempted || !isCount(found) || found > 20 || (info.status === 'NO_PUBLIC_LINKS') !== (found === 0)) return '';
+      parts.push(tr('Public addresses found', 'Найдено публичных адресов') + ' · ' + found);
+      if (info.query_kind) {
+        const reserved = info.reserved_count;
+        if (!isCount(reserved) || !isCount(size) || size > 50 || reserved > Math.min(size, found)
+            || (info.status === 'RESERVED') !== (reserved > 0) || info.status === 'STAGED_UNVERIFIED') return '';
+        parts.push(tr('Added to reserve', 'Добавлено в резерв') + ' · ' + reserved);
+      } else {
+        if (!isCount(added) || added > Math.min(3, found) || (info.status === 'STAGED_UNVERIFIED') !== (added > 0)
+            || info.status === 'RESERVED') return '';
+        parts.push(tr('Queued for verification', 'Добавлено для проверки') + ' · ' + added);
+      }
+    } else if (released) {
+      if (info.attempted || !isCount(added) || !added || added > 3 || !isCount(size) || size + added > 50) return '';
+      parts.push(tr('Queued for verification', 'Добавлено для проверки') + ' · ' + added,
+        tr('Remaining at that time', 'Осталось на тот момент') + ' · ' + size);
     }
+    const retry = statusTime(info.engine_retry_at);
+    if (retry && info.attempted && info.status.startsWith('ENGINE_') && Date.parse(info.engine_retry_at) > now)
+      parts.push(tr('Engine paused until ', 'Пауза поисковой системы до ') + retry);
     const next = statusTime(info.next_attempt_at);
     if (next && Date.parse(info.next_attempt_at) > now)
       parts.push(tr('Next request possible after ', 'Следующий запрос возможен после ') + next);
     const label = completed ? tr('Search completed', 'Поиск выполнен')
+      : released ? tr('From reserve', 'Из резерва')
       : info.attempted ? tr('Request attempted', 'Попытка запроса') : tr('No request', 'Запрос не отправляли');
-    shown.add(info.recorded_at);
+    shown.add(event);
     return `<div data-searxng data-i18n-ignore class="tg-discovery-row">
       <div class="tg-discovery-row-head"><b>SearXNG</b><span class="${!completed && info.attempted ? 'tg-discovery-warn' : ''}">${label}</span></div>
       <p>${escapeHtml(outcomes[info.status])}</p><small>${escapeHtml(parts.join(' · '))}</small></div>`;
@@ -984,9 +1046,16 @@
     }
     const additionalWeb = Array.isArray(extra?.stages) ? webRow(extra.stages) : '';
     const lastWeb = data?.last_searxng?.attempted ? webCheck(data.last_searxng, now, shownWeb) : '';
-    if (additionalWeb || lastWeb) {
+    const summary = webSummary(data?.searxng_summary);
+    const release = data?.searxng_summary?.last_release;
+    const lastRelease = release?.status === 'RELEASED' ? webCheck(release, now, shownWeb) : '';
+    if (additionalWeb || lastWeb || lastRelease || summary) {
+      if (!batches.length && !extraLinks) {
+        count.textContent = tr('Web search', 'Веб-поиск');
+        list.replaceChildren();
+      }
       const title = tr('Last SearXNG request', 'Последний запрос в SearXNG');
-      list.insertAdjacentHTML('beforeend', additionalWeb + (lastWeb ? `<strong>${title}</strong>${lastWeb}` : ''));
+      list.insertAdjacentHTML('beforeend', additionalWeb + (lastWeb ? `<strong>${title}</strong>${lastWeb}` : '') + lastRelease + summary);
     }
     const lastRun = batches.length === 1 && !showHeadings ? statusTime(batches[0].started) : '';
     meta.textContent = lastRun ? tr('Saved run started · ','Начало прохода · ') + lastRun : '';

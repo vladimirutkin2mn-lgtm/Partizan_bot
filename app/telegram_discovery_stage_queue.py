@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.telegram_linked_community_leads import public_link_diagnostics
+from app.telegram_searxng_reserve import CAPACITY as SEARXNG_CAPACITY
 
 TELEGRAM_DISCOVERY_STAGE_NAMESPACE = "telegram_discovery_stage"
 TELEGRAM_DISCOVERY_LATEST_RUN_NAMESPACE = "telegram_discovery_latest_run"
@@ -30,6 +31,7 @@ TELEGRAM_DISCOVERY_MAX_HISTORY_DAYS = 30
 TELEGRAM_DISCOVERY_STAGES = ("registry", "native", "catalog", "paid")
 _QUERY_ATTEMPTS = {"COMPLETED", "NO_FIT", "STAGED_UNVERIFIED", "FAILED_RETRYABLE", "DEFERRED_RATE_LIMIT"}
 _SEARCH_LANGUAGES = ("ru", "en")
+_SEARXNG_QUERY_KINDS = ("CHANNEL", "GROUP", "POSTS", "RELATED", "WEB")
 TERMINAL_STATUSES = {
     "COMPLETED", "NO_FIT", "STAGED_UNVERIFIED", "FAILED_RETRYABLE",
     "SKIPPED_DISABLED", "SKIPPED_SUFFICIENT", "SKIPPED_NO_CANDIDATES",
@@ -67,16 +69,20 @@ def searxng_diagnostics(data: object) -> dict | None:
     if not isinstance(data, dict) or type(data.get("attempted")) is not bool:
         return None
     status, attempted = data.get("status"), data["attempted"]
-    completed = ("STAGED_UNVERIFIED", "NO_NEW_COMMUNITIES", "NO_PUBLIC_LINKS")
+    completed = ("STAGED_UNVERIFIED", "RESERVED", "NO_NEW_COMMUNITIES", "NO_PUBLIC_LINKS")
     allowed = completed + (
         "BLOCKED", "RATE_LIMITED", "TIMEOUT", "UNAVAILABLE", "INVALID_RESPONSE",
-        "ENGINE_UNAVAILABLE", "RESPONSE_TOO_LARGE",
-    ) if attempted else ("NOT_DUE", "NO_QUERY", "ALREADY_CLAIMED")
+        "ENGINE_UNAVAILABLE", "ENGINE_RATE_LIMITED", "ENGINE_BLOCKED", "RESPONSE_TOO_LARGE",
+    ) if attempted else (
+        "NOT_DUE", "NO_QUERY", "ALREADY_CLAIMED", "RESERVE_FULL", "SUFFICIENT", "WRONG_TURN", "RELEASED",
+    )
     if status not in (*allowed, "STALE_SCOPE"):
         return None
     evidence = {"status": status, "attempted": attempted}
-    for key in ("recorded_at", "next_attempt_at"):
-        if key == "next_attempt_at" and data.get(key) is None:
+    for key in ("recorded_at", "next_attempt_at", "engine_retry_at"):
+        if key != "recorded_at" and data.get(key) is None:
+            continue
+        if key == "engine_retry_at" and (not attempted or not status.startswith("ENGINE_")):
             continue
         try:
             stamp = datetime.fromisoformat(data.get(key))
@@ -90,14 +96,73 @@ def searxng_diagnostics(data: object) -> dict | None:
                 or data.get("surface") not in ("CHANNEL", "GROUP")):
             return None
         evidence.update({key: data[key] for key in ("engine", "language", "surface")})
-    if status in completed:
-        found, added = data.get("found_count"), data.get("staged_count")
-        if (type(found) is not int or type(added) is not int or not 0 <= added <= min(found, 3)
-                or found > 20 or (status == "NO_PUBLIC_LINKS") != (found == 0)
-                or (status == "STAGED_UNVERIFIED") != (added > 0)):
+        if "query_kind" in data:
+            if data["query_kind"] not in _SEARXNG_QUERY_KINDS:
+                return None
+            evidence["query_kind"] = data["query_kind"]
+
+    size = data.get("reserve_size")
+    if status == "RELEASED":
+        staged = data.get("staged_count")
+        if (type(staged) is not int or not 1 <= staged <= 3
+                or type(size) is not int or not 0 <= size <= SEARXNG_CAPACITY - staged):
             return None
-        evidence.update(found_count=found, staged_count=added)
+        evidence.update(staged_count=staged, reserve_size=size)
+    elif status in completed:
+        found = data.get("found_count")
+        if type(found) is not int or not 0 <= found <= 20 or (status == "NO_PUBLIC_LINKS") != (found == 0):
+            return None
+        evidence["found_count"] = found
+        if "query_kind" in evidence or status == "RESERVED" or "reserved_count" in data:
+            added = data.get("reserved_count")
+            if ("query_kind" not in evidence or status == "STAGED_UNVERIFIED"
+                    or type(added) is not int or type(size) is not int or not 0 <= added <= found
+                    or not added <= size <= SEARXNG_CAPACITY or (status == "RESERVED") != (added > 0)):
+                return None
+            evidence.update(reserved_count=added, reserve_size=size)
+        else:
+            # Older runs sent up to three addresses straight to the registry.
+            added = data.get("staged_count")
+            if (type(added) is not int or not 0 <= added <= min(found, 3)
+                    or (status == "STAGED_UNVERIFIED") != (added > 0)):
+                return None
+            evidence["staged_count"] = added
     return evidence
+
+
+def searxng_summary(data: dict, now: datetime) -> dict | None:
+    """Only counters from the current project. Keep absent types and incomplete evidence absent."""
+    result = {}
+    size = data.get("reserve_size")
+    if type(size) is int and 0 <= size <= SEARXNG_CAPACITY:
+        result["reserve_size"] = size
+    release = searxng_diagnostics(data.get("last_release"))
+    if (release and release["status"] == "RELEASED"
+            and datetime.fromisoformat(release["recorded_at"]) <= now):
+        result["last_release"] = release
+    stats = data.get("stats")
+    if not isinstance(stats, dict):
+        return result or None
+    try:
+        since = datetime.fromisoformat(data.get("stats_since"))
+        if since.tzinfo is None or since > now:
+            return result or None
+        since = since.astimezone(UTC)
+    except (TypeError, ValueError, OverflowError):
+        return result or None
+    totals = {}
+    for kind in _SEARXNG_QUERY_KINDS:
+        record = stats.get(kind)
+        if not isinstance(record, dict):
+            continue
+        counts = {key: record.get(key) for key in ("attempts", "completed", "errors", "reserved", "released")}
+        if (all(type(n) is int and 0 <= n < 2**53 for n in counts.values())
+                and counts["attempts"] == counts["completed"] + counts["errors"]
+                and counts["released"] <= counts["reserved"] <= 20 * counts["completed"]):
+            totals[kind] = counts
+    if totals:
+        result.update(stats_since=since.isoformat(), stats=totals)
+    return result or None
 
 
 def inspection_diagnostics(
@@ -379,7 +444,7 @@ class TelegramDiscoveryStageQueue:
 
     def record_searxng(self, result: dict) -> None:
         """Attach one sanitized result without adding a fifth mandatory checkpoint."""
-        evidence = searxng_diagnostics({**result, "recorded_at": datetime.now(UTC).isoformat()})
+        evidence = searxng_diagnostics({"recorded_at": datetime.now(UTC).isoformat(), **result})
         if evidence:
             self.start()
             key = self._key("registry")
@@ -387,12 +452,19 @@ class TelegramDiscoveryStageQueue:
             self._store.put(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, key, {**row, "searxng": evidence})
 
     @classmethod
-    def last_searxng(cls, store: RuntimeStateStore, product_id: object, now: datetime) -> dict | None:
-        """Preserve the last actual attempt when later passes only report a cooldown."""
+    def last_searxng(
+        cls, store: RuntimeStateStore, product_id: object, now: datetime, *, background=None,
+    ) -> dict | None:
+        """Compare actual worker and discovery attempts. A release from reserve is not a request."""
         rows = store.list_namespace(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, match={
             "product_id": str(product_id), "stage": "registry",
         })
         latest, at = None, None
+        worker = searxng_diagnostics(background)
+        if worker and worker["attempted"]:
+            recorded = cls._utc(worker["recorded_at"])
+            if recorded and recorded <= now:
+                latest, at = worker, recorded
         for row in rows:
             info = searxng_diagnostics(row.get("searxng"))
             if (not info or not info["attempted"]

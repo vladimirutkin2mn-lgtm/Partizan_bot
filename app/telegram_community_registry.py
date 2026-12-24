@@ -248,9 +248,21 @@ class TelegramCommunityRegistry:
         self, *, product_id, handle: str, title: str, kind: str, metadata: dict,
     ) -> bool:
         """Reserve a research-only identity and its reverse handle index together."""
+        rows = self.research_rows_if_new(
+            product_id=product_id, handle=handle, title=title, kind=kind, metadata=metadata,
+        )
+        return bool(rows) and self._store.insert_snapshots(rows)
+
+    def knows_public_handle(self, product_id, handle: str) -> bool:
+        return bool(self._matching_rows(product_id, {"metadata": {"handle": handle}}))
+
+    def research_rows_if_new(
+        self, *, product_id, handle: str, title: str, kind: str, metadata: dict,
+    ) -> list[tuple[str, str, dict]]:
+        """Prepare both unique keys for an atomic insert or reserve transfer."""
         handle = handle.casefold()
         if not re.fullmatch(r"[a-z][a-z0-9_]{4,31}", handle) or handle.endswith("bot"):
-            return False
+            return []
         incoming = {
             "product_id": str(product_id),
             "canonical_key": f"telegram:{handle}:community",
@@ -263,14 +275,14 @@ class TelegramCommunityRegistry:
             },
         }
         if self._matching_rows(product_id, incoming):
-            return False
+            return []
         row = self._merge_rows(product_id, [], incoming)
         alias = f"handle:{handle}"
-        return self._store.insert_snapshots([
+        return [
             (TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, row["id"], row),
             (TELEGRAM_COMMUNITY_ALIAS_NAMESPACE, self._alias_index_key(product_id, alias),
              {"product_id": str(product_id), "alias": alias, "registry_id": row["id"]}),
-        ])
+        ]
 
     def upsert(
         self,
