@@ -103,8 +103,10 @@ class AutonomousGrowthWorker:
                     )
 
                     if scheduled_run:
+                        from app.telegram_searxng import scheduled_searxng
                         from app.workspace_pool_allocation import run_scheduled_allocation
 
+                        asyncio.run(scheduled_searxng(self._sweep_service.store))
                         asyncio.run(run_scheduled_allocation(self._sweep_service.store))
 
                     # Give an existing READY AutoResearch challenger first access to its exact,

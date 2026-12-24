@@ -21,7 +21,8 @@ _MAX_HANDLES = 20
 # SearXNG interprets special query tokens before the engine and language form fields.
 _TOPIC = r'"[a-zA-Zа-яА-ЯёЁ0-9][a-zA-Zа-яА-ЯёЁ0-9 ]{0,99}"'
 _SITE = re.compile(
-    rf'site:t\.me {_TOPIC} (?:чат|канал|chat|channel|обсуждение|discussion)|site:t\.me/s/ {_TOPIC}'
+    rf'site:t\.me {_TOPIC} (?:чат|канал|группа|блог|сообщество|обсуждение|chat|channel|blog|group|'
+    rf'community|discussion)|site:t\.me/s/ {_TOPIC}(?: (?:обсуждение|discussion))?'
 )
 _WEB = re.compile(rf'{_TOPIC} "(?:наш телеграм|telegram community|чат участников|telegram group)"')
 _PUBLIC = re.compile(
@@ -54,7 +55,23 @@ def _retry_seconds(value: str) -> int | None:
         return None
 
 
-async def _read(response: httpx.Response) -> dict:
+def _engine_error(errors: list, engine: str) -> str:
+    # SearXNG serializes translated pairs [engine name, reason], sometimes
+    # prefixed by "Suspended: ". Do not interpret a different engine's error.
+    status = "ENGINE_UNAVAILABLE"
+    for item in errors:
+        if not (isinstance(item, list) and len(item) == 2 and item[0] == engine
+                and isinstance(item[1], str) and len(item[1]) <= 120):
+            continue
+        reason = item[1].casefold()
+        if re.search(r"\b(?:401|403|captcha|капча|forbidden|access denied|доступ запрещ[её]н)\b", reason):
+            return "ENGINE_BLOCKED"
+        if re.search(r"\b(?:429|too many requests|rate limit(?:ed)?|слишком много запросов)\b", reason):
+            status = "ENGINE_RATE_LIMITED"
+    return status
+
+
+async def _read(response: httpx.Response, engine: str) -> dict:
     if response.status_code != 200:
         codes = {401: "BLOCKED", 403: "BLOCKED", 429: "RATE_LIMITED"}
         status = codes.get(response.status_code, "UNAVAILABLE")
@@ -87,7 +104,10 @@ async def _read(response: httpx.Response) -> dict:
     if not isinstance(data.get("unresponsive_engines"), list):
         raise SearxngError("INVALID_RESPONSE")
     if data["unresponsive_engines"]:
-        raise SearxngError("ENGINE_UNAVAILABLE")
+        raise SearxngError(
+            _engine_error(data["unresponsive_engines"], engine),
+            _retry_seconds(response.headers.get("Retry-After", "").strip()),
+        )
     return data
 
 
@@ -152,9 +172,11 @@ class SearxngClient:
         try:
             async with asyncio.timeout(_TIMEOUT), httpx.AsyncClient(
                 transport=self._transport, trust_env=False, follow_redirects=False, timeout=_TIMEOUT,
-                headers={"Accept": "application/json", "Accept-Encoding": "identity"},
+                headers={
+                    "Accept": "application/json", "Accept-Encoding": "identity", "Accept-Language": "en",
+                },
             ) as client, client.stream("POST", _SEARCH, data=data) as response:
-                return _extract(await _read(response), web=web)
+                return _extract(await _read(response, engine), web=web)
         except (TimeoutError, httpx.TimeoutException):
             raise SearxngError("TIMEOUT") from None
         except (httpx.HTTPError, httpx.InvalidURL):

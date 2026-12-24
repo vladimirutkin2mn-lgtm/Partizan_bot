@@ -496,11 +496,9 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         # A native result of the other type must not consume the missing
         # format's chance to use the ordinary free catalog slot.
         remaining = tuple(kind for kind in surface_gaps if not any(c.kind == kind for c in candidates))
-        # Independently reserve one free web check for a missing format. This
-        # neither spends a native search slot nor requires a usable catalog page.
-        web = await self._searxng.replenish(product, surface_gaps=remaining)
-        if web and queue is not None:
-            queue.record_searxng(web)
+        # Read the independent queue for the paid gate only. A manual discovery
+        # or an adaptive round cannot consume a web slot or claim a second attempt.
+        web = self._searxng.pipeline_status(product, surface_gaps=remaining)
         if native_report.get("similar_staged"):
             catalog = {"status": "SIMILAR_CHANNELS_STAGED", "staged_count": 0}
         elif linked_count:
@@ -629,7 +627,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         if candidates or any(catalog.get(key) for key in ("staged_count", "linked_count", "similar_count")):
             return "FREE_LEADS_PENDING"
         web = catalog.get("searxng")
-        if web and web.get("staged_count"):
+        if web and (web.get("staged_count") or web.get("status") == "FREE_LEADS_PENDING"):
             return "FREE_LEADS_PENDING"
         if getattr(get_settings(), "telegram_paid_discovery_enabled", False) is not True:
             return "PAID_SEARCH_DISABLED"
