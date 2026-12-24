@@ -5358,3 +5358,41 @@ test('Similar Telegram channels report queued leads and actual requests separate
   assert.equal(detail.querySelectorAll('.tg-discovery-row').length,2);
   assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
 });
+
+test('SearXNG in Activity shows one dated attempt, separate cooldowns and no fabricated zeros', async t => {
+  const activity = activityExample();
+  const web = {status:'STAGED_UNVERIFIED', attempted:true, engine:'duckduckgo', language:'ru', surface:'CHANNEL',
+    recorded_at:'2026-12-22T08:00:00Z', staged_count:2, found_count:9, query:'private phrase'};
+  const registry = {stage:'registry', status:'COMPLETED', label:'Saved communities', candidate_count:12,
+    detail:'Saved communities checked', searxng:web};
+  const paid = {stage:'paid', status:'BLOCKED', label:'Optional web search', candidate_count:0,
+    detail:'Paid search is on hold until the free web search completes'};
+  const data = {activity, stages:[registry,paid], last_run_at:activity.last_success_at, last_run_complete:true,
+    additional_community_search:{started_at:web.recorded_at,stages:[registry]},last_searxng:web};
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture(),
+    respond:call => call.url.endsWith('/telegram-discovery') ? data : undefined});
+  t.after(ui.close);
+  const {d,w} = ui;
+  const detail = d.querySelector('.discovery-source-details');
+  const rows = () => [...detail.querySelectorAll('[data-searxng]')].map(el => el.textContent);
+  assert.equal(rows().length,1);
+  assert.match(rows()[0],/SearXNG.*Search completed.*11:00 MSK.*DuckDuckGo.*Public addresses found · 9.*Queued for verification · 2/s);
+  assert.doesNotMatch(detail.textContent,/private phrase/);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.match(rows()[0],/Новые адреса ждут проверки в Telegram.*11:00 МСК.*Добавлено для проверки · 2/s);
+  assert.match(detail.textContent,/Платный поиск отложен до завершения бесплатного веб-поиска/);
+  data.additional_community_search = null;
+  data.stages = [{...registry,searxng:{status:'NOT_DUE',attempted:false,recorded_at:'2026-12-22T08:05:00Z',
+    next_attempt_at:'2099-12-22T09:00:00Z'}}];
+  w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
+  assert.equal(rows().length,2);
+  assert.match(rows()[0],/Запрос не отправляли.*Следующий запрос возможен после/s);
+  assert.match(rows()[1],/Найдено публичных адресов · 9/);
+  data.stages = [{...registry,searxng:{...web, status:'ENGINE_UNAVAILABLE', staged_count:0, found_count:0}}];
+  data.last_searxng = null;
+  w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
+  assert.equal(rows().length,1); assert.match(rows()[0],/Поисковая система недоступна/);
+  assert.doesNotMatch(rows()[0],/Найдено публичных адресов|Добавлено для проверки/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});

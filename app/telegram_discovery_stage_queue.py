@@ -62,6 +62,44 @@ def public_candidate_ref(product_id, peer, handle, url) -> str | None:
     return None
 
 
+def searxng_diagnostics(data: object) -> dict | None:
+    """Whitelist the free web check independently of Telegram, TGStat and paid search."""
+    if not isinstance(data, dict) or type(data.get("attempted")) is not bool:
+        return None
+    status, attempted = data.get("status"), data["attempted"]
+    completed = ("STAGED_UNVERIFIED", "NO_NEW_COMMUNITIES", "NO_PUBLIC_LINKS")
+    allowed = completed + (
+        "BLOCKED", "RATE_LIMITED", "TIMEOUT", "UNAVAILABLE", "INVALID_RESPONSE",
+        "ENGINE_UNAVAILABLE", "RESPONSE_TOO_LARGE",
+    ) if attempted else ("NOT_DUE", "NO_QUERY", "ALREADY_CLAIMED")
+    if status not in (*allowed, "STALE_SCOPE"):
+        return None
+    evidence = {"status": status, "attempted": attempted}
+    for key in ("recorded_at", "next_attempt_at"):
+        if key == "next_attempt_at" and data.get(key) is None:
+            continue
+        try:
+            stamp = datetime.fromisoformat(data.get(key))
+            if stamp.tzinfo is None:
+                return None
+            evidence[key] = stamp.astimezone(UTC).isoformat()
+        except (TypeError, ValueError, OverflowError):
+            return None
+    if attempted:
+        if (data.get("engine") not in ("duckduckgo", "bing") or data.get("language") not in _SEARCH_LANGUAGES
+                or data.get("surface") not in ("CHANNEL", "GROUP")):
+            return None
+        evidence.update({key: data[key] for key in ("engine", "language", "surface")})
+    if status in completed:
+        found, added = data.get("found_count"), data.get("staged_count")
+        if (type(found) is not int or type(added) is not int or not 0 <= added <= min(found, 3)
+                or found > 20 or (status == "NO_PUBLIC_LINKS") != (found == 0)
+                or (status == "STAGED_UNVERIFIED") != (added > 0)):
+            return None
+        evidence.update(found_count=found, staged_count=added)
+    return evidence
+
+
 def inspection_diagnostics(
     stage: str, status: str, query: object, data: object, *, source: str | None = None,
 ) -> dict:
@@ -339,6 +377,32 @@ class TelegramDiscoveryStageQueue:
             row["link_diagnostics"] = evidence
         self._store.put(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, key, row)
 
+    def record_searxng(self, result: dict) -> None:
+        """Attach one sanitized result without adding a fifth mandatory checkpoint."""
+        evidence = searxng_diagnostics({**result, "recorded_at": datetime.now(UTC).isoformat()})
+        if evidence:
+            self.start()
+            key = self._key("registry")
+            row = self._store.get(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, key)
+            self._store.put(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, key, {**row, "searxng": evidence})
+
+    @classmethod
+    def last_searxng(cls, store: RuntimeStateStore, product_id: object, now: datetime) -> dict | None:
+        """Preserve the last actual attempt when later passes only report a cooldown."""
+        rows = store.list_namespace(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, match={
+            "product_id": str(product_id), "stage": "registry",
+        })
+        latest, at = None, None
+        for row in rows:
+            info = searxng_diagnostics(row.get("searxng"))
+            if (not info or not info["attempted"]
+                    or row.get("id") != f"{product_id}:{row.get('run_id')}:registry"):
+                continue
+            started, recorded = cls._utc(row.get("started_at")), cls._utc(info["recorded_at"])
+            if started and started <= recorded <= now and (at is None or recorded > at):
+                latest, at = info, recorded
+        return latest
+
     def _record_prospecting(self) -> None:
         # Keep the last actual source check visible through frequent cooldown-only ticks.
         stages = self.snapshot()["stages"]
@@ -346,6 +410,7 @@ class TelegramDiscoveryStageQueue:
             stage.get("linked_community_count") or
             (stage.get("query") and stage["status"] in _QUERY_ATTEMPTS)
             or stage.get("recommendation_requested") is True
+            or (searxng_diagnostics(stage.get("searxng")) or {}).get("attempted") is True
             or (stage["stage"] == "catalog" and stage.get("reason") == "TGSTAT_HTTP_403")
             for stage in stages
         )

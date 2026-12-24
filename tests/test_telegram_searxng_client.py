@@ -1,0 +1,183 @@
+"""Synthetic SearXNG JSON and transport errors. No live engine, web or Telegram requests."""
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
+from urllib.parse import parse_qs
+
+import httpx
+import pytest
+
+from app import telegram_searxng_client as api
+from app.telegram_searxng_client import SearxngClient, SearxngError
+
+QUERY = 'site:t.me "Клуб книг" чат'
+WEB = '"Клуб книг" "наш телеграм"'
+
+
+def _response(rows):
+    return httpx.Response(200, json={"results": rows, "query": "private", "unresponsive_engines": []})
+
+
+async def _search(response, *, query=QUERY, engine="duckduckgo", language="ru"):
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    client = SearxngClient(httpx.MockTransport(respond))
+    try:
+        return await client.search(query=query, engine=engine, language=language)
+    finally:
+        assert len(calls) == 1
+        request, = calls
+        assert str(request.url) == "http://searxng:8080/search" and request.method == "POST"
+        # Adding a category would expand the request to every engine in the category.
+        assert parse_qs(request.content.decode()) == {
+            "q": [query], "language": [language], "engines": [engine], "pageno": ["1"], "format": ["json"],
+        }
+        assert request.headers["Accept-Encoding"] == "identity"
+        assert "Authorization" not in request.headers and "Cookie" not in request.headers
+
+
+@pytest.mark.parametrize("query", [
+    QUERY, 'site:t.me/s/ "Books"', 'site:t.me "Books" channel', 'site:t.me "Books" chat',
+    'site:t.me "Клуб" канал', 'site:t.me "Клуб" обсуждение', 'site:t.me "Books" discussion',
+])
+async def test_site_queries_return_unique_public_identities_only(query):
+    response = _response([
+        {"url": "https://t.me/BOOK_club", "content": "https://t.me/from_text"},
+        {"url": "https://telegram.me/book_club/311?single=1#anything"},
+        {"url": "https://t.me/s/NewBooks/72/?hidden=value"},
+        {"url": "https://T.ME/s/Books_123?before=4"},
+        {"url": "https://example.org", "content": "https://t.me/wrong_host", "title": "https://t.me/fake"},
+    ])
+    assert await _search(response, query=query, engine="bing", language="en") == (
+        "book_club", "newbooks", "books_123",
+    )
+
+
+async def test_reject_private_links_system_names_bots_non_https_and_lookalikes():
+    urls = [
+        "https://t.me/+private_invite", "https://t.me/joinchat/123", "https://t.me/c/123/45",
+        "https://t.me/s/12345", "https://t.me/s/share", "https://t.me/boost?c=123",
+        "https://t.me/oauth?startapp=abc", "https://t.me/auction/456", "https://t.me/BooksBot",
+        "https://t.me/s/service_BOT/123", "tg://resolve?domain=books", "http://t.me/books",
+        "//t.me/books", "https://t.me/../books", "https://t.me//books", "https://t.me/books/1/2",
+        "https://t.me/mix//name", "https://t.me/from%2Finvite", "https://t.me/books/001",
+        "https://t.me/books__abc", "https://t.me/books_", "https://t.me/other_name?startgroup=anything",
+        "https://t.me/books/0", "https://t.me/books/-3", "https://t.me/books/post",
+        "https://t.me:443/books", "https://name@t.me/books", "https://t.me@host.test/books",
+        "https://t.me\\@fake.test/books", "https://t.me\n/books", "https://t.me/booKs",
+        "https://fake.t.me/books", "https://telegram.me.example.org/books", "https://t.me/short name",
+        "https://not.example/redirect?target=https://t.me/books", "https://t.me/" + "a" * 33,
+    ]
+    assert await _search(_response([{"url": url} for url in urls])) == ()
+
+
+@pytest.mark.parametrize("query", [
+    WEB, '"Books" "telegram community"', '"Books" "telegram group"', '"Клуб" "чат участников"',
+])
+async def test_wider_queries_admit_direct_links_first_then_only_clear_links_from_public_snippets(query):
+    rows = [
+        {"url": "https://forum.example/news", "title": "https://t.me/private_title",
+         "content": "Привет https://t.me/UpperCase. (https://telegram.me/s/Books2/12?foo=1)"},
+        {"url": "https://t.me/books2", "content": "https://t.me/unrelated"},
+        {"url": "https://t.me/Books3"},
+        {"url": "https://example.com/", "content": "https://t.me/UPPERCASE/, https://telegram.me/s/Books4"},
+        {"url": "https://forum.example/", "content": "https://example.com/?url=https://t.me/wrong_name"},
+        {"url": "https://other.example/", "content": "t.me/unsupported https://t.me/bookbot"},
+        {"url": "https://website.example/", "content": "https://t.me/oversized" + " " * 2048},
+    ]
+    for url in ["https://tgstat.ru/path", "https://en.tgstat.com", "http://example.org",
+                "https://foo@blog.example", "https://t.me.evil.org/books", "https://tgstat.org"]:
+        rows.append({"url": url, "content": "https://t.me/wrong_source"})
+    assert await _search(_response(rows), query=query) == ("books2", "books3", "uppercase", "books4")
+
+
+async def test_direct_results_take_priority_with_a_shared_limit():
+    rows = [{"url": "https://example.org/", "content": "https://t.me/shared1 https://t.me/shared2"}]
+    rows += [{"url": f"https://t.me/books{i}"} for i in range(19)]
+    result = await _search(_response(rows), query=WEB)
+    assert len(result) == 20 and result[-1] == "shared1"
+    rows.extend({"url": f"https://t.me/additional{i}"} for i in range(5))
+    result = await _search(_response(rows), query=WEB)
+    assert len(result) == 20 and result[-1] == "additional0"
+
+
+@pytest.mark.parametrize("options", [
+    {"query": 'site:t.me "books !general" chat'}, {"query": 'site:t.me "books" :ru'},
+    {"query": 'site:t.me/s/ "books" !!ddg'}, {"query": 'site:t.me/s/ "books" <1'},
+    {"query": 'site:t.me/s/ "extra\nwords"'}, {"query": 'site:t.me/s/ "test@test.org"'},
+    {"query": 'site:t.me/s/ "https://other.example/"'}, {"query": 'site:t.me/s/ "' + "a"*101 + '"'},
+    {"query": '"books" "contact me @private"'}, {"language": "auto"}, {"engine": "bing,google"},
+])
+async def test_untrusted_parameters_cannot_override_engine_or_add_a_second_request(options):
+    query = {"query": QUERY, "engine": "duckduckgo", "language": "ru", **options}
+    client = SearxngClient(httpx.MockTransport(lambda _: pytest.fail("unexpected request")))
+    with pytest.raises(ValueError, match="Invalid search parameters"):
+        await client.search(**query)
+
+
+@pytest.mark.parametrize("response,expected", [
+    (httpx.Response(403), "BLOCKED"), (httpx.Response(429), "RATE_LIMITED"),
+    (httpx.Response(302, headers={"Location": "https://bad.example/?q=private"}), "UNAVAILABLE"),
+    (httpx.Response(503, text="private"), "UNAVAILABLE"), (httpx.ReadTimeout("private"), "TIMEOUT"),
+    (httpx.ConnectError("private"), "UNAVAILABLE"),
+    (httpx.Response(200, text="<h1>private</h1>"), "INVALID_RESPONSE"),
+    (httpx.Response(200, content=b"bad", headers={"Content-Type": "application/json"}), "INVALID_RESPONSE"),
+    (httpx.Response(200, json={"error": "private", "results": []}), "INVALID_RESPONSE"),
+    (httpx.Response(200, json={"results": []}), "INVALID_RESPONSE"),
+    (_response({}), "INVALID_RESPONSE"), (_response(["not an object"]), "INVALID_RESPONSE"),
+    (_response([{"title": "private"}]), "INVALID_RESPONSE"),
+    (httpx.Response(200, json={"results": [], "unresponsive_engines": [["bing", "private"]]}),
+     "ENGINE_UNAVAILABLE"),
+])
+async def test_failed_checks_are_not_empty_searches_and_do_not_disclose_errors(response, expected, caplog):
+    with pytest.raises(SearxngError) as error:
+        await _search(response)
+    assert error.value.status == str(error.value) == expected
+    assert "private" not in caplog.text and QUERY not in caplog.text
+
+
+async def test_completed_empty_response_and_retry_hints():
+    assert await _search(_response([])) == ()
+    for header, expected in [("300", 300), ("0", 0), ("bad", None), ("9" * 100, None)]:
+        with pytest.raises(SearxngError) as error:
+            await _search(httpx.Response(429, headers={"Retry-After": header}))
+        assert error.value.retry_after_seconds == expected
+    stamp = format_datetime(datetime.now(UTC) + timedelta(hours=2), usegmt=True)
+    with pytest.raises(SearxngError) as error:
+        await _search(httpx.Response(503, headers={"Retry-After": stamp}))
+    assert 7195 <= error.value.retry_after_seconds <= 7200
+
+
+@pytest.mark.parametrize("declared", [True, False])
+async def test_transport_stops_before_reading_the_rest_of_a_large_response(declared):
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            if not declared:
+                yield b" " * api._MAX_BYTES
+                yield b" "
+            pytest.fail("oversize response read to end")
+
+    headers = {"Content-Type": "application/json"}
+    if declared:
+        headers["Content-Length"] = str(api._MAX_BYTES + 1)
+    with pytest.raises(SearxngError, match="RESPONSE_TOO_LARGE"):
+        await _search(httpx.Response(200, stream=Body(), headers=headers))
+
+
+async def test_total_deadline_covers_streaming(monkeypatch):
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"{"
+            await asyncio.sleep(1)
+            yield b"}"
+
+    monkeypatch.setattr(api, "_TIMEOUT", 0.02)
+    with pytest.raises(SearxngError, match="TIMEOUT"):
+        await _search(httpx.Response(200, stream=Body(), headers={"Content-Type": "application/json"}))

@@ -6,6 +6,23 @@ on:
     branches: [main]
 
 jobs:
+  searxng:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify private SearXNG startup without external searches
+        run: |
+          # The pinned container has no egress here. Its healthcheck only reads /config.
+          printf 'networks:\n  discovery:\n    internal: true\n' > "$RUNNER_TEMP/offline.yml"
+          compose=(docker compose -p partizan-search-ci -f docker-compose.searxng.yml -f "$RUNNER_TEMP/offline.yml")
+          trap '"${compose[@]}" down -v' EXIT
+          "${compose[@]}" up -d --wait --wait-timeout 60 searxng
+          "${compose[@]}" exec -T searxng /usr/local/searxng/.venv/bin/python -c '
+          from urllib.request import urlopen
+          with urlopen("http://127.0.0.1:8080/healthz", timeout=3) as response:
+              assert response.status == 200'
+
   project-growth-planner:
     runs-on: ubuntu-latest
     steps:

@@ -31,6 +31,7 @@ from app.telegram_discovery_stage_queue import (
     inspection_diagnostics,
     language_diagnostics,
     public_candidate_ref,
+    searxng_diagnostics,
 )
 from app.telegram_discovery_strategy import MAX_ADAPTIVE_DISCOVERY_ROUNDS
 from app.telegram_linked_community_leads import public_link_diagnostics
@@ -100,6 +101,7 @@ _PUBLIC_REASON_TEXT = {
     "RECENT_CATALOG_NO_NEW_COMMUNITIES": "The latest valid catalog check found only saved communities",
     "RESPONSE_TOO_LARGE": "The public catalog page exceeded the size limit",
     "CATALOG_NOT_EXHAUSTED": "Waiting for the public catalog stage",
+    "SEARXNG_NOT_COMPLETED": "Paid search is on hold until the free web search completes",
     "COST_ENVELOPE_NOT_CONFIGURED": "Optional research budget is not configured",
     "MONTHLY_BUDGET_EXHAUSTED": "Optional research budget is exhausted",
     "MONTHLY_BUDGET_INSUFFICIENT": "Optional research budget is insufficient",
@@ -141,6 +143,7 @@ class CustomerTelegramDiscoveryStageView(BaseModel):
     next_attempt_at: datetime | None = None
     linked_community_count: int | None = Field(default=None, ge=0)
     link_diagnostics: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
+    searxng: dict | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CustomerTelegramProspectingView(BaseModel):
@@ -194,6 +197,7 @@ class CustomerTelegramDiscoveryView(BaseModel):
     last_similar_channels: CustomerTelegramProspectingView | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
+    last_searxng: dict | None = Field(default=None, exclude_if=lambda value: value is None)
     additional_community_search: CustomerTelegramProspectingView | None = None
 
 
@@ -230,7 +234,11 @@ class CustomerTelegramDiscoveryService:
         activity = CustomerTelegramActivityService(self._store).for_project(
             project_id, project, product_id, refresh, snapshot, now=current,
         )
-        sole_project = bool(refresh) and self._sole_project(project_id, product_id)
+        sole_project = self._sole_project(project_id, product_id)
+        last_web = (
+            TelegramDiscoveryStageQueue.last_searxng(self._store, product_id, current)
+            if sole_project else None
+        )
         latest_search = self._latest_search(project_id, product_id, refresh, current, sole_project)
         history = {}
         if latest_search and latest_search.access is not None and sole_project:
@@ -250,7 +258,9 @@ class CustomerTelegramDiscoveryService:
         if prospecting:
             supplemental = CustomerTelegramProspectingView(
                 started_at=prospecting["started_at"], complete=prospecting["complete"],
-                stages=self._public_stages(prospecting),
+                stages=self._public_stages(
+                    prospecting, product_id=product_id if sole_project else None, include_handles=False,
+                ),
             )
         if not snapshot:
             return CustomerTelegramDiscoveryView(
@@ -260,7 +270,7 @@ class CustomerTelegramDiscoveryService:
                 next_refresh_reason=self._refresh_reason(refresh),
                 activity=activity,
                 last_telegram_query=history.get("TELETHON_NATIVE"),
-                last_similar_channels=history.get("TELEGRAM_SIMILAR"),
+                last_similar_channels=history.get("TELEGRAM_SIMILAR"), last_searxng=last_web,
                 latest_search=latest_search, additional_community_search=supplemental,
             )
 
@@ -271,10 +281,12 @@ class CustomerTelegramDiscoveryService:
             last_run_complete=bool(snapshot.get("complete")),
             next_refresh_at=self._timestamp(refresh.get("next_attempt_at")),
             next_refresh_reason=self._refresh_reason(refresh),
-            stages=self._public_stages(snapshot, product_id=product_id if sole_project else None),
+            stages=self._public_stages(
+                snapshot, product_id=product_id if sole_project else None, include_handles=bool(refresh),
+            ),
             activity=activity,
             last_telegram_query=history.get("TELETHON_NATIVE"),
-            last_similar_channels=history.get("TELEGRAM_SIMILAR"),
+            last_similar_channels=history.get("TELEGRAM_SIMILAR"), last_searxng=last_web,
             latest_search=latest_search, additional_community_search=supplemental,
         )
 
@@ -298,7 +310,9 @@ class CustomerTelegramDiscoveryService:
                 names.add(handle)
         return sorted(names) or None
 
-    def _public_stages(self, snapshot: dict, *, product_id=None) -> list[CustomerTelegramDiscoveryStageView]:
+    def _public_stages(
+        self, snapshot: dict, *, product_id=None, include_handles=True,
+    ) -> list[CustomerTelegramDiscoveryStageView]:
         stages = []
         rows = snapshot.get("stages", [])
         # A disabled web provider is only one blocker when both free sources were deferred.
@@ -339,7 +353,7 @@ class CustomerTelegramDiscoveryService:
                     detail=detail,
                     source=_PUBLIC_SOURCES.get(source_code),
                     search_query=query[:180] if query else None,
-                    candidate_handles=self._candidate_handles(row, product_id),
+                    candidate_handles=self._candidate_handles(row, product_id) if include_handles else None,
                     **language_diagnostics(
                         stage, stage_status, query, row.get("query_language"), row.get("language_coverage"),
                     ),
@@ -347,6 +361,9 @@ class CustomerTelegramDiscoveryService:
                     candidate_count=max(0, int(row.get("candidate_count") or 0)),
                     next_attempt_at=self._timestamp(row.get("next_attempt_at")),
                     linked_community_count=row.get("linked_community_count"),
+                    searxng=searxng_diagnostics(row.get("searxng")) if (
+                        stage == "registry" and product_id and row.get("product_id") == str(product_id)
+                    ) else None,
                     link_diagnostics=public_link_diagnostics(
                         stage, row.get("linked_community_count"), row.get("link_diagnostics"),
                     ),

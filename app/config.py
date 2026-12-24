@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     growth_result_source_preview_enabled: bool = False
     growth_result_source_project_id: UUID | None = None
     telegram_catalog_discovery_enabled: bool = False
+    # The private SearXNG service is supplied by Compose. No public endpoint fallback.
+    telegram_searxng_enabled: bool = False
     telegram_paid_discovery_enabled: bool = False
     # Validate this optional restriction at the reservation boundary. A bad value
     # blocks paid Telegram research without preventing the other services starting.

@@ -477,3 +477,81 @@ def test_similar_channel_request_evidence_is_explicit_and_source_scoped(status, 
         "native", status, reason=reason, source="TELETHON_NATIVE",
         inspection={"recommendation_requested": True},
     )
+
+
+def test_owner_keeps_searxng_attempt_through_cooldown_without_disclosing_input_or_changing_counts():
+    owner = TestClient(app)
+    project = _register(owner, "web-search@example.com")
+    product = _product_for(project.project_id)
+    store = get_runtime_store()
+    url = f"/customer/workspace/{project.project_id}/telegram-discovery"
+    check = TelegramDiscoveryStageQueue(store, product, supplemental=True)
+    check.mark("registry", "SKIPPED_OTHER_SOURCE", reason="PERIODIC_PROSPECTING")
+    check.record_searxng({
+        "attempted": True, "status": "STAGED_UNVERIFIED", "engine": "bing", "surface": "GROUP",
+        "language": "ru", "found_count": 7, "staged_count": 2,
+        "query": "sensitive_value", "response": "sensitive_value", "headers": "sensitive_value",
+    })
+    check.mark("paid", "NOT_APPLICABLE", reason="PERIODIC_PROSPECTING")
+    assert "sensitive_value" not in str(check.snapshot())
+    second = TelegramDiscoveryStageQueue(store, product, supplemental=True)
+    second.record_searxng({"attempted": False, "status": "NO_QUERY", "staged_count": 0})
+    second.mark("paid", "NOT_APPLICABLE", reason="PERIODIC_PROSPECTING")
+    assert TelegramDiscoveryStageQueue.latest(store, product, supplemental=True)["run_id"] == check.run_id
+
+    current = TelegramDiscoveryStageQueue(store, product)
+    current.mark("registry", "COMPLETED", reason="PEER_INSPECTION_COMPLETED", candidate_count=12)
+    due = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    current.record_searxng({"attempted": False, "status": "NOT_DUE", "next_attempt_at": due})
+    current.mark("paid", "BLOCKED", reason="SEARXNG_NOT_COMPLETED")
+    before = store.list_namespace(TELEGRAM_DISCOVERY_STAGE_NAMESPACE)
+    payload = owner.get(url).json()
+    assert len(payload["stages"]) == 4 and payload["last_telegram_query"] is None
+    registry, native, catalog, paid = payload["stages"]
+    assert registry["candidate_count"] == 12 and not registry["searxng"]["attempted"]
+    assert registry["searxng"]["next_attempt_at"] == due
+    assert "staged_count" not in registry["searxng"]
+    assert all("searxng" not in row for row in (native, catalog, paid))
+    assert "free web search" in paid["detail"]
+    history = payload["last_searxng"]
+    assert history == payload["additional_community_search"]["stages"][0]["searxng"]
+    assert history["found_count"] == 7 and history["staged_count"] == 2 and history["engine"] == "bing"
+    assert "sensitive_value" not in str(payload)
+    assert store.list_namespace(TELEGRAM_DISCOVERY_STAGE_NAMESPACE) == before
+
+    store.put(CUSTOMER_PROJECT_NAMESPACE, "other", {"id": "other", "product_id": str(product)})
+    assert "searxng" not in str(owner.get(url).json())
+
+
+@pytest.mark.parametrize("status", [
+    "BLOCKED", "RATE_LIMITED", "TIMEOUT", "UNAVAILABLE", "ENGINE_UNAVAILABLE",
+    "INVALID_RESPONSE", "RESPONSE_TOO_LARGE", "STALE_SCOPE",
+])
+def test_web_search_error_never_becomes_empty_results(status):
+    store, product = MemoryRuntimeStateStore(), uuid4()
+    queue = TelegramDiscoveryStageQueue(store, product)
+    queue.record_searxng({
+        "attempted": True, "status": status, "engine": "duckduckgo", "language": "en", "surface": "CHANNEL",
+        "staged_count": 0, "found_count": 0, "query": "private term",
+    })
+    evidence = queue.snapshot()["stages"][0]["searxng"]
+    assert evidence["status"] == status and evidence["attempted"]
+    assert "found_count" not in evidence and "staged_count" not in evidence and "query" not in evidence
+    assert TelegramDiscoveryStageQueue.last_searxng(store, uuid4(), datetime.now(UTC)) is None
+
+
+@pytest.mark.parametrize("changes", [
+    {"attempted": 1}, {"attempted": False}, {"engine": "private"}, {"language": "private"},
+    {"surface": "secret"}, {"next_attempt_at": "secret"}, {"status": "unknown"},
+    {"staged_count": 4}, {"found_count": 21}, {"staged_count": True}, {"found_count": 0},
+    {"status": "NO_PUBLIC_LINKS"}, {"status": "NO_NEW_COMMUNITIES"},
+])
+def test_malformed_searxng_diagnostics_never_recorded(changes):
+    store, product = MemoryRuntimeStateStore(), uuid4()
+    queue = TelegramDiscoveryStageQueue(store, product)
+    queue.mark("registry", "COMPLETED", reason="PEER_INSPECTION_COMPLETED")
+    queue.record_searxng({
+        "attempted": True, "status": "STAGED_UNVERIFIED", "engine": "duckduckgo", "language": "en",
+        "surface": "CHANNEL", "found_count": 7, "staged_count": 1, **changes,
+    })
+    assert "searxng" not in queue.snapshot()["stages"][0]

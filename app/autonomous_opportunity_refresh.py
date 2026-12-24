@@ -44,7 +44,11 @@ from app.telegram_client_governance import (
 )
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
-from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue, capture_telegram_rounds
+from app.telegram_discovery_stage_queue import (
+    TelegramDiscoveryStageQueue,
+    capture_telegram_rounds,
+    searxng_diagnostics,
+)
 from app.telegram_discovery_strategy import (
     MAX_ADAPTIVE_DISCOVERY_ROUNDS,
     TARGET_READY_TELEGRAM_OPPORTUNITIES,
@@ -1485,9 +1489,8 @@ class AutonomousOpportunityRefreshService:
     ) -> datetime | None:
         """Schedule the earliest useful source retry only when no work is actionable.
 
-        Do not delay refresh if a catalog just staged unverified handles or
-        known-peer inspection can make progress. Source state stays owned by
-        the native/catalog/paid guards; this merely picks the next worker tick.
+        Do not delay inspection of new handles. Each source retains its own
+        limits. This only picks the earliest useful worker tick.
         """
         snapshot = TelegramDiscoveryStageQueue.latest(self._store, product_id)
         if not snapshot or not snapshot.get("complete"):
@@ -1526,6 +1529,12 @@ class AutonomousOpportunityRefreshService:
             return None
 
         due_times = []
+        web = searxng_diagnostics(registry.get("searxng"))
+        if web:
+            if web.get("staged_count") or web["status"] == "ALREADY_CLAIMED":
+                return None
+            if web.get("next_attempt_at"):
+                due_times.append(datetime.fromisoformat(web["next_attempt_at"]))
         for row in (native, catalog, registry):
             if row.get("status") not in {"DEFERRED_COOLDOWN", "DEFERRED_RATE_LIMIT"}:
                 continue

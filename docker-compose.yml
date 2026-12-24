@@ -11,6 +11,12 @@ x-partizan-service: &partizan-service
     RUNTIME_STORAGE: database
 
 services:
+  searxng:
+    extends:
+      file: docker-compose.searxng.yml
+      service: searxng
+    profiles: [search]
+
   postgres:
     image: postgres:16-alpine
     environment:
@@ -37,6 +43,12 @@ services:
 
   api:
     <<: *partizan-service
+    networks:
+      default:
+      discovery:
+    environment:
+      <<: *partizan-environment
+      TELEGRAM_SEARXNG_ENABLED: ${TELEGRAM_SEARXNG_ENABLED:-false}
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     restart: unless-stopped
     ports:
@@ -72,6 +84,12 @@ services:
 
   autonomous-growth-worker:
     <<: *partizan-service
+    networks:
+      default:
+      discovery:
+    environment:
+      <<: *partizan-environment
+      TELEGRAM_SEARXNG_ENABLED: ${TELEGRAM_SEARXNG_ENABLED:-false}
     command:
       [
         "sh",
@@ -82,6 +100,10 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+
+networks:
+  default:
+  discovery:
 
 volumes:
   partizan_postgres:

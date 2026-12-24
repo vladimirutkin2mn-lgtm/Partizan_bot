@@ -1462,6 +1462,7 @@
     "The public catalog page exceeded the size limit": "Страница открытого каталога превысила лимит размера",
     "The public catalog returned only saved communities": "В открытом каталоге нашлись только уже известные сообщества",
     "Waiting for the public catalog stage": "Сначала нужно проверить открытый каталог",
+    "Paid search is on hold until the free web search completes": "Платный поиск отложен до завершения бесплатного веб-поиска",
     "Optional research budget is not configured": "Бюджет дополнительного поиска не задан",
     "Optional research budget is exhausted": "Бюджет дополнительного поиска исчерпан",
     "Optional research budget is insufficient": "Бюджета на дополнительный поиск недостаточно",

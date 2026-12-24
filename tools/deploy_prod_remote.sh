@@ -117,6 +117,13 @@ case "${pilot_status}" in
   *) echo "LLM costs pilot returned an unexpected setup status" >&2; exit 1 ;;
 esac
 
+# This optional service has no Partizan credentials or schema dependencies.
+# Recreate it so release changes in the read-only settings bind mount take effect.
+echo "==> Starting private SearXNG and checking its local configuration"
+if ! ssh_remote "cd '${DEPLOY_PATH}' && ${RELEASE_ENV} timeout 90s ${REMOTE_COMPOSE} up -d --no-deps --force-recreate --wait --wait-timeout 45 searxng"; then
+  echo "::warning::Private SearXNG is not ready. Continuing the Partizan deployment."
+fi
+
 echo "==> Starting API, workers and configured edge"
 ssh_remote "cd '${DEPLOY_PATH}' && ${RELEASE_ENV} ${REMOTE_COMPOSE} up -d --remove-orphans ${START_SERVICES}"
 
