@@ -1,0 +1,47 @@
+# Shared by the local and production deployments via Compose extends.
+services:
+  searxng:
+    image: ghcr.io/searxng/searxng:2026.12.23-83df62b08@sha256:12a3ae4fb007c08a874606c05d9ba6d1a54e071c7dd1774c7929b3a4e53c8464
+    entrypoint: ["/bin/sh", "/etc/searxng/start.sh"]
+    user: "977:977"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    cpus: "1.0"
+    pids_limit: 128
+    environment:
+      FORCE_OWNERSHIP: "false"
+      GRANIAN_HOST: "0.0.0.0"
+      GRANIAN_PORT: "8080"
+      GRANIAN_WORKERS: "1"
+      GRANIAN_LOG_ACCESS_ENABLED: "false"
+    volumes:
+      - ./infra/searxng:/etc/searxng:ro
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+      - /var/cache/searxng:size=32m,uid=977,gid=977,mode=0700
+    networks:
+      discovery:
+    logging:
+      driver: "none"
+    healthcheck:
+      # Local configuration only. Never submit a search to test readiness.
+      test:
+        - CMD
+        - /usr/local/searxng/.venv/bin/python
+        - -c
+        - |
+          import json, urllib.request
+          with urllib.request.urlopen("http://127.0.0.1:8080/config", timeout=3) as response:
+              config = json.load(response)
+          engines = {item["name"]: item["enabled"] for item in config["engines"]}
+          raise SystemExit(engines != {"bing": True, "duckduckgo": True} or bool(config["autocomplete"]))
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+networks:
+  discovery:

@@ -32,6 +32,7 @@ from app.telegram_paid_discovery_budget import _PaidTelegramDiscoveryBudgetProvi
 from app.telegram_search_languages import search_languages
 from app.telegram_search_rotation import localized_requests, saved_language_coverage, surface_rank
 from app.telegram_search_surfaces import previous_shortage, registry_gaps
+from app.telegram_searxng import SearxngExpansion
 from app.telegram_tgstat_catalog import (
     TGSTAT_CATALOG_RUN_NAMESPACE,
     TGStatCatalogExpansion,
@@ -55,6 +56,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         relevance_learning_service: DiscoveryRelevanceLearningService | None = None,
         store: RuntimeStateStore | None = None,
         catalog_expansion: TGStatCatalogExpansion | None = None,
+        searxng: SearxngExpansion | None = None,
     ) -> None:
         self._store = store or get_runtime_store()
         self._telegram_only = telegram_only
@@ -64,6 +66,9 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         self._catalog_expansion = catalog_expansion or TGStatCatalogExpansion(
             self._store,
             enabled=bool(getattr(get_settings(), "telegram_catalog_discovery_enabled", False)),
+        )
+        self._searxng = searxng or SearxngExpansion(
+            self._store, enabled=getattr(get_settings(), "telegram_searxng_enabled", False) is True,
         )
         self.last_catalog_status = "NOT_ATTEMPTED"
         self.last_paid_fallback_gate = "NOT_APPLICABLE"
@@ -246,7 +251,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             ]
             if (self._writable_deficit or saved or new_communities
                     or catalog_result["staged_count"] or catalog_result.get("linked_count")
-                    or catalog_result.get("similar_count")):
+                    or catalog_result.get("similar_count") or catalog_result.get("searxng")):
                 # Saved communities alone do not prove a writable format is available.
                 # Reuse the same daily/monthly budget provider only for a verified deficit.
                 self.last_paid_fallback_gate = self._registry_web_gate(
@@ -491,6 +496,11 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         # A native result of the other type must not consume the missing
         # format's chance to use the ordinary free catalog slot.
         remaining = tuple(kind for kind in surface_gaps if not any(c.kind == kind for c in candidates))
+        # Independently reserve one free web check for a missing format. This
+        # neither spends a native search slot nor requires a usable catalog page.
+        web = await self._searxng.replenish(product, surface_gaps=remaining)
+        if web and queue is not None:
+            queue.record_searxng(web)
         if native_report.get("similar_staged"):
             catalog = {"status": "SIMILAR_CHANNELS_STAGED", "staged_count": 0}
         elif linked_count:
@@ -515,6 +525,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             self._record_catalog_stage(queue, catalog)
         return candidates, {
             **catalog, "linked_count": linked_count, "similar_count": native_report.get("similar_staged", 0),
+            **({"searxng": web} if web else {}),
         }
 
     def _record_catalog_stage(
@@ -595,6 +606,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             "SHORTAGE_UNCONFIRMED": "BLOCKED",
             "NO_ELIGIBLE_WEB_QUERY": "BLOCKED",
             "NATIVE_SEARCH_NOT_COMPLETED": "BLOCKED",
+            "SEARXNG_NOT_COMPLETED": "BLOCKED",
             "CATALOG_NOT_EXHAUSTED": "BLOCKED",
         }.get(result, "NOT_APPLICABLE")
         paid_day = self._store.get(
@@ -616,8 +628,13 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             return "NOT_APPLICABLE"
         if candidates or any(catalog.get(key) for key in ("staged_count", "linked_count", "similar_count")):
             return "FREE_LEADS_PENDING"
+        web = catalog.get("searxng")
+        if web and web.get("staged_count"):
+            return "FREE_LEADS_PENDING"
         if getattr(get_settings(), "telegram_paid_discovery_enabled", False) is not True:
             return "PAID_SEARCH_DISABLED"
+        if web and web.get("status") not in {"NO_NEW_COMMUNITIES", "NO_PUBLIC_LINKS"}:
+            return "SEARXNG_NOT_COMPLETED"
         if not isinstance(self._provider, OpenAIWebSearchProvider):
             return "WEB_PROVIDER_UNAVAILABLE"
         native = self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id)) or {}

@@ -849,6 +849,53 @@
     return parts.map(part => `<small>${escapeHtml(part)}</small>`).join('') + links;
   };
 
+  const webCheck = (info, now, shown) => {
+    if (!info || typeof info.attempted !== 'boolean' || shown.has(info.recorded_at)) return '';
+    const stamp = statusTime(info.recorded_at);
+    const outcomes = {
+      STAGED_UNVERIFIED: tr('New addresses queued for Telegram checks', 'Новые адреса ждут проверки в Telegram'),
+      NO_NEW_COMMUNITIES: tr('No new eligible addresses', 'Новых адресов для проверки нет'),
+      NO_PUBLIC_LINKS: tr('No public Telegram links found', 'Публичных ссылок Telegram не найдено'),
+      NOT_DUE: tr('Waiting for the next search window', 'Ещё не наступил срок запроса'),
+      ALREADY_CLAIMED: tr('Another search reserved this attempt', 'Попытка уже занята другим поиском'),
+      NO_QUERY: tr('No suitable search terms', 'Нет подходящей поисковой фразы'),
+      BLOCKED: tr('Access denied', 'Доступ запрещён'),
+      RATE_LIMITED: tr('Search rate limit reached', 'Достигнут лимит запросов'),
+      TIMEOUT: tr('Search timed out', 'Время ожидания ответа истекло'),
+      UNAVAILABLE: tr('Search service unavailable', 'Сервис поиска недоступен'),
+      ENGINE_UNAVAILABLE: tr('Search engine unavailable', 'Поисковая система недоступна'),
+      INVALID_RESPONSE: tr('Could not read search results', 'Не удалось прочитать результаты'),
+      RESPONSE_TOO_LARGE: tr('Search response too large', 'Размер ответа превысил лимит'),
+      STALE_SCOPE: tr('Search conditions changed', 'Условия поиска изменились'),
+    };
+    if (!stamp || !Object.hasOwn(outcomes, info.status)) return '';
+    const parts = [stamp];
+    if (info.attempted) {
+      if (!['duckduckgo', 'bing'].includes(info.engine) || !['ru', 'en'].includes(info.language)
+          || !['CHANNEL', 'GROUP'].includes(info.surface)) return '';
+      parts.push(info.engine === 'bing' ? 'Bing' : 'DuckDuckGo', info.language.toUpperCase(),
+        info.surface === 'CHANNEL' ? tr('Channels', 'Каналы') : tr('Groups', 'Группы'));
+    }
+    const completed = ['STAGED_UNVERIFIED','NO_NEW_COMMUNITIES','NO_PUBLIC_LINKS'].includes(info.status);
+    if (completed) {
+      const found = info.found_count, added = info.staged_count;
+      if (!info.attempted || !isCount(found) || !isCount(added) || found > 20 || added > Math.min(3, found)
+          || (info.status === 'NO_PUBLIC_LINKS') !== (found === 0)
+          || (info.status === 'STAGED_UNVERIFIED') !== (added > 0)) return '';
+      parts.push(tr('Public addresses found', 'Найдено публичных адресов') + ' · ' + found,
+        tr('Queued for verification', 'Добавлено для проверки') + ' · ' + added);
+    }
+    const next = statusTime(info.next_attempt_at);
+    if (next && Date.parse(info.next_attempt_at) > now)
+      parts.push(tr('Next request possible after ', 'Следующий запрос возможен после ') + next);
+    const label = completed ? tr('Search completed', 'Поиск выполнен')
+      : info.attempted ? tr('Request attempted', 'Попытка запроса') : tr('No request', 'Запрос не отправляли');
+    shown.add(info.recorded_at);
+    return `<div data-searxng data-i18n-ignore class="tg-discovery-row">
+      <div class="tg-discovery-row-head"><b>SearXNG</b><span class="${!completed && info.attempted ? 'tg-discovery-warn' : ''}">${label}</span></div>
+      <p>${escapeHtml(outcomes[info.status])}</p><small>${escapeHtml(parts.join(' · '))}</small></div>`;
+  };
+
   const renderSources = (panel, data) => {
     const count = panel.querySelector('.live-opportunities-count');
     const list = panel.querySelector('.tg-discovery-list');
@@ -857,6 +904,8 @@
     const latest = Array.isArray(data?.stages) ? data.stages : [];
     const server = Date.parse(data?.activity?.as_of);
     const now = Number.isFinite(server) ? server + Date.now() - activitySnapshot.receivedAt : Date.now();
+    const shownWeb = new Set();
+    const webRow = stages => webCheck(stages?.find(stage => stage.stage === 'registry')?.searxng, now, shownWeb);
     const rows = stages => stages.map((entry, index) => {
       const stage = {
         ...entry, label:serviceCopy(entry.label), source:serviceCopy(entry.source), detail:serviceCopy(entry.detail),
@@ -926,12 +975,18 @@
       list.innerHTML = batches.map(batch => {
         const stamp = statusTime(batch.started);
         const heading = showHeadings ? `<strong>${batch.title} · ${escapeHtml(stamp)}</strong>` : '';
-        return heading + rows(batch.stages);
+        return heading + rows(batch.stages) + webRow(batch.stages);
       }).join('');
     }
     if (extraLinks) {
       const title = tr('Additional community search', 'Дополнительный поиск сообществ');
       list.insertAdjacentHTML('beforeend', `<strong>${title} · ${escapeHtml(extraTime)}</strong><div class="tg-discovery-row">${extraLinks}</div>`);
+    }
+    const additionalWeb = Array.isArray(extra?.stages) ? webRow(extra.stages) : '';
+    const lastWeb = data?.last_searxng?.attempted ? webCheck(data.last_searxng, now, shownWeb) : '';
+    if (additionalWeb || lastWeb) {
+      const title = tr('Last SearXNG request', 'Последний запрос в SearXNG');
+      list.insertAdjacentHTML('beforeend', additionalWeb + (lastWeb ? `<strong>${title}</strong>${lastWeb}` : ''));
     }
     const lastRun = batches.length === 1 && !showHeadings ? statusTime(batches[0].started) : '';
     meta.textContent = lastRun ? tr('Saved run started · ','Начало прохода · ') + lastRun : '';

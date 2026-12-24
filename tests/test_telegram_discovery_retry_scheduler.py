@@ -174,3 +174,18 @@ async def test_worker_refresh_persists_source_wait_without_any_followup_discover
     assert audience.calls == 1
     saved = store.get(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product_id))
     assert saved["consecutive_failures"] == 0
+
+
+@pytest.mark.parametrize("added", [True, False])
+def test_searxng_can_progress_before_catalog_or_native_search_retry(added):
+    store, product_id = MemoryRuntimeStateStore(), uuid4()
+    now = datetime.now(UTC)
+    queue = _queue(store, product_id, now, native_delay_hours=48)
+    due = now + timedelta(hours=6)
+    queue.record_searxng({
+        "attempted": True, "language": "ru", "engine": "bing", "surface": "CHANNEL",
+        "found_count": 3, "staged_count": int(added), "next_attempt_at": due.isoformat(),
+        "status": "STAGED_UNVERIFIED" if added else "NO_NEW_COMMUNITIES",
+    })
+    service = AutonomousOpportunityRefreshService(store=store)
+    assert service._next_source_retry(product_id, after=now, now=now) == (None if added else due)
