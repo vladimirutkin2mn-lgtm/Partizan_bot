@@ -62,8 +62,15 @@ def public_candidate_ref(product_id, peer, handle, url) -> str | None:
     return None
 
 
-def inspection_diagnostics(stage: str, status: str, query: object, data: object) -> dict:
+def inspection_diagnostics(
+    stage: str, status: str, query: object, data: object, *, source: str | None = None,
+) -> dict:
     """Only bounded counts and catalog status codes. No headers, IDs, messages or invitation URLs."""
+    if source == "TELEGRAM_SIMILAR":
+        if (stage == "native" and status in _QUERY_ATTEMPTS and isinstance(data, dict)
+                and type(data.get("recommendation_requested")) is bool):
+            return {"recommendation_requested": data["recommendation_requested"]}
+        return {}
     if (stage == "catalog"
             and status in {"DEFERRED_RATE_LIMIT", "DEFERRED_COOLDOWN", "FAILED_RETRYABLE", "BLOCKED"}
             and isinstance(data, dict) and data.get("catalog_wait") in ("PARTIZAN_24H", "RETRY_AFTER")):
@@ -288,9 +295,12 @@ class TelegramDiscoveryStageQueue:
         row = self._store.get(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, self._key(stage))
         if row is None:
             raise RuntimeError("Missing Telegram discovery stage checkpoint")
+        if source == "TELEGRAM_SIMILAR":
+            # A seed is never a search phrase. Keep its name and ID out of this ledger.
+            query = None
         for key in (
             "inspected_count", "unseen_count", "inspection_partial", "candidate_refs", "registry_batch",
-            "catalog_wait", "previous_catalog_response",
+            "catalog_wait", "previous_catalog_response", "recommendation_requested",
         ):
             row.pop(key, None)
         row.update(
@@ -304,7 +314,7 @@ class TelegramDiscoveryStageQueue:
                 "source": str(source or "")[:60] or None,
                 "query": str(query or "")[:220] or None,
                 **language_diagnostics(stage, status, query, query_language, language_coverage),
-                **inspection_diagnostics(stage, status, query, inspection),
+                **inspection_diagnostics(stage, status, query, inspection, source=source),
                 "hypothesis": hypothesis if query else None,
                 "gate": str(gate or "")[:100] or None,
             }
@@ -335,6 +345,7 @@ class TelegramDiscoveryStageQueue:
         attempted = any(
             stage.get("linked_community_count") or
             (stage.get("query") and stage["status"] in _QUERY_ATTEMPTS)
+            or stage.get("recommendation_requested") is True
             or (stage["stage"] == "catalog" and stage.get("reason") == "TGSTAT_HTTP_403")
             for stage in stages
         )
@@ -366,22 +377,32 @@ class TelegramDiscoveryStageQueue:
         }
 
     @classmethod
-    def last_telegram_query(cls, store: RuntimeStateStore, product_id: object, now: datetime) -> dict | None:
-        """A later scheduled refresh may contain nothing but cooldowns. Read retained attempts separately."""
+    def last_native_checks(cls, store: RuntimeStateStore, product_id: object, now: datetime) -> dict:
+        """Keep a phrase and a similar-channel check independently through later cooldowns."""
         rows = store.list_namespace(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, match={
-            "product_id": str(product_id), "stage": "native", "source": "TELETHON_NATIVE",
+            "product_id": str(product_id), "stage": "native",
         })
-        latest, at = None, None
+        latest, at = {}, {}
         for row in rows:
-            if (not isinstance(row.get("query"), str) or not row["query"].strip()
-                    or str(row.get("status")) not in _QUERY_ATTEMPTS
+            source = row.get("source")
+            if source == "TELETHON_NATIVE":
+                if not isinstance(row.get("query"), str) or not row["query"].strip():
+                    continue
+            elif source != "TELEGRAM_SIMILAR" or type(row.get("recommendation_requested")) is not bool:
+                continue
+            if (str(row.get("status")) not in _QUERY_ATTEMPTS
                     or row.get("id") != f"{product_id}:{row.get('run_id')}:native"):
                 continue
             started = cls._utc(row.get("started_at"))
             finished = cls._utc(row.get("finished_at"))
-            if started and finished and started <= finished <= now and (at is None or started > at):
-                latest, at = row, started
+            if (started and finished and started <= finished <= now
+                    and (source not in at or started > at[source])):
+                latest[source], at[source] = row, started
         return latest
+
+    @classmethod
+    def last_telegram_query(cls, store: RuntimeStateStore, product_id: object, now: datetime) -> dict | None:
+        return cls.last_native_checks(store, product_id, now).get("TELETHON_NATIVE")
 
     @classmethod
     def latest(cls, store: RuntimeStateStore, product_id: object, *, supplemental=False) -> dict | None:

@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import re
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal, Protocol
 
 from app.config import Settings, get_settings
-from app.telegram_public_post_links import message_references
+from app.telegram_public_post_links import is_community_candidate, message_references
 
 ACTION_TARGET_FRESHNESS_SECONDS = 14 * 24 * 60 * 60
 # Older group observations could count membership events as recent activity.
@@ -21,6 +22,7 @@ MAX_LATEST_ALBUM_SIBLINGS = 9
 # The ordinary check reads one entry. Only a service or outgoing entry
 # warrants a second request, within the usual four-entry group sample.
 MAX_GROUP_EVENT_LOOKBACK = 3
+MAX_RECOMMENDATION_PEERS = 100
 
 
 async def latest_group_entry(client, peer, entity_id: int, newest, *, expected_id: int | None = None):
@@ -61,7 +63,8 @@ class TelegramResearchError(RuntimeError):
 
 
 class TelegramResearchUnavailableError(TelegramResearchError):
-    pass
+    # A failed username resolution must not be counted as a recommendations RPC.
+    recommendation_requested = False
 
 
 class TelegramFloodWaitError(TelegramResearchUnavailableError):
@@ -122,6 +125,8 @@ class TelegramCommunitySnapshot:
     telegram_peer_type: Literal["CHANNEL"] | None = None
     # Only used to retain a recent language observation. Never a reply target.
     group_event_only_id: int | None = None
+    # A group may expose its public parent in the same GetFullChannel response.
+    linked_broadcast_handle: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,6 +199,30 @@ class TelegramResearchConnector:
     def known_handle_limit(self) -> int:
         return self._known_handle_limit
 
+    @property
+    def supports_channel_recommendations(self) -> bool:
+        return (
+            self.known_handle_limit > 0
+            and getattr(self._transport, "supports_channel_recommendations", False) is True
+            and callable(getattr(self._transport, "recommend_public_channels", None))
+        )
+
+    async def recommend_public_channels(
+        self, *, seed_entity_id: int, seed_handle: str,
+    ) -> list[tuple[int, tuple[str, ...]]] | None:
+        """None means the seed was not verified. An empty list means a completed lookup."""
+        if not self.supports_channel_recommendations:
+            raise TelegramResearchUnavailableError("Telegram channel recommendations are unavailable")
+        if type(seed_entity_id) is not int or seed_entity_id <= 0 or not isinstance(seed_handle, str):
+            return None
+        handle = seed_handle.strip().removeprefix("@")
+        if not handle.isascii() or not is_community_candidate(handle.lower()):
+            return None
+        async with self._lock:
+            return await self._transport.recommend_public_channels(
+                seed_entity_id=seed_entity_id, seed_handle=handle.lower(),
+            )
+
     async def inspect_known(self, handles: list[str]) -> list[TelegramKnownCommunityInspection]:
         """Initial/unknown-audience research keeps its normal short sample."""
         return await self._inspect_known(handles, recent_message_limit=self._recent_message_limit)
@@ -237,6 +266,7 @@ class TelegramResearchConnector:
         known_handles: list[str] | None = None,
         excluded_handles: set[str] | None = None,
         excluded_entity_ids: set[int] | None = None,
+        search_surface: str | None = None,
     ) -> list[TelegramCommunitySnapshot]:
         normalized_query = " ".join(query.split()).strip()[: self._query_length_limit]
         if not normalized_query:
@@ -260,6 +290,8 @@ class TelegramResearchConnector:
                     "excluded_handles": excluded_handles,
                     "excluded_entity_ids": excluded_entity_ids,
                 }
+            if search_surface and getattr(self._transport, "supports_surface_priority", False):
+                exclusions["search_surface"] = search_surface
             snapshots = await self._transport.discover_public(
                 normalized_query,
                 normalized_handles,
@@ -294,6 +326,8 @@ class TelethonTelegramResearchTransport:
     """Authorised user-session transport for public Telegram research only."""
 
     supports_peer_exclusions = True
+    supports_surface_priority = True
+    supports_channel_recommendations = True
 
     def __init__(self, *, api_id: int, api_hash: str, session_string: str) -> None:
         if api_id <= 0 or not api_hash.strip() or not session_string.strip():
@@ -301,6 +335,92 @@ class TelethonTelegramResearchTransport:
         self._api_id = api_id
         self._api_hash = api_hash
         self._session_string = session_string
+
+    @classmethod
+    def _broadcast_names(cls, peer) -> tuple[str, ...]:
+        from telethon.tl.types import Channel
+
+        if (
+            not isinstance(peer, Channel) or type(peer.id) is not int or peer.id <= 0
+            or not peer.broadcast or peer.megagroup or peer.gigagroup or peer.forum or peer.monoforum
+        ):
+            return ()
+        return tuple(name for name in cls._public_usernames(peer) if is_community_candidate(name))
+
+    async def recommend_public_channels(
+        self, *, seed_entity_id: int, seed_handle: str,
+    ) -> list[tuple[int, tuple[str, ...]]] | None:
+        """Resolve a single public seed and request recommendations without joining or reading posts."""
+        from telethon import TelegramClient
+        from telethon.errors import (
+            FloodPremiumWaitError,
+            FloodWaitError,
+            UsernameInvalidError,
+            UsernameNotOccupiedError,
+        )
+        from telethon.sessions import StringSession
+        from telethon.tl.functions.channels import GetChannelRecommendationsRequest
+        from telethon.tl.functions.contacts import ResolveUsernameRequest
+        from telethon.tl.types import InputChannel, PeerChannel
+
+        requested = False
+        client = None
+        try:
+            client = TelegramClient(
+                StringSession(self._session_string), self._api_id, self._api_hash,
+                request_retries=0, connection_retries=0, auto_reconnect=False,
+                flood_sleep_threshold=0, receive_updates=False,
+            )
+            await client.connect()
+            if not await client.is_user_authorized():
+                raise TelegramResearchUnavailableError("Telegram research session is not authorized")
+            # StringSession has no persistent peer cache. Resolve explicitly and check both
+            # identities before using a transient access hash. An omitted channel would
+            # request account-wide suggestions, which are never appropriate here.
+            try:
+                resolved = await client(ResolveUsernameRequest(username=seed_handle))
+            except (UsernameInvalidError, UsernameNotOccupiedError):
+                return None
+            if not isinstance(resolved.peer, PeerChannel) or resolved.peer.channel_id != seed_entity_id:
+                return None
+            seed = next((peer for peer in resolved.chats if peer.id == seed_entity_id), None)
+            seed_names = self._broadcast_names(seed)
+            if (
+                seed_handle not in seed_names or seed.min
+                or type(seed.access_hash) is not int or not seed.access_hash
+            ):
+                return None
+            channel = InputChannel(seed.id, seed.access_hash)
+            requested = True
+            result = await client(GetChannelRecommendationsRequest(channel=channel))
+            peers = {}
+            linked = set()
+            for peer in result.chats[:MAX_RECOMMENDATION_PEERS]:
+                names = self._broadcast_names(peer)
+                if not names or peer.id == seed_entity_id or set(names).intersection(seed_names):
+                    continue
+                peers.setdefault(peer.id, {}).update(dict.fromkeys(names))
+                if self._preferred_peer(peer, "CHANNEL"):
+                    linked.add(peer.id)
+            # Preserve Telegram's order within each tier. A linked discussion
+            # is only a reason to inspect earlier, never permission to comment.
+            order = sorted(peers, key=lambda key: key not in linked)
+            return [(key, tuple(peers[key])) for key in order]
+        except TelegramResearchUnavailableError:
+            raise
+        except (FloodWaitError, FloodPremiumWaitError) as exc:
+            error = TelegramFloodWaitError(exc.seconds)
+            error.recommendation_requested = requested
+            raise error from None
+        except Exception as exc:
+            error = TelegramResearchUnavailableError(f"Telegram channel lookup failed: {type(exc).__name__}")
+            error.recommendation_requested = requested
+            raise error from None
+        finally:
+            if client is not None:
+                # A cleanup error must not hide Telegram's original wait duration.
+                with suppress(Exception):
+                    await client.disconnect()
 
     async def discover_public(
         self,
@@ -311,6 +431,7 @@ class TelethonTelegramResearchTransport:
         recent_message_limit: int,
         excluded_handles: set[str] | None = None,
         excluded_entity_ids: set[int] | None = None,
+        search_surface: str | None = None,
     ) -> list[TelegramCommunitySnapshot]:
         try:
             from telethon import TelegramClient
@@ -358,9 +479,14 @@ class TelethonTelegramResearchTransport:
                 names = self._public_usernames(entity) if isinstance(entity, Channel) else ()
                 if not names or excluded_handles.intersection(names) or entity.id in excluded_entity_ids:
                     continue
-                entities[int(entity.id)] = (entity, names[0])
-                if len(entities) == result_limit:
-                    break
+                entities.setdefault(int(entity.id), (entity, names[0]))
+            # The query may be a neutral title. Use the planner's actual shortage,
+            # never infer permission or audience fit from a lightweight search hit.
+            if len(entities) > result_limit:
+                ordered = list(entities)
+                if search_surface in {"CHANNEL", "GROUP"}:
+                    ordered.sort(key=lambda key: not self._preferred_peer(entities[key][0], search_surface))
+                entities = {key: entities[key] for key in ordered[:result_limit]}
 
             # Known public handles come from external evidence such as web search. Resolve
             # only a very small bounded set because Telegram username resolution is rate-limited.
@@ -532,6 +658,34 @@ class TelethonTelegramResearchTransport:
                 related.append(msg)
         return related
 
+    @staticmethod
+    def _preferred_peer(peer: object, surface: str) -> bool:
+        if getattr(peer, "monoforum", False):
+            return False
+        if surface == "GROUP":
+            return bool(getattr(peer, "megagroup", False))
+        return bool(getattr(peer, "broadcast", False) and getattr(peer, "has_link", False))
+
+    def _linked_broadcast(self, entity, full) -> str | None:
+        """Resolve only an explicit group-to-channel link already present in this response."""
+        from telethon.tl.types import Channel
+
+        group = getattr(full, "full_chat", None)
+        linked = getattr(group, "linked_chat_id", None)
+        if (
+            not isinstance(entity, Channel) or not entity.megagroup or entity.broadcast
+            or getattr(entity, "monoforum", False) or getattr(group, "id", None) != entity.id
+            or type(linked) is not int or linked <= 0 or linked == entity.id
+        ):
+            return None
+        for peer in getattr(full, "chats", None) or ():
+            if not isinstance(peer, Channel) or peer.id != linked or not peer.broadcast or peer.megagroup:
+                continue
+            for name in self._public_usernames(peer):
+                if is_community_candidate(name):
+                    return name
+        return None
+
     def _snapshot(
         self,
         entity: object,
@@ -689,6 +843,7 @@ class TelethonTelegramResearchTransport:
             action_target_url=action_target_url,
             recent_context=tuple(recent),
             group_event_only_id=group_event_only_id,
+            linked_broadcast_handle=self._linked_broadcast(entity, full) if is_group else None,
         )
 
     @staticmethod

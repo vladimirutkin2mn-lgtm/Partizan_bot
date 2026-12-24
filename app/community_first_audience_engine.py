@@ -245,7 +245,8 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 for icp in icps
             ]
             if (self._writable_deficit or saved or new_communities
-                    or catalog_result["staged_count"] or catalog_result.get("linked_count")):
+                    or catalog_result["staged_count"] or catalog_result.get("linked_count")
+                    or catalog_result.get("similar_count")):
                 # Saved communities alone do not prove a writable format is available.
                 # Reuse the same daily/monthly budget provider only for a verified deficit.
                 self.last_paid_fallback_gate = self._registry_web_gate(
@@ -473,6 +474,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
     ):
         if linked_count is None:
             linked_count = len(self._stage_telegram_links(product.id, queue))
+        native_report = {}
         if staged_legacy and confirmed_count is not None:
             candidates = []
             if queue is not None:
@@ -483,12 +485,15 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 product, self.native_search_icps or icps, confirmed_count=confirmed_count,
                 queue=queue, prospect_only=prospect_only, language_coverage=language_coverage,
                 allow_topic_fallback=self._writable_deficit, surface_gaps=surface_gaps,
+                native_report=native_report,
             )
         enough = confirmed_count is not None and confirmed_count >= TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES
         # A native result of the other type must not consume the missing
         # format's chance to use the ordinary free catalog slot.
         remaining = tuple(kind for kind in surface_gaps if not any(c.kind == kind for c in candidates))
-        if linked_count:
+        if native_report.get("similar_staged"):
+            catalog = {"status": "SIMILAR_CHANNELS_STAGED", "staged_count": 0}
+        elif linked_count:
             catalog = {"status": "LINKED_COMMUNITIES_STAGED", "staged_count": 0}
         elif not remaining and (enough or candidates):
             reason = "NATIVE_LEADS_STAGED" if prospect_only and candidates else "NATIVE_COVERAGE"
@@ -508,7 +513,9 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         self.last_catalog_status = str(catalog["status"])
         if queue is not None:
             self._record_catalog_stage(queue, catalog)
-        return candidates, {**catalog, "linked_count": linked_count}
+        return candidates, {
+            **catalog, "linked_count": linked_count, "similar_count": native_report.get("similar_staged", 0),
+        }
 
     def _record_catalog_stage(
         self, queue: TelegramDiscoveryStageQueue, result: dict
@@ -532,6 +539,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             "DISABLED": "SKIPPED_DISABLED",
             "NATIVE_COVERAGE": "SKIPPED_SUFFICIENT",
             "NATIVE_LEADS_STAGED": "SKIPPED_OTHER_SOURCE",
+            "SIMILAR_CHANNELS_STAGED": "SKIPPED_OTHER_SOURCE",
             "LINKED_COMMUNITIES_STAGED": "SKIPPED_OTHER_SOURCE",
             "SUFFICIENT_REGISTRY": "SKIPPED_SUFFICIENT",
             "NO_CATEGORY": "SKIPPED_NO_CANDIDATES",
@@ -606,7 +614,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             return "ADAPTIVE_FREE_ONLY"
         if not gaps:
             return "NOT_APPLICABLE"
-        if candidates or catalog.get("staged_count") or catalog.get("linked_count"):
+        if candidates or any(catalog.get(key) for key in ("staged_count", "linked_count", "similar_count")):
             return "FREE_LEADS_PENDING"
         if getattr(get_settings(), "telegram_paid_discovery_enabled", False) is not True:
             return "PAID_SEARCH_DISABLED"

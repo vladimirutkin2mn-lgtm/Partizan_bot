@@ -1,4 +1,5 @@
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from uuid import uuid4
 
 from app.customer_funnel import CUSTOMER_PROJECT_NAMESPACE
@@ -7,14 +8,15 @@ from app.runtime_store import MemoryRuntimeStateStore
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue
 from app.telegram_linked_community_leads import scan_linked_communities, stage_linked_community_leads
+from app.telegram_public_post_links import canonical_public_post, message_references
 from app.telegram_publisher_access import TelegramPublisherAccessGate
 
 
-def save_peer(registry, product, handle, **fields):
+def save_peer(registry, product, handle, *, kind="CHANNEL", **fields):
     registry.upsert(
         product_id=product,
         canonical_key=f"telegram:{handle}:community",
-        kind="CHANNEL",
+        kind=kind,
         title=handle,
         url=f"https://t.me/{handle}",
         metadata={
@@ -190,3 +192,74 @@ def test_competing_registry_reservation_is_counted_once_as_known(monkeypatch):
     assert report.handles == ()
     assert report.diagnostics["known"] == report.diagnostics["duplicate"] == 1
     assert report.diagnostics["found"] == 2
+
+
+def test_extra_channel_posts_share_limits_after_every_latest_post_and_description():
+    store, product = MemoryRuntimeStateStore(), uuid4()
+    registry = TelegramCommunityRegistry(store)
+    timestamp = (datetime.now(UTC) - timedelta(days=13)).isoformat()
+    save_peer(registry, product, "sourcechannel", recent_context=[
+        {"message_id": 10, "published_at": timestamp, "text": "t.me/extra_peer/1 t.me/latest_peer",
+         "linked_post_urls": ["https://t.me/extra_peer/1"], "linked_url_exclusions": {"private": 1}},
+        {"message_id": 12, "text": "t.me/latest_peer"},
+        {"message_id": 11, "published_at": timestamp, "linked_community_urls": ["https://t.me/from_button"]},
+        {"message_id": 11, "published_at": timestamp, "text": "t.me/duplicate_snapshot"},
+    ])
+    save_peer(registry, product, "anotherchannel", about="t.me/from_description")
+    first = scan_linked_communities(store, product)
+    assert set(first.handles[:2]) == {"latest_peer", "from_description"}
+    assert first.handles[2] == "from_button"
+    assert first.diagnostics == {
+        "sources": 2, "found": 6, "added": 3, "duplicate": 1, "deferred": 1, "bot": 0,
+        "private": 1, "unsupported": 0, "restricted": 0, "known": 0, "self_link": 0,
+    }
+    assert scan_linked_communities(store, product).handles == ("extra_peer",)
+    assert scan_linked_communities(store, product).handles == ()
+    row = next(row for row in registry.list_for_product(product) if row["metadata"]["handle"] == "extra_peer")
+    evidence = registry.hydrate_metadata(row)
+    assert evidence["audience_decision"] == "UNKNOWN" and evidence["native_research_status"] == "NOT_CHECKED"
+    assert not evidence["action_target_url"] and not evidence["publisher_permission_verified"]
+
+
+def test_ignore_old_ambiguous_and_future_channel_posts_and_all_previous_group_messages():
+    store, product = MemoryRuntimeStateStore(), uuid4()
+    registry = TelegramCommunityRegistry(store)
+    now = datetime.now(UTC)
+    timestamps = [
+        None, "unparseable", (now - timedelta(days=15)).isoformat(), (now + timedelta(hours=1)).isoformat(),
+        now.replace(tzinfo=None).isoformat(),
+    ]
+    save_peer(registry, product, "sourcechannel", recent_context=[
+        {"message_id": 50},
+        *({"message_id": index, "published_at": stamp, "text": "t.me/rejected_post"}
+          for index, stamp in enumerate(timestamps, 1)),
+    ])
+    for handle, kind, decision in (
+        ("publicgroup", "GROUP", "CONFIRMED"), ("unconfirmed", "CHANNEL", "UNKNOWN"),
+    ):
+        save_peer(registry, product, handle, kind=kind, audience_decision=decision, recent_context=[
+            {"message_id": 1, "published_at": now.isoformat(), "text": "t.me/previous_peer"},
+            {"message_id": 2, "text": "t.me/from_latest"},
+        ])
+    scan = scan_linked_communities(store, product)
+    assert scan.handles == ("from_latest",)
+    assert scan.diagnostics["sources"] == 2 and scan.diagnostics["found"] == 1
+
+
+def test_preview_links_from_buttons_and_entities_produce_only_unverified_public_peers():
+    preview = "https://t.me/s/First_Peer/123"
+    message = SimpleNamespace(
+        entities=[SimpleNamespace(url=preview + "?utm_source=secret")],
+        buttons=[[SimpleNamespace(url=url) for url in (
+            "t.me/s/Second_Peer/2", "https://t.me/first_peer", "https://t.me/s/source_peer/1",
+            "https://t.me/s/offer_bot/10", "https://t.me/s/share/123", "https://t.me/s/joinchat/123",
+            "https://t.me/s/+invite/33", "https://t.me/s/c/123/5", "https://t.me/s/evilpeer/0",
+            "https://t.me/s/evilpeer/11/more", "https://t.me/s/evilpeer/-1", "http://t.me/s/plaintext/1",
+            "https://t.me@example.org/s/fakepeer/9", "https://t.me:443/s/fakepeer/9",
+        )]],
+    )
+    posts, communities, dropped = message_references(message, own_handle="source_peer")
+    assert canonical_public_post(preview) is None and posts == ()
+    assert communities == ("https://t.me/first_peer", "https://t.me/second_peer")
+    assert dropped["self_link"] == dropped["duplicate"] == dropped["bot"] == 1
+    assert "secret" not in str(dropped) and "invite" not in str(dropped)

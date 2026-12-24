@@ -262,6 +262,7 @@ class TelegramDiscoveryAdapter(PlatformDiscoveryAdapter):
                 "publisher_permission_verified": False,
             },
             "linked_discussion_id": snapshot.linked_discussion_id,
+            "linked_broadcast_handle": getattr(snapshot, "linked_broadcast_handle", None),
             "action_target_url": snapshot.action_target_url,
             "action_target_specific": snapshot.action_target_url is not None,
             "linked_public_post_leads": list(

@@ -3,6 +3,7 @@
 import re
 from collections import Counter
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
 
 from app.telegram_community_registry import TelegramCommunityRegistry
@@ -13,6 +14,7 @@ _PUBLIC_LINK = re.compile(r"(?i)(?<![\w./@:%?=&-])(?:https?://)?(?:t\.me|telegra
 _PUBLIC_PATH = re.compile(r"/(?:s/)?([a-z][a-z0-9_]{4,31})(?:/[1-9][0-9]{0,14})?/?", re.I)
 _ATTACHED_EXCLUSIONS = ("private", "bot", "unsupported", "self_link", "duplicate", "deferred")
 _LINK_OUTCOMES = (*_ATTACHED_EXCLUSIONS, "known", "restricted", "added")
+_ADDITIONAL_POST_AGE = timedelta(days=14)
 
 
 @dataclass(frozen=True)
@@ -36,15 +38,46 @@ def public_link_diagnostics(stage: str, added: object, values: object) -> dict[s
     return dict(values)
 
 
-def _post_sources(meta: dict, counts: Counter):
-    recent = (item for item in meta.get("recent_context") or [] if isinstance(item, dict))
-    messages = [
-        item for item in recent
-        if str(item.get("message_id") or "").isascii() and str(item.get("message_id") or "").isdigit()
-    ]
-    latest = max(messages, key=lambda item: int(item["message_id"]), default={})
+def _recent_channel_post(item: dict, now: datetime) -> bool:
+    try:
+        published = datetime.fromisoformat(item.get("published_at"))
+        return published.tzinfo is not None and now - _ADDITIONAL_POST_AGE <= published <= now
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _source_batches(sources, counts: Counter):
+    """Keep every peer's latest evidence ahead of additional saved channel posts."""
+    now = datetime.now(UTC)
+    additional = []
+    for kind, meta in sources:
+        own = str(meta.get("handle") or "").casefold()
+        messages = {}
+        for item in meta.get("recent_context") or ():
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("message_id") or "")
+            if key.isascii() and key.isdigit() and len(key) <= 15 and int(key) > 0:
+                messages.setdefault(int(key), item)
+        latest = messages.pop(max(messages), {}) if messages else {}
+        yield own, _message_links(latest, counts, meta.get("linked_public_post_leads"))
+        yield own, _links("ABOUT", meta.get("about"))
+        linked = meta.get("linked_discussion_id")
+        if meta.get("surface_kind") == "GROUP" and type(linked) is int and linked > 0:
+            handle = meta.get("linked_broadcast_handle")
+            if isinstance(handle, str) and is_community_candidate(handle):
+                yield own, (("LINKED_CHANNEL", f"https://t.me/{handle}"),)
+        if kind == "CHANNEL" and meta.get("surface_kind", kind) == "CHANNEL":
+            for key in sorted(messages, reverse=True):
+                if _recent_channel_post(messages[key], now):
+                    additional.append((own, messages[key]))
+    for own, item in additional:
+        yield own, _message_links(item, counts)
+
+
+def _message_links(item: dict, counts: Counter, fallback_posts=None):
     # Omitted URLs from hidden buttons/entities were discarded before storage.
-    omitted = latest.get("linked_url_exclusions")
+    omitted = item.get("linked_url_exclusions")
     if isinstance(omitted, dict):
         for key in _ATTACHED_EXCLUSIONS:
             value = omitted.get(key)
@@ -53,9 +86,9 @@ def _post_sources(meta: dict, counts: Counter):
 
     # A native post URL can be retained both in the body and as a canonical
     # reference. This is one occurrence, not an extra duplicate from Telegram.
-    links = latest.get("linked_post_urls", meta.get("linked_public_post_leads")) or []
+    links = item.get("linked_post_urls", fallback_posts) or []
     visible_posts = set()
-    for _, raw in _links("POST", latest.get("text")):
+    for _, raw in _links("POST", item.get("text")):
         post = canonical_public_post(raw)
         if post and post in links:
             visible_posts.add(post)
@@ -64,9 +97,8 @@ def _post_sources(meta: dict, counts: Counter):
     for link in links:
         if str(link) not in visible_posts:
             yield from _links("POST", link)
-    for link in latest.get("linked_community_urls") or ():
+    for link in item.get("linked_community_urls") or ():
         yield from _links("POST", link)
-    yield from _links("ABOUT", meta.get("about"))
 
 
 def _links(origin, text):
@@ -96,14 +128,14 @@ def scan_linked_communities(store, product_id, *, limit=3) -> LinkedCommunitySca
     staged = []
     seen = set()
     counts = Counter({key: 0 for key in _LINK_OUTCOMES})
-    sources = 0
+    sources = []
     for row in rows:
         meta = registry.hydrate_metadata(row)
         if meta.get("audience_decision") != "CONFIRMED" or meta.get("native_research_status") != "VERIFIED":
             continue
-        sources += 1
-        own = str(meta.get("handle") or "").casefold()
-        for origin, raw in _post_sources(meta, counts):
+        sources.append((row.get("kind"), meta))
+    for own, links in _source_batches(sources, counts):
+        for origin, raw in links:
             url = urlsplit(raw if "://" in raw else "https://" + raw)
             path = _PUBLIC_PATH.fullmatch(url.path)
             handle = path[1].casefold() if path else ""
@@ -137,4 +169,4 @@ def scan_linked_communities(store, product_id, *, limit=3) -> LinkedCommunitySca
                 counts["known"] += 1
             if handle and handle != own and url.scheme == "https":
                 seen.add(handle)
-    return LinkedCommunityScan(tuple(staged), {"sources": sources, "found": counts.total(), **counts})
+    return LinkedCommunityScan(tuple(staged), {"sources": len(sources), "found": counts.total(), **counts})
