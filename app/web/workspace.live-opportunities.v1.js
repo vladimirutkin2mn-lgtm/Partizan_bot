@@ -213,6 +213,13 @@
   };
 
   const isCount = value => Number.isSafeInteger(value) && value >= 0;
+  const similarCheck = stage => {
+    if (stage.stage !== 'native' || typeof stage.recommendation_requested !== 'boolean') return '';
+    if (!stage.recommendation_requested) return tr('No recommendation request sent', 'Запрос рекомендаций не отправляли');
+    const sent = tr('Recommendations requested', 'Рекомендации запрошены');
+    return stage.status === 'STAGED_UNVERIFIED' && isCount(stage.candidate_count) && stage.candidate_count > 0
+      ? sent + '. ' + tr('Channels queued for verification', 'Каналов в очереди на проверку') + ' · ' + stage.candidate_count : sent;
+  };
   const searchLanguages = stage => {
     const parts = [];
     if (stage.search_query && ['ru', 'en'].includes(stage.query_language)) {
@@ -500,8 +507,8 @@
     const sources = Array.isArray(prospect?.stages) ? prospect.stages : [];
     const detail = sources.filter(stage => ['native', 'catalog'].includes(stage.stage))
       .map(stage => {
-        const count = stage.candidate_count > 0
-          ? tr(`(${countText(stage.candidate_count, 'candidate')})`, `(кандидатов: ${stage.candidate_count})`) : '';
+        const count = similarCheck(stage) || (stage.candidate_count > 0
+          ? tr(`(${countText(stage.candidate_count, 'candidate')})`, `(кандидатов: ${stage.candidate_count})`) : '');
         const summary = [serviceCopy(stage.label), serviceCopy(stage.detail), count].filter(Boolean).join(' ');
         return [summary, searchLanguages(stage)].filter(Boolean).join(' · ').replace(/\.$/, '');
       });
@@ -801,12 +808,14 @@
     const breakdown = Object.entries(reasons).filter(([key]) => links[key])
       .map(([key, label]) => label + ' · ' + links[key]).join('. ');
     return `<div data-link-diagnostics data-i18n-ignore>
-      <small><b>${tr('Links in saved posts, buttons and descriptions', 'Ссылки в сохранённых постах, кнопках и описаниях')}</b></small>
+      <small><b>${tr('Links from posts, buttons, descriptions and linked channels', 'Ссылки из постов, кнопок, описаний и связанных каналов')}</b></small>
       <small>${escapeHtml(summary)}</small>${breakdown ? `<small>${escapeHtml(breakdown)}</small>` : ''}
     </div>`;
   };
 
   const stageCounts = stage => {
+    const similar = similarCheck(stage);
+    if (similar) return `<small data-i18n-ignore>${escapeHtml(similar)}</small>`;
     const parts = [];
     const batch = stage.registry_batch;
     if (stage.stage === 'registry' && batch && [batch.verified, batch.unavailable, batch.retry].every(isCount)) {
@@ -853,7 +862,7 @@
         ...entry, label:serviceCopy(entry.label), source:serviceCopy(entry.source), detail:serviceCopy(entry.detail),
       };
       const isWarning = ['FAILED_RETRYABLE', 'DEFERRED_RATE_LIMIT', 'BLOCKED', 'BUDGET_EXHAUSTED'].includes(stage.status);
-      const query = stage.search_query ? `<small data-i18n-ignore>${tr('Search','Запрос')} · ${escapeHtml(stage.search_query)}</small>` : '';
+      const query = !similarCheck(stage) && stage.search_query ? `<small data-i18n-ignore>${tr('Search','Запрос')} · ${escapeHtml(stage.search_query)}</small>` : '';
       const languages = searchLanguages(stage);
       const evidence = languages ? `<small data-stage-languages="${index}" data-i18n-ignore>${escapeHtml(languages)}</small>` : '';
       const source = stage.source ? `<small>${tr('Source','Источник')} · ${escapeHtml(stage.source)}</small>` : '';
@@ -888,11 +897,19 @@
         started:lastQuery.started_at, stages:[queryStage], queryOnly:true,
       });
     }
+    const previous = data?.last_similar_channels;
+    const similar = previous?.stages?.find(similarCheck);
+    if (similar && !batches.some(batch => batch.started === previous.started_at && batch.stages.some(similarCheck))) {
+      batches.push({
+        title:tr('Last similar channel check', 'Последняя проверка похожих каналов'),
+        started:previous.started_at, stages:[similar], similarOnly:true,
+      });
+    }
     const extra = data?.additional_community_search;
     const extraTime = statusTime(extra?.started_at);
     const extraLinks = extraTime && Array.isArray(extra.stages)
       ? linkDiagnostics(extra.stages.find(stage => stage?.stage === 'registry')) : '';
-    const showHeadings = batches.length > 1 || Boolean(extraLinks) || batches[0]?.queryOnly;
+    const showHeadings = batches.length > 1 || Boolean(extraLinks) || batches[0]?.queryOnly || batches[0]?.similarOnly;
     if (!batches.length) {
       count.textContent = data?.additional_community_search ? tr('No target check yet','Проверок пока нет') : tr('Not started','Не запущено');
       const empty = data?.additional_community_search
@@ -903,6 +920,7 @@
       list.innerHTML = `<div class="live-opportunities-empty">${empty}</div>`;
     } else {
       count.textContent = batches[0].queryOnly ? tr('Saved query','Сохранённый запрос')
+        : batches[0].similarOnly ? tr('Saved check','Сохранённая проверка')
         : data?.last_run_complete || !latest.length
           ? tr('Saved run completed','Проход завершён') : tr('Saved run incomplete','Проход не завершён');
       list.innerHTML = batches.map(batch => {

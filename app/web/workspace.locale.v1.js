@@ -1401,6 +1401,10 @@
   const serviceMessages = {
     "Saved communities": "Сохранённые сообщества",
     "Telegram search": "Поиск в Telegram",
+    "Similar Telegram channels": "Похожие каналы Telegram",
+    "Similar channels are waiting for audience and access checks": "Похожие каналы ждут проверки аудитории и доступа",
+    "No new channels to check from these recommendations": "В рекомендациях нет новых каналов для проверки",
+    "The original channel could not be verified": "Не удалось подтвердить исходный канал",
     "Public catalog": "Открытый каталог",
     "Optional web search": "Дополнительный поиск в интернете",
     "Saved Telegram communities": "Сохранённые сообщества Telegram",

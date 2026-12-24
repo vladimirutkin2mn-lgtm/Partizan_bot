@@ -409,3 +409,71 @@ def test_remove_join_permission_is_owner_only_and_cannot_grant_other_scopes(requ
     assert result.status_code == 200
     assert not result.json()['allow_community_joins']
     assert store.get(*key) == {**grant, 'allow_community_joins': False}
+
+
+def test_similar_channel_check_keeps_last_phrase_and_does_not_report_new_targets():
+    owner = TestClient(app)
+    project = _register(owner, "similar-check@example.com")
+    product = _product_for(project.project_id)
+    store = get_runtime_store()
+    url = f"/customer/workspace/{project.project_id}/telegram-discovery"
+    now = datetime.now(UTC)
+    store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product), {
+        "status": "REFRESHED", "product_id": str(product),
+        "attempted_at": (now - timedelta(minutes=5)).isoformat(), "last_success_at": now.isoformat(),
+        "telegram_preflight_project_id": str(project.project_id),
+        "telegram_preflight_checked": 0, "telegram_preflight_ready": 0,
+        "telegram_preflight_join_required": 0, "telegram_preflight_excluded": 0,
+    })
+    TelegramDiscoveryStageQueue(store, product).mark(
+        "native", "NO_FIT", reason="NO_FIT_MATCH", source="TELETHON_NATIVE", query="book clubs",
+    )
+    check = TelegramDiscoveryStageQueue(store, product)
+    check.mark(
+        "native", "STAGED_UNVERIFIED", reason="SIMILAR_CHANNELS_STAGED", candidate_count=3,
+        source="TELEGRAM_SIMILAR", query="@private_seed", query_language="en",
+        inspection={"recommendation_requested": True, "seed": "@private_seed"},
+    )
+    check.mark("catalog", "SKIPPED_OTHER_SOURCE", reason="SIMILAR_CHANNELS_STAGED", source="TGSTAT_PUBLIC")
+    assert "@private_seed" not in str(check.snapshot())
+    view = owner.get(url).json()
+    assert view["stages"][2]["detail"] == view["stages"][1]["detail"]
+    TelegramDiscoveryStageQueue(store, product).mark(
+        "native", "DEFERRED_COOLDOWN", reason="NATIVE_QUERY_ALREADY_ATTEMPTED", source="TELETHON_NATIVE",
+    )
+    before = store.list_namespace(TELEGRAM_DISCOVERY_STAGE_NAMESPACE)
+    view = owner.get(url).json()
+    assert view["last_telegram_query"]["stages"][0]["search_query"] == "book clubs"
+    assert "recommendation_requested" not in view["stages"][1]
+    [stage] = view["last_similar_channels"]["stages"]
+    assert stage["label"] == "Similar Telegram channels"
+    assert stage["recommendation_requested"] is True
+    assert stage["candidate_count"] == 3 and "candidate_handles" not in stage
+    assert stage["search_query"] is stage["query_language"] is stage["inspected_count"] is None
+    assert view["latest_search"]["draftable_targets"] is None
+    assert "@private_seed" not in str(view)
+    assert store.list_namespace(TELEGRAM_DISCOVERY_STAGE_NAMESPACE) == before
+
+
+@pytest.mark.parametrize(("status", "reason", "requested"), [
+    ("COMPLETED", "SIMILAR_SEED_UNAVAILABLE", False),
+    ("COMPLETED", "SIMILAR_CHANNELS_EMPTY", True),
+    ("DEFERRED_RATE_LIMIT", "TELEGRAM_FLOOD_WAIT", False),
+    ("FAILED_RETRYABLE", "RETRYABLE_FAILED", True),
+])
+def test_similar_channel_request_evidence_is_explicit_and_source_scoped(status, reason, requested):
+    store = MemoryRuntimeStateStore()
+    queue = TelegramDiscoveryStageQueue(store, uuid4())
+    row = queue.mark("native", status, reason=reason, source="TELEGRAM_SIMILAR",
+                     inspection={"recommendation_requested": requested})
+    service = CustomerTelegramDiscoveryService(store)
+    [public] = service._public_stages({"stages": [{**row, "query": "@private_seed"}]})
+    assert public.recommendation_requested is requested and public.search_query is None
+    assert "recommendation_requested" not in queue.mark(
+        "native", status, reason=reason, source="TELEGRAM_SIMILAR",
+        inspection={"recommendation_requested": 1},
+    )
+    assert "recommendation_requested" not in queue.mark(
+        "native", status, reason=reason, source="TELETHON_NATIVE",
+        inspection={"recommendation_requested": True},
+    )

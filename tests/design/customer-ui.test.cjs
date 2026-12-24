@@ -1679,6 +1679,7 @@ test('Telegram link diagnostics explain each pass separately in both locales wit
   detail.open = true;
   const scans = () => [...detail.querySelectorAll('[data-link-diagnostics]')].map(row => row.textContent);
   assert.equal(scans().length,3);
+  assert.match(scans()[0],/posts, buttons, descriptions and linked channels/);
   assert.match(scans()[0],/Communities scanned · 6.*Telegram links found · 12.*Already in the registry · 2.*saved for verification · 3/);
   assert.match(scans()[0],/Repeated destinations · 1.*Links back to the source · 1.*Restricted communities · 1.*Private links and invites · 1.*Bot links · 1.*unsupported links · 1.*Over the link limit · 1/);
   assert.match(scans()[1],/Communities scanned · 4.*Telegram links found · 0/);
@@ -1688,6 +1689,7 @@ test('Telegram link diagnostics explain each pass separately in both locales wit
   const picker = d.getElementById('partizan-ui-language');
   picker.value = 'ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
   assert.equal(detail.open,true);
+  assert.match(scans()[0],/постов, кнопок, описаний и связанных каналов/);
   assert.match(scans()[0],/Проверено сообществ · 6.*Найдено ссылок Telegram · 12.*Уже в базе · 2.*добавлено для проверки · 3/);
   assert.match(scans()[0],/Повторные ссылки.*Ссылки на само сообщество.*с ограничениями.*приглашения.*на ботов.*неподдерживаемые ссылки.*Сверх лимита ссылок/);
   assert.match(scans()[1],/Проверено сообществ · 4.*Найдено ссылок Telegram · 0/);
@@ -5325,4 +5327,34 @@ test('a newly confirmed product offers first research without automatically laun
   assert.match(ui.search()?.textContent || '', /Find the first opportunity/);
   assert.deepEqual(mutations(ui).map(c => c.url), ['/customer/account/projects/project-1/product/confirm']);
   assert.deepEqual(ui.errors, []);
+});
+
+test('Similar Telegram channels report queued leads and actual requests separately from search phrases', async t => {
+  const activity = activityExample();
+  const similar = {stage:'native', status:'STAGED_UNVERIFIED', label:'Similar Telegram channels', source:'Telegram',
+    detail:'Similar channels are waiting for audience and access checks', candidate_count:2, recommendation_requested:true,
+    search_query:'@private_seed', candidate_handles:['private_handle']};
+  const unresolved = {...similar, status:'COMPLETED', detail:'The original channel could not be verified',
+    candidate_count:0, recommendation_requested:false};
+  const phrase = {stage:'native', status:'NO_FIT', label:'Telegram search', source:'Telegram', search_query:'book clubs',
+    detail:'No community passed the relevance checks', candidate_count:0};
+  const data = {activity, stages:[unresolved], last_run_at:activity.last_success_at, last_run_complete:true,
+    last_telegram_query:{started_at:'2026-12-21T10:00:00Z', stages:[phrase]},
+    last_similar_channels:{started_at:'2026-12-22T08:00:00Z', stages:[similar]}};
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture(),
+    respond:call => call.url.endsWith('/telegram-discovery') ? data : undefined});
+  t.after(ui.close);
+  const {d,w} = ui;
+  const detail = d.querySelector('.discovery-source-details');
+  assert.equal(detail.querySelectorAll('.tg-discovery-row').length,3);
+  assert.match(detail.textContent,/No recommendation request sent.*book clubs.*Recommendations requested.*Channels queued for verification · 2/s);
+  assert.doesNotMatch(detail.textContent,/private_seed|private_handle|Candidates after filtering/);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.match(detail.textContent,/Похожие каналы Telegram.*Запрос рекомендаций не отправляли.*book clubs.*Рекомендации запрошены.*Каналов в очереди на проверку · 2/s);
+  assert.doesNotMatch(detail.textContent,/Similar Telegram|original channel|waiting for audience|private_/);
+  data.stages = [similar]; data.last_run_at = data.last_similar_channels.started_at;
+  w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
+  assert.equal(detail.querySelectorAll('.tg-discovery-row').length,2);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
 });

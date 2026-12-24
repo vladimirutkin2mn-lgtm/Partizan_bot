@@ -665,3 +665,22 @@ async def test_adaptive_hint_keeps_its_actual_phrase_and_attribution_with_channe
     assert native.queries == ["FemDom reading club channel"]
     state = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
     assert state["last_query_hypothesis"] == "reading club"
+
+
+@pytest.mark.parametrize("prospect", [True, False])
+async def test_missing_format_is_forwarded_only_to_capable_native_transport(prospect):
+    seen = []
+
+    class RankedNative:
+        supports_surface_priority = True
+
+        async def discover_public(self, query, handles, *, search_surface, **options):
+            seen.append((search_surface, options["result_limit"]))
+            return []
+
+    store, product, icps = example("ru", "en")
+    await adapter(store, RankedNative()).replenish_native(
+        product, icps, confirmed_count=6, language_coverage={"ru": 3, "en": 3},
+        surface_gaps=("CHANNEL",), now=NOW, prospect_only=prospect,
+    )
+    assert seen == [("CHANNEL", 5)]

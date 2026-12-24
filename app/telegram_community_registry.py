@@ -37,6 +37,7 @@ _DYNAMIC_METADATA_KEYS = {
     "handle",
     "last_activity_at",
     "linked_discussion_id",
+    "linked_broadcast_handle",
     "member_count",
     "native_research_status",
     "recent_context",

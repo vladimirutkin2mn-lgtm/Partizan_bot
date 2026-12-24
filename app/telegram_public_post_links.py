@@ -16,6 +16,7 @@ _LINK = re.compile(
 _HANDLE = re.compile(r"[a-z][a-z0-9_]{4,31}")
 _ID = re.compile(r"[0-9]{1,15}")
 _COMMUNITY = re.compile(r"/(?:s/)?([a-z][a-z0-9_]{4,31})/?", re.I | re.ASCII)
+_PREVIEW_POST = re.compile(r"/s/([a-z][a-z0-9_]{4,31})/[1-9][0-9]{0,14}/?", re.I | re.ASCII)
 _SERVICE_PATHS = {
     "joinchat", "share", "proxy", "socks", "login", "contact", "addstickers", "addemoji",
     "addlist", "addtheme", "setlanguage", "confirmphone", "invoice", "giftcode", "boost",
@@ -127,7 +128,8 @@ def message_references(
                 continue
             if url.netloc.lower() not in {"t.me", "telegram.me"}:
                 continue
-            match = _COMMUNITY.fullmatch(url.path)
+            # Preview URLs identify a public peer only. Never turn them into action targets.
+            match = _COMMUNITY.fullmatch(url.path) or _PREVIEW_POST.fullmatch(url.path)
             if url.scheme != "https" or not match or not is_community_candidate(match[1].casefold()):
                 dropped[excluded_link_reason(url.path, match[1].casefold() if match else "")] += 1
                 continue
