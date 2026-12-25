@@ -323,7 +323,7 @@ class SearxngExpansion:
                 return await self._request(candidate, plan, prior, state, service, now if fixed else None)
         return {"status": "NO_QUERY", "attempted": False} if candidates else None
 
-    async def collect_manual(self, context, *, now=None):
+    async def collect_manual(self, context, *, now=None, run_id=None):
         """Under SEARCH_LOCK. Only collect links, never grant verification or paid fallback."""
         if not self.enabled:
             return {"status": "DISABLED", "attempted": False}
@@ -342,9 +342,9 @@ class SearxngExpansion:
             state = _for_scope(context, prior, at)
             if not (plan := _query(context, state)):
                 return {"status": "NO_QUERY", "attempted": False}
-            return await self._request(context, plan, prior, state, service, now)
+            return await self._request(context, plan, prior, state, service, now, run_id=run_id)
 
-    async def _request(self, candidate, plan, prior, state, service, fixed):
+    async def _request(self, candidate, plan, prior, state, service, fixed, *, run_id=None):
         now = fixed or datetime.now(UTC)
         key = candidate.key
         scheduled = isinstance(candidate, _Candidate)
@@ -372,12 +372,19 @@ class SearxngExpansion:
         result = {**attempt, "attempted": False, "status": "STALE_SCOPE"}
         updated, shared = started, claimed
         extra, decisions = {}, {}
+        # The pilot ownership check depends on account services that import discovery.
+        from app.telegram_searxng_operator import capture_allowed, operator_change
+
+        capture = capture_allowed(self._store, candidate)
+        previews = []
         if current():
             result["attempted"] = True
             page = None
             try:
                 params = {"query": plan.query, "language": plan.language, "engine": engine}
                 if hasattr(self._client, "search_with_evidence"):
+                    if capture:
+                        params["capture"] = True
                     page = await self._client.search_with_evidence(**params)
                     extra["http_status"] = 200
                     handles = page.handles
@@ -400,6 +407,7 @@ class SearxngExpansion:
                     count = updated["reserve_size"] - len(started.get("reserve", ()))
                     if page is not None:
                         extra.update(result_count=page.result_count, rows=page.rows, truncated=page.truncated)
+                        previews = page.previews
                     status = "RESERVED" if count else "NO_NEW_COMMUNITIES"
                     result.update(status=status if handles else "NO_PUBLIC_LINKS", found_count=len(handles),
                                   reserved_count=count, reserve_size=updated["reserve_size"])
@@ -409,20 +417,25 @@ class SearxngExpansion:
             self._store.compare_and_swap(SEARXNG_SERVICE, "instance", claimed, shared)
         result.update(recorded_at=completed.isoformat(),
                       next_attempt_at=max(project_due(started), service_due(shared, completed)).isoformat())
-        change = None
-        if result["attempted"] and not scheduled:
-            # Real slots, waits and the lead reserve are shared. The operator
-            # report never becomes a scheduled result or a customer history entry.
-            result["evidence"] = attempt_evidence(candidate, result, now, completed, plan, extra, decisions)
-        elif result["attempted"]:
-            success = "found_count" in result
-            updated = add_stats(updated, plan.kind, attempts=1, completed=int(success),
-                                errors=int(not success), reserved=result.get("reserved_count", 0))
-            updated["last_result"] = result
-            change = history_change(self._store, candidate, result, now, completed, plan, extra, decisions)
+        history = []
+        if result["attempted"]:
+            entry = attempt_evidence(candidate, result, now, completed, plan, extra, decisions)
+            if scheduled:
+                success = "found_count" in result
+                updated = add_stats(updated, plan.kind, attempts=1, completed=int(success),
+                                    errors=int(not success), reserved=result.get("reserved_count", 0))
+                updated["last_result"] = result
+                history.append(history_change(self._store, candidate, entry, now, completed))
+            else:
+                result["evidence"] = entry
+            # Never attach original search hits to the shared state or customer journal.
+            if capture and result["status"] != "STALE_SCOPE":
+                history.append(operator_change(
+                    self._store, candidate, entry, previews, started=now, completed=completed,
+                    scheduled=scheduled, run_id=run_id,
+                ))
         changes = [(SEARXNG_RUN, key, started, {**updated, "status": result["status"]})]
-        if change:
-            changes.append(change)
+        changes.extend(change for change in history if change)
         if not self._store.replace_snapshots(changes):
             _LOG.warning("SearXNG result changed before the attempt could be recorded")
             if not scheduled:

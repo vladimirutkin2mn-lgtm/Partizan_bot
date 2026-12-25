@@ -24,12 +24,12 @@ from app.telegram_search_requests import (
     TelegramSearchRequests,
 )
 from app.telegram_search_sources import SOURCES, Selection, SourceReport
+from app.telegram_searxng_operator import RUN_ID, read_attempts
 
 JOURNAL = "telegram_operator_source_checks"
 RECEIPTS = "telegram_operator_source_receipts"
 WINDOW = timedelta(days=30)
 HISTORY_SIZE = 32
-RUN_ID = re.compile("[1-9][0-9]{0,19}")
 # Favour recommendations when eligible. Both Telegram searches spend the same slot.
 ORDER = ("POSTS", "LINKS", "SIMILAR", "NATIVE", "TGSTAT", "SEARXNG")
 
@@ -83,7 +83,7 @@ def _outcome(reports):
     return next(iter(states)) if len(states) == 1 else "PARTIAL"
 
 
-def _export(run, source, ctx, *, public):
+def _export(store, run, source, ctx, *, public):
     rows = [
         SourceReport.model_validate(row).export(ctx, public=public)
         for row in run["reports"] if source == "ALL" or row.get("source") == source
@@ -101,6 +101,12 @@ def _export(run, source, ctx, *, public):
     result["reports"] = rows
     if not public:
         result.update(request_id=run["request_id"], release=run["release"], started_at=run["started_at"])
+        for row in rows:
+            if row["source"] == "SEARXNG" and row["attempted"]:
+                for attempt in read_attempts(store):
+                    if attempt.get("run_id") == run["request_id"] and "results" in attempt:
+                        row["results"] = attempt["results"]
+                        break
     return result
 
 
@@ -120,7 +126,7 @@ def read_check(store, source: Selection, *, public=True, report_id=None):
             continue
         if source != run["source"] and not any(row["source"] == source for row in run["reports"]):
             continue
-        return _export(run, source, ctx, public=public)
+        return _export(store, run, source, ctx, public=public)
     return _result(source, "NO_DATA")
 
 
@@ -159,7 +165,7 @@ async def execute_check(store, source: Selection, request_id: str, *, public=Tru
             save()
             if reason == "STALE_SCOPE":
                 return _result(source, "BLOCKED", reason)
-            return _export(run, source, ctx, public=public)
+            return _export(store, run, source, ctx, public=public)
 
         for item in (ORDER if source == "ALL" else (source,)):
             now = datetime.now(UTC)
@@ -171,14 +177,14 @@ async def execute_check(store, source: Selection, request_id: str, *, public=Tru
             if not block:
                 limits[item] = (now + REQUEST_INTERVAL).isoformat()
                 save()
-            report = await check_source(store, ctx, item, now, block)
+            report = await check_source(store, ctx, item, now, block, run_id=request_id)
             if _context(store) != ctx:
                 return stop("STALE_SCOPE")
             run["reports"] = [*run["reports"], report.export(ctx, public=False)]
             save()
         del run["unfinished"]
         save()
-        return _export(run, source, ctx, public=public)
+        return _export(store, run, source, ctx, public=public)
 
 
 def main(argv=None):
