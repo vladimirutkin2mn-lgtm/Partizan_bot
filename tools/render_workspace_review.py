@@ -1319,7 +1319,26 @@ with sync_playwright() as p:
     assert pool.locator("input").count() == 0
 
     # Use an intercepted, synthetic request. No customer account or live worker.
-    search = dict(state="IDLE", can_request=True, joins_allowed=True)
+    sample_time = datetime.now(UTC) - timedelta(hours=2)
+    sources = ("POSTS", "LINKS", "NATIVE", "SIMILAR", "TGSTAT", "SEARXNG", "ALL")
+    waiting = {"NATIVE", "SIMILAR", "TGSTAT"}
+    retry = (sample_time + timedelta(days=1)).isoformat()
+    search = dict(
+        state="COMPLETED", source="ALL", completed_at=sample_time.isoformat(),
+        can_request=True, joins_allowed=True,
+        options=[dict(source=s, can_request=s not in waiting,
+                      reason="COOLDOWN" if s in waiting else None,
+                      retry_at=retry if s in waiting else None) for s in sources],
+        reports=[dict(recorded_at=sample_time.isoformat(), **row) for row in [
+            dict(source="POSTS", status="COMPLETED", attempted=True, checked=3, found=2, added=1),
+            dict(source="LINKS", status="COMPLETED", attempted=False, checked=14, found=7, added=2),
+            dict(source="NATIVE", status="SKIPPED", attempted=False, reason="COOLDOWN", retry_at=retry),
+            dict(source="SIMILAR", status="COMPLETED", attempted=True, checked=1, found=7, added=3),
+            dict(source="TGSTAT", status="FAILED", attempted=True, reason="TGSTAT_HTTP_429", retry_at=retry),
+            dict(source="SEARXNG", status="COMPLETED", attempted=True, checked=12, found=4, added=1,
+                 query='site:t.me "Книжный клуб" канал', engine="bing", language="ru", surface="CHANNEL"),
+        ]],
+    )
     search_requests = []
 
     def owner_search(req):
@@ -1330,7 +1349,7 @@ with sync_playwright() as p:
         assert req.request.url.endswith("/telegram-discovery/requests")
         assert req.request.method == "POST" and req.request.headers["x-partizan-manual-search"] == "1"
         search_requests.append(req.request.post_data_json["request_id"])
-        search.update(state="QUEUED", can_request=False, request_id=search_requests[0])
+        search.update(state="QUEUED", source=None, can_request=False, request_id=search_requests[0])
         req.fulfill(json=search)
 
     data["autopilot"].update(autopilot_status="ACTIVE", blockers=[])
@@ -1348,7 +1367,18 @@ with sync_playwright() as p:
     button.filter(has_text="Запустить поиск").wait_for()
     schedule = page.locator("#discovery-activity-status .activity-v5-schedule")
     schedule.screenshot(path=str(OUT / "86-extra-search-ru.png"))
+    checks = page.locator("#discovery-activity-status [data-source-checks]")
+    checks.locator("summary").click()
+    checks.locator('[data-request-source="ALL"]').filter(has_text="Запустить всё").wait_for()
+    assert checks.locator("[data-request-source]").count() == 7
+    assert checks.locator('[data-request-source="TGSTAT"]').is_disabled()
+    assert checks.locator('[data-request-source="LINKS"]').is_enabled()
+    checks.locator('[data-source-report="SEARXNG"]').filter(has_text="Книжный клуб").wait_for()
+    checks.screenshot(path=str(OUT / "88-source-checks-ru.png"))
     page.set_viewport_size({"width": 320, "height": 760})
+    assert checks.evaluate("node => node.scrollWidth <= node.clientWidth && node.offsetWidth <= innerWidth")
+    checks.screenshot(path=str(OUT / "89-source-checks-320-ru.png"))
+    checks.locator("summary").click()
     assert schedule.evaluate("node => node.scrollWidth <= node.clientWidth && node.offsetWidth <= innerWidth")
     assert not search_requests
     button.click()
