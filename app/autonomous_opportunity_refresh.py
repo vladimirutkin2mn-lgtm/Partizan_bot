@@ -311,9 +311,13 @@ class AutonomousOpportunityRefreshService:
             previous = self._store.get(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, key)
             due = self._due(previous, now=now, interval_seconds=interval_seconds, force=force)
             # Only the ordinary recurring worker may consume a workspace request.
-            # When the timer has fired, one regular pass satisfies both triggers.
+            # An ordinary request can share the timer. Explicit checks never expand into a full pass.
             consume_requests = prepare_group_memberships and prospect_telegram
-            request = requests.claim(candidate, now) if consume_requests else None
+            request = requests.claim(candidate, now, scheduled_due=due) if consume_requests else None
+            if request and request.get("source"):
+                from app.telegram_manual_sources import run_manual_sources
+
+                return await run_manual_sources(requests, key, request)
             if not due and not request:
                 return {
                     "product_id": key, "status": "NOT_DUE",

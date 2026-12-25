@@ -1,5 +1,13 @@
 # Контекст Партизана
 
+## 26 декабря 2026 · ручная проверка источников Telegram
+
+[Журнал SearXNG №725](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/actions/runs/51846221615)
+развёрнут на `a3cdf000`. Следующий кандидат добавляет в «Активность»
+шесть отдельных проверок и одну общую заявку.
+[Как читать результаты](TELEGRAM_DRAFT_JOURNEY.md#проверка-источников-из-активности),
+[границы запуска](DECISIONS.md) и [приёмка](OPEN_ISSUES.md).
+
 ## 25 декабря 2026 · история запросов SearXNG
 
 После [выпуска №724](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/actions/runs/51761817944)

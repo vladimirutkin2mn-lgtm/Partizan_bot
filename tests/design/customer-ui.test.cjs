@@ -1473,6 +1473,154 @@ const activityChannels = () => [{ ...channels[0], mode: 'AUTO', publisher_mode: 
 
 const manualUrl = '/customer/workspace/project-1/telegram-discovery/requests';
 const manualIdle = {state:'IDLE', can_request:true, joins_allowed:true, request_id:null};
+const sourceModes = ['POSTS','LINKS','NATIVE','SIMILAR','TGSTAT','SEARXNG','ALL'];
+const sourceOptions = () => sourceModes.map(source => ({source, can_request:true}));
+
+test('manual source checks submit one explicit action at a time, even during the regular search cooldown', async t => {
+  const idle = {...manualIdle, can_request:false, reason:'COOLDOWN', options:sourceOptions()};
+  const view = {activity:activityExample(), manual_search:idle, stages:[]};
+  let poll;
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:activityWorkspace(), beforeScripts:w => {
+    const timeout = w.setTimeout.bind(w);
+    w.setTimeout = (fn, ms, ...args) => {
+      if (ms !== 10000) return timeout(fn, ms, ...args);
+      poll = fn; return -1;
+    };
+  }, respond:call => {
+    if (call.url.endsWith('/telegram-discovery')) return view;
+    if (call.url === manualUrl) return view.manual_search = {...idle, ...call.body, state:'QUEUED'};
+  }}); t.after(ui.close);
+  const {d} = ui;
+  const checks = d.querySelector('[data-source-checks]'), regular = d.querySelector('[data-request-search]');
+  assert.ok(regular.disabled);
+  assert.equal(checks.hidden, false); assert.equal(checks.open, false);
+  checks.querySelector('summary').click(); await flush();
+  assert.match(checks.textContent,/without joining, drafting or publishing.*share a limit/);
+  assert.deepEqual(mutations(ui), []);
+  const buttons = [...checks.querySelectorAll('[data-request-source]')];
+  assert.equal(buttons.length, 7);
+  for (const [i, source] of sourceModes.entries()) {
+    const selected = buttons.find(b => b.dataset.requestSource === source);
+    assert.equal(selected.disabled, false);
+    selected.click(); selected.click(); buttons[0].click(); regular.click(); await flush();
+    const posts = mutations(ui);
+    assert.equal(posts.length, i+1);
+    const post = posts[i];
+    assert.equal(post.method, 'POST'); assert.equal(post.url, manualUrl);
+    assert.deepEqual(Object.keys(post.body).sort(), ['request_id','source']);
+    assert.equal(post.body.source, source);
+    assert.ok(buttons.every(b => b.disabled));
+    assert.match(checks.querySelector('summary').textContent,/Queued/);
+    assert.equal(regular.textContent, 'Start search');
+    view.manual_search = {...idle, ...post.body, state:'COMPLETED', completed_at:view.activity.as_of};
+    poll(); await flush(); await flush();
+    assert.ok(checks.open);
+    assert.match(checks.querySelector('summary').textContent,/Check finished/);
+  }
+  assert.equal(mutations(ui).length,7);
+  assert.equal(new Set(mutations(ui).map(c => c.body.request_id)).size,7);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('manual source results separate skips, requests and saved leads with localised counts and no made-up zeros', async t => {
+  const activity = activityExample(), retry_at = activity.next_at;
+  const options = sourceOptions();
+  Object.assign(options[2], {can_request:false, reason:'FLOOD_WAIT', retry_at});
+  Object.assign(options[3], {can_request:false, reason:'SIMILAR_NEEDS_TEXT_SEARCH'});
+  const reports = [
+    {source:'POSTS', checked:2, found:1, added:0},
+    {source:'LINKS', attempted:false, checked:9, found:12, added:1, handles:['public_test','<img>','+invite','share']},
+    {source:'NATIVE', attempted:null, status:'FAILED', reason:'RETRYABLE_FAILED', query:'<script>bad()</script>'},
+    {source:'SIMILAR', attempted:false, status:'SKIPPED', reason:'SIMILAR_NEEDS_TEXT_SEARCH'},
+    {source:'TGSTAT', status:'FAILED', reason:'TGSTAT_HTTP_429', category:'tech', surface:'CHANNEL', retry_at},
+    {source:'SEARXNG', engine:'bing', language:'en', query:'site:t.me "book club"', found:3, added:2},
+  ].map(row => ({recorded_at:activity.as_of, attempted:true, status:'COMPLETED', ...row}));
+  const view = {activity, stages:[], manual_search:{...manualIdle, state:'COMPLETED', source:'ALL', options, reports}};
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:activityWorkspace(),
+    respond:call => call.url.endsWith('/telegram-discovery') ? view : undefined}); t.after(ui.close);
+  const {d,w} = ui, checks = d.querySelector('[data-source-checks]');
+  checks.open = true;
+  const report = source => checks.querySelector('[data-source-report="'+source+'"]').textContent;
+  const button = source => checks.querySelector('[data-request-source="'+source+'"]');
+  assert.equal(d.querySelector('[data-request-search]').disabled,false);
+  assert.ok(button('NATIVE').disabled); button('NATIVE').click();
+  assert.match(button('NATIVE').parentElement.textContent,/Telegram requested a pause.*Try after.*MSK/);
+  assert.match(report('POSTS'),/Channels checked 2.*New posts saved 0/);
+  assert.match(report('LINKS'),/Saved data only.*Links before filtering 12.*@public_test/s);
+  assert.doesNotMatch(report('NATIVE'),/request sent|Request sent|Unseen communities|Queued for checks/);
+  assert.match(report('SIMILAR'),/Skipped.*No request sent.*text search/s);
+  assert.match(report('TGSTAT'),/Request sent.*HTTP 429.*MSK.*Category tech/s);
+  assert.match(report('SEARXNG'),/Bing · EN · «site:t.me "book club"».*Unique Telegram addresses 3.*Saved to reserve 2/s);
+  assert.doesNotMatch(report('SEARXNG'),/Search results/);
+  assert.doesNotMatch(checks.textContent,/bad\(\)|invite|@share|<img>|undefined|null/);
+  assert.equal(checks.querySelector('a,img,script'),null);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.ok(checks.open);
+  assert.match(checks.textContent,/Проверить источники.*Все источники/);
+  assert.equal(button('ALL').textContent,'Запустить всё');
+  assert.match(report('SIMILAR'),/Пропущено.*Без запроса.*текстовый поиск/s);
+  assert.match(report('TGSTAT'),/Ошибка.*МСК.*TGStat ограничил.*HTTP 429/s);
+  assert.match(report('SEARXNG'),/Уникальных адресов Telegram 3.*Добавлено в резерв 2/);
+  view.manual_search = manualIdle;
+  w.dispatchEvent(new w.CustomEvent('partizan:workspace-ready')); await flush();
+  assert.ok(checks.hidden); assert.equal(checks.open,false);
+  assert.doesNotMatch(checks.textContent,/public_test|book club/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('manual source retries keep the same ID only for the same action and discard stale project results', async t => {
+  const view = {activity:activityExample(), stages:[], manual_search:{...manualIdle,options:sourceOptions()}};
+  const fail = {[manualUrl]:503};
+  let resolve;
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:activityWorkspace(), fail, respond:call => {
+    if (call.url.endsWith('/telegram-discovery')) return view;
+    if (call.url === manualUrl && !fail[manualUrl]) return new Promise(done => {resolve = done;});
+  }}); t.after(ui.close);
+  const {w,d} = ui, checks = d.querySelector('[data-source-checks]');
+  checks.open = true;
+  for (const source of ['TGSTAT','TGSTAT','SEARXNG']) {
+    checks.querySelector('[data-request-source="'+source+'"]').click(); await flush(); await flush();
+    assert.match(checks.querySelector('summary').textContent,/Could not confirm/);
+  }
+  const posts = mutations(ui);
+  assert.equal(posts.length,3);
+  assert.equal(posts[0].body.request_id,posts[1].body.request_id);
+  assert.notEqual(posts[2].body.request_id,posts[1].body.request_id);
+  delete fail[manualUrl];
+  checks.querySelector('[data-request-source="ALL"]').click(); await flush();
+  w.history.replaceState({},'', '/workspace?project=other'); w.dispatchEvent(new w.PopStateEvent('popstate'));
+  await flush(); await flush();
+  resolve({...view.manual_search, state:'QUEUED', source:'ALL',
+    reports:[{source:'LINKS', recorded_at:view.activity.as_of, status:'COMPLETED', handles:['other_private']}]});
+  await flush();
+  assert.equal(checks.open,false);
+  assert.doesNotMatch(checks.textContent,/Queued|other_private|Could not confirm/);
+  assert.equal(mutations(ui).length,4); assert.deepEqual(ui.errors,[]);
+});
+
+test('manual source wait expiry rereads eligibility without starting the check', async t => {
+  const activity = activityExample();
+  const due = {source:'TGSTAT', can_request:false, reason:'COOLDOWN',
+    retry_at:new Date(Date.parse(activity.as_of)+600000).toISOString()};
+  const view = {activity, stages:[], manual_search:{...manualIdle, options:[due]}};
+  let retry;
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:activityWorkspace(), beforeScripts:w => {
+    const timeout = w.setTimeout.bind(w);
+    w.setTimeout = (fn, ms, ...args) => {
+      if (ms === 600500) {retry = fn; return -1;}
+      return timeout(fn,ms,...args);
+    };
+  }, respond:call => call.url.endsWith('/telegram-discovery') ? view : undefined}); t.after(ui.close);
+  const button = ui.d.querySelector('[data-request-source="TGSTAT"]');
+  assert.ok(button.disabled); assert.match(button.parentElement.textContent,/Try after.*MSK/);
+  retry(); await flush();
+  assert.ok(button.disabled);
+  Object.assign(due, {can_request:true, reason:null, retry_at:null});
+  retry(); await flush();
+  assert.equal(button.disabled,false); assert.doesNotMatch(button.parentElement.textContent,/Try after/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
 
 test('manual Telegram search queues once, polls only the report and refreshes communities on completion', async t => {
   const activity = activityExample();

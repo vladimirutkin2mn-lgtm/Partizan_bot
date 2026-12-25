@@ -332,6 +332,7 @@ class TGStatCatalogExpansion:
                 commit=True,
                 max_imports=TGSTAT_MAX_RESULTS,
             )
+            state["found_count"] = len(parsed)
             state["staged_count"] = result["registry_mutations"]
             state["status"] = "STAGED_UNVERIFIED" if state["staged_count"] else "NO_NEW_COMMUNITIES"
         except TGStatCatalogError as exc:

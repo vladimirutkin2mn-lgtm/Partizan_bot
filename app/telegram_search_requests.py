@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.autonomy_schemas import GrowthMandateView
 from app.customer_live_opportunities import CUSTOMER_PROJECT_NAMESPACE
@@ -15,6 +15,7 @@ from app.customer_telegram_activity import timestamp
 from app.database_advisory_lock import runtime_advisory_lock
 from app.runtime_store import RuntimeStateStore
 from app.telegram_native_flood_wait import research_flood_wait_until
+from app.telegram_search_sources import SOURCES, Selection, SourceOption, SourceReport
 
 REFRESH_NAMESPACE = "autonomous_opportunity_refresh"
 REQUEST_NAMESPACE = "telegram_search_request"
@@ -38,6 +39,9 @@ class ManualSearchView(BaseModel):
     reason: Reason | None = None
     retry_at: datetime | None = None
     joins_allowed: bool = False
+    source: Selection | None = None
+    options: list[SourceOption] = Field(default_factory=list)
+    reports: list[SourceReport] = Field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -46,6 +50,12 @@ class _Scope:
     binding: dict
     joins_allowed: bool
     blocked: Reason | None = None
+
+    def matches(self, row: dict) -> bool:
+        if "source" in row:
+            return (row["source"] in (*SOURCES, "ALL")
+                    and row.get("binding") == {**self.binding, "source": row["source"]})
+        return row.get("binding") == self.binding
 
 
 class TelegramSearchRequests:
@@ -113,13 +123,25 @@ class TelegramSearchRequests:
         return _Scope(key, binding, joins)
 
     def _view(self, scope: _Scope, row: dict | None, now: datetime) -> ManualSearchView:
+        from app.telegram_manual_sources import describe_sources
+
+        result = self._ordinary_view(scope, row, now)
+        if not scope.blocked:
+            describe_sources(self.store, scope, row or {}, result, now)
+        return result
+
+    def _ordinary_view(self, scope: _Scope, row: dict | None, now: datetime) -> ManualSearchView:
         if scope.blocked:
             return ManualSearchView(reason=scope.blocked)
         row = row or {}
         # An owner or permission change hides the old request. Product-level
         # limits still apply after a pause, reconnection or mandate revision.
-        visible = row if row.get("binding") == scope.binding else {}
-        result = ManualSearchView.model_validate({**visible, "joins_allowed": scope.joins_allowed})
+        visible = row if scope.matches(row) else {}
+        fields = ("state", "request_id", "requested_at", "started_at", "completed_at")
+        result = ManualSearchView(**{k: visible.get(k) for k in fields if k in visible},
+                                  joins_allowed=scope.joins_allowed)
+        if visible.get("source") in (*SOURCES, "ALL"):
+            result.source = visible["source"]
         if result.state in {"QUEUED", "RUNNING"}:
             since = result.started_at or result.requested_at
             if since and now < since + REQUEST_LIFETIME:
@@ -150,7 +172,9 @@ class TelegramSearchRequests:
         scope = self._scope(project_id, now)
         return self._view(scope, self.store.get(REQUEST_NAMESPACE, scope.product), now)
 
-    def enqueue(self, project_id: UUID, request_id: UUID) -> ManualSearchView:
+    def enqueue(
+        self, project_id: UUID, request_id: UUID, *, source: Selection | None = None,
+    ) -> ManualSearchView:
         """Record intent only. A retry or a second tab must not create a second run."""
         now = datetime.now(UTC)
         scope = self._scope(project_id, now)
@@ -160,14 +184,42 @@ class TelegramSearchRequests:
         with runtime_advisory_lock(self.store, SEARCH_LOCK, key) as acquired:
             row = self.store.get(REQUEST_NAMESPACE, key)
             view = self._view(scope, row, now)
-            if not view.can_request:
-                return view
             if not acquired:
-                return view.model_copy(update={"can_request": False, "reason": "SEARCH_IN_PROGRESS"})
+                view.can_request, view.reason = False, "SEARCH_IN_PROGRESS"
+                view.options = [
+                    SourceOption(source=o.source, can_request=False, reason=view.reason) for o in view.options
+                ]
+                return view
+            if source is None:
+                if not view.can_request:
+                    return view
+            elif not any(o.source == source and o.can_request for o in view.options):
+                return view
             new = {
                 "binding": scope.binding, "state": "QUEUED",
                 "request_id": str(request_id), "requested_at": now.isoformat(),
             }
+            previous = row or {}
+            # Keep ordinary and per-source limits across mode switches, even on reconnect.
+            for field in ("retry_at", "retry_source", "source_limits", "last_check_at"):
+                if field in previous:
+                    new[field] = previous[field]
+            if scope.matches(previous):
+                for field in ("source_scope", "source_reports"):
+                    if field in previous:
+                        new[field] = previous[field]
+            if source is not None:
+                from app.telegram_manual_sources import source_context
+
+                context = source_context(self.store, key, str(project_id))
+                if not context:
+                    return self.view(project_id)
+                if new.get("source_scope") != context.scope:
+                    new.pop("source_reports", None)
+                # An older worker checks exact binding equality. It must never
+                # consume a targeted request as a regular search during rollout.
+                new["binding"] = {**scope.binding, "source": source}
+                new.update(source=source, source_scope=context.scope)
             if not self.store.replace_snapshots([
                 (REQUEST_NAMESPACE, key, row, new),
                 (RECEIPT_NAMESPACE, f"{project_id}:{request_id}", None, {"requested_at": now.isoformat()}),
@@ -193,7 +245,21 @@ class TelegramSearchRequests:
             return False
         return True
 
-    def claim(self, candidate: GrowthMandateView, now: datetime) -> dict | None:
+    def current_source(self, key, request, now):
+        """Verify the owner, mandate, saved audience and current product before each check."""
+        from app.telegram_manual_sources import source_context
+
+        binding = request["binding"]
+        scope = self._scope(UUID(binding["project_id"]), now)
+        if (scope.blocked or scope.product != key or not scope.matches(request)
+                or not self._still_owned(binding)):
+            return None
+        context = source_context(self.store, key, binding["project_id"])
+        return context if context and context.scope == request.get("source_scope") else None
+
+    def claim(
+        self, candidate: GrowthMandateView, now: datetime, *, scheduled_due=False,
+    ) -> dict | None:
         """Only under SEARCH_LOCK. A worker restart never replays an interrupted search."""
         key = str(candidate.product_id)
         row = self.store.get(REQUEST_NAMESPACE, key)
@@ -204,13 +270,26 @@ class TelegramSearchRequests:
         state = "CANCELLED"
         if row["state"] == "RUNNING":
             state = "FAILED"
-        elif scope.product == key and scope.binding == binding and (
+        elif scope.product == key and scope.matches(row) and (
             str(candidate.id), candidate.version
         ) == (binding["mandate"], binding["version"]):
-            view = self._view(scope, row, now)
+            view = self._ordinary_view(scope, row, now)
             if view.state == "EXPIRED":
                 state = "EXPIRED"
-            elif self._still_owned(binding) and self._view(scope, {}, now).can_request:
+            elif "source" in row and not self.current_source(key, row, now):
+                state = "CANCELLED"
+            elif "source" not in row and not (
+                self._still_owned(binding) and self._ordinary_view(scope, {}, now).can_request
+            ):
+                state = "CANCELLED"
+            else:
+                # Repeated checks must not starve a due regular pass. Leave
+                # the next explicit check queued until the following tick.
+                if scheduled_due and "source" in row and (checked := timestamp(row.get("last_check_at"))):
+                    previous = self.store.get(REFRESH_NAMESPACE, key) or {}
+                    last = timestamp(previous.get("attempted_at") or previous.get("last_success_at"))
+                    if not last or last <= checked:
+                        return None
                 started = {**row, "state": "RUNNING", "started_at": now.isoformat()}
                 return started if self.store.compare_and_swap(REQUEST_NAMESPACE, key, row, started) else None
         self.finish(key, row, state, now)
@@ -218,7 +297,16 @@ class TelegramSearchRequests:
 
     def finish(self, key, request, state, now, *, refresh=None, previous=None, source_retry_at=None):
         final = {**request, "state": state, "completed_at": now.isoformat()}
-        if state in {"COMPLETED", "FAILED"}:
+        if "source" in request:
+            # A crashed worker may have sent a request. Never replay on restart.
+            if state == "FAILED":
+                sources = SOURCES if request["source"] == "ALL" else [request["source"]]
+                limits = dict(request.get("source_limits", {}))
+                for source in sources:
+                    if source in SOURCES:
+                        limits[source] = (now + REQUEST_INTERVAL).isoformat()
+                final["source_limits"] = limits
+        elif state in {"COMPLETED", "FAILED"}:
             final["retry_at"] = max(now + REQUEST_INTERVAL, source_retry_at or now).isoformat()
             final["retry_source"] = state == "FAILED" or bool(
                 source_retry_at and source_retry_at > now + REQUEST_INTERVAL
