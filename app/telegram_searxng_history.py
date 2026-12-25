@@ -63,7 +63,7 @@ def _page(raw, evidence, decisions):
     return {"result_count": count, "truncated": truncated, "rows": clean}
 
 
-def _attempt(raw, context, now, phrases, *, decisions=None):
+def validated_attempt(raw, context, now, phrases, *, decisions=None):
     evidence = searxng_diagnostics(raw)
     if (not evidence or not evidence["attempted"] or "query_kind" not in evidence
             or evidence["language"] not in context.languages or evidence["surface"] not in context.allowed):
@@ -93,12 +93,14 @@ def _attempt(raw, context, now, phrases, *, decisions=None):
     return evidence
 
 
-def _binding(context):
+def history_binding(context):
     return {"project_id": context.project, "product_id": context.key, "scope": context.scope}
 
 
-def _items(snapshot, context):
-    if not isinstance(snapshot, dict) or any(snapshot.get(k) != v for k, v in _binding(context).items()):
+def scoped_attempts(snapshot, context):
+    if not isinstance(snapshot, dict) or any(
+        snapshot.get(k) != v for k, v in history_binding(context).items()
+    ):
         return []
     items = snapshot.get("attempts")
     return items[:ATTEMPTS] if isinstance(items, list) else []
@@ -107,12 +109,11 @@ def _items(snapshot, context):
 def attempt_evidence(candidate, result, started, completed, plan, extra, decisions):
     """Validate a single response before routing it to its own journal."""
     raw = {**result, **extra, "started_at": started.isoformat(), "query": plan.query}
-    return _attempt(raw, candidate, completed, {}, decisions=decisions)
+    return validated_attempt(raw, candidate, completed, {}, decisions=decisions)
 
 
-def history_change(store, candidate, result, started, completed, plan, extra, decisions):
+def history_change(store, candidate, entry, started, completed):
     """Return a single bounded snapshot change for the worker's existing result transaction."""
-    entry = attempt_evidence(candidate, result, started, completed, plan, extra, decisions)
     if not entry:
         return None
     previous = store.get(HISTORY, candidate.key)
@@ -120,7 +121,7 @@ def history_change(store, candidate, result, started, completed, plan, extra, de
     for old in public_history(previous, candidate, completed) or []:
         if _stamp(old["started_at"]) < started:
             records.append(old)
-    payload = {**_binding(candidate), "attempts": records[:ATTEMPTS]}
+    payload = {**history_binding(candidate), "attempts": records[:ATTEMPTS]}
     return HISTORY, candidate.key, previous, payload
 
 
@@ -128,6 +129,6 @@ def public_history(snapshot, context, now):
     """Rebuild the owner view from allowlisted fields. Old aggregate counters stay aggregate."""
     phrases = {}
     return [
-        entry for item in _items(snapshot, context)
-        if (entry := _attempt(item, context, now, phrases))
+        entry for item in scoped_attempts(snapshot, context)
+        if (entry := validated_attempt(item, context, now, phrases))
     ] or None

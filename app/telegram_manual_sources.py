@@ -127,9 +127,9 @@ async def _catalog(store, ctx):
     }
 
 
-async def _web(store, ctx):
+async def _web(store, ctx, run_id):
     result = await SearxngExpansion(store, enabled=get_settings().telegram_searxng_enabled).collect_manual(
-        ctx
+        ctx, run_id=run_id,
     )
     attempted = result["attempted"]
     evidence = result.get("evidence") or {}
@@ -154,13 +154,13 @@ async def _web(store, ctx):
     }
 
 
-async def _execute(store, ctx, source, now):
+async def _execute(store, ctx, source, now, run_id):
     if source == "LINKS":
         return run_links(store, UUID(ctx.key))
     if source == "TGSTAT":
         return await _catalog(store, ctx)
     if source == "SEARXNG":
-        return await _web(store, ctx)
+        return await _web(store, ctx, run_id)
     adapter = CommunityFirstTelegramDiscoveryAdapter(store=store)
     product, icps = _inputs(ctx)
     if source == "POSTS":
@@ -172,13 +172,13 @@ async def _execute(store, ctx, source, now):
     raise ValueError("Unknown source")
 
 
-async def check_source(store, ctx, source, now, block):
+async def check_source(store, ctx, source, now, block, *, run_id=None):
     """A source failure must not hide the other five outcomes."""
     try:
         if block:
             value = {"status": "SKIPPED", "attempted": False, **block}
         else:
-            value = await _execute(store, ctx, source, now)
+            value = await _execute(store, ctx, source, now, run_id)
         return SourceReport.model_validate({"source": source, "recorded_at": datetime.now(UTC), **value})
     except Exception as exc:
         _LOG.warning("Operator check %s failed (%s)", source, type(exc).__name__)

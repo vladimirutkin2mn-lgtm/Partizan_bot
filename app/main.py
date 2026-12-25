@@ -55,6 +55,7 @@ from app.telegram_membership_routes import (
 from app.telegram_membership_routes import (
     operator_router as operator_telegram_membership_router,
 )
+from app.telegram_searxng_report import router as searxng_report_router
 from app.telegram_visual_story_routes import router as telegram_visual_story_router
 from app.web_routes import router as web_router
 from app.workspace_telegram_pool_routes import router as workspace_telegram_pool_router
@@ -76,6 +77,7 @@ app.include_router(account_pool_router)
 app.include_router(customer_router)
 app.include_router(customer_account_router)
 app.include_router(workspace_telegram_pool_router)
+app.include_router(searxng_report_router)
 app.include_router(telegram_visual_story_router)
 app.include_router(customer_results_router)
 app.include_router(results_telegram_membership_router)

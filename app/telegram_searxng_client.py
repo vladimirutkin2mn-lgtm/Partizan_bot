@@ -6,7 +6,7 @@ import asyncio
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
@@ -44,6 +44,8 @@ class SearxngEvidence:
     result_count: int
     rows: list[dict]
     truncated: bool
+    # Never mix the original search hits with the public Telegram link decisions.
+    previews: list[dict] = field(default_factory=list, repr=False)
 
 
 class SearxngError(RuntimeError):
@@ -204,7 +206,7 @@ def _bounded_rows(rows: list[dict]) -> list[dict]:
     return [rows[i] for i in sorted(keep)]
 
 
-def _extract(data: dict, *, web: bool) -> SearxngEvidence:
+def _extract(data: dict, *, web: bool, capture: bool = False) -> SearxngEvidence:
     direct, snippets, rows = {}, {}, []
     results = data["results"]
     for rank, row in enumerate(results[:_MAX_ROWS], 1):
@@ -243,9 +245,16 @@ def _extract(data: dict, *, web: bool) -> SearxngEvidence:
             item["reason"] = "LIMIT"
         else:
             direct[handle] = item
+    previews = []
+    if capture:
+        # The private formatter reuses this module's Telegram URL checks.
+        from app.telegram_searxng_preview import preview
+
+        previews = [preview(row, i) for i, row in enumerate(results[:_MAX_ROWS], 1)]
     return SearxngEvidence(
         handles=tuple(direct), result_count=len(results), rows=_bounded_rows(rows),
         truncated=len(rows) > _MAX_ROWS or len(results) > _MAX_ROWS,
+        previews=previews,
     )
 
 
@@ -257,7 +266,9 @@ class SearxngClient:
         page = await self.search_with_evidence(query=query, language=language, engine=engine)
         return page.handles
 
-    async def search_with_evidence(self, *, query: str, language: str, engine: str) -> SearxngEvidence:
+    async def search_with_evidence(
+        self, *, query: str, language: str, engine: str, capture: bool = False,
+    ) -> SearxngEvidence:
         web = isinstance(query, str) and bool(_WEB.fullmatch(query))
         if (
             not isinstance(query, str) or not (web or _SITE.fullmatch(query))
@@ -275,7 +286,7 @@ class SearxngClient:
                 },
             ) as client, client.stream("POST", _SEARCH, data=data) as response:
                 http_status = response.status_code
-                return _extract(await _read(response, engine), web=web)
+                return _extract(await _read(response, engine), web=web, capture=capture)
         except SearxngError as exc:
             exc.http_status = http_status
             raise
