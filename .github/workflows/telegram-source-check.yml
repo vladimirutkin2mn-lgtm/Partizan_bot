@@ -1,0 +1,98 @@
+name: Telegram source check
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Select one source or check all six within their existing limits
+        required: true
+        type: choice
+        default: POSTS
+        options:
+          - POSTS
+          - LINKS
+          - NATIVE
+          - SIMILAR
+          - TGSTAT
+          - SEARXNG
+          - ALL
+      execute:
+        description: Run a new check and save leads. Leave off to read the last report only.
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    concurrency:
+      group: partizan-production
+      cancel-in-progress: false
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Require current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]] || exit 2
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 2
+          main_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          [[ "$GITHUB_SHA" == "$main_sha" ]] || { echo '::error::Select current main'; exit 2; }
+
+      - name: Check deployed worker and show only anonymous counters
+        env:
+          SOURCE: ${{ inputs.source }}
+          EXECUTE: ${{ inputs.execute }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KNOWN_HOSTS: ${{ secrets.DEPLOY_SSH_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$SOURCE" in
+            POSTS|LINKS|NATIVE|SIMILAR|TGSTAT|SEARXNG|ALL) ;;
+            *) exit 2 ;;
+          esac
+          case "$EXECUTE" in
+            false) flag='' ;;
+            true) flag=' --execute' ;;
+            *) exit 2 ;;
+          esac
+          [[ -n "$DEPLOY_HOST" && "$DEPLOY_PATH" == /* && -n "$DEPLOY_SSH_KEY" && -n "$DEPLOY_SSH_KNOWN_HOSTS" ]] || exit 2
+
+          umask 077
+          scratch="$(mktemp -d "${RUNNER_TEMP}/telegram-source.XXXXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$scratch/key"
+          printf '%s\n' "$DEPLOY_SSH_KNOWN_HOSTS" > "$scratch/hosts"
+          unset DEPLOY_SSH_KEY DEPLOY_SSH_KNOWN_HOSTS
+          # The release is deployed by rsync without .git. The CLI compares
+          # the running worker's PARTIZAN_RELEASE_SHA with current main.
+          printf -v remote 'cd -- %q && bash tools/compose_shared_host.sh exec -T autonomous-growth-worker python -m app.telegram_source_check --target femdom --source %q --expected-release %q --request-id %q%s --public' \
+            "$DEPLOY_PATH" "$SOURCE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$flag"
+
+          # Never forward SSH, Compose or application output directly to public Actions logs.
+          if ! ssh -n -F /dev/null -i "$scratch/key" -o IdentitiesOnly=yes \
+            -o BatchMode=yes -o ConnectTimeout=12 -o StrictHostKeyChecking=yes \
+            -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$scratch/hosts" \
+            -- "$DEPLOY_HOST" "$remote" > "$scratch/report" 2>/dev/null; then
+            echo '::error::Cannot verify the deployed release or retrieve a report'
+            exit 1
+          fi
+          python3 -I tools/telegram_source_summary.py < "$scratch/report" | tee -a "$GITHUB_STEP_SUMMARY"

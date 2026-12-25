@@ -21,7 +21,7 @@ from app.telegram_search_requests import REFRESH_NAMESPACE, SEARCH_LOCK, Telegra
 from app.telegram_search_surfaces import missing_surfaces
 from app.telegram_searxng_client import SearxngClient, SearxngError
 from app.telegram_searxng_demand import Demand, demand_for
-from app.telegram_searxng_history import HISTORY, history_change, public_history
+from app.telegram_searxng_history import HISTORY, attempt_evidence, history_change, public_history
 from app.telegram_searxng_limits import (
     PROJECT_GAP,
     SLOT,
@@ -65,10 +65,10 @@ class _Candidate(_Context):
 def _context(store, key, project, now):
     if not TelegramSearchRequests(store).discovery_allowed(project, key, now=now):
         return None
-    return _saved_context(store, key, project)
+    return saved_context(store, key, project)
 
 
-def _saved_context(store, key, project):
+def saved_context(store, key, project):
     """The project binding is independent of whether new requests are allowed right now."""
     owner = store.get("customer_acquisition_projects", project) or {}
     if owner.get("id") != project or owner.get("product_id") != key:
@@ -110,7 +110,7 @@ def request_history(store, product_id, project_id, state, now):
     if not snapshot:
         return None
     try:
-        context = _saved_context(store, key, project)
+        context = saved_context(store, key, project)
         if context and context.scope == state["scope"]:
             return public_history(snapshot, context, now)
     except (AttributeError, TypeError, ValueError, KeyError, OverflowError):
@@ -153,8 +153,31 @@ def _priority(candidate, state):
 def _query(candidate, state):
     return choose_query(
         candidate.product, candidate.segments, languages=candidate.languages,
-        gaps=candidate.demand.gaps, state=state.get("rotation", {}),
+        gaps=candidate.demand.gaps if isinstance(candidate, _Candidate) else candidate.allowed,
+        state=state.get("rotation", {}),
     )
+
+
+def _for_scope(candidate, prior, now):
+    state = prior or {}
+    if state.get("scope") == candidate.scope:
+        return state
+    # An edit invalidates old addresses, never the product's verification limit.
+    return {
+        "scope": candidate.scope, "project_id": candidate.project,
+        "reserve": [], "reserve_size": 0, "stats_since": now.isoformat(),
+        "release_due": state.get("release_due"),
+    }
+
+
+def collection_limit(ctx, prior, service, now):
+    state = _for_scope(ctx, prior, now)
+    if state["reserve_size"] >= CAPACITY:
+        return {"reason": "RESERVE_FULL"}
+    due = max(project_due(prior or {}), service_due(service or {}, now))
+    if now < due:
+        return {"reason": "COOLDOWN", "retry_at": due.isoformat()}
+    return {}
 
 
 def _collection_status(candidate, state, now, due):
@@ -294,22 +317,37 @@ class SearxngExpansion:
         if now < due:
             return {"status": "NOT_DUE", "attempted": False, "next_attempt_at": due.isoformat()}
         for _, candidate, prior in sorted(candidates, key=lambda row: row[0]):
-            state = prior or {}
-            if state.get("scope") != candidate.scope:
-                # An edit invalidates old addresses, never the product's verification limit.
-                state = {
-                    "scope": candidate.scope, "project_id": candidate.project,
-                    "reserve": [], "reserve_size": 0, "stats_since": now.isoformat(),
-                    "release_due": state.get("release_due"),
-                }
+            state = _for_scope(candidate, prior, now)
             plan = _query(candidate, state)
             if plan:
                 return await self._request(candidate, plan, prior, state, service, now if fixed else None)
         return {"status": "NO_QUERY", "attempted": False} if candidates else None
 
+    async def collect_manual(self, context, *, now=None):
+        """Under SEARCH_LOCK. Only collect links, never grant verification or paid fallback."""
+        if not self.enabled:
+            return {"status": "DISABLED", "attempted": False}
+        with runtime_advisory_lock(self._store, "searxng_worker_lock", "instance") as held:
+            if not held:
+                return {"status": "ALREADY_CLAIMED", "attempted": False}
+            at = now or datetime.now(UTC)
+            key = context.key
+            if _context(self._store, key, context.project, at) != context:
+                return {"status": "STALE_SCOPE", "attempted": False}
+            prior = self._store.get(SEARXNG_RUN, key)
+            service = self._store.get(SEARXNG_SERVICE, "instance")
+            if limit := collection_limit(context, prior, service, at):
+                return {"status": limit["reason"], "attempted": False,
+                        "next_attempt_at": limit.get("retry_at")}
+            state = _for_scope(context, prior, at)
+            if not (plan := _query(context, state)):
+                return {"status": "NO_QUERY", "attempted": False}
+            return await self._request(context, plan, prior, state, service, now)
+
     async def _request(self, candidate, plan, prior, state, service, fixed):
         now = fixed or datetime.now(UTC)
         key = candidate.key
+        scheduled = isinstance(candidate, _Candidate)
         engine, claimed = reserve_slot(service or {}, prior or {}, now)
         attempt = {
             "engine": engine, "surface": plan.surface, "language": plan.language, "query_kind": plan.kind,
@@ -317,8 +355,8 @@ class SearxngExpansion:
         }
         started = {
             **state, **attempt, "last_attempt_at": now.isoformat(), "status": "RUNNING",
-            "rotation": plan.progress, "measured_at": candidate.measured_at,
-            "collection_only": not candidate.demand.needed,
+            "rotation": plan.progress, "measured_at": candidate.measured_at if scheduled else None,
+            "collection_only": not scheduled or not candidate.demand.needed,
         }
         if not self._store.replace_snapshots([
             (SEARXNG_RUN, key, prior, started), (SEARXNG_SERVICE, "instance", service, claimed),
@@ -326,8 +364,10 @@ class SearxngExpansion:
             return {"status": "ALREADY_CLAIMED", "attempted": False}
 
         def current():
-            return (_candidate(self._store, key, fixed or datetime.now(UTC)) == candidate
-                    and self._store.get(SEARXNG_RUN, key) == started)
+            at = fixed or datetime.now(UTC)
+            live = (_candidate(self._store, key, at) if scheduled
+                    else _context(self._store, key, candidate.project, at))
+            return live == candidate and self._store.get(SEARXNG_RUN, key) == started
 
         result = {**attempt, "attempted": False, "status": "STALE_SCOPE"}
         updated, shared = started, claimed
@@ -370,7 +410,11 @@ class SearxngExpansion:
         result.update(recorded_at=completed.isoformat(),
                       next_attempt_at=max(project_due(started), service_due(shared, completed)).isoformat())
         change = None
-        if result["attempted"]:
+        if result["attempted"] and not scheduled:
+            # Real slots, waits and the lead reserve are shared. The operator
+            # report never becomes a scheduled result or a customer history entry.
+            result["evidence"] = attempt_evidence(candidate, result, now, completed, plan, extra, decisions)
+        elif result["attempted"]:
             success = "found_count" in result
             updated = add_stats(updated, plan.kind, attempts=1, completed=int(success),
                                 errors=int(not success), reserved=result.get("reserved_count", 0))
@@ -381,6 +425,8 @@ class SearxngExpansion:
             changes.append(change)
         if not self._store.replace_snapshots(changes):
             _LOG.warning("SearXNG result changed before the attempt could be recorded")
+            if not scheduled:
+                return {"status": "STALE_SCOPE", "attempted": result["attempted"]}
         return result
 
 

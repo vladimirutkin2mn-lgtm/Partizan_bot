@@ -55,7 +55,7 @@ def select_seed(registry, product_id, *, now, languages, restricted, recent, pre
     return min(seeds, key=lambda seed: (seed.digest <= (previous or ""), seed.digest), default=None)
 
 
-def stage_recommendations(registry, product_id, seed, peers, *, restricted):
+def stage_recommendations(registry, product_id, seed, peers, *, restricted, trace=None):
     """Recommendations supply no rights, verified identities, language or audience decisions."""
     known = {seed.handle, *restricted}
     identities = {seed.digest}
@@ -80,18 +80,38 @@ def stage_recommendations(registry, product_id, seed, peers, *, restricted):
         ):
             current_seed = True
     if not current_seed:
+        if trace is not None and peers:
+            trace.rejected["SEED_CHANGED"] += len(peers)
         return 0
     added = 0
-    for peer, names in peers:
+    # Attribute only the returned peers. Transport-side exclusions are unknown.
+    seen_ids, seen_handles = set(), set()
+    for index, (peer, names) in enumerate(peers):
         if type(peer) is not int or peer <= 0 or not names:
+            if trace is not None:
+                trace.rejected["INVALID"] += 1
             continue
         identity = _peer_key(peer)
         handles = tuple(name.casefold() for name in names if isinstance(name, str) and name.isascii())
         if identity in identities or known.intersection(handles):
+            if trace is not None:
+                if peer == seed.entity_id or seed.handle in handles:
+                    trace.rejected["SELF_LINK"] += 1
+                elif restricted.intersection(handles):
+                    trace.rejected["RESTRICTED"] += 1
+                elif identity in seen_ids or seen_handles.intersection(handles):
+                    trace.rejected["DUPLICATE"] += 1
+                else:
+                    trace.rejected["KNOWN"] += 1
             continue
         handle = next((name for name in handles if is_community_candidate(name)), None)
         if handle is None:
+            if trace is not None:
+                trace.rejected["INVALID"] += 1
             continue
+        if trace is not None:
+            seen_ids.add(identity)
+            seen_handles.update(handles)
         identities.add(identity)
         known.update(handles)
         if registry.stage_public_handle_if_new(
@@ -99,6 +119,12 @@ def stage_recommendations(registry, product_id, seed, peers, *, restricted):
             metadata={"source_type": "TELEGRAM_SIMILAR", "similar_peer_ref": identity},
         ):
             added += 1
+            if trace is not None:
+                trace.keep(handle)
             if added == 3:
+                if trace is not None and len(peers) > index + 1:
+                    trace.rejected["DEFERRED"] += len(peers) - index - 1
                 break
+        elif trace is not None and registry.knows_public_handle(product_id, handle):
+            trace.rejected["KNOWN"] += 1
     return added

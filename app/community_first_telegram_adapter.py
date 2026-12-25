@@ -35,6 +35,7 @@ from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue, public_candidate_ref
 from app.telegram_discovery_strategy import _PROMOTIONAL_PATTERNS, ExpandedTelegramDiscoveryAdapter
 from app.telegram_group_suitability import group_suitability, retain_group_language
+from app.telegram_manual_native import ManualNativeAttempt, operator_handle
 from app.telegram_native_flood_wait import record_research_flood_wait, research_flood_wait_until
 from app.telegram_participation_target import (
     latest_linked_comment_target,
@@ -896,7 +897,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
 
     async def _replenish_similar(
         self, product, icps, seed, *, prior, scope, checked_at, last_attempt, recent_queries,
-        mark, inspection, native_report,
+        mark, inspection, native_report, manual=None,
     ):
         if scope != native_audience_scope(self._store, product, icps):
             raise ValueError("AUDIENCE_CHANGED_DURING_ANALYSIS")
@@ -917,6 +918,9 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         state.pop("last_error_type", None)
         requested = False
         try:
+            if manual is not None:
+                manual.attempted = True
+                manual.seed = seed.handle
             peers = await self._research_connector.recommend_public_channels(
                 seed_entity_id=seed.entity_id, seed_handle=seed.handle,
             )
@@ -927,7 +931,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 raise ValueError("STALE_RECOMMENDATION")
             count = stage_recommendations(
                 self._registry, product.id, seed, peers,
-                restricted=self._publisher_access.restricted_handles(product.id),
+                restricted=self._publisher_access.restricted_handles(product.id), trace=manual,
             ) if peers else 0
         except Exception as exc:
             inspection["recommendation_requested"] = requested or getattr(
@@ -944,6 +948,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 mark("FAILED_RETRYABLE", "RETRYABLE_FAILED", error=type(exc).__name__, due=due)
         else:
             inspection["recommendation_requested"] = requested
+            if manual is not None and requested:
+                inspection["similar_returned"] = len(peers)
             state.update(last_status="STAGED_UNVERIFIED" if count else "NO_NEW_COMMUNITIES",
                          last_candidate_count=count, pending_candidate_count=count)
             if native_report is not None:
@@ -968,15 +974,22 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         allow_topic_fallback: bool = False,
         queue: TelegramDiscoveryStageQueue | None = None,
         native_report: dict | None = None,
+        manual: ManualNativeAttempt | None = None,
     ) -> list[PlatformCandidate]:
         """Run one bounded native query. A coverage-independent pass supplies no count."""
         hypothesis = None
         language = None
         languages = search_languages(product)
         inspection = {}
+        manual_similar = manual is not None and manual.similar
 
         def mark(status, reason, *, query=None, count=0, due=None, error=None):
-            if queue is not None:
+            if manual is not None:
+                manual.mark(
+                    status, reason, query=query, language=language, count=count, due=due,
+                    inspection=inspection,
+                )
+            elif queue is not None:
                 queue.mark(
                     "native", status, reason=reason, candidate_count=count, query=query,
                     next_attempt_at=due.isoformat() if due else None, error_type=error,
@@ -1014,7 +1027,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         ):
             mark("SKIPPED_SUFFICIENT", "VERIFIED_REGISTRY_COVERAGE")
             return []
-        if not callable(getattr(self._research_connector, "discover", None)):
+        if not manual_similar and not callable(getattr(self._research_connector, "discover", None)):
             mark("SKIPPED_DISABLED", "NATIVE_RESEARCH_UNAVAILABLE")
             return []
 
@@ -1075,10 +1088,12 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             pools = [[], hints] if state.get("last_query_hypothesis") else [hints, []]
         # An adaptive pass may know the language counts but still need more
         # writable targets. Use its measured gap before the hint language.
-        surface = preferred_surface(surface_gaps, state.get("last_query_surface"))
+        # A manually enabled format is a selection, never evidence of a shortage.
+        surfaces = manual.allowed if manual is not None else surface_gaps
+        surface = preferred_surface(surfaces, state.get("last_query_surface"))
         last_language = state.get("last_query_language")
         equal_need = not language_gap or len({measured[code] for code in languages}) == 1
-        if len(surface_gaps) > 1 and equal_need:
+        if len(surfaces) > 1 and equal_need:
             # Avoid locking each format to a single language when both rotate.
             last_language = state.get(f"last_language_for_{surface}") or last_language
         due_languages = language_order(
@@ -1097,12 +1112,22 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             due_languages.extend(code for code in languages if code not in due_languages)
         # One of the existing attempts may explore related audiences. Do not
         # consume a pending phrase, the periodic pass or an ordinary language cursor.
-        if (
+        last_similar = self._replenishment_timestamp(state.get("last_similar_attempt_at"))
+        similar_ready = checked_at - last_similar >= TELEGRAM_NATIVE_REPLENISH_COOLDOWN
+        if manual_similar and not similar_ready:
+            mark(
+                "DEFERRED_COOLDOWN", "SIMILAR_CHANNELS_COOLDOWN",
+                due=last_similar + TELEGRAM_NATIVE_REPLENISH_COOLDOWN,
+            )
+            return []
+        if manual_similar and state.get("last_query_kind") == "SIMILAR_CHANNELS":
+            mark("SKIPPED_NO_CANDIDATES", "SIMILAR_NEEDS_TEXT_SEARCH")
+            return []
+        if manual_similar or (
             surface == "CHANNEL" and shortage and not prospect_only and pools
             and getattr(self._research_connector, "supports_channel_recommendations", False) is True
             and state.get("last_query_kind") != "SIMILAR_CHANNELS"
-            and checked_at - self._replenishment_timestamp(state.get("last_similar_attempt_at"))
-            >= TELEGRAM_NATIVE_REPLENISH_COOLDOWN
+            and similar_ready
         ):
             self._registry.apply_reviewed_corrections(product.id)
             seed = select_seed(
@@ -1115,8 +1140,11 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 await self._replenish_similar(
                     product, icps, seed, prior=prior, scope=scope, checked_at=checked_at,
                     last_attempt=last_attempt, recent_queries=recent_queries, mark=mark,
-                    inspection=inspection, native_report=native_report,
+                    inspection=inspection, native_report=native_report, manual=manual,
                 )
+                return []
+            if manual_similar:
+                mark("SKIPPED_NO_CANDIDATES", "SIMILAR_NO_ELIGIBLE_SEED")
                 return []
         checked_hashes = []
         best = None
@@ -1133,7 +1161,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             if surface:
                 # Stable within the ordinary cursor rotation. Keep the same language,
                 # query history, single claim and cooldown across both formats.
-                if len(surface_gaps) == 1:
+                if len(surfaces) == 1:
                     order = [key for key in order if surface_rank(plans[key][0], surface) != 2]
                 order.sort(key=lambda key: surface_rank(plans[key][0], surface))
             digest = next((key for key in order if key not in recent_queries), None)
@@ -1171,7 +1199,9 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             "last_query_surface": surface,
             # The preferred format can fall back to a neutral title after
             # deduplication. Only the actual format may justify a web query.
-            "last_explicit_surface": surface if surface and surface_rank(request, surface) == 0 else None,
+            "last_explicit_surface": (
+                surface if manual is None and surface and surface_rank(request, surface) == 0 else None
+            ),
             "last_query_kind": "RELATED_TOPIC" if hypothesis else "TOPIC",
             "last_query_hash": digest,
             "last_query_hypothesis": hypothesis,
@@ -1182,6 +1212,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             "last_candidate_count": 0,
             "source": "TELETHON_NATIVE",
         }
+        if manual is not None:
+            started.update(conclusive_no_fit=False, pending_candidate_count=0)
         if surface and language:
             started[f"last_language_for_{surface}"] = language
         if not self._reserve_native(state_key, prior, started, checked_at, last_attempt):
@@ -1196,6 +1228,13 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         try:
             priority = {"search_surface": surface} if surface else {}
             if prospect_only:
+                if manual is not None:
+                    def check_current():
+                        current = self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, state_key)
+                        if current != started or scope != native_audience_scope(self._store, product, icps):
+                            raise ValueError("STALE_NATIVE_QUERY")
+
+                    priority.update(manual=manual, check_current=check_current)
                 candidates = await self.enrich_candidates(
                     request, [], inspection, prospect_only=True, **priority,
                 )
@@ -1213,7 +1252,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 blocked = record_research_flood_wait(self._store, exc.seconds, now=checked_at)
                 state["next_attempt_at"] = blocked.isoformat()
                 state["last_error_type"] = "TELEGRAM_FLOOD_WAIT"
-                mark("DEFERRED_RATE_LIMIT", "TELEGRAM_FLOOD_WAIT", query=query, due=blocked)
+                due = max(blocked, checked_at + TELEGRAM_NATIVE_REPLENISH_COOLDOWN) if manual else blocked
+                mark("DEFERRED_RATE_LIMIT", "TELEGRAM_FLOOD_WAIT", query=query, due=due)
             else:
                 mark(
                     "FAILED_RETRYABLE", state["last_error_type"], query=query,
@@ -1483,7 +1523,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
 
     async def enrich_candidates(
         self, request, candidates, inspection=None, *, prospect_only=False, paid_web_results=False,
-        search_surface=None,
+        search_surface=None, manual=None, check_current=None,
     ):
         if self._product_id is not None:
             self._registry.apply_reviewed_corrections(self._product_id)
@@ -1569,6 +1609,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                         and row.snapshot.username.casefold() not in excluded_handles
                     ]
                 else:
+                    if manual is not None:
+                        manual.attempted = True
                     snapshots = await self._research_connector.discover(
                         query=request.topic or request.discovery_query.query,
                         known_handles=handles,
@@ -1577,6 +1619,10 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                         search_surface=search_surface,
                     )
                 incomplete = isinstance(snapshots, PartialTelegramSnapshots)
+                inspected_count = len(snapshots)
+                if manual is not None:
+                    check_current()
+                    snapshots = [item for item in snapshots if manual.accepts(item.kind)]
                 if inspection is not None and not paid_web_results:
                     # The connector already deduplicates by numeric peer. An unresolved
                     # registry lead can be checked again without counting as a new peer.
@@ -1590,7 +1636,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                         and str(item.username or "").casefold() not in aliases
                     ]
                     inspection.update(
-                        inspected_count=len(snapshots), unseen_count=len(unseen),
+                        inspected_count=inspected_count, unseen_count=len(unseen),
                         candidate_refs=[
                             ref for item in unseen if (ref := public_candidate_ref(
                                 self._product_id, item.entity_id, str(item.username or "").lower(), item.url,
@@ -1600,17 +1646,41 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     )
                 enriched = self._merge_native_snapshots(request, unknown, snapshots)
             elif not paid_web_results:
+                if manual is not None:
+                    manual.attempted = True
                 enriched = await TelegramDiscoveryAdapter.enrich_candidates(self, request, unknown)
+                if manual is not None:
+                    check_current()
+                    enriched = [candidate for candidate in enriched if manual.accepts(candidate.kind)]
             else:
                 enriched = unknown
         if prospect_only:
             staged = []
+            if manual is not None:
+                restricted = self._publisher_access.restricted_handles(self._product_id)
             for candidate in enriched:
-                if (
-                    candidate.metadata.get("native_research_status") != "VERIFIED"
-                    or self._looks_like_bot(candidate)
-                    or self._saved_metadata(candidate)
-                ):
+                if manual is not None:
+                    handle = str(candidate.metadata.get("handle") or "").casefold()
+                    peer = candidate.metadata.get("telegram_entity_id")
+                    if handle in restricted:
+                        manual.rejected["RESTRICTED"] += 1
+                        continue
+                    if not operator_handle(handle) or not public_candidate_ref(
+                        self._product_id, peer, handle, candidate.url,
+                    ):
+                        manual.rejected["BOT" if handle.endswith("bot") else "INVALID"] += 1
+                        continue
+                if candidate.metadata.get("native_research_status") != "VERIFIED":
+                    if manual is not None:
+                        manual.rejected["UNVERIFIED"] += 1
+                    continue
+                if self._looks_like_bot(candidate):
+                    if manual is not None:
+                        manual.rejected["BOT"] += 1
+                    continue
+                if self._saved_metadata(candidate):
+                    if manual is not None:
+                        manual.rejected["KNOWN"] += 1
                     continue
                 candidate.metadata.update(
                     audience_decision="UNKNOWN", community_fit_pass=False, registry_confirmed=False,
@@ -1619,6 +1689,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 )
                 self._remember_community(candidate)
                 staged.append(candidate)
+                if manual is not None:
+                    manual.keep(handle)
             if incomplete and not staged:
                 raise TelegramResearchUnavailableError("Telegram candidate inspection was incomplete")
             return staged

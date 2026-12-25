@@ -261,7 +261,7 @@ class TGStatCatalogExpansion:
 
     async def replenish(
         self, product, icps, *, confirmed_count: int | None, now=None, surface_gaps=(),
-        project_id=None, audience_scope=None,
+        project_id=None, audience_scope=None, trace: dict | None = None,
     ) -> dict:
         """Consult the catalog within its budget, using a count only for registry-based coverage."""
         product_id = getattr(product, "id", None)
@@ -324,6 +324,7 @@ class TGStatCatalogExpansion:
             parsed = parse_public_catalog(candidates, source="tgstat-public")
             if not parsed:
                 raise TGStatCatalogError("NO_VALID_COMMUNITIES")
+            decisions = {} if trace is not None else None
             result = import_public_catalog(
                 store=self._store,
                 product_id=product_id,
@@ -331,7 +332,10 @@ class TGStatCatalogExpansion:
                 communities=parsed,
                 commit=True,
                 max_imports=TGSTAT_MAX_RESULTS,
+                decisions=decisions,
             )
+            if trace is not None:
+                trace.update(found=len(parsed), decisions=decisions)
             state["staged_count"] = result["registry_mutations"]
             state["status"] = "STAGED_UNVERIFIED" if state["staged_count"] else "NO_NEW_COMMUNITIES"
         except TGStatCatalogError as exc:

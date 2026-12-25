@@ -126,6 +126,7 @@ def import_public_catalog(
     communities: list[dict],
     commit: bool = False,
     max_imports: int | None = None,
+    decisions: dict[str, str] | None = None,
 ) -> dict:
     """Stage unverified community identities in the canonical registry.
 
@@ -152,7 +153,10 @@ def import_public_catalog(
     timestamp = datetime.now(UTC).isoformat()
     for item in communities:
         if max_imports is not None and imported >= max_imports:
-            break
+            if decisions is None:
+                break
+            decisions[item["handle"]] = "LIMIT"
+            continue
         handle = _public_handle(item.get("handle"))
         if not handle:
             continue
@@ -175,6 +179,10 @@ def import_public_catalog(
                 product_id=product_id, handle=handle, title=title, kind=kind, metadata=metadata,
             ):
                 imported += 1
+                if decisions is not None:
+                    decisions[handle] = "RESERVED"
+            elif decisions is not None and registry.knows_public_handle(product_id, handle):
+                decisions[handle] = "KNOWN"
             continue
         registry.upsert(
             product_id=product_id,
