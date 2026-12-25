@@ -41,21 +41,25 @@ def context():
     return {"store": MemoryRuntimeStateStore(), "project_id": uuid4(), "product_id": uuid4()}
 
 
-@pytest.mark.parametrize(("channels", "groups", "daily", "expected"), [
-    (0, 0, None, Demand(BOTH, 0, 1, 1)),
-    (0, 0, 10, Demand(BOTH, 0, 10, 3)),
-    (1, 0, 3, Demand(("GROUP",), 1, 3, 2)),
-    (0, 1, 3, Demand(("CHANNEL",), 1, 3, 2)),
-    (1, 1, 3, Demand(BOTH, 2, 3, 1)),
-    (0, 3, 3, Demand((), 3, 3, 0)),
-    (5, 1, 3, Demand((), 6, 3, 0)),
-    (52, 5, 10, Demand((), 57, 10, 0)),
+@pytest.mark.parametrize(("channels", "groups", "daily", "gaps", "needed"), [
+    (0, 0, None, BOTH, 1),
+    (0, 0, 10, BOTH, 3),
+    (1, 0, 3, ("GROUP",), 2),
+    (0, 1, 3, ("CHANNEL",), 2),
+    (1, 1, 3, BOTH, 1),
+    (0, 3, 3, ("CHANNEL",), 0),
+    (4, 0, 2, ("GROUP",), 0),
+    (5, 1, 3, (), 0),
+    (52, 5, 10, (), 0),
 ])
-def test_day_of_stock_stops_spending_even_with_a_missing_format(context, channels, groups, daily, expected):
+def test_stock_separates_collection_from_verification(context, channels, groups, daily, gaps, needed):
     rows = [_target(f"channel_{i}") for i in range(channels)]
     rows += [_target(f"group_{i}", "GROUP_REPLY") for i in range(groups)]
     _save(context["store"], context["product_id"], context["project_id"], rows, daily)
-    assert demand_for(**context, allowed=BOTH, now=NOW) == expected
+    demand = demand_for(**context, allowed=BOTH, now=NOW)
+    assert demand == Demand(gaps, channels, groups, daily or 1)
+    assert demand.needed == needed
+    assert demand.ready == channels + groups
 
 
 def test_budget_estimate_counts_current_review_work_once_and_only_for_allowed_formats(context):
@@ -72,9 +76,9 @@ def test_budget_estimate_counts_current_review_work_once_and_only_for_allowed_fo
         _target("held_group", "GROUP_REPLY", "PENDING"),
     ]
     _save(context["store"], context["product_id"], context["project_id"], rows, 5)
-    assert demand_for(**context, now=NOW, allowed=BOTH) == Demand(BOTH, 4, 5, 1)
-    assert demand_for(**context, now=NOW, allowed=("CHANNEL",)) == Demand(("CHANNEL",), 2, 5, 3)
-    assert demand_for(**context, now=NOW, allowed=("GROUP",)) == Demand(("GROUP",), 2, 5, 3)
+    assert demand_for(**context, now=NOW, allowed=BOTH) == Demand(BOTH, 2, 2, 5)
+    assert demand_for(**context, now=NOW, allowed=("CHANNEL",)) == Demand(("CHANNEL",), 2, 0, 5)
+    assert demand_for(**context, now=NOW, allowed=("GROUP",)) == Demand(("GROUP",), 0, 2, 5)
 
 
 @pytest.mark.parametrize("change", [
@@ -116,4 +120,4 @@ def test_invalid_or_changed_publisher_cannot_claim_previous_scan(context, namesp
 def test_two_formats_of_the_same_group_cover_one_publication(context):
     rows = [_target("same_group", mode) for mode in ("GROUP_REPLY", "STANDALONE_POST")]
     _save(context["store"], context["product_id"], context["project_id"], rows, daily=2)
-    assert demand_for(**context, now=NOW, allowed=BOTH) == Demand(("CHANNEL",), 1, 2, 1)
+    assert demand_for(**context, now=NOW, allowed=BOTH) == Demand(("CHANNEL",), 0, 1, 2)

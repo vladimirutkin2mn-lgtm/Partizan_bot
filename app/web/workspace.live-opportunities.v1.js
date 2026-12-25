@@ -48,6 +48,7 @@
       .tg-discovery-list{display:grid;gap:7px}.tg-discovery-row{padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:rgba(0,0,0,.08)}
       .tg-discovery-row-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.tg-discovery-row-head b{font-size:11px;font-weight:650}.tg-discovery-row-head span{font-size:9px;color:var(--muted);font-weight:600}
       .tg-discovery-row p{margin:5px 0 0;color:var(--soft);font-size:10px;line-height:1.5}.tg-discovery-row small{display:block;margin-top:5px;color:var(--muted);font-size:9px;overflow-wrap:anywhere}
+      [data-searxng-plan] .tg-discovery-row-head{flex-wrap:wrap;gap:4px 12px}
       [data-searxng-summary] .results-performance-table thead th{overflow-wrap:anywhere;padding:6px 2px}
       [data-searxng-summary] .results-performance-table tbody :is(td,th){padding:7px 2px}
       .tg-discovery-meta{margin:9px 0 0;color:var(--muted);font-size:10px;line-height:1.5}.tg-discovery-meta b{color:var(--soft);font-weight:650}
@@ -348,7 +349,7 @@
     NO_RECENT_POST: ['No recent post was found.', 'В канале не найдено свежих постов.'],
     LATEST_POST_URL_UNKNOWN: ['No public link is available for the latest post.', 'Нет публичной ссылки на последний пост.'],
     LATEST_POST_BLOCKED: ['The latest post was excluded from selection.', 'Последний пост исключён из отбора.'],
-    POST_OUTDATED: ['The checked post is too old or its date is invalid.', 'Проверенный пост устарел или у него некорректная дата.'],
+    POST_OUTDATED: ['The checked post is over 14 days old or its date is invalid.', 'Проверенному посту больше 14 дней или его дата некорректна.'],
     AUDIENCE_UNCONFIRMED: targetReasons.AUDIENCE_UNCONFIRMED,
     POST_UNVERIFIED: ['No post was verified for a comment.', 'Нет подтверждённого поста для комментария.'],
   };
@@ -856,10 +857,66 @@
     RELATED: tr('Related topics', 'Смежные темы'), WEB: tr('Other sites', 'Другие сайты'),
   });
 
-  const webSummary = summary => {
+  const validReserve = size => isCount(size) && size <= 50;
+
+  // The current plan describes eligibility, even if no worker has made a request yet.
+  const webPlan = (plan, now) => {
+    if (typeof plan?.collection !== 'string' || typeof plan.verification !== 'string') return '';
+    const gates = {
+      DISABLED: tr('Web search is off', 'Веб-поиск выключен'),
+      PAUSED: tr('On hold', 'На паузе'),
+      AWAITING_SCAN: tr('Waiting for a Telegram scan', 'Ждём проверки площадок в Telegram'),
+      STALE_SCAN: tr('The last Telegram scan is out of date', 'Данные прошлой проверки Telegram устарели'),
+      UNAVAILABLE: tr('Could not confirm eligibility', 'Не удалось подтвердить условия запуска'),
+    };
+    const wait = value => {
+      const stamp = typeof value === 'string' && statusTime(value);
+      if (stamp && Date.parse(value) <= now) return tr('Recorded wait ended', 'Указанный срок ожидания истёк');
+      return stamp ? tr('Eligible after ', 'Возможно после ') + stamp : tr('Waiting for the next window', 'Ждём следующего окна');
+    };
+    const collection = {
+      ...gates,
+      ENOUGH_TARGETS: tr('Enough targets in the selected formats', 'Площадок выбранных форматов достаточно'),
+      RESERVE_FULL: tr('The address reserve is full', 'Резерв адресов заполнен'),
+      WAITING: wait(plan.collection_after),
+      NO_QUERY: tr('No suitable search terms', 'Нет подходящей поисковой фразы'),
+      QUEUED: tr('Eligible for the next search turn', 'Проект может участвовать в следующем поиске'),
+    };
+    const verification = {
+      ...gates,
+      ENOUGH_TARGETS: tr('On hold. Enough targets for the day', 'Отложена. Площадок на день достаточно'),
+      RESERVE_EMPTY: tr('No addresses in reserve', 'В резерве нет адресов'),
+      WAITING: wait(plan.verification_after),
+      PENDING_CHECKS: tr('Waiting for earlier checks to finish', 'Ждём завершения предыдущих проверок'),
+      QUEUED: tr('Addresses can be sent for verification', 'Адреса можно передать на проверку'),
+    };
+    if (!Object.hasOwn(collection, plan.collection) || !Object.hasOwn(verification, plan.verification)) return '';
+    const formats = ['CHANNEL', 'GROUP'].filter(kind => Array.isArray(plan.formats) && plan.formats.includes(kind));
+    const kinds = webKinds();
+    const focus = formats.length ? ' · ' + formats.map(kind => kinds[kind]).join(', ') : '';
+    const stock = [];
+    if (isCount(plan.channels)) stock.push(kinds.CHANNEL + ' ' + plan.channels);
+    if (isCount(plan.groups)) stock.push(kinds.GROUP + ' ' + plan.groups);
+    const facts = [];
+    if (stock.length) facts.push(tr('Targets including drafts awaiting approval', 'Запас с учётом черновиков на согласовании') + ' · ' + stock.join(' · '));
+    if (isCount(plan.daily) && plan.daily > 0) facts.push(tr('Daily publication limit', 'Лимит публикаций в день') + ' ' + plan.daily);
+    const balance = validReserve(plan.reserve_size)
+      ? tr('In reserve now', 'Сейчас в резерве') + ' · ' + plan.reserve_size + ' / 50' : '';
+    const line = (title, reason) => `<p><b>${title}</b> · ${escapeHtml(reason)}</p>`;
+    const steps = plan.collection === plan.verification && Object.hasOwn(gates, plan.collection)
+      ? line(tr('Collection and verification', 'Сбор и передача на проверку'), gates[plan.collection])
+      : line(tr('Collect addresses', 'Сбор адресов') + focus, collection[plan.collection])
+        + line(tr('Transfer for Telegram checks', 'Передача на проверку в Telegram'), verification[plan.verification]);
+    return `<div data-searxng-plan data-i18n-ignore class="tg-discovery-row">
+      <div class="tg-discovery-row-head"><b>SearXNG · ${tr('Current plan', 'Текущий план')}</b><span>${balance}</span></div>
+      ${steps}${facts.length ? `<small>${escapeHtml(facts.join(' · '))}</small>` : ''}</div>`;
+  };
+
+  const webSummary = (summary, plan) => {
     if (!summary) return '';
     const size = summary.reserve_size;
-    const balance = isCount(size) && size <= 50 ? tr('In reserve now', 'Сейчас в резерве') + ' · ' + size + ' / 50' : '';
+    const label = plan ? tr('Last recorded reserve', 'В резерве по последним данным') : tr('In reserve now', 'Сейчас в резерве');
+    const balance = !validReserve(plan?.reserve_size) && validReserve(size) ? label + ' · ' + size + ' / 50' : '';
     const start = statusTime(summary.stats_since);
     const rows = start && Object.entries(webKinds()).map(([kind,label]) => {
       const record = summary.stats?.[kind];
@@ -966,11 +1023,13 @@
     const latest = Array.isArray(data?.stages) ? data.stages : [];
     const server = Date.parse(data?.activity?.as_of);
     const now = Number.isFinite(server) ? server + Date.now() - activitySnapshot.receivedAt : Date.now();
+    const plan = webPlan(data?.searxng_plan, now);
     const shownWeb = new Set();
     const webRow = stages => webCheck(stages?.find(stage => stage.stage === 'registry')?.searxng, now, shownWeb);
     const rows = stages => stages.map((entry, index) => {
       const stage = {
-        ...entry, label:serviceCopy(entry.label), source:serviceCopy(entry.source), detail:serviceCopy(entry.detail),
+        ...entry, label:entry.stage === 'paid' ? tr('Paid web search', 'Платный веб-поиск') : serviceCopy(entry.label),
+        source:serviceCopy(entry.source), detail:serviceCopy(entry.detail),
       };
       const isWarning = ['FAILED_RETRYABLE', 'DEFERRED_RATE_LIMIT', 'BLOCKED', 'BUDGET_EXHAUSTED'].includes(stage.status);
       const query = !similarCheck(stage) && stage.search_query ? `<small data-i18n-ignore>${tr('Search','Запрос')} · ${escapeHtml(stage.search_query)}</small>` : '';
@@ -1046,15 +1105,16 @@
     }
     const additionalWeb = Array.isArray(extra?.stages) ? webRow(extra.stages) : '';
     const lastWeb = data?.last_searxng?.attempted ? webCheck(data.last_searxng, now, shownWeb) : '';
-    const summary = webSummary(data?.searxng_summary);
+    const summary = webSummary(data?.searxng_summary, plan && data.searxng_plan);
     const release = data?.searxng_summary?.last_release;
     const lastRelease = release?.status === 'RELEASED' ? webCheck(release, now, shownWeb) : '';
-    if (additionalWeb || lastWeb || lastRelease || summary) {
+    if (plan || additionalWeb || lastWeb || lastRelease || summary) {
       if (!batches.length && !extraLinks) {
         count.textContent = tr('Web search', 'Веб-поиск');
         list.replaceChildren();
       }
       const title = tr('Last SearXNG request', 'Последний запрос в SearXNG');
+      if (plan) list.insertAdjacentHTML('afterbegin', plan);
       list.insertAdjacentHTML('beforeend', additionalWeb + (lastWeb ? `<strong>${title}</strong>${lastWeb}` : '') + lastRelease + summary);
     }
     const lastRun = batches.length === 1 && !showHeadings ? statusTime(batches[0].started) : '';

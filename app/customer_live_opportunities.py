@@ -9,6 +9,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_research import ACTION_TARGET_FRESHNESS_SECONDS
 
 CUSTOMER_LIVE_OPPORTUNITY_NAMESPACE = "customer_live_opportunities"
 # Stable runtime namespace owned by the customer funnel. Repeated here deliberately so
@@ -17,6 +18,20 @@ CUSTOMER_LIVE_OPPORTUNITY_NAMESPACE = "customer_live_opportunities"
 CUSTOMER_PROJECT_NAMESPACE = "customer_acquisition_projects"
 MAX_TELEGRAM_OPPORTUNITY_AGE = timedelta(days=7)
 TELEGRAM_PUBLISHED_AT_FUTURE_TOLERANCE = timedelta(minutes=5)
+_LEGACY_TELEGRAM_DETAIL = (
+    "Post age is context, not a hard rejection rule; membership and write access still require preflight."
+)
+
+
+def telegram_review_detail(kind: str) -> str:
+    if kind == "COMMENT":
+        days = timedelta(seconds=ACTION_TARGET_FRESHNESS_SECONDS).days
+        return (
+            f"Partizan skips channel posts older than {days} days or with an invalid date. "
+            "The account must also have permission to comment."
+        )
+    return "Community write access still requires account-specific preflight."
+
 
 LiveOpportunitySource = Literal[
     "OPERATIONAL_DISCOVERY",
@@ -420,6 +435,10 @@ class CustomerLiveOpportunityService:
             freshness = "NEW"
         else:
             freshness = "FRESH"
+        detail = payload.get("publishability_detail")
+        # Correct only the old template on read. Preserve individual access checks and stored history.
+        if payload.get("platform") == "TELEGRAM" and detail == _LEGACY_TELEGRAM_DETAIL:
+            detail = telegram_review_detail(payload.get("kind") or "COMMENT")
         return CustomerLiveOpportunityView(
             opportunity_id=str(payload["opportunity_id"]),
             source=str(payload.get("source") or "OPERATIONAL_DISCOVERY"),
@@ -441,11 +460,7 @@ class CustomerLiveOpportunityService:
                 else None
             ),
             publishability=str(payload.get("publishability") or "UNKNOWN"),
-            publishability_detail=(
-                str(payload.get("publishability_detail"))
-                if payload.get("publishability_detail") is not None
-                else None
-            ),
+            publishability_detail=str(detail) if detail is not None else None,
             discovered_at=discovered_at,
             expires_at=expires_at,
             last_checked_at=(

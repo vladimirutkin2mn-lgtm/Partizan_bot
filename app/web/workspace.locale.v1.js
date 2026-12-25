@@ -1508,6 +1508,7 @@
     "Preflight this Telegram community before drafting a standalone post.": "Перед подготовкой сообщения нужно проверить доступ к группе.",
     "Preflight this latest unblocked Telegram surface before drafting content.": "Перед подготовкой текста нужно проверить доступ к обсуждению.",
     "Community write access still requires account-specific preflight.": "Нужно проверить право этого аккаунта писать в сообществе.",
+    "Partizan skips channel posts older than 14 days or with an invalid date. The account must also have permission to comment.": "Партизан пропускает посты каналов старше 14 дней или с некорректной датой. У аккаунта также должно быть право комментировать.",
     "A saved writing restriction needs review for the connected account. This community is not a publishing target.": "Нужно проверить ограничение на отправку с подключённого аккаунта. Пока площадка недоступна.",
     "Writing is restricted for this connected account. This community is excluded from publishing until the restriction is reviewed.": "У подключённого аккаунта есть ограничение на отправку. До повторной проверки Партизан не будет писать в это сообщество.",
     "The last saved check allowed this account to write. Access is checked again before drafting and sending.": "При последней проверке этот аккаунт мог писать в сообществе. Перед подготовкой и отправкой текста Партизан проверит доступ ещё раз.",

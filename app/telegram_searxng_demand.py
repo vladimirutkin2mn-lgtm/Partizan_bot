@@ -15,10 +15,20 @@ from app.telegram_target_selection import TelegramTargetSelection
 
 @dataclass(frozen=True, slots=True)
 class Demand:
+    # A missing format justifies a free query even if no checks are affordable.
     gaps: tuple[str, ...]
-    ready: int
+    channels: int
+    groups: int
     daily: int
-    needed: int
+
+    @property
+    def ready(self) -> int:
+        return self.channels + self.groups
+
+    @property
+    def needed(self) -> int:
+        """Shared verification allowance, independent of the free collection queue."""
+        return max(0, min(3, self.daily - self.ready))
 
 
 def _stock(selection: TelegramTargetSelection) -> dict[str, int]:
@@ -93,9 +103,9 @@ def demand_for(
                 return None
 
     stock = _stock(selection)
-    ready = sum(stock[kind] for kind in set(allowed))
-    needed = max(0, min(3, daily - ready))
-    # Once we have a day's work, even a missing format cannot trigger another
-    # paid verification batch. Below that floor prefer the absent format.
+    channels = stock["CHANNEL"] if "CHANNEL" in allowed else 0
+    groups = stock["GROUP"] if "GROUP" in allowed else 0
+    # Prefer the missing format. Broaden only when both are covered but the day is short.
     missing = tuple(kind for kind in allowed if not stock[kind])
-    return Demand((missing or allowed) if needed else (), ready, daily, needed)
+    gaps = missing or (allowed if channels + groups < daily else ())
+    return Demand(gaps, channels, groups, daily)

@@ -2,12 +2,15 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
+from app.community_first_live_opportunities import sync_community_first_live_opportunities
 from app.customer_live_opportunities import (
+    CUSTOMER_LIVE_OPPORTUNITY_NAMESPACE,
     CUSTOMER_PROJECT_NAMESPACE,
     MAX_TELEGRAM_OPPORTUNITY_AGE,
     CustomerLiveOpportunityService,
     CustomerLiveOpportunityUpsert,
 )
+from app.distribution_types import DistributionPlatform
 from app.runtime_store import MemoryRuntimeStateStore
 
 
@@ -69,6 +72,39 @@ def _telegram_opportunity(
             "recent_context": recent_context,
         },
     )
+
+
+def test_channel_age_rule_is_shown_for_new_and_saved_cards_without_rewriting_history(monkeypatch):
+    store, product_id, project_id = _project_store()
+    service = CustomerLiveOpportunityService(store)
+    monkeypatch.setattr("app.community_first_live_opportunities.customer_live_opportunity_service", service)
+    post = _telegram_opportunity(target_url="https://t.me/example/42", published_at=datetime.now(UTC))
+    post.platform = DistributionPlatform.TELEGRAM
+    post.metadata["action_target_mode"] = "CHANNEL_COMMENT"
+    assert sync_community_first_live_opportunities(product_id, [post], store=store) == 1
+    (saved,) = store.list_namespace(CUSTOMER_LIVE_OPPORTUNITY_NAMESPACE)
+    detail = saved["publishability_detail"]
+    assert "older than 14 days" in detail and "invalid date" in detail
+
+    legacy = (
+        "Post age is context, not a hard rejection rule; membership and write access still require preflight."
+    )
+    service.upsert(project_id, _request(publishability_detail=legacy))
+    service.upsert(
+        project_id, _request(url="https://t.me/group/12", kind="REPLY", publishability_detail=legacy)
+    )
+    cards = {item.kind: item for item in service.list_for_project(project_id)}
+    assert cards["COMMENT"].publishability_detail == detail
+    assert "14 days" not in cards["REPLY"].publishability_detail
+    assert all(
+        row["publishability_detail"] == legacy
+        for row in store.list_namespace(CUSTOMER_LIVE_OPPORTUNITY_NAMESPACE)
+    )
+    service.update_publishability_by_url(
+        project_id, str(cards["COMMENT"].url), publishability="NO_DISCUSSION", detail="No discussion."
+    )
+    updated = {item.kind: item for item in service.list_for_project(project_id)}
+    assert updated["COMMENT"].publishability_detail == "No discussion."
 
 
 def test_live_opportunity_is_scoped_sorted_and_freshness_is_derived() -> None:

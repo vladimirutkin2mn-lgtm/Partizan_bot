@@ -58,11 +58,16 @@ def _active(store, *, name="Books", languages=("ru", "en"), titles=("Клуб к
     return product, project
 
 
-def _measure(store, product, project, now, ready=0):
+def _measure(store, product, project, now, ready=0, *, pending_groups=0):
     trace = SelectionTrace()
     for i in range(ready):
         trace.include(("CHANNEL_COMMENT", str(i)), TelegramSelectionRow(
             handle=f"post_{i}", mode="CHANNEL_COMMENT", access="READY", reason="ELIGIBLE",
+        ))
+    for i in range(pending_groups):
+        trace.include(("STANDALONE_POST", str(i)), TelegramSelectionRow(
+            handle=f"group_{i}", mode="STANDALONE_POST", access="READY", reason="PENDING",
+            draft_reason="RECENT",
         ))
     store.put(REFRESH_NAMESPACE, str(product.id), {
         "product_id": str(product.id), "telegram_preflight_project_id": str(project), "status": "REFRESHED",
@@ -98,7 +103,7 @@ async def test_no_request_or_claim_without_permission_and_safe_topic(store, bloc
     if block == "disabled":
         service.enabled = False
     elif block == "sufficient":
-        _measure(store, product, project, NOW, ready=3)
+        _measure(store, product, project, NOW, ready=2, pending_groups=1)
     elif block == "paused":
         store.put("customer_telegram_automation_authorization", str(project), {"status": "PAUSED"})
     elif block == "archived":
@@ -374,7 +379,7 @@ async def test_no_release_after_edit_or_on_uncertain_or_sufficient_stock(store):
     key = str(product.id)
     service, search = _service(store, side_effect=[("old_club",), ("other_club",)])
     await service.run_once(now=NOW)
-    _measure(store, product, project, NOW, ready=3)
+    _measure(store, product, project, NOW, ready=2, pending_groups=1)
     assert await service.run_once(now=NOW + PROJECT_GAP) is None
     assert await service.run_once(now=NOW + SIX) is None
     original = store.get(REFRESH_NAMESPACE, key)
