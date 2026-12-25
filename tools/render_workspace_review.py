@@ -1374,10 +1374,24 @@ with sync_playwright() as p:
     assert checks.locator('[data-request-source="TGSTAT"]').is_disabled()
     assert checks.locator('[data-request-source="LINKS"]').is_enabled()
     checks.locator('[data-source-report="SEARXNG"]').filter(has_text="Книжный клуб").wait_for()
+    columns = "node => getComputedStyle(node.querySelector('.source-check-list')).gridTemplateColumns"
+    assert len(checks.evaluate(columns).split()) >= 2
     checks.screenshot(path=str(OUT / "88-source-checks-ru.png"))
     page.set_viewport_size({"width": 320, "height": 760})
     assert checks.evaluate("node => node.scrollWidth <= node.clientWidth && node.offsetWidth <= innerWidth")
+    assert len(checks.evaluate(columns).split()) == 1
+    # At phone height every button must scroll clear of the fixed navigation.
+    for option in checks.locator("[data-request-source]").all():
+        assert option.evaluate("""button => {
+            button.scrollIntoView({block: 'center', behavior: 'instant'});
+            const r = button.getBoundingClientRect();
+            return button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+        }""")
+    # Capture the entire expanded panel in one frame without stitching the fixed footer across it.
+    page.set_viewport_size({"width": 320, "height": checks.evaluate("node => node.offsetHeight + 300")})
+    checks.evaluate("node => node.scrollIntoView({block: 'center', behavior: 'instant'})")
     checks.screenshot(path=str(OUT / "89-source-checks-320-ru.png"))
+    page.set_viewport_size({"width": 320, "height": 760})
     checks.locator("summary").click()
     assert schedule.evaluate("node => node.scrollWidth <= node.clientWidth && node.offsetWidth <= innerWidth")
     assert not search_requests

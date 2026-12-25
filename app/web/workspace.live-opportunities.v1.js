@@ -75,8 +75,13 @@
       [data-source-checks] [data-source-status]{font-weight:400;color:var(--rd-ink,var(--text))}
       [data-source-checks] p{margin:6px 0 0;font-size:13px;line-height:1.45;color:var(--rd-muted,var(--muted));white-space:pre-line}
       [data-source-checks] .source-check-head{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
-      [data-source-checks] .source-check-head>p{flex:1 1 26rem}
-      [data-source-checks] .source-check-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(16rem,30%)),1fr));gap:12px;margin:14px 0 4px}
+      [data-source-checks] .source-check-head>p{flex:1 1 19rem}
+      [data-source-checks] .source-check-list>div{min-width:0}
+      [data-source-checks] [data-source-report]::first-line{font-weight:600;color:var(--rd-ink,var(--text))}
+      [data-source-checks] [data-outcome="FAILED"]::first-line{color:#9d371a}
+      [data-source-checks] [data-outcome="COMPLETED"]::first-line{color:var(--rd-green,var(--accent))}
+      [data-source-checks] button{scroll-margin-block:86px}
+      [data-source-checks] .source-check-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(13rem,30%)),1fr));gap:12px;margin:14px 0 4px}
       [data-source-checks] [data-request-source]{width:100%;min-height:44px;height:auto;line-height:1.35;padding:8px 12px;white-space:normal}
       #discovery-activity-status [data-request-source]:disabled{opacity:1;cursor:default;background:#f3f7f5;color:#466156}
       [data-source-checks] [data-source-reason]{color:var(--rd-ink,var(--text))}
@@ -650,8 +655,8 @@
     NO_VALID_COMMUNITIES: 'No valid public communities in the catalog response',
   };
   const sourceCounts = {
-    POSTS: [['Channels checked','Каналов проверено'], ['Recent posts (14 days)','Постов за 14 дней'], ['New posts saved','Новых постов сохранено']],
-    LINKS: [['Saved communities checked','Сообществ проверено'], ['Links before filtering','Ссылок до отбора'], ['New addresses queued','Новых адресов в очереди']],
+    POSTS: [['Channels checked','Проверено каналов'], ['Recent posts (14 days)','Постов за 14 дней'], ['New posts saved','Сохранено новых']],
+    LINKS: [['Saved communities checked','Проверено сообществ'], ['Links before filtering','Ссылок до отбора'], ['New addresses queued','Новых адресов']],
     NATIVE: [['Results checked','Проверено результатов'], ['Unseen communities','Новых сообществ'], ['Queued for checks','Добавлено на проверку']],
     SIMILAR: [['Starting channels','Исходных каналов'], ['Recommendations','Рекомендаций'], ['Queued for checks','Добавлено на проверку']],
     TGSTAT: [null, ['Catalog candidates','Кандидатов из каталога'], ['Saved to reserve','Добавлено в резерв']],
@@ -671,7 +676,7 @@
     else if (attempted) lines.push(tr('Request sent', 'Запрос отправлен'));
     else lines.push(source === 'SIMILAR' ? tr('No request sent for recommendations', 'Без запроса рекомендаций')
       : tr('No request sent', 'Без запроса'));
-    if (status !== 'COMPLETED') {
+    if (status !== 'COMPLETED' && !(reason === 'COOLDOWN' && option?.reason === reason)) {
       const web = webOutcomes();
       const detail = Object.hasOwn(checkMessages, reason) ? serviceCopy(checkMessages[reason])
         : Object.hasOwn(web, reason) ? web[reason] : targetLabel(checkReasons, reason, tr('Reason unavailable', 'Причина неизвестна'));
@@ -706,8 +711,8 @@
     if (!supported) checks.open = false;
     setText(checks.querySelector('[data-source-title]'), tr('Check sources', 'Проверить источники'));
     setText(checks.querySelector('#source-note'), tr(
-      'Check one source or all six. Partizan saves new posts and leads without joining, drafting or publishing. Requests count toward source limits and may delay the next check. Telegram search and similar channels share a limit. Run all prioritizes similar channels and shows why a source was skipped.',
-      'Проверьте один источник или все шесть. Партизан сохранит новые посты и адреса без вступлений, черновиков и публикаций. Запросы расходуют лимиты и могут отложить следующую проверку. У поиска в Telegram и похожих каналов общий лимит. «Запустить всё» отдаёт приоритет похожим каналам и показывает причины пропусков.'));
+      'Save new posts and leads without joining, drafting or publishing. Scheduled limits apply. Telegram search and similar channels share a limit. Run all prioritizes similar channels.',
+      'Сохраняем посты и адреса без вступлений, черновиков и публикаций. Лимиты общие с плановым поиском. Поиск в Telegram и похожие каналы делят один лимит. При общем запуске первыми идут рекомендации.'));
     const active = attempt ? attempt.source : run?.source;
     const title = active === 'ALL' ? tr('All sources', 'Все источники') : targetLabel(sourceNames, active, '');
     const status = attempt?.posting ? tr('Requesting…', 'Отправляем запрос…')
@@ -730,12 +735,17 @@
       button.disabled = !ready || Boolean(blocked || attempt?.posting || manualBusy(run)) || option?.can_request !== true;
       const reason = blocked || option?.reason;
       const retry = !blocked && statusTime(option?.retry_at);
+      const cause = source === 'ALL' && !blocked && reason !== 'SEARCH_IN_PROGRESS'
+        ? tr('No sources available.', 'Нет доступных источников.')
+        : reason === 'COOLDOWN' && retry ? '' : targetLabel(manualReasons, reason, tr('Unavailable.', 'Пока недоступно.'));
       const note = button.disabled && !attempt?.posting && !manualBusy(run) && (reason || !option?.can_request)
-        ? [source === 'ALL' && !blocked && reason !== 'SEARCH_IN_PROGRESS'
-          ? tr('No sources available.', 'Нет доступных источников.') : targetLabel(manualReasons, reason, tr('Unavailable.', 'Пока недоступно.')),
-          retry && tr(`Try after ${retry}.`, `Повторить можно после ${retry}.`)].filter(Boolean).join(' ') : '';
+        ? [cause, retry && tr(`Try after ${retry}.`, `Повторить после ${retry}.`)].filter(Boolean).join(' ') : '';
       setOptionalText(row.querySelector('[data-source-reason]'), note);
-      if (source !== 'ALL') setOptionalText(row.querySelector('[data-source-report]'), sourceReport(report, option));
+      if (source !== 'ALL') {
+        const summary = row.querySelector('[data-source-report]');
+        summary.dataset.outcome = report?.status || '';
+        setOptionalText(summary, sourceReport(report, option));
+      }
     }
   };
 
