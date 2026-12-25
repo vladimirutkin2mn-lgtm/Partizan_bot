@@ -7,6 +7,7 @@ from app.customer_live_opportunities import (
     CUSTOMER_PROJECT_NAMESPACE,
     CustomerLiveOpportunityUpsert,
     customer_live_opportunity_service,
+    telegram_review_detail,
 )
 from app.distribution_types import DistributionPlatform
 from app.runtime_store import RuntimeStateStore, get_runtime_store
@@ -97,14 +98,7 @@ def sync_community_first_live_opportunities(
             ),
             relevance_score=float(score) if score is not None else None,
             publishability="NEEDS_REVIEW",
-            publishability_detail=(
-                "Community write access still requires account-specific preflight."
-                if standalone
-                else (
-                    "Post age is context, not a hard rejection rule; membership and write access "
-                    "still require preflight."
-                )
-            ),
+            publishability_detail=telegram_review_detail(_LIVE_KIND_BY_MODE[mode]),
             discovered_at=checked_at,
             expires_at=checked_at + RECHECK_INTERVAL,
             last_checked_at=checked_at,

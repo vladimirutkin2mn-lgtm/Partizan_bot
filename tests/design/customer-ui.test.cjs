@@ -5029,7 +5029,7 @@ test('Saved Telegram channels separate post, discussion, account and expiry reas
   assert.match(reason('expired'),/access check has expired/);
   assert.match(reason('restricted'),/restricted this account/);
   assert.match(reason('unverified'),/could not open the community/);
-  assert.match(reason('outdated'),/too old/);
+  assert.match(reason('outdated'),/over 14 days old or its date is invalid/);
   assert.doesNotMatch(panel.innerHTML,/PRIVATE_DETAILS/);
   assert.equal(panel.querySelector('.tg-community-post a'),null);
   const picker = d.getElementById('partizan-ui-language');
@@ -5039,7 +5039,7 @@ test('Saved Telegram channels separate post, discussion, account and expiry reas
   assert.match(reason('expired'),/Истёк срок проверки прав/);
   assert.match(reason('restricted'),/ограничил этот аккаунт/);
   assert.match(reason('unverified'),/не смог открыть сообщество/);
-  assert.match(reason('outdated'),/пост устарел/);
+  assert.match(reason('outdated'),/больше 14 дней или его дата некорректна/);
   assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
 });
 
@@ -5394,6 +5394,80 @@ test('SearXNG in Activity shows one dated attempt, separate cooldowns and no fab
   w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
   assert.equal(rows().length,1); assert.match(rows()[0],/Поисковая система недоступна/);
   assert.doesNotMatch(rows()[0],/Найдено публичных адресов|Добавлено для проверки/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('SearXNG plan keeps channel collection separate from daily stock and previous requests', async t => {
+  const data = {activity:activityExample(), stages:[{
+    stage:'paid', label:'Optional web search', status:'SKIPPED_DISABLED', detail:'Optional paid research is turned off',
+  }], searxng_plan:{collection:'QUEUED', verification:'ENOUGH_TARGETS', formats:['CHANNEL'],
+    daily:2, channels:0, groups:3, reserve_size:4, query:'private_value'}};
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture(),
+    respond:call => call.url.endsWith('/telegram-discovery') ? data : undefined});
+  t.after(ui.close);
+  const {d,w} = ui;
+  const details = d.querySelector('.discovery-source-details');
+  const plan = () => details.querySelector('[data-searxng-plan]').textContent;
+  assert.match(plan(),/Current plan.*In reserve now · 4 \/ 50.*Collect addresses · Channels · Eligible/s);
+  assert.match(plan(),/Telegram checks.*Enough targets for the day.*Channels 0 · Groups 3.*Daily publication limit 2/s);
+  assert.match(details.textContent,/Paid web search.*Off/s);
+  assert.doesNotMatch(details.textContent,/private_value|Request attempted|Last SearXNG request/);
+  assert.equal(details.querySelector('[data-searxng]'),null);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.match(plan(),/Текущий план.*Сбор адресов · Каналы · Проект может.*Передача на проверку.*Площадок на день достаточно/s);
+  assert.match(plan(),/Каналы 0 · Группы 3 · Лимит публикаций в день 2/);
+  assert.match(details.textContent,/Платный веб-поиск.*Выключено/s);
+  data.searxng_plan = {collection:'WAITING', collection_after:'2099-12-25T07:00:00Z',
+    verification:'WAITING', verification_after:'2099-12-25T10:00:00Z', formats:['GROUP']};
+  data.last_searxng = {status:'TIMEOUT', attempted:true, recorded_at:'2026-12-23T07:00:00Z',
+    engine:'bing', language:'ru', surface:'CHANNEL'};
+  w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
+  assert.match(plan(),/Сбор адресов · Группы.*10:00 МСК.*Передача на проверку.*13:00 МСК/s);
+  assert.doesNotMatch(plan(),/Каналы 0|Сейчас в резерве|Лимит публикаций|Истекло время/);
+  assert.equal(details.querySelectorAll('[data-searxng]').length,1);
+  assert.match(details.textContent,/Последний запрос в SearXNG.*Время ожидания ответа истекло/s);
+  data.searxng_plan = {collection:'PAUSED', verification:'PAUSED'};
+  data.searxng_summary = {reserve_size:7};
+  w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
+  assert.match(plan(),/На паузе/);
+  assert.match(details.textContent,/В резерве по последним данным · 7 \/ 50/);
+  assert.doesNotMatch(details.textContent,/Сейчас в резерве/);
+  data.searxng_plan = {collection:'RESERVE_FULL', verification:'QUEUED', reserve_size:50};
+  w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
+  assert.match(plan(),/Сейчас в резерве · 50 \/ 50/);
+  assert.doesNotMatch(details.textContent,/В резерве по последним данным|7 \/ 50/);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('SearXNG plan can explain a missing first search without inventing counts or attempts', async t => {
+  const data = {activity:activityExample(), stages:[], searxng_plan:{collection:'AWAITING_SCAN', verification:'AWAITING_SCAN'}};
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture(),
+    respond:call => call.url.endsWith('/telegram-discovery') ? data : undefined});
+  t.after(ui.close);
+  const {d,w} = ui;
+  const details = d.querySelector('.discovery-source-details');
+  const plan = () => details.querySelector('[data-searxng-plan]');
+  assert.match(plan().textContent,/Waiting for a Telegram scan/);
+  assert.doesNotMatch(details.textContent,/In reserve now|Channels 0|Groups 0|Last SearXNG request|Not started/);
+  const refresh = async (collection, verification) => {
+    data.searxng_plan = {collection, verification, formats:['CHANNEL','private_value','GROUP'], reserve_size:-1};
+    w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
+  };
+  await refresh('RESERVE_FULL','PENDING_CHECKS');
+  assert.match(plan().textContent,/Channels, Groups.*address reserve is full.*Waiting for earlier checks/s);
+  assert.doesNotMatch(plan().textContent,/private_value|In reserve now/);
+  await refresh('NO_QUERY','RESERVE_EMPTY');
+  assert.match(plan().textContent,/No suitable search terms.*No addresses in reserve/s);
+  for (const [gate, message] of [['DISABLED', 'Web search is off'], ['PAUSED', 'On hold'],
+    ['STALE_SCAN', 'scan is out of date'], ['UNAVAILABLE', 'Could not confirm eligibility']]) {
+    await refresh(gate, gate);
+    assert.ok(plan().textContent.includes(message));
+    assert.doesNotMatch(plan().textContent,/Channels, Groups|Request attempted/);
+  }
+  await refresh('constructor','private_value');
+  assert.equal(plan(),null);
+  assert.doesNotMatch(details.textContent,/private_value|constructor/);
   assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
 });
 

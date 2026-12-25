@@ -2,7 +2,7 @@
   "name": "partizan-web-checks",
   "private": true,
   "scripts": {
-    "test:design": "node --test tests/design/*.test.cjs"
+    "test:design": "node --max-old-space-size=4096 --test tests/design/*.test.cjs"
   },
   "devDependencies": {
     "jsdom": "26.1.0"

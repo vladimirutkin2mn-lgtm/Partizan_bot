@@ -51,11 +51,16 @@ def can_release(state, now):
     return bool(state.get("reserve")) and (not due or now >= due)
 
 
-def release(store, candidate, prior, now):
-    """Transfer only a measured shortage. The backlog and the registry commit together."""
-    if (not can_release(prior, now) or prior.get("scope") != candidate.scope
-            or prior.get("released_for") == candidate.measured_at or not candidate.demand.needed):
-        return
+def verification_plan(store, candidate, prior, now):
+    """The worker and Activity use the same read-only eligibility and pending-work check."""
+    if not candidate.demand.needed:
+        return "ENOUGH_TARGETS", 0
+    if prior.get("scope") != candidate.scope or not prior.get("reserve"):
+        return "RESERVE_EMPTY", 0
+    if not can_release(prior, now):
+        return "WAITING", 0
+    if prior.get("released_for") == candidate.measured_at:
+        return "AWAITING_SCAN", 0
     registry = TelegramCommunityRegistry(store)
     restrictions = TelegramCommunityRestrictionMemory(store)
     # Bound pending work without permanently blocking the queue on a dead
@@ -68,9 +73,18 @@ def release(store, candidate, prior, now):
                 and meta.get("native_research_status") == "NOT_CHECKED"
                 and meta.get("handle") and not restrictions.get(candidate.project, meta["handle"])):
             pending += 1
-    limit = candidate.demand.needed - pending
-    if limit <= 0:
+            if pending >= candidate.demand.needed:
+                return "PENDING_CHECKS", 0
+    return "QUEUED", candidate.demand.needed - pending
+
+
+def release(store, candidate, prior, now):
+    """Transfer only a measured shortage. The backlog and the registry commit together."""
+    _, limit = verification_plan(store, candidate, prior, now)
+    if not limit:
         return
+    registry = TelegramCommunityRegistry(store)
+    restrictions = TelegramCommunityRestrictionMemory(store)
     # The query's intended format is a priority only. Telegram determines the true type later.
     choices = sorted(prior["reserve"], key=lambda row: row["surface"] not in candidate.demand.gaps)
     left, changes, seen = [], [], set()

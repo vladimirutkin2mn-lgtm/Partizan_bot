@@ -11,6 +11,7 @@ from uuid import UUID
 
 from app.config import get_settings
 from app.customer_telegram_activity import timestamp
+from app.customer_telegram_communities import SNAPSHOT_DISPLAY_WINDOW
 from app.database_advisory_lock import runtime_advisory_lock
 from app.product_revisions import product_revision, require_current_result
 from app.runtime_store import RuntimeStateStore
@@ -29,7 +30,15 @@ from app.telegram_searxng_limits import (
     service_due,
 )
 from app.telegram_searxng_queries import choose_query
-from app.telegram_searxng_reserve import CAPACITY, SEARXNG_RUN, add_stats, can_release, release, reserve
+from app.telegram_searxng_reserve import (
+    CAPACITY,
+    SEARXNG_RUN,
+    add_stats,
+    can_release,
+    release,
+    reserve,
+    verification_plan,
+)
 
 SEARXNG_SERVICE = "telegram_searxng_service"
 _LOG = logging.getLogger(__name__)
@@ -103,7 +112,7 @@ def _candidate(store, key, now):
     if not ctx or ctx.scope != run["telegram_searxng_scope"]:
         return None
     demand = demand_for(store, product_id=key, project_id=project, allowed=ctx.allowed, now=now)
-    if not demand or not demand.needed:
+    if demand is None:
         return None
     return _Candidate(key, project, ctx.scope, ctx.product, ctx.segments, ctx.languages, ctx.allowed,
                       demand, run["last_success_at"])
@@ -113,8 +122,82 @@ def _priority(candidate, state):
     # Give every new product a turn. A deeper shortage buys up to one slot
     # of priority, so busy projects cannot permanently starve smaller ones.
     last = timestamp(state.get("last_attempt_at"))
-    fraction = candidate.demand.ready / candidate.demand.daily
+    fraction = min(1, candidate.demand.ready / candidate.demand.daily)
     return (last or datetime.min.replace(tzinfo=UTC)) + SLOT * fraction, candidate.key
+
+
+def _query(candidate, state):
+    return choose_query(
+        candidate.product, candidate.segments, languages=candidate.languages,
+        gaps=candidate.demand.gaps, state=state.get("rotation", {}),
+    )
+
+
+def _collection_status(candidate, state, now, due):
+    if not candidate.demand.gaps:
+        return "ENOUGH_TARGETS"
+    if state.get("scope") == candidate.scope and state.get("reserve_size", 0) >= CAPACITY:
+        return "RESERVE_FULL"
+    if now < due:
+        return "WAITING"
+    return "QUEUED"
+
+
+def current_plan(store, product_id, project_id, *, now, paused=False):
+    """Describe eligibility, never a request. No writes, claims, addresses or raw query text."""
+    def blocked(reason):
+        return {"collection": reason, "verification": reason}
+
+    if not get_settings().telegram_searxng_enabled:
+        return blocked("DISABLED")
+    if paused:
+        return blocked("PAUSED")
+    key, project = str(product_id), str(project_id)
+    run = store.get(REFRESH_NAMESPACE, key) or {}
+    if not run.get("telegram_searxng_scope"):
+        return blocked("AWAITING_SCAN")
+    if run.get("telegram_preflight_project_id") != project:
+        return blocked("UNAVAILABLE")
+    completed = timestamp(run.get("last_success_at"))
+    if completed and completed <= now - SNAPSHOT_DISPLAY_WINDOW:
+        return blocked("STALE_SCAN")
+    try:
+        candidate = _candidate(store, key, now)
+        if not candidate or candidate.project != project:
+            return blocked("UNAVAILABLE")
+        prior = store.get(SEARXNG_RUN, key) or {}
+        if prior.get("project_id", project) != project:
+            return blocked("UNAVAILABLE")
+        state = prior if prior.get("scope") == candidate.scope else {}
+        size = state.get("reserve_size", 0)
+        entries = state.get("reserve", [])
+        if (type(size) is not int or not isinstance(entries, list)
+                or size != len(entries) or not 0 <= size <= CAPACITY):
+            return blocked("UNAVAILABLE")
+        service = store.get(SEARXNG_SERVICE, "instance") or {}
+        due = max(project_due(prior), service_due(service, now))
+        collection = _collection_status(candidate, state, now, due)
+        if collection == "QUEUED" and not _query(candidate, state):
+            collection = "NO_QUERY"
+        verification, _ = verification_plan(store, candidate, prior, now)
+        demand = candidate.demand
+        plan = {
+            "collection": collection, "verification": verification,
+            "formats": list(demand.gaps), "daily": demand.daily, "reserve_size": size,
+        }
+        # A disabled format or a truncated list of pending items cannot prove a zero.
+        if not run["telegram_target_selection"]["partial"]:
+            if "CHANNEL" in candidate.allowed:
+                plan["channels"] = demand.channels
+            if "GROUP" in candidate.allowed:
+                plan["groups"] = demand.groups
+        if collection == "WAITING":
+            plan["collection_after"] = due.isoformat()
+        if verification == "WAITING":
+            plan["verification_after"] = timestamp(prior["release_due"]).isoformat()
+        return plan
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return blocked("UNAVAILABLE")
 
 
 class SearxngExpansion:
@@ -136,7 +219,9 @@ class SearxngExpansion:
         last = state.get("last_result") or {}
         if last.get("status") in {"NO_PUBLIC_LINKS", "NO_NEW_COMMUNITIES"}:
             current = _candidate(self._store, key, datetime.now(UTC))
-            if (current and state.get("scope") == current.scope
+            if (current and current.demand.needed and not state.get("collection_only")
+                    and state.get("status") == last["status"] and last.get("attempted") is True
+                    and state.get("scope") == current.scope
                     and state.get("measured_at") == current.measured_at
                     and last.get("surface") in surface_gaps):
                 return {"status": last["status"], "attempted": False}
@@ -169,16 +254,14 @@ class SearxngExpansion:
                         if not acquired:
                             continue
                         candidate = _candidate(self._store, key, now)
-                        if candidate:
+                        if candidate and candidate.demand.needed:
                             release(self._store, candidate, state, now)
                             prior = self._store.get(SEARXNG_RUN, key)
                             state = prior or {}
                 if now < due or now < project_due(state):
                     continue
                 candidate = _candidate(self._store, key, now)
-                if not candidate:
-                    continue
-                if state.get("scope") == candidate.scope and state.get("reserve_size", 0) >= CAPACITY:
+                if not candidate or _collection_status(candidate, state, now, due) != "QUEUED":
                     continue
                 candidates.append((_priority(candidate, state), candidate, prior))
             except (ValueError, TypeError, KeyError, AttributeError):
@@ -195,10 +278,7 @@ class SearxngExpansion:
                     "reserve": [], "reserve_size": 0, "stats_since": now.isoformat(),
                     "release_due": state.get("release_due"),
                 }
-            plan = choose_query(
-                candidate.product, candidate.segments, languages=candidate.languages,
-                gaps=candidate.demand.gaps, state=state.get("rotation", {}),
-            )
+            plan = _query(candidate, state)
             if plan:
                 return await self._request(candidate, plan, prior, state, service, now if fixed else None)
         return {"status": "NO_QUERY", "attempted": False} if candidates else None
@@ -214,6 +294,7 @@ class SearxngExpansion:
         started = {
             **state, **attempt, "last_attempt_at": now.isoformat(), "status": "RUNNING",
             "rotation": plan.progress, "measured_at": candidate.measured_at,
+            "collection_only": not candidate.demand.needed,
         }
         if not self._store.replace_snapshots([
             (SEARXNG_RUN, key, prior, started), (SEARXNG_SERVICE, "instance", service, claimed),
