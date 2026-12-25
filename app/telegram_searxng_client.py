@@ -1,4 +1,4 @@
-"""One private SearXNG request. Only public Telegram handles leave this boundary."""
+"""One private SearXNG request. Retain only public Telegram addresses and bounded diagnostics."""
 
 from __future__ import annotations
 
@@ -6,18 +6,20 @@ import asyncio
 import json
 import math
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
 
 import httpx
 
-from app.telegram_public_post_links import is_community_candidate
+from app.telegram_public_post_links import excluded_link_reason, is_community_candidate
 
 _SEARCH = "http://searxng:8080/search"
 _TIMEOUT = 8.0
 _MAX_BYTES = 256 * 1024
 _MAX_HANDLES = 20
+_MAX_ROWS = 100
 # SearXNG interprets special query tokens before the engine and language form fields.
 _TOPIC = r'"[a-zA-Zа-яА-ЯёЁ0-9][a-zA-Zа-яА-ЯёЁ0-9 ]{0,99}"'
 _SITE = re.compile(
@@ -25,8 +27,10 @@ _SITE = re.compile(
     rf'community|discussion)|site:t\.me/s/ {_TOPIC}(?: (?:обсуждение|discussion))?'
 )
 _WEB = re.compile(rf'{_TOPIC} "(?:наш телеграм|telegram community|чат участников|telegram group)"')
+_TELEGRAM = re.compile(r"https://(?:t\.me|telegram\.me)/", re.I | re.ASCII)
+_HANDLE = re.compile(r"[a-z][a-z0-9_]{4,31}")
 _PUBLIC = re.compile(
-    r"https://(?:t\.me|telegram\.me)/(?:s/)?([a-z][a-z0-9_]{4,31})(?:/[1-9][0-9]{0,14})?/?"
+    _TELEGRAM.pattern + rf"(?P<path>(?:s/)?{_HANDLE.pattern}(?:/[1-9][0-9]{{0,14}})?)/?"
     r"(?:[?#][^\s\\]*)?",
     re.I | re.ASCII,
 )
@@ -34,12 +38,23 @@ _BOT_ACTION = re.compile(r"[?&](?:start(?:app|group|channel)?|game|attach|starta
 _HOST = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 
 
+@dataclass(frozen=True, slots=True)
+class SearxngEvidence:
+    handles: tuple[str, ...]
+    result_count: int
+    rows: list[dict]
+    truncated: bool
+
+
 class SearxngError(RuntimeError):
     """A public error code, without the query, response, URL or upstream error text."""
 
-    def __init__(self, status: str, retry_after_seconds: int | None = None):
+    def __init__(self, status: str, retry_after_seconds: int | None = None, *,
+                 http_status: int | None = None, detail: str | None = None):
         self.status = status
         self.retry_after_seconds = retry_after_seconds
+        self.http_status = http_status
+        self.detail = detail if detail in ("CAPTCHA", "DENIED", "RATE_LIMIT", "TIMEOUT", "OTHER") else None
         super().__init__(status)
 
 
@@ -55,20 +70,26 @@ def _retry_seconds(value: str) -> int | None:
         return None
 
 
-def _engine_error(errors: list, engine: str) -> str:
+def _engine_error(errors: list, engine: str) -> tuple[str, str]:
     # SearXNG serializes translated pairs [engine name, reason], sometimes
     # prefixed by "Suspended: ". Do not interpret a different engine's error.
-    status = "ENGINE_UNAVAILABLE"
+    status, detail = "ENGINE_UNAVAILABLE", "OTHER"
     for item in errors:
         if not (isinstance(item, list) and len(item) == 2 and item[0] == engine
                 and isinstance(item[1], str) and len(item[1]) <= 120):
             continue
         reason = item[1].casefold()
-        if re.search(r"\b(?:401|403|captcha|капча|forbidden|access denied|доступ запрещ[её]н)\b", reason):
-            return "ENGINE_BLOCKED"
+        if re.search(r"\b(?:captcha|капча)\b", reason):
+            return "ENGINE_BLOCKED", "CAPTCHA"
+        if re.search(r"\b(?:401|403|forbidden|access denied|доступ запрещ[её]н)\b", reason):
+            return "ENGINE_BLOCKED", "DENIED"
         if re.search(r"\b(?:429|too many requests|rate limit(?:ed)?|слишком много запросов)\b", reason):
-            status = "ENGINE_RATE_LIMITED"
-    return status
+            status, detail = "ENGINE_RATE_LIMITED", "RATE_LIMIT"
+        elif detail == "OTHER" and re.search(
+            r"\b(?:timeout|timed out|таймаут|время ожидания истекло)\b", reason,
+        ):
+            detail = "TIMEOUT"
+    return status, detail
 
 
 async def _read(response: httpx.Response, engine: str) -> dict:
@@ -104,9 +125,9 @@ async def _read(response: httpx.Response, engine: str) -> dict:
     if not isinstance(data.get("unresponsive_engines"), list):
         raise SearxngError("INVALID_RESPONSE")
     if data["unresponsive_engines"]:
+        status, detail = _engine_error(data["unresponsive_engines"], engine)
         raise SearxngError(
-            _engine_error(data["unresponsive_engines"], engine),
-            _retry_seconds(response.headers.get("Retry-After", "").strip()),
+            status, _retry_seconds(response.headers.get("Retry-After", "").strip()), detail=detail,
         )
     return data
 
@@ -123,37 +144,109 @@ def _external(url: str) -> bool:
     )
 
 
-def _extract(data: dict, *, web: bool) -> tuple[str, ...]:
-    direct, snippets = {}, {}
-    for row in data["results"][:100]:
-        if not isinstance(row, dict) or not isinstance(row.get("url"), str) or not row["url"]:
-            raise SearxngError("INVALID_RESPONSE")
-        url = row["url"]
-        if len(url) > 2048 or not url.isprintable():
+def _address(url: str) -> tuple[str, str | None, str | None]:
+    """Strip query/fragment even from accepted URLs. Never return a URL for rejected inputs."""
+    if not _TELEGRAM.match(url):
+        return ("NOT_TELEGRAM" if _external(url) else "INVALID"), None, None
+    path = url.split("/", 3)[3].split("?", 1)[0].split("#", 1)[0].lower().removeprefix("s/")
+    if excluded_link_reason(path) == "private":
+        return "PRIVATE", None, None
+    handle = path.partition("/")[0]
+    if not _HANDLE.fullmatch(handle):
+        return "INVALID", None, None
+    if _BOT_ACTION.search(url) or handle.endswith("bot"):
+        return "BOT", None, None
+    if not is_community_candidate(handle) or handle in {"oauth", "auction"}:
+        return "SERVICE", None, None
+    match = _PUBLIC.fullmatch(url)
+    if not match or "__" in handle or handle.endswith("_"):
+        return "INVALID", None, None
+    return "CANDIDATE", handle, "https://t.me/" + match["path"].lower()
+
+
+def public_handle(url: object) -> str | None:
+    """On the read path accept only the exact canonical form emitted on the write path."""
+    if not isinstance(url, str) or len(url) > 64:
+        return None
+    _, handle, public = _address(url)
+    return handle if url == public else None
+
+
+def _add(dest: dict, rank: int, url: str) -> dict:
+    reason, handle, public = _address(url)
+    item = {"rank": rank, "reason": reason}
+    if handle:
+        item["url"] = public
+        if handle in dest:
+            item["reason"] = "DUPLICATE"
+        elif len(dest) >= _MAX_HANDLES:
+            item["reason"] = "LIMIT"
+        else:
+            dest[handle] = item
+    return item
+
+
+def _bounded_rows(rows: list[dict]) -> list[dict]:
+    # A web result can cite several addresses. Preserve every selected address,
+    # then one entry per remaining rank before any extra citations.
+    if len(rows) <= _MAX_ROWS:
+        return rows
+    keep = {i for i, item in enumerate(rows) if item["reason"] == "CANDIDATE"}
+    covered = {rows[i]["rank"] for i in keep}
+    for i, item in enumerate(rows):
+        if item["rank"] not in covered and len(keep) < _MAX_ROWS:
+            keep.add(i)
+            covered.add(item["rank"])
+    for i in range(_MAX_ROWS):
+        if len(keep) == _MAX_ROWS:
+            break
+        keep.add(i)
+    return [rows[i] for i in sorted(keep)]
+
+
+def _extract(data: dict, *, web: bool) -> SearxngEvidence:
+    direct, snippets, rows = {}, {}, []
+    results = data["results"]
+    for rank, row in enumerate(results[:_MAX_ROWS], 1):
+        url = row.get("url") if isinstance(row, dict) else None
+        if len(direct) == _MAX_HANDLES:
+            # The existing search stops here. Uninspected rows cannot invalidate it.
+            item = {"rank": rank, "reason": "LIMIT"}
+            if isinstance(url, str) and len(url) <= 2048 and url.isprintable():
+                _, _, public = _address(url)
+                if public:
+                    item["url"] = public
+            rows.append(item)
             continue
-        if web and _external(url):
+        if not isinstance(url, str) or not url:
+            raise SearxngError("INVALID_RESPONSE")
+        if len(url) > 2048 or not url.isprintable():
+            rows.append({"rank": rank, "reason": "INVALID"})
+        elif web and _external(url):
             content = row.get("content")
             if isinstance(content, str) and len(content) <= 2048:
                 # Whole tokens only. A redirect URL containing a Telegram link is not a referral.
                 for token in content.split():
-                    _add(snippets, token.strip("()[]{}«»\"'.,;:"))
+                    token = token.strip("()[]{}«»\"'.,;:")
+                    if _TELEGRAM.match(token):
+                        rows.append(_add(snippets, rank, token))
+            if not rows or rows[-1]["rank"] != rank:
+                rows.append({"rank": rank, "reason": "NO_PUBLIC_LINK"})
         else:
-            _add(direct, url)
-        if len(direct) == _MAX_HANDLES:
-            break
-    return tuple(direct | snippets)[:_MAX_HANDLES]
+            rows.append(_add(direct, rank, url))
 
-
-def _add(dest: dict, url: str) -> None:
-    match = _PUBLIC.fullmatch(url)
-    if not match or _BOT_ACTION.search(url) or len(dest) >= _MAX_HANDLES:
-        return
-    handle = match[1].lower()
-    if (
-        is_community_candidate(handle) and handle not in {"oauth", "auction"}
-        and "__" not in handle and not handle.endswith("_")
-    ):
-        dest[handle] = None
+    # A later direct hit wins over an earlier snippet, including in the evidence.
+    for handle, item in snippets.items():
+        if handle in direct:
+            item["reason"] = "DUPLICATE"
+        elif len(direct) >= _MAX_HANDLES:
+            item["reason"] = "LIMIT"
+        else:
+            direct[handle] = item
+    return SearxngEvidence(
+        handles=tuple(direct), result_count=len(results), rows=_bounded_rows(rows),
+        truncated=len(rows) > _MAX_ROWS or len(results) > _MAX_ROWS,
+    )
 
 
 class SearxngClient:
@@ -161,6 +254,10 @@ class SearxngClient:
         self._transport = transport
 
     async def search(self, *, query: str, language: str, engine: str) -> tuple[str, ...]:
+        page = await self.search_with_evidence(query=query, language=language, engine=engine)
+        return page.handles
+
+    async def search_with_evidence(self, *, query: str, language: str, engine: str) -> SearxngEvidence:
         web = isinstance(query, str) and bool(_WEB.fullmatch(query))
         if (
             not isinstance(query, str) or not (web or _SITE.fullmatch(query))
@@ -169,6 +266,7 @@ class SearxngClient:
             raise ValueError("Invalid search parameters")
         # Adding categories=general here would also invoke the other engines in that category.
         data = {"q": query, "language": language, "engines": engine, "pageno": "1", "format": "json"}
+        http_status = None
         try:
             async with asyncio.timeout(_TIMEOUT), httpx.AsyncClient(
                 transport=self._transport, trust_env=False, follow_redirects=False, timeout=_TIMEOUT,
@@ -176,8 +274,12 @@ class SearxngClient:
                     "Accept": "application/json", "Accept-Encoding": "identity", "Accept-Language": "en",
                 },
             ) as client, client.stream("POST", _SEARCH, data=data) as response:
+                http_status = response.status_code
                 return _extract(await _read(response, engine), web=web)
+        except SearxngError as exc:
+            exc.http_status = http_status
+            raise
         except (TimeoutError, httpx.TimeoutException):
-            raise SearxngError("TIMEOUT") from None
+            raise SearxngError("TIMEOUT", http_status=http_status) from None
         except (httpx.HTTPError, httpx.InvalidURL):
-            raise SearxngError("UNAVAILABLE") from None
+            raise SearxngError("UNAVAILABLE", http_status=http_status) from None

@@ -19,7 +19,7 @@ def _response(rows):
     return httpx.Response(200, json={"results": rows, "query": "private", "unresponsive_engines": []})
 
 
-async def _search(response, *, query=QUERY, engine="duckduckgo", language="ru"):
+async def _search(response, *, query=QUERY, engine="duckduckgo", language="ru", evidence=False):
     calls = []
 
     def respond(request):
@@ -30,7 +30,8 @@ async def _search(response, *, query=QUERY, engine="duckduckgo", language="ru"):
 
     client = SearxngClient(httpx.MockTransport(respond))
     try:
-        return await client.search(query=query, engine=engine, language=language)
+        method = client.search_with_evidence if evidence else client.search
+        return await method(query=query, engine=engine, language=language)
     finally:
         assert len(calls) == 1
         request, = calls
@@ -140,6 +141,7 @@ async def test_failed_checks_are_not_empty_searches_and_do_not_disclose_errors(r
     with pytest.raises(SearxngError) as error:
         await _search(response)
     assert error.value.status == str(error.value) == expected
+    assert error.value.http_status == getattr(response, "status_code", None)
     assert "private" not in caplog.text and QUERY not in caplog.text
 
 
@@ -179,8 +181,9 @@ async def test_total_deadline_covers_streaming(monkeypatch):
             yield b"}"
 
     monkeypatch.setattr(api, "_TIMEOUT", 0.02)
-    with pytest.raises(SearxngError, match="TIMEOUT"):
+    with pytest.raises(SearxngError, match="TIMEOUT") as error:
         await _search(httpx.Response(200, stream=Body(), headers={"Content-Type": "application/json"}))
+    assert error.value.http_status == 200
 
 
 @pytest.mark.parametrize(("reason", "status"), [
@@ -217,3 +220,86 @@ async def test_unrelated_engine_error_cannot_trigger_a_refusal_for_requested_eng
     with pytest.raises(SearxngError) as error:
         await _search(response, engine="bing")
     assert error.value.status == "ENGINE_UNAVAILABLE"
+    assert error.value.detail == "TIMEOUT"
+
+
+@pytest.mark.parametrize(("message", "detail"), [
+    ("Suspended: CAPTCHA", "CAPTCHA"), ("HTTP error 403", "DENIED"),
+    ("превышено время ожидания: timeout", "TIMEOUT"), ("too many requests", "RATE_LIMIT"),
+    ("unknown upstream detail", "OTHER"),
+])
+async def test_evidence_only_exposes_engine_classification_and_gateway_status(message, detail):
+    response = httpx.Response(200, json={
+        "results": [{"url": "https://t.me/s/ignored"}],
+        "unresponsive_engines": [["bing", message + " upstream-secret"]],
+    })
+    with pytest.raises(SearxngError) as error:
+        await _search(response, engine="bing", evidence=True)
+    assert (error.value.http_status, error.value.detail) == (200, detail)
+    assert "upstream-secret" not in str(vars(error.value)) and "ignored" not in str(vars(error.value))
+
+
+async def test_evidence_distinguishes_empty_page_from_page_without_public_telegram_addresses():
+    empty = await _search(_response([]), evidence=True)
+    assert empty == api.SearxngEvidence((), 0, [], False)
+    urls = [
+        "https://t.me/+private", "https://t.me/joinchat/private", "https://t.me/c/123/456",
+        "https://t.me/readerbot", "https://t.me/reader?start=private", "https://t.me/share/url?x=private",
+        "https://t.me/s/login", "https://t.me/books__club", "http://t.me/not_secure",
+        "https://example.org/redirect?target=https://t.me/ignored",
+    ]
+    result = await _search(_response([{"url": url, "title": "private"} for url in urls]), evidence=True)
+    assert result.handles == () and result.result_count == len(urls) and not result.truncated
+    reasons = ["PRIVATE", "PRIVATE", "PRIVATE", "BOT", "BOT", "SERVICE", "SERVICE", "INVALID",
+               "INVALID", "NOT_TELEGRAM"]
+    assert result.rows == [{"rank": i, "reason": reason} for i, reason in enumerate(reasons, 1)]
+
+
+async def test_evidence_tracks_canonical_public_occurrences_and_retains_direct_priority():
+    page = await _search(_response([
+        {"url": "https://example.org/", "content": "private (https://t.me/book_club) https://t.me/+private "
+                                                  "https://telegram.me/S/NewBooks/72/?secret#private"},
+        {"url": "https://T.ME/book_CLUB/14#private"},
+        {"url": "https://telegram.me/s/Book_Club/55?private"},
+        {"url": "https://example.com/", "content": "https://example.com/?q=https://t.me/ignored"},
+    ]), query=WEB, evidence=True)
+    assert page.handles == ("book_club", "newbooks") and page.result_count == 4 and not page.truncated
+    assert page.rows == [
+        {"rank": 1, "reason": "DUPLICATE", "url": "https://t.me/book_club"},
+        {"rank": 1, "reason": "PRIVATE"},
+        {"rank": 1, "reason": "CANDIDATE", "url": "https://t.me/s/newbooks/72"},
+        {"rank": 2, "reason": "CANDIDATE", "url": "https://t.me/book_club/14"},
+        {"rank": 3, "reason": "DUPLICATE", "url": "https://t.me/s/book_club/55"},
+        {"rank": 4, "reason": "NO_PUBLIC_LINK"},
+    ]
+    assert "private" not in str(page) and "example" not in str(page)
+
+
+async def test_evidence_caps_details_but_keeps_every_selected_handle_and_original_row_count():
+    rows = [{"url": "https://example.org/", "content": "https://t.me/shared " * 70}] * 2
+    rows.extend({"url": f"https://t.me/bookclub{i}"} for i in range(98))
+    rows.extend([{}, {"url": "https://t.me/ignored"}])
+    page = await _search(_response(rows), query=WEB, evidence=True)
+    assert page.result_count == 102 and page.truncated and len(page.rows) == 100
+    assert page.handles == tuple(f"bookclub{i}" for i in range(20))
+    assert {item["rank"] for item in page.rows} == set(range(1, 101))
+    assert page.rows[0]["reason"] == "LIMIT"
+    assert page.rows[-1] == {"rank": 100, "reason": "LIMIT", "url": "https://t.me/bookclub97"}
+    selected = [api.public_handle(i["url"]) for i in page.rows if i["reason"] == "CANDIDATE"]
+    assert tuple(selected) == page.handles
+
+
+async def test_uninspected_rows_cannot_invalidate_a_full_set_of_direct_hits():
+    rows = [{"url": f"https://t.me/books{i}"} for i in range(20)] + [None]
+    page = await _search(_response(rows), evidence=True)
+    assert len(page.handles) == 20 and page.rows[-1] == {"rank": 21, "reason": "LIMIT"}
+
+
+def test_evidence_url_revalidation_rejects_any_noncanonical_or_private_input():
+    assert api.public_handle("https://t.me/s/books/123") == "books"
+    assert api.public_handle("https://t.me/" + "a" * 32 + "/" + "1" * 15) == "a" * 32
+    for url in (None, {}, "https://t.me/userbot", "https://telegram.me/books", "https://t.me/Books",
+                "https://t.me/books?foo", "https://t.me/books/", "https://t.me/books#secret",
+                "https://t.me/+private", "https://t.me/c/123/456", "https://t.me/share",
+                "https://t.me.evil.org/books", "https://t.me/books/12?comment=25"):
+        assert api.public_handle(url) is None

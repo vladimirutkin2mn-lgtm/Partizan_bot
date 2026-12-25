@@ -30,20 +30,30 @@ def reserve(store, candidate, state, handles, plan, engine, now):
     restrictions = TelegramCommunityRestrictionMemory(store)
     entries = list(state.get("reserve", []))
     known = {row["handle"] for row in entries}
-    before = len(entries)
+    decisions = {}
     for handle in handles:
         if len(entries) >= CAPACITY:
-            break
-        if (handle in known or not is_community_candidate(handle)
-                or registry.knows_public_handle(candidate.key, handle)
-                or restrictions.get(candidate.project, handle)):
+            decisions[handle] = "RESERVE_FULL"
             continue
+        if handle in known:
+            decisions[handle] = "IN_RESERVE"
+            continue
+        if not is_community_candidate(handle):
+            decisions[handle] = "INVALID"
+            continue
+        if registry.knows_public_handle(candidate.key, handle):
+            decisions[handle] = "KNOWN"
+            continue
+        if restrictions.get(candidate.project, handle):
+            decisions[handle] = "RESTRICTED"
+            continue
+        decisions[handle] = "RESERVED"
         entries.append({
             "handle": handle, "observed_at": now.isoformat(), "query_kind": plan.kind,
             "surface": plan.surface, "language": plan.language, "engine": engine,
         })
         known.add(handle)
-    return {**state, "reserve": entries, "reserve_size": len(entries)}, len(entries) - before
+    return {**state, "reserve": entries, "reserve_size": len(entries)}, decisions
 
 
 def can_release(state, now):
