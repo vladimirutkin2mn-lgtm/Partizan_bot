@@ -37,7 +37,7 @@ from app.telegram_discovery_stage_queue import (
 from app.telegram_discovery_strategy import MAX_ADAPTIVE_DISCOVERY_ROUNDS
 from app.telegram_linked_community_leads import public_link_diagnostics
 from app.telegram_search_requests import ManualSearchView, TelegramSearchRequests
-from app.telegram_searxng import current_plan
+from app.telegram_searxng import current_plan, request_history
 from app.telegram_searxng_reserve import SEARXNG_RUN
 from app.telegram_target_selection import TelegramTargetSelection
 
@@ -203,6 +203,7 @@ class CustomerTelegramDiscoveryView(BaseModel):
     last_searxng: dict | None = Field(default=None, exclude_if=lambda value: value is None)
     searxng_summary: dict | None = Field(default=None, exclude_if=lambda value: value is None)
     searxng_plan: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+    searxng_history: list[dict] | None = Field(default=None, exclude_if=lambda value: value is None)
     additional_community_search: CustomerTelegramProspectingView | None = None
 
 
@@ -240,7 +241,7 @@ class CustomerTelegramDiscoveryService:
             project_id, project, product_id, refresh, snapshot, now=current,
         )
         sole_project = self._sole_project(project_id, product_id)
-        last_web = web_summary = web_plan = None
+        last_web = web_summary = web_plan = web_history = None
         if sole_project:
             web = self._store.get(SEARXNG_RUN, str(product_id)) or {}
             if not isinstance(web, dict) or web.get("project_id") != str(project_id):
@@ -249,6 +250,7 @@ class CustomerTelegramDiscoveryService:
                 self._store, product_id, current, background=web.get("last_result"),
             )
             web_summary = searxng_summary(web, current)
+            web_history = request_history(self._store, product_id, project_id, web, current)
             if (project.get("channel_preferences") or {}).get("TELEGRAM") == "AUTO":
                 web_plan = current_plan(
                     self._store, product_id, project_id, now=current, paused=manual_search.reason == "PAUSED",
@@ -286,6 +288,7 @@ class CustomerTelegramDiscoveryService:
                 last_telegram_query=history.get("TELETHON_NATIVE"),
                 last_similar_channels=history.get("TELEGRAM_SIMILAR"), last_searxng=last_web,
                 searxng_summary=web_summary, searxng_plan=web_plan, latest_search=latest_search,
+                searxng_history=web_history,
                 additional_community_search=supplemental,
             )
 
@@ -303,6 +306,7 @@ class CustomerTelegramDiscoveryService:
             last_telegram_query=history.get("TELETHON_NATIVE"),
             last_similar_channels=history.get("TELEGRAM_SIMILAR"), last_searxng=last_web,
             searxng_summary=web_summary, searxng_plan=web_plan, latest_search=latest_search,
+            searxng_history=web_history,
             additional_community_search=supplemental,
         )
 

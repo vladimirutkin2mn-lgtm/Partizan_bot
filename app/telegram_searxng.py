@@ -21,6 +21,7 @@ from app.telegram_search_requests import REFRESH_NAMESPACE, SEARCH_LOCK, Telegra
 from app.telegram_search_surfaces import missing_surfaces
 from app.telegram_searxng_client import SearxngClient, SearxngError
 from app.telegram_searxng_demand import Demand, demand_for
+from app.telegram_searxng_history import HISTORY, history_change, public_history
 from app.telegram_searxng_limits import (
     PROJECT_GAP,
     SLOT,
@@ -64,6 +65,11 @@ class _Candidate(_Context):
 def _context(store, key, project, now):
     if not TelegramSearchRequests(store).discovery_allowed(project, key, now=now):
         return None
+    return _saved_context(store, key, project)
+
+
+def _saved_context(store, key, project):
+    """The project binding is independent of whether new requests are allowed right now."""
     owner = store.get("customer_acquisition_projects", project) or {}
     if owner.get("id") != project or owner.get("product_id") != key:
         return None
@@ -93,6 +99,24 @@ def _context(store, key, project, now):
     digest = hashlib.sha256(json.dumps(binding).encode()).hexdigest()
     return _Context(key, project, digest, saved, segments,
                     languages or (default_topic_language(saved, segments[0]),), allowed)
+
+
+def request_history(store, product_id, project_id, state, now):
+    """The caller verifies sole ownership. A pause does not erase completed requests."""
+    if not state.get("scope"):
+        return None
+    key, project = str(product_id), str(project_id)
+    snapshot = store.get(HISTORY, key)
+    if not snapshot:
+        return None
+    try:
+        context = _saved_context(store, key, project)
+        if context and context.scope == state["scope"]:
+            return public_history(snapshot, context, now)
+    except (AttributeError, TypeError, ValueError, KeyError, OverflowError):
+        # Invalid evidence must not interrupt the rest of the Activity report.
+        return None
+    return None
 
 
 def scheduled_scope(store, product_id, project_id, now):
@@ -307,22 +331,35 @@ class SearxngExpansion:
 
         result = {**attempt, "attempted": False, "status": "STALE_SCOPE"}
         updated, shared = started, claimed
+        extra, decisions = {}, {}
         if current():
             result["attempted"] = True
+            page = None
             try:
-                handles = await self._client.search(
-                    query=plan.query, language=plan.language, engine=engine,
-                )
+                params = {"query": plan.query, "language": plan.language, "engine": engine}
+                if hasattr(self._client, "search_with_evidence"):
+                    page = await self._client.search_with_evidence(**params)
+                    extra["http_status"] = 200
+                    handles = page.handles
+                else:
+                    # Handle-only transports do not establish the number of results before filtering.
+                    handles = await self._client.search(**params)
             except SearxngError as exc:
                 result["status"] = exc.status
+                extra.update(http_status=exc.http_status, detail=exc.detail)
                 shared, engine_due = apply_refusal(claimed, engine, exc, fixed or datetime.now(UTC))
                 if engine_due:
                     result["engine_retry_at"] = engine_due
+                elif shared["next_attempt_at"] != claimed["next_attempt_at"]:
+                    extra["service_retry_at"] = shared["next_attempt_at"]
             except Exception:
                 result["status"] = "UNAVAILABLE"
             else:
                 if current():
-                    updated, count = reserve(self._store, candidate, started, handles, plan, engine, now)
+                    updated, decisions = reserve(self._store, candidate, started, handles, plan, engine, now)
+                    count = updated["reserve_size"] - len(started.get("reserve", ()))
+                    if page is not None:
+                        extra.update(result_count=page.result_count, rows=page.rows, truncated=page.truncated)
                     status = "RESERVED" if count else "NO_NEW_COMMUNITIES"
                     result.update(status=status if handles else "NO_PUBLIC_LINKS", found_count=len(handles),
                                   reserved_count=count, reserve_size=updated["reserve_size"])
@@ -332,12 +369,18 @@ class SearxngExpansion:
             self._store.compare_and_swap(SEARXNG_SERVICE, "instance", claimed, shared)
         result.update(recorded_at=completed.isoformat(),
                       next_attempt_at=max(project_due(started), service_due(shared, completed)).isoformat())
+        change = None
         if result["attempted"]:
             success = "found_count" in result
             updated = add_stats(updated, plan.kind, attempts=1, completed=int(success),
                                 errors=int(not success), reserved=result.get("reserved_count", 0))
             updated["last_result"] = result
-        self._store.compare_and_swap(SEARXNG_RUN, key, started, {**updated, "status": result["status"]})
+            change = history_change(self._store, candidate, result, now, completed, plan, extra, decisions)
+        changes = [(SEARXNG_RUN, key, started, {**updated, "status": result["status"]})]
+        if change:
+            changes.append(change)
+        if not self._store.replace_snapshots(changes):
+            _LOG.warning("SearXNG result changed before the attempt could be recorded")
         return result
 
 

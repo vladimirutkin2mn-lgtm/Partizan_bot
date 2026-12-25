@@ -76,6 +76,18 @@ def _counter(value) -> int:
     return value if type(value) is int and value >= 0 else 0
 
 
+def permitted_phrases(product, segments, language, kind, surface) -> set[str]:
+    """Validate the recorded phrase against approved inputs, never guess a missing query."""
+    if (language not in _WORDS or kind not in _WORDS[language]
+            or surface not in ("CHANNEL", "GROUP") or _FIXED.get(kind, surface) != surface):
+        return set()
+    anchors = _anchors(product, segments, language, kind)
+    return {
+        _phrase(kind, surface, language, anchors, index)
+        for index in range(len(anchors) * len(_WORDS[language][kind]))
+    }
+
+
 def choose_query(product, segments, *, languages: tuple, gaps: tuple, state: dict) -> Plan | None:
     """Return a proposal. Persist only its counters when the caller claims an attempt."""
     surfaces = tuple(dict.fromkeys(s for s in gaps if s in ("CHANNEL", "GROUP")))

@@ -5397,6 +5397,108 @@ test('SearXNG in Activity shows one dated attempt, separate cooldowns and no fab
   assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
 });
 
+test('SearXNG request history keeps the failed attempt, raw counts and safe per-result decisions across refreshes', async t => {
+  const success = {
+    attempted:true, started_at:'2026-12-25T10:51:59Z', recorded_at:'2026-12-25T10:52:00Z',
+    status:'RESERVED', http_status:200, engine:'bing', query_kind:'WEB', language:'en', surface:'CHANNEL',
+    query:'"Books" "telegram community"', result_count:5, found_count:2, reserved_count:1, reserve_size:8,
+    rows:[
+      {rank:1,reason:'RESERVED',url:'https://t.me/s/books_club/432',title:'private_value'},
+      {rank:1,reason:'KNOWN',url:'https://t.me/books_news'},
+      {rank:2,reason:'DUPLICATE',url:'https://t.me/books_news'},
+      {rank:3,reason:'PRIVATE',url:'https://t.me/+private_value'},
+      {rank:4,reason:'BOT',url:'https://t.me/private_value'},
+      {rank:5,reason:'NO_PUBLIC_LINK',content:'private_value'},
+    ],
+  };
+  const failure = {
+    attempted:true, started_at:'2026-12-25T09:21:59Z', recorded_at:'2026-12-25T09:22:01Z',
+    status:'ENGINE_BLOCKED', detail:'CAPTCHA', http_status:200, engine:'duckduckgo', language:'ru',
+    surface:'CHANNEL', query_kind:'CHANNEL', query:'site:t.me "Книги" канал',
+    engine_retry_at:'2026-12-27T09:22:01Z', next_attempt_at:'2026-12-25T10:51:59Z',
+    found_count:0, reserved_count:0, result_count:0, rows:success.rows,
+  };
+  const fail = {};
+  const data = {activity:{...activityExample(),as_of:'2026-12-28T00:00:00Z'}, stages:[],
+    last_searxng:success, searxng_history:[success, failure]};
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture(), fail,
+    respond:call => call.url.endsWith('/telegram-discovery') ? data : undefined});
+  t.after(ui.close);
+  const {d,w} = ui;
+  const history = () => d.querySelector('.discovery-source-details [data-searxng-history]');
+  const attempts = () => [...history().querySelectorAll('[data-searxng-attempt]')];
+  assert.equal(history().open,false);
+  assert.match(history().textContent,/SearXNG request history · 2.*13:51 MSK.*Bing.*12:21 MSK.*DuckDuckGo/s);
+  assert.equal(history().querySelector('li'),null);
+  history().open = true;
+  attempts().forEach(item => { item.open = true; });
+  await flush();
+  const [last, first] = attempts();
+  assert.match(last.textContent,/"Books" "telegram community".*SearXNG HTTP 200.*Results before filtering · 5.*Public addresses found · 2.*Added to reserve · 1/s);
+  assert.equal(last.querySelectorAll('li').length,6);
+  assert.match(last.textContent,/#1 · https:\/\/t.me\/s\/books_club\/432 · Added to reserve.*#1 · https:\/\/t.me\/books_news · Already in the registry.*Repeated address.*Private link.*Bot link.*No public Telegram link/s);
+  assert.match(first.textContent,/site:t.me "Книги" канал.*ENGINE_BLOCKED.*SearXNG HTTP 200.*DuckDuckGo · CAPTCHA.*Engine pause until.*12:22 MSK.*Earliest next attempt.*13:51 MSK/s);
+  assert.doesNotMatch(first.textContent,/Results before filtering|Public addresses found|Added to reserve|books_news/);
+  assert.doesNotMatch(history().textContent,/private_value/);
+  assert.equal(history().querySelector('a,img,script,button'),null);
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value = 'ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.ok(history().open && attempts().every(item => item.open));
+  assert.match(history().textContent,/История запросов SearXNG.*13:51 МСК.*Результатов до отбора · 5.*Уже в базе.*Повтор адреса.*Пауза поисковика до/s);
+  data.searxng_history.unshift({...failure,started_at:'2026-12-25T12:25:00Z',recorded_at:'2026-12-25T12:25:01Z',
+    status:'RATE_LIMITED',http_status:429,service_retry_at:'2026-12-26T12:25:01Z',next_attempt_at:'2026-12-26T12:25:01Z'});
+  w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
+  assert.deepEqual(attempts().map(item => item.open),[false,true,true]);
+  attempts()[0].open = true; await flush();
+  assert.match(attempts()[0].textContent,/SearXNG HTTP 429.*Пауза всего сервиса SearXNG до.*15:25 МСК/s);
+  assert.doesNotMatch(attempts()[0].textContent,/Пауза поисковика|CAPTCHA|Результатов до отбора/);
+  fail['/customer/workspace/project-1/telegram-discovery'] = 403;
+  w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
+  assert.equal(history(),null);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('SearXNG request history distinguishes empty, filtered and missing responses and rejects unsafe data', async t => {
+  const attempt = (hour, extra) => {
+    const at = '2026-12-24T' + hour + ':00:00Z';
+    return {started_at:at, recorded_at:at, attempted:true, engine:'bing', query_kind:'POSTS', language:'en',
+      surface:'CHANNEL', status:'NO_PUBLIC_LINKS', found_count:0, reserved_count:0, reserve_size:0, ...extra};
+  };
+  const data = {activity:{...activityExample(),as_of:'2026-12-25T00:00:00Z'}, stages:[], searxng_history:[
+    attempt(18,{result_count:0, rows:[], query:'site:t.me/s/ "Books"'}),
+    attempt(16,{result_count:2, rows:[{rank:1,reason:'SERVICE'},{rank:2,reason:'NOT_TELEGRAM'}]}),
+    attempt(14,{query:'<img src=private_value>',rows:[{rank:1,reason:'RESERVED',url:'https://t.me/private_value'}]}),
+    attempt(12,{result_count:200, truncated:true, rows:[
+      {rank:1,reason:'LIMIT',url:'https://t.me/books?token=private_value'},
+      {rank:2,reason:'DUPLICATE',url:'https://t.me/s/share/123'},
+      {rank:3,reason:'constructor'},{rank:4,reason:'<img src=private_value>'},
+      {rank:5,reason:'PRIVATE',url:'https://t.me/private_value'},
+      {rank:110,reason:'LIMIT',url:'https://t.me/private_value'},
+    ]}),
+    attempt(10,{status:'constructor'}), attempt(11,{attempted:false}), attempt(12,{}),
+    attempt(13,{status:'NOT_DUE'}), attempt(14,{recorded_at:'2099-12-22T09:00:00Z'}),
+  ]};
+  const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture(),
+    respond:call => call.url.endsWith('/telegram-discovery') ? data : undefined});
+  t.after(ui.close);
+  const history = ui.d.querySelector('[data-searxng-history]');
+  history.open = true;
+  const attempts = [...history.querySelectorAll('[data-searxng-attempt]')];
+  assert.equal(attempts.length,4);
+  attempts.forEach(item => { item.open = true; });
+  await flush();
+  assert.match(attempts[0].textContent,/site:t.me\/s\/ "Books".*Results before filtering · 0/s);
+  assert.match(attempts[1].textContent,/Results before filtering · 2.*Public addresses found · 0.*Service page.*Outside Telegram/s);
+  assert.match(attempts[2].textContent,/Query unavailable.*Original result count unavailable/s);
+  assert.match(attempts[3].textContent,/Only part of the results is shown.*Search limit reached/s);
+  assert.doesNotMatch(history.textContent,/private_value|constructor|t.me\/s\/share|#110|No Telegram discovery run/);
+  assert.equal(history.querySelector('a,img,script,button'),null);
+  data.searxng_history = undefined;
+  ui.w.dispatchEvent(new ui.w.PopStateEvent('popstate')); await flush(); await flush();
+  assert.equal(ui.d.querySelector('[data-searxng-history]'),null);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
 test('SearXNG plan keeps channel collection separate from daily stock and previous requests', async t => {
   const data = {activity:activityExample(), stages:[{
     stage:'paid', label:'Optional web search', status:'SKIPPED_DISABLED', detail:'Optional paid research is turned off',
