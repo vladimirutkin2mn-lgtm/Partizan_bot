@@ -35,7 +35,7 @@ from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue, public_candidate_ref
 from app.telegram_discovery_strategy import _PROMOTIONAL_PATTERNS, ExpandedTelegramDiscoveryAdapter
 from app.telegram_group_suitability import group_suitability, retain_group_language
-from app.telegram_manual_native import ManualNativeAttempt
+from app.telegram_manual_native import ManualNativeAttempt, operator_handle
 from app.telegram_native_flood_wait import record_research_flood_wait, research_flood_wait_until
 from app.telegram_participation_target import (
     latest_linked_comment_target,
@@ -920,6 +920,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         try:
             if manual is not None:
                 manual.attempted = True
+                manual.seed = seed.handle
             peers = await self._research_connector.recommend_public_channels(
                 seed_entity_id=seed.entity_id, seed_handle=seed.handle,
             )
@@ -930,7 +931,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 raise ValueError("STALE_RECOMMENDATION")
             count = stage_recommendations(
                 self._registry, product.id, seed, peers,
-                restricted=self._publisher_access.restricted_handles(product.id),
+                restricted=self._publisher_access.restricted_handles(product.id), trace=manual,
             ) if peers else 0
         except Exception as exc:
             inspection["recommendation_requested"] = requested or getattr(
@@ -1621,7 +1622,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 inspected_count = len(snapshots)
                 if manual is not None:
                     check_current()
-                    snapshots = [item for item in snapshots if item.kind in manual.allowed]
+                    snapshots = [item for item in snapshots if manual.accepts(item.kind)]
                 if inspection is not None and not paid_web_results:
                     # The connector already deduplicates by numeric peer. An unresolved
                     # registry lead can be checked again without counting as a new peer.
@@ -1650,7 +1651,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 enriched = await TelegramDiscoveryAdapter.enrich_candidates(self, request, unknown)
                 if manual is not None:
                     check_current()
-                    enriched = [candidate for candidate in enriched if candidate.kind in manual.allowed]
+                    enriched = [candidate for candidate in enriched if manual.accepts(candidate.kind)]
             else:
                 enriched = unknown
         if prospect_only:
@@ -1661,15 +1662,25 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 if manual is not None:
                     handle = str(candidate.metadata.get("handle") or "").casefold()
                     peer = candidate.metadata.get("telegram_entity_id")
-                    if handle in restricted or not public_candidate_ref(
+                    if handle in restricted:
+                        manual.rejected["RESTRICTED"] += 1
+                        continue
+                    if not operator_handle(handle) or not public_candidate_ref(
                         self._product_id, peer, handle, candidate.url,
                     ):
+                        manual.rejected["BOT" if handle.endswith("bot") else "INVALID"] += 1
                         continue
-                if (
-                    candidate.metadata.get("native_research_status") != "VERIFIED"
-                    or self._looks_like_bot(candidate)
-                    or self._saved_metadata(candidate)
-                ):
+                if candidate.metadata.get("native_research_status") != "VERIFIED":
+                    if manual is not None:
+                        manual.rejected["UNVERIFIED"] += 1
+                    continue
+                if self._looks_like_bot(candidate):
+                    if manual is not None:
+                        manual.rejected["BOT"] += 1
+                    continue
+                if self._saved_metadata(candidate):
+                    if manual is not None:
+                        manual.rejected["KNOWN"] += 1
                     continue
                 candidate.metadata.update(
                     audience_decision="UNKNOWN", community_fit_pass=False, registry_confirmed=False,
@@ -1678,6 +1689,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 )
                 self._remember_community(candidate)
                 staged.append(candidate)
+                if manual is not None:
+                    manual.keep(handle)
             if incomplete and not staged:
                 raise TelegramResearchUnavailableError("Telegram candidate inspection was incomplete")
             return staged

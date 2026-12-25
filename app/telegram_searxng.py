@@ -21,7 +21,7 @@ from app.telegram_search_requests import REFRESH_NAMESPACE, SEARCH_LOCK, Telegra
 from app.telegram_search_surfaces import missing_surfaces
 from app.telegram_searxng_client import SearxngClient, SearxngError
 from app.telegram_searxng_demand import Demand, demand_for
-from app.telegram_searxng_history import HISTORY, history_change, public_history
+from app.telegram_searxng_history import HISTORY, attempt_evidence, history_change, public_history
 from app.telegram_searxng_limits import (
     PROJECT_GAP,
     SLOT,
@@ -410,7 +410,11 @@ class SearxngExpansion:
         result.update(recorded_at=completed.isoformat(),
                       next_attempt_at=max(project_due(started), service_due(shared, completed)).isoformat())
         change = None
-        if result["attempted"]:
+        if result["attempted"] and not scheduled:
+            # Real slots, waits and the lead reserve are shared. The operator
+            # report never becomes a scheduled result or a customer history entry.
+            result["evidence"] = attempt_evidence(candidate, result, now, completed, plan, extra, decisions)
+        elif result["attempted"]:
             success = "found_count" in result
             updated = add_stats(updated, plan.kind, attempts=1, completed=int(success),
                                 errors=int(not success), reserved=result.get("reserved_count", 0))
@@ -421,6 +425,8 @@ class SearxngExpansion:
             changes.append(change)
         if not self._store.replace_snapshots(changes):
             _LOG.warning("SearXNG result changed before the attempt could be recorded")
+            if not scheduled:
+                return {"status": "STALE_SCOPE", "attempted": result["attempted"]}
         return result
 
 

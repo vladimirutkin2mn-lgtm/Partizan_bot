@@ -1,5 +1,6 @@
 """Manual Telegram modes share atomic scheduler limits and keep separate results."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -23,6 +24,7 @@ from app.telegram_research import (
     TelegramSurfaceKind,
     UnavailableTelegramResearchTransport,
 )
+from app.telegram_search_sources import SourceReport
 
 NOW = datetime(2026, 12, 26, 8, tzinfo=UTC)
 DAY = timedelta(days=1)
@@ -109,7 +111,12 @@ async def test_native_ignores_stock_and_seed_but_keeps_permissions_and_dedup(cas
     assert result == {
         "status": "COMPLETED", "reason": "NATIVE_LEADS_STAGED", "attempted": True,
         "query": result["query"], "language": "en", "checked": 2, "found": 1, "added": 1,
+        "handles": ["reader_peer29"], "rejected": {"FORMAT_DISABLED": 1},
     }
+    report = SourceReport(source="NATIVE", recorded_at=NOW, **result)
+    private, public = report.export(None, public=False), report.export(None, public=True)
+    assert private["query"] == result["query"] and private["handles"] == ["reader_peer29"]
+    assert public["rejected"] == result["rejected"] and not {"handles", "query"}.intersection(public)
     rows = case.registry.list_for_product(case.product.id)
     assert len(rows) == 6
     meta = case.registry.hydrate_metadata(next(row for row in rows if row["title"] == "reader_peer29"))
@@ -118,7 +125,7 @@ async def test_native_ignores_stock_and_seed_but_keeps_permissions_and_dedup(cas
     assert not case.store.list_namespace(TELEGRAM_DISCOVERY_STAGE_NAMESPACE)
 
 
-async def test_similar_never_falls_back_and_does_not_expose_seeds(case):
+async def test_similar_never_falls_back_and_records_only_the_requested_seed_and_added_handles(case):
     assert (await attempt(case, similar=True))["reason"] == "SIMILAR_NO_ELIGIBLE_SEED"
     seed(case)
     denied = await attempt(case, similar=True, allowed=("GROUP",))
@@ -129,7 +136,12 @@ async def test_similar_never_falls_back_and_does_not_expose_seeds(case):
     assert result == {
         "status": "COMPLETED", "reason": "SIMILAR_CHANNELS_STAGED", "attempted": True,
         "checked": 1, "found": 3, "added": 1,
+        "seed": "reader_seed17", "handles": ["books_next"], "rejected": {"SELF_LINK": 1, "DUPLICATE": 1},
     }
+    report = SourceReport(source="SIMILAR", recorded_at=NOW, **result)
+    private, public = report.export(None, public=False), report.export(None, public=True)
+    assert private["seed"] == "reader_seed17" and private["handles"] == ["books_next"]
+    assert public["rejected"] == result["rejected"] and not {"handles", "seed"}.intersection(public)
     seed(case, 18)
     assert native_options(case.store, case.key, NOW + DAY)["SIMILAR"] == {
         "reason": "SIMILAR_NEEDS_TEXT_SEARCH",
@@ -232,6 +244,8 @@ async def test_no_staging_if_handle_was_restricted_during_discovery(case, monkey
     monkeypatch.setattr(case.transport, "reply", restrict)
     result = await attempt(case)
     assert result["found"] == 1 and result["added"] == 0
+    assert result["rejected"] == {"RESTRICTED": 1}
+    assert not result["handles"] and "reader_peer37" not in str(result)
     assert not case.registry.list_for_product(case.product.id)
 
 
@@ -271,3 +285,53 @@ async def test_service_error_is_redacted_and_has_full_backoff(case):
     assert "sensitive" not in str(result) and "added" not in result
     assert (await attempt(case, when=NOW + DAY / 2))["reason"] == "NATIVE_QUERY_ALREADY_ATTEMPTED"
     assert len(case.transport.calls) == 1
+
+
+async def test_similar_evidence_excludes_invalid_known_and_restricted_peers(case, monkeypatch):
+    seed(case)
+    case.registry.stage_public_handle_if_new(
+        product_id=case.product.id, handle="known_book", title="known_book", kind="CHANNEL", metadata={},
+    )
+    monkeypatch.setattr(case.adapter._publisher_access, "restricted_handles", lambda _: {"blocked_book"})
+    case.transport.response = [
+        (23, ("known_book",)), (24, ("blocked_book",)), (25, ("+private_data",)),
+        (26, ("recent_gamebot",)), (27, ("Books_A",)), (28, ("books_b",)), (29, ("books_c",)),
+        (30, ("unknown_book",)),
+    ]
+    result = await attempt(case, similar=True)
+    assert result["seed"] == "reader_seed17" and result["found"] == 8
+    assert result["handles"] == ["books_a", "books_b", "books_c"]
+    assert result["rejected"] == {"KNOWN": 1, "RESTRICTED": 1, "INVALID": 2, "DEFERRED": 1}
+    assert all(value not in str(result) for value in ("private_data", "unknown_book", "blocked_book"))
+
+
+async def test_unconfirmed_recommendation_call_never_returns_seed_or_fabricated_counts(case):
+    seed(case)
+    case.transport.response = RuntimeError("private message")
+    result = await attempt(case, similar=True)
+    assert result["status"] == "FAILED" and result["reason"] == "RETRYABLE_FAILED"
+    assert not {"seed", "handles", "rejected", "found", "added"}.intersection(result)
+    assert "private" not in str(result)
+
+
+async def test_verified_recommendation_failure_only_includes_the_verified_seed(case):
+    seed(case)
+    failure = TelegramFloodWaitError(180)
+    failure.recommendation_requested = True
+    case.transport.response = failure
+    result = await attempt(case, similar=True)
+    assert result["seed"] == "reader_seed17" and result["status"] == "FAILED"
+    assert not {"handles", "rejected", "found", "added"}.intersection(result)
+
+
+async def test_native_evidence_keeps_only_new_public_names_no_messages_or_invites(case):
+    case.transport.response = [
+        replace(snapshot(35), url="https://t.me/+private_token"),
+        replace(snapshot(36), username="signupbot", url="https://t.me/signupbot"),
+        replace(snapshot(37), username="OAUTH", url="https://t.me/oauth"),
+        replace(snapshot(38), title="Private example", about="private@example.org"),
+    ]
+    result = await attempt(case)
+    assert result["handles"] == ["reader_peer38"] and result["added"] == 1
+    assert result["rejected"] == {"INVALID": 2, "BOT": 1}
+    assert not any(value in str(result).lower() for value in ("private", "signupbot", "oauth", "@example"))

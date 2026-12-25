@@ -1,34 +1,45 @@
-"""Exercise the real queue, source guards and reports using only synthetic transports."""
+"""Exercise the operator command, quota guards and evidence using only synthetic transports."""
 
+import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs
-from uuid import uuid4
+from uuid import UUID
 
 import httpx
 import pytest
 import test_telegram_manual_native as native_checks
 from test_autonomous_opportunity_refresh import _mandate
 from test_product_card_revisions import Provider, seed
-from test_telegram_search_requests import SCHEDULED, bind_search_owner
+from test_telegram_search_requests import bind_search_owner
 
 from app import telegram_manual_sources as manual
-from app.autonomous_opportunity_refresh import AutonomousOpportunityRefreshService
+from app import telegram_source_check as command
+from app import workspace_llm_cost_pilot as pilot
 from app.community_first_telegram_adapter import CommunityFirstTelegramDiscoveryAdapter
 from app.config import get_settings
 from app.customer_live_opportunities import CUSTOMER_PROJECT_NAMESPACE as PROJECT
+from app.customer_live_opportunity_routes import ManualSearchRequest
+from app.database_advisory_lock import runtime_advisory_lock
 from app.icp_agent import ICPEngine
 from app.icp_service import InMemoryICPService
 from app.runtime_store import MemoryRuntimeStateStore
 from app.telegram_native_flood_wait import record_research_flood_wait
 from app.telegram_research import TelegramResearchConnector
-from app.telegram_search_requests import REFRESH_NAMESPACE, REQUEST_NAMESPACE, TelegramSearchRequests
+from app.telegram_search_requests import (
+    REFRESH_NAMESPACE,
+    REQUEST_NAMESPACE,
+    SEARCH_LOCK,
+    TelegramSearchRequests,
+)
 from app.telegram_search_sources import SOURCES
 from app.telegram_searxng import SEARXNG_RUN, SEARXNG_SERVICE, SearxngExpansion, saved_context
 from app.telegram_searxng_client import SearxngClient
+from app.telegram_searxng_history import HISTORY
 from app.telegram_tgstat_catalog import TGSTAT_CATALOG_RUN_NAMESPACE, TGStatCatalogError
+from tools.telegram_source_summary import summary
 
 
 @pytest.fixture
@@ -37,6 +48,14 @@ async def work(monkeypatch):
     _, project, product = await seed(store)
     key = str(product.id)
     owner = bind_search_owner(store, project)
+    monkeypatch.setattr(pilot, "_PRODUCT_ID", key)
+    monkeypatch.setattr(pilot, "_PROJECT_ID", str(project))
+    account = owner["customer_account_id"]
+    access_key = f"{account}:{project}"
+    store.put("customer_account_project_access", access_key, {
+        **store.get("customer_account_project_access", access_key), "account_id": account,
+        "project_id": str(project),
+    })
     owner.update(channel_preferences={"TELEGRAM": "AUTO"}, launch_unlocked=True)
     store.put(PROJECT, str(project), owner)
     mandate = _mandate().model_copy(update={"product_id": product.id})
@@ -70,136 +89,136 @@ async def work(monkeypatch):
     monkeypatch.setattr("app.telegram_manual_native.get_telegram_research_connector", lambda: connector)
     adapter = CommunityFirstTelegramDiscoveryAdapter(store=store, research_connector=connector)
     monkeypatch.setattr(manual, "CommunityFirstTelegramDiscoveryAdapter", lambda **kw: adapter)
-    discovery = AsyncMock()
-    service = AutonomousOpportunityRefreshService(store=store, audience_service=SimpleNamespace(
-        discover=discovery,
-    ))
-    monkeypatch.setattr(service, "_search_segments", AsyncMock(side_effect=AssertionError("full refresh")))
     return SimpleNamespace(
         requests=TelegramSearchRequests(store), project=project, store=store, key=key, product=product,
-        catalog=catalog, transport=transport, service=service, web=calls,
-        discover=discovery, provider=provider,
+        catalog=catalog, transport=transport, web=calls, provider=provider,
         prior=prior, mandate=mandate, owner=owner, registry=adapter._registry,
     )
 
 
-def options(view):
-    return {entry.source: entry for entry in view.options}
-
-
-async def check(c, mode):
-    rid = uuid4()
-    queued = c.requests.enqueue(c.project, rid, source=mode)
-    assert queued.state == "QUEUED" and queued.source == mode, queued
-    assert not any(o.can_request for o in queued.options)
-    assert c.requests.enqueue(c.project, uuid4(), source="ALL") == queued
-    assert c.requests.enqueue(c.project, rid, source=mode) == queued
-    before = deepcopy(c.store._payloads)
-    assert c.requests.view(c.project) == queued
-    assert c.store._payloads == before
-    (row,) = await c.service.run_once(**SCHEDULED)
-    assert row["status"] == "MANUAL_SOURCES" and row["source"] == mode
-    assert not c.discover.called and not c.service._search_segments.called and not c.provider.calls
+async def check(c, source, run="123"):
+    original = c.requests.view(c.project)
+    result = await command.execute_check(c.store, source, run, public=False)
+    assert not c.provider.calls
     assert c.store.get(REFRESH_NAMESPACE, c.key) == c.prior
-    return c.requests.view(c.project)
+    assert not c.store.get(REQUEST_NAMESPACE, c.key)
+    assert c.requests.view(c.project) == original
+    assert result == command.read_check(c.store, source, public=False, report_id=run)
+    public = command.read_check(c.store, source)
+    rendered = summary(json.dumps(public).encode(), source, "false")
+    assert all(name not in rendered for name in ("samplecode", "codelead", "CodeCoach", "t.me/", c.key))
+    return {r["source"]: r for r in result["reports"]}
 
 
 @pytest.mark.parametrize("source", SOURCES)
-async def test_exactly_one_source_and_no_ordinary_pass_even_when_timer_fires(work, source):
+async def test_operator_controls_are_not_workspace_inputs(work, source):
     c = work
-    c.prior["next_attempt_at"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
-    c.store.put(REFRESH_NAMESPACE, c.key, c.prior)
-    view = await check(c, source)
-    assert view.state == "COMPLETED", view.reports
-    (report,) = view.reports
-    assert report.source == source
+    with pytest.raises(ValueError):
+        ManualSearchRequest(request_id=UUID(int=1), source=source)
+    assert not {"options", "reports", "source"}.intersection(c.requests.view(c.project).model_dump())
+    reports = await check(c, source)
+    assert list(reports) == [source]
+    row = reports[source]
+    assert row["status"] in {"COMPLETED", "SKIPPED"}, row
     assert c.catalog.await_count == int(source == "TGSTAT")
     assert len(c.transport.calls) == int(source == "NATIVE")
     assert len(c.web) == int(source == "SEARXNG")
-    assert report.attempted is (source in {"TGSTAT", "NATIVE", "SEARXNG"})
+    assert row["attempted"] is (source in {"TGSTAT", "NATIVE", "SEARXNG"})
     if source == "SEARXNG":
-        assert (report.checked, report.found, report.added) == (3, 1, 1)
-        assert report.query == parse_qs(c.web[0].content.decode())["q"][0]
-        assert report.engine == "duckduckgo"
+        assert (row["checked"], row["found"], row["added"]) == (3, 1, 1)
+        assert row["query"] == parse_qs(c.web[0].content.decode())["q"][0]
+        assert row["handles"] == ["samplecode"]
+        assert row["engine"] == "duckduckgo" and row["http_status"] == 200
+        assert row["rejected"] == {"DUPLICATE": 1, "NOT_TELEGRAM": 1}
+        assert row["rows"][0] == {"rank": 1, "reason": "RESERVED", "url": "https://t.me/samplecode"}
         state = c.store.get(SEARXNG_RUN, c.key)
         assert state["collection_only"] and not state["measured_at"] and state["reserve_size"] == 1
-        assert not options(view)[source].can_request
+        assert "last_result" not in state and c.store.get(HISTORY, c.key) is None
     if source == "TGSTAT":
-        assert (report.category, report.surface, report.found, report.added) == ("tech", "CHANNEL", 1, 1)
+        assert (row["category"], row["surface"], row["found"], row["added"]) == ("tech", "CHANNEL", 1, 1)
+        assert row["handles"] == ["codelead"]
         assert not c.store.get(TGSTAT_CATALOG_RUN_NAMESPACE, c.key)["audience_scope"]
     if source == "SIMILAR":
-        assert report.reason == "SIMILAR_NO_ELIGIBLE_SEED"
+        assert row["reason"] == "SIMILAR_NO_ELIGIBLE_SEED"
     if source == "NATIVE":
-        assert report.query and report.added == 0
-        assert not options(view)["SIMILAR"].can_request
+        assert row["query"] and row["added"] == 0
     if source == "LINKS":
-        assert report.status == "COMPLETED" and not report.attempted
-        assert options(view)["TGSTAT"].can_request and not options(view)[source].can_request
+        assert row["status"] == "COMPLETED" and not row["attempted"]
 
 
-async def test_all_six_report_individually_and_share_live_limits(work):
+async def test_all_six_report_errors_skips_and_no_fabricated_zeros(work):
     c = work
     c.catalog.side_effect = TGStatCatalogError("TGSTAT_HTTP_429", retry_after_seconds=120000)
     start = datetime.now(UTC)
-    view = await check(c, "ALL")
-    reports = {r.source: r for r in view.reports}
+    reports = await check(c, "ALL")
     assert set(reports) == set(SOURCES)
-    assert reports["TGSTAT"].status == "FAILED" and reports["TGSTAT"].reason == "TGSTAT_HTTP_429"
-    assert reports["TGSTAT"].attempted and reports["TGSTAT"].added is None
-    assert reports["TGSTAT"].retry_at >= start + timedelta(seconds=120000)
-    assert reports["SEARXNG"].added == 1
-    assert reports["SIMILAR"].reason == "SIMILAR_NO_ELIGIBLE_SEED"
-    assert reports["LINKS"].status == reports["NATIVE"].status == "COMPLETED"
-    assert not reports["LINKS"].attempted and len(c.transport.calls) == 1
-    assert not options(view)["SIMILAR"].can_request
-    assert not options(view)["SEARXNG"].can_request
-    assert view.can_request
-    assert c.requests.enqueue(c.project, uuid4(), source="TGSTAT") == view
-    # Even after switching to another mode, the accepted UUID can never enqueue a new job.
-    assert c.requests.enqueue(c.project, view.request_id, source="POSTS") == view
+    failed = reports["TGSTAT"]
+    assert failed["status"] == "FAILED" and failed["reason"] == "TGSTAT_HTTP_429"
+    assert failed["attempted"] and "added" not in failed and failed["http_status"] == 429
+    assert datetime.fromisoformat(failed["retry_at"]) >= start + timedelta(seconds=120000)
+    assert reports["SEARXNG"]["added"] == 1
+    assert reports["SIMILAR"]["reason"] == "SIMILAR_NO_ELIGIBLE_SEED"
+    assert reports["LINKS"]["status"] == reports["NATIVE"]["status"] == "COMPLETED"
+    assert not reports["LINKS"]["attempted"] and len(c.transport.calls) == 1
+    assert command.read_check(c.store, "ALL")["state"] == "PARTIAL"
+    assert command.read_check(c.store, "TGSTAT")["state"] == "FAILED"
+    assert (await command.execute_check(c.store, "TGSTAT", "123"))["state"] == "REPLAYED"
+    assert c.catalog.await_count == 1
 
 
-async def test_flood_and_retry_do_not_block_local_or_web_checks_and_switches_preserve_limits(work):
+async def test_flood_shared_limits_and_read_only_history(work):
     c = work
     wait = record_research_flood_wait(c.store, 3600)
-    view = c.requests.view(c.project)
-    assert not view.can_request
-    for source in ("NATIVE", "SIMILAR", "POSTS"):
-        assert options(view)[source].retry_at == wait
-        assert c.requests.enqueue(c.project, uuid4(), source=source) == view
     first = await check(c, "LINKS")
-    assert not options(first)["LINKS"].can_request
-    second = await check(c, "SEARXNG")
-    assert options(second)["LINKS"] == options(first)["LINKS"]
-    assert [r.source for r in second.reports] == ["SEARXNG", "LINKS"]
-    third = await check(c, "ALL")
+    await check(c, "SEARXNG", "124")
+    assert command.read_check(c.store, "ALL")["state"] == "NO_DATA"
+    third = await check(c, "ALL", "125")
     assert len(c.web) == c.catalog.await_count == 1 and not c.transport.calls
-    by_source = {r.source: r for r in third.reports}
-    assert by_source["SEARXNG"].reason == "COOLDOWN" and not by_source["SEARXNG"].attempted
-    assert by_source["NATIVE"].reason == "FLOOD_WAIT" and not by_source["NATIVE"].attempted
+    for source in ("NATIVE", "SIMILAR", "POSTS"):
+        assert third[source]["reason"] == "FLOOD_WAIT" and not third[source]["attempted"]
+        assert datetime.fromisoformat(third[source]["retry_at"]) == wait
+    for source in ("SEARXNG", "LINKS"):
+        assert third[source]["reason"] == "COOLDOWN" and not third[source]["attempted"]
+    before = deepcopy(c.store._payloads)
+    assert command.read_check(c.store, "LINKS", report_id="123", public=False)["reports"] == [first["LINKS"]]
+    assert command.read_check(c.store, "LINKS", report_id="125")["state"] == "SKIPPED"
+    assert before == c.store._payloads
 
 
-@pytest.mark.parametrize("change", ["pause", "owner", "audience", "unknown", "interrupted"])
-async def test_changed_or_interrupted_request_never_falls_back_to_an_ordinary_pass(work, change):
+@pytest.mark.parametrize("change", ["pause", "access", "audience", "removed", "busy", "binding", "inactive"])
+async def test_blocked_requests_never_call_providers_or_publish(work, change, monkeypatch):
     c = work
-    assert c.requests.enqueue(c.project, uuid4(), source="ALL").state == "QUEUED"
     if change == "pause":
         c.store.put(PROJECT, str(c.project), {**c.owner, "status": "PAUSED"})
-    elif change == "owner":
+    elif change == "access":
         bind_search_owner(c.store, c.project)
     elif change == "audience":
-        saved = c.store.get("icp_generation", c.key)
-        saved["icps"][0]["title"] = "Changed"
-        c.store.put("icp_generation", c.key, saved)
-    else:
-        row = c.store.get(REQUEST_NAMESPACE, c.key)
-        row.update({"source": "UNKNOWN"} if change == "unknown" else {"state": "RUNNING"})
-        c.store.put(REQUEST_NAMESPACE, c.key, row)
-    await c.service.run_once(**SCHEDULED)
-    saved = c.store.get(REQUEST_NAMESPACE, c.key)
-    assert saved["state"] == ("FAILED" if change == "interrupted" else "CANCELLED")
+        c.store.delete("icp_generation", c.key)
+    elif change == "removed":
+        c.store.delete(PROJECT, str(c.project))
+    elif change == "busy":
+        c.requests.enqueue(c.project, UUID(int=1))
+    elif change == "binding":
+        monkeypatch.setattr(get_settings(), "workspace_llm_cost_operator_account_id", UUID(int=1))
+    elif change == "inactive":
+        c.store.put(PROJECT, str(c.project), {**c.owner, "channel_preferences": {"TELEGRAM":"OFF"}})
+    before = deepcopy(c.store._payloads)
+    assert (await command.execute_check(c.store, "ALL", "126"))["state"] == "BLOCKED"
+    assert c.store._payloads == before
+    assert not c.catalog.called and not c.web and not c.transport.calls and not c.provider.calls
+
+
+async def test_shared_lock_duplicate_and_invalid_source_are_safe(work):
+    c = work
+    with runtime_advisory_lock(c.store, SEARCH_LOCK, c.key):
+        result = await command.execute_check(c.store, "ALL", "130")
+        assert result["reason"] == "SEARCH_IN_PROGRESS"
+    c.store.put(command.RECEIPTS, "130", {"at": datetime.now(UTC).isoformat()})
+    assert (await command.execute_check(c.store, "ALL", "130"))["state"] == "REPLAYED"
+    for source in (None, "UNKNOWN", "PAID", ""):
+        with pytest.raises(ValueError):
+            await command.execute_check(c.store, source, "131")
     assert not c.catalog.called and not c.web and not c.transport.calls
-    assert not c.service._search_segments.called
 
 
 async def test_searxng_shared_wait_stale_session_and_full_reserve(work):
@@ -208,7 +227,6 @@ async def test_searxng_shared_wait_stale_session_and_full_reserve(work):
     context = saved_context(c.store, c.key, str(c.project))
     due = datetime.now(UTC) + timedelta(hours=1)
     c.store.put(SEARXNG_SERVICE, "instance", {"next_attempt_at": due.isoformat()})
-    assert options(c.requests.view(c.project))["SEARXNG"].retry_at == due
     assert (await service.collect_manual(context))["status"] == "COOLDOWN"
     c.store.put(SEARXNG_RUN, c.key, {"scope": context.scope, "reserve_size": 50})
     assert (await service.collect_manual(context))["status"] == "RESERVE_FULL"
@@ -217,17 +235,22 @@ async def test_searxng_shared_wait_stale_session_and_full_reserve(work):
     assert not c.web
 
 
-async def test_saved_evidence_scoped_and_sanitized(work):
+async def test_private_results_rechecked_on_read_and_not_sent_to_actions(work):
     c = work
-    view = await check(c, "SEARXNG")
-    row = c.store.get(REQUEST_NAMESPACE, c.key)
-    row["source_reports"]["SEARXNG"].update(query="private text", headers="private data")
-    c.store.put(REQUEST_NAMESPACE, c.key, row)
-    assert c.requests.view(c.project) == view
-    bind_search_owner(c.store, c.project)
-    assert not c.requests.view(c.project).reports
-    assert not (await check(c, "LINKS")).reports[0].query
-    assert [r.source for r in c.requests.view(c.project).reports] == ["LINKS"]
+    await check(c, "SEARXNG")
+    row = c.store.get(command.JOURNAL, c.key)
+    web = row["runs"][0]["reports"][0]
+    web.update(query="private text", headers="private data", seed="share", handles=["trialbot"])
+    web["rows"][0]["url"] = "https://t.me/+private"
+    c.store.put(command.JOURNAL, c.key, row)
+    private = json.dumps(command.read_check(c.store, "SEARXNG", public=False))
+    assert "private" not in private and "trialbot" not in private
+    public = json.dumps(command.read_check(c.store, "SEARXNG"))
+    assert all(word not in public for word in ("handles", "query", "seed", "rows", "samplecode"))
+    saved = c.store.get("icp_generation", c.key)
+    saved["icps"][0]["title"] = "Changed"
+    c.store.put("icp_generation", c.key, saved)
+    assert command.read_check(c.store, "SEARXNG")["state"] == "NO_DATA"
 
 
 async def test_pause_mid_batch_keeps_incurred_interval_and_stops_remaining_sources(work, monkeypatch):
@@ -238,62 +261,52 @@ async def test_pause_mid_batch_keeps_incurred_interval_and_stops_remaining_sourc
         return {"status": "COMPLETED", "reason": "POSTS_CHECKED", "attempted": True}
 
     monkeypatch.setattr(manual, "run_posts", pause)
-    c.requests.enqueue(c.project, uuid4(), source="ALL")
-    await c.service.run_once(**SCHEDULED)
+    assert (await command.execute_check(c.store, "ALL", "124"))["state"] == "BLOCKED"
     assert not c.web and not c.catalog.called and not c.transport.calls
-    assert not c.requests.view(c.project).reports
+    saved = command.read_check(c.store, "ALL")
+    assert saved["state"] == "BLOCKED" and saved["reason"] == "PAUSED"
+    assert [r["source"] for r in saved["reports"]] == ["POSTS"]
     c.store.put(PROJECT, str(c.project), c.owner)
-    view = c.requests.view(c.project)
-    assert view.state == "CANCELLED" and not options(view)["POSTS"].can_request
-    assert len(view.reports) == 1
-
-
-async def test_second_request_yields_to_overdue_schedule_and_remains_scoped(work):
-    c = work
-    await check(c, "LINKS")
-    queued = c.requests.enqueue(c.project, uuid4(), source="POSTS")
-    row = c.store.get(REQUEST_NAMESPACE, c.key)
-    assert row["binding"]["source"] == "POSTS"
-    assert queued.state == "QUEUED" and not c.requests.claim(c.mandate, datetime.now(UTC), scheduled_due=True)
-    assert c.requests.view(c.project) == queued
-    c.store.put(REFRESH_NAMESPACE, c.key, {**c.prior, "attempted_at": datetime.now(UTC).isoformat()})
-    assert c.requests.claim(c.mandate, datetime.now(UTC), scheduled_due=True)["source"] == "POSTS"
-
-
-async def test_malformed_or_downgraded_worker_binding_cannot_start_full_search(work):
-    c = work
-    c.requests.enqueue(c.project, uuid4(), source="TGSTAT")
-    row = c.store.get(REQUEST_NAMESPACE, c.key)
-    assert row["binding"] != c.requests._scope(c.project, datetime.now(UTC)).binding
-    row.pop("source")
-    c.store.put(REQUEST_NAMESPACE, c.key, row)
-    await c.service.run_once(**SCHEDULED)
-    assert c.store.get(REQUEST_NAMESPACE, c.key)["state"] == "CANCELLED"
-    assert not c.service._search_segments.called and not c.catalog.called
+    assert (await check(c, "POSTS", "125"))["POSTS"]["reason"] == "COOLDOWN"
 
 
 async def test_all_with_valid_seed_cannot_spend_the_same_telegram_slot_twice(work, monkeypatch):
     c = work
     monkeypatch.setattr(native_checks, "NOW", datetime.now(UTC) - timedelta(hours=2))
     native_checks.seed(c)
-    view = await check(c, "ALL")
-    reports = {r.source: r for r in view.reports}
-    assert reports["SIMILAR"].attempted and reports["SIMILAR"].status == "COMPLETED"
-    assert reports["NATIVE"].reason == "COOLDOWN" and not reports["NATIVE"].attempted
+    reports = await check(c, "ALL")
+    assert reports["SIMILAR"]["attempted"] and reports["SIMILAR"]["status"] == "COMPLETED"
+    assert reports["NATIVE"]["reason"] == "COOLDOWN" and not reports["NATIVE"]["attempted"]
     assert c.transport.calls == [(17, "reader_seed17")]
 
 
-async def test_ordinary_and_isolated_requests_preserve_each_others_limits_and_reports(work):
-    c = work
-    c.requests.enqueue(c.project, uuid4())
-    row = c.requests.claim(c.mandate, datetime.now(UTC))
-    c.requests.finish(c.key, row, "COMPLETED", datetime.now(UTC))
-    legacy = c.requests.view(c.project)
-    assert not legacy.can_request and options(legacy)["LINKS"].can_request
-    result = await check(c, "LINKS")
-    assert legacy.retry_at == result.retry_at and not result.can_request
-    assert not options(result)["LINKS"].can_request
-    c.store.put(REQUEST_NAMESPACE, c.key, {**c.store.get(REQUEST_NAMESPACE, c.key), "retry_at": None})
-    ordinary = c.requests.enqueue(c.project, uuid4())
-    assert ordinary.source is None and ordinary.reports == result.reports
-    assert ordinary.state == "QUEUED"
+def cli_args():
+    return ["--expected-release", "d" * 40, "--target", "femdom", "--source", "ALL", "--public"]
+
+
+@pytest.mark.parametrize("value", ["app_env", "runtime_storage", "partizan_release_sha"])
+def test_cli_denies_nonproduction_and_mismatched_release(monkeypatch, value):
+    config = dict(app_env="production", runtime_storage="database", partizan_release_sha="d" * 40)
+    config[value] = "wrong"
+    monkeypatch.setattr(command, "get_settings", lambda: SimpleNamespace(**config))
+    monkeypatch.setattr(command, "get_runtime_store", lambda: pytest.fail("must fail before store access"))
+    assert command.main(cli_args()) == 2
+
+
+def test_cli_defaults_to_read_only_and_explicit_run_requires_id(work, monkeypatch, capsys):
+    for key, value in (("app_env", "production"), ("runtime_storage", "database"),
+                       ("partizan_release_sha", "d" * 40)):
+        monkeypatch.setattr(get_settings(), key, value)
+    monkeypatch.setattr(command, "get_runtime_store", lambda: work.store)
+    before = deepcopy(work.store._payloads)
+    assert command.main(cli_args() + ["--request-id", "130"]) == 0
+    assert "NO_DATA" in summary(capsys.readouterr().out.encode(), "ALL", "false")
+    assert work.store._payloads == before
+    with pytest.raises(SystemExit):
+        command.main(cli_args() + ["--execute"])
+    assert command.main(cli_args() + ["--execute", "--request-id", "131"]) == 0
+    assert "SEARXNG" in summary(capsys.readouterr().out.encode(), "ALL", "true")
+    assert len(work.web) == 1
+    assert command.main(cli_args() + ["--execute", "--request-id", "131"]) == 0
+    assert "REPLAYED" in summary(capsys.readouterr().out.encode(), "ALL", "true")
+    assert len(work.web) == 1

@@ -128,7 +128,7 @@ def test_only_current_owner_can_read_or_queue(workspace, monkeypatch):
     assert not forbidden.mock_calls
 
 
-def test_request_requires_same_origin_json_and_known_parameters(workspace, monkeypatch):
+def test_request_requires_same_origin_json_and_only_a_request_id(workspace, monkeypatch):
     w = workspace
     rejected = Mock(side_effect=AssertionError("invalid input reached search"))
     monkeypatch.setattr(routes.customer_telegram_discovery_service.search_requests, "enqueue", rejected)
@@ -141,23 +141,10 @@ def test_request_requires_same_origin_json_and_known_parameters(workspace, monke
         assert w.client.post(w.post, headers=headers, json=w.payload).status_code == 403
     assert w.client.post(w.post + "?force=1", headers=HEADERS, json=w.payload).status_code == 403
     for payload in ({}, {"request_id": "invalid"}, {**w.payload, "product_id": str(uuid4())},
-                    {**w.payload, "joins_allowed": True}, {**w.payload, "force": True},
-                    {**w.payload, "source": None}, {**w.payload, "source": ["ALL"]},
-                    {**w.payload, "source": "PAID"},
-                    {**w.payload, "source": "SEARXNG", "query": "arbitrary"}):
+                    {**w.payload, "joins_allowed": True}, {**w.payload, "force": True}):
         assert w.client.post(w.post, headers=HEADERS, json=payload).status_code == 422
     rejected.assert_not_called()
     assert w.store._payloads == before
-
-
-@pytest.mark.parametrize("mode", ["POSTS", "LINKS", "NATIVE", "SIMILAR", "TGSTAT", "SEARXNG", "ALL"])
-def test_request_accepts_only_explicit_checks_and_forwards_mode(workspace, mode, monkeypatch):
-    w = workspace
-    enqueue = Mock(return_value={"state": "QUEUED", "source": mode, "request_id": w.payload["request_id"]})
-    monkeypatch.setattr(routes.customer_telegram_discovery_service.search_requests, "enqueue", enqueue)
-    response = w.client.post(w.post, headers=HEADERS, json={**w.payload, "source": mode})
-    assert response.status_code == 200 and response.json()["source"] == mode
-    assert enqueue.call_args.kwargs == {"source": mode}
 
 
 def test_manual_marker_is_scoped_to_the_completed_search_and_its_owner(workspace):

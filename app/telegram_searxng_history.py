@@ -104,10 +104,15 @@ def _items(snapshot, context):
     return items[:ATTEMPTS] if isinstance(items, list) else []
 
 
+def attempt_evidence(candidate, result, started, completed, plan, extra, decisions):
+    """Validate a single response before routing it to its own journal."""
+    raw = {**result, **extra, "started_at": started.isoformat(), "query": plan.query}
+    return _attempt(raw, candidate, completed, {}, decisions=decisions)
+
+
 def history_change(store, candidate, result, started, completed, plan, extra, decisions):
     """Return a single bounded snapshot change for the worker's existing result transaction."""
-    raw = {**result, **extra, "started_at": started.isoformat(), "query": plan.query}
-    entry = _attempt(raw, candidate, completed, {}, decisions=decisions)
+    entry = attempt_evidence(candidate, result, started, completed, plan, extra, decisions)
     if not entry:
         return None
     previous = store.get(HISTORY, candidate.key)

@@ -4,7 +4,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict
 
 from app.config import get_settings
 from app.customer_account import (
@@ -30,7 +30,6 @@ from app.customer_telegram_discovery_diagnostics import (
     customer_telegram_discovery_service,
 )
 from app.telegram_search_requests import ManualSearchView
-from app.telegram_search_sources import Selection
 
 router = APIRouter(tags=["customer-live-opportunities"])
 
@@ -118,15 +117,6 @@ def get_customer_telegram_discovery(
 class ManualSearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     request_id: UUID
-    source: Selection | None = None
-
-    @field_validator("source")
-    @classmethod
-    def _source_if_supplied(cls, value):
-        # Only a legacy request that omits the field may trigger an ordinary search.
-        if value is None:
-            raise ValueError("Select a discovery source")
-        return value
 
 
 def _require_search_origin(request: Request) -> None:
@@ -155,6 +145,4 @@ def request_customer_telegram_search(
     """Queue one request. Only the recurring worker can run the search."""
     _require_project_access(project_id, session_token, live_only=True)
     response.headers["Cache-Control"] = "no-store"
-    return customer_telegram_discovery_service.search_requests.enqueue(
-        project_id, payload.request_id, source=payload.source,
-    )
+    return customer_telegram_discovery_service.search_requests.enqueue(project_id, payload.request_id)

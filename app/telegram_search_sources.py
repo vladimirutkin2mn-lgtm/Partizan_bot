@@ -1,15 +1,23 @@
-"""Owner-visible, bounded results for the six explicit discovery checks."""
+"""Private operator evidence and the allowlisted projection suitable for public CI."""
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Annotated, Literal, get_args
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, StrictBool, field_validator
+
+from app.telegram_manual_native import operator_handle, safe_native_query
+from app.telegram_searxng_client import public_handle
+from app.telegram_searxng_queries import permitted_phrases
 
 Source = Literal["POSTS", "LINKS", "NATIVE", "SIMILAR", "TGSTAT", "SEARXNG"]
 SOURCES = get_args(Source)
 Selection = Source | Literal["ALL"]
+Rejection = Literal[
+    "PRIVATE", "BOT", "UNSUPPORTED", "SELF_LINK", "DUPLICATE", "DEFERRED", "KNOWN", "RESTRICTED",
+    "FORMAT_DISABLED", "INVALID", "UNVERIFIED", "SEED_CHANGED", "IN_RESERVE", "RESERVE_FULL", "LIMIT",
+    "SERVICE", "NOT_TELEGRAM", "NO_PUBLIC_LINK",
+]
 OptionReason = Literal[
     "PAUSED",
     "INACTIVE",
@@ -24,15 +32,19 @@ OptionReason = Literal[
     "NO_CHANNELS",
     "SIMILAR_NEEDS_TEXT_SEARCH",
 ]
-Count = Annotated[int, Field(strict=True, ge=0)]
+Count = Annotated[int, Field(strict=True, ge=0, le=10_000_000)]
 Handle = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{4,31}$")]
 
 
-class SourceOption(BaseModel):
-    source: Selection
-    can_request: bool
-    reason: OptionReason | None = None
-    retry_at: datetime | None = None
+class WebDecision(BaseModel):
+    rank: Annotated[int, Field(strict=True, ge=1, le=100)]
+    reason: Rejection | Literal["RESERVED"]
+    url: str | None = None
+
+    @field_validator("url")
+    @classmethod
+    def _canonical(cls, value):
+        return value if public_handle(value) else None
 
 
 class SourceReport(BaseModel):
@@ -87,7 +99,7 @@ class SourceReport(BaseModel):
             "RESPONSE_TOO_LARGE",
         ]
     )
-    attempted: bool | None
+    attempted: StrictBool | None
     recorded_at: AwareDatetime
     checked: Count | None = None
     found: Count | None = None
@@ -99,3 +111,36 @@ class SourceReport(BaseModel):
     engine: Literal["duckduckgo", "bing"] | None = None
     surface: Literal["CHANNEL", "GROUP"] | None = None
     category: Literal["erotica", "tech", "business", "marketing", "education"] | None = None
+
+    seed: Handle | None = None
+    rejected: dict[Rejection, Count] | None = None
+    http_status: Annotated[int, Field(strict=True, ge=100, le=599)] | None = None
+    detail: Literal["CAPTCHA", "DENIED", "RATE_LIMIT", "TIMEOUT", "OTHER"] | None = None
+    query_kind: Literal["CHANNEL", "GROUP", "POSTS", "RELATED", "WEB"] | None = None
+    rows: list[WebDecision] | None = Field(default=None, max_length=100)
+    truncated: StrictBool | None = None
+    engine_retry_at: AwareDatetime | None = None
+
+    def export(self, ctx, *, public: bool):
+        # New per-provider fields stay private unless explicitly reviewed here.
+        fields = {
+            "source", "status", "reason", "attempted", "recorded_at", "checked", "found", "added",
+            "retry_at", "language", "engine", "surface", "rejected", "http_status", "detail",
+        }
+        data = self.model_dump(mode="json", include=fields if public else None, exclude_none=True)
+        data["attempted"] = self.attempted  # Unknown is different from a proven non-request.
+        if public:
+            return data
+        if self.handles is not None:
+            data["handles"] = [name for name in self.handles if operator_handle(name)]
+        if self.source != "SIMILAR" or not operator_handle(self.seed):
+            data.pop("seed", None)
+        data.pop("query", None)
+        if self.attempted and self.query:
+            if self.source == "NATIVE" and safe_native_query(self.query):
+                data["query"] = self.query
+            if self.source == "SEARXNG" and self.query in permitted_phrases(
+                ctx.product, ctx.segments, self.language, self.query_kind, self.surface,
+            ):
+                data["query"] = self.query
+        return data

@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 
 from app.telegram_native_flood_wait import research_flood_wait_until
 from app.telegram_research import UnavailableTelegramResearchTransport, get_telegram_research_connector
 from app.telegram_search_languages import _ADDRESS, _UNSAFE, _WORD, _analyst_label
+from app.telegram_searxng_client import public_handle
+
+
+def operator_handle(value: object) -> bool:
+    """Share the strict public-address filter with the web journal."""
+    return isinstance(value, str) and public_handle(f"https://t.me/{value}") == value
 
 
 def safe_native_query(value: object) -> str | None:
@@ -75,6 +82,19 @@ class ManualNativeAttempt:
     allowed: tuple[str, ...]
     attempted: bool = False
     result: dict = field(default_factory=dict)
+    seed: str | None = None
+    handles: list[str] = field(default_factory=list)
+    rejected: Counter = field(default_factory=Counter)
+
+    def keep(self, handle):
+        if operator_handle(handle) and handle not in self.handles and len(self.handles) < 20:
+            self.handles.append(handle)
+
+    def accepts(self, kind):
+        if kind in self.allowed:
+            return True
+        self.rejected["FORMAT_DISABLED"] += 1
+        return False
 
     def mark(self, status, reason, *, query, language, count, due, inspection):
         """Project the single selected operation, without persisting a scheduler stage."""
@@ -84,7 +104,9 @@ class ManualNativeAttempt:
             status = "FAILED"
         elif status in {"COMPLETED", "STAGED_UNVERIFIED"} and reason != "SIMILAR_SEED_UNAVAILABLE":
             status = "COMPLETED"
-            self.result.update(added=count)
+            self.result.update(added=count, handles=self.handles)
+            if self.rejected:
+                self.result["rejected"] = dict(self.rejected)
             if self.similar:
                 self.result.update(checked=1, found=inspection["similar_returned"])
             elif "inspected_count" in inspection:
@@ -92,10 +114,12 @@ class ManualNativeAttempt:
         else:
             status = "SKIPPED"
         self.result.update(status=status, reason=reason, attempted=self.attempted)
+        if inspection.get("recommendation_requested") is True and operator_handle(self.seed):
+            self.result["seed"] = self.seed
         if due is not None:
             self.result["retry_at"] = due.isoformat()
         if self.attempted and (topic := safe_native_query(query)):
-            # Only the bounded native phrase from the localized plan. Never the seed handle.
+            # The seed is a separate field and never a free-text query.
             self.result["query"] = topic
             if language in {"en", "ru"}:
                 self.result["language"] = language

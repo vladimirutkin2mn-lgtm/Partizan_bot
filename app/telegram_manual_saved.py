@@ -1,4 +1,4 @@
-"""Independent saved-channel and saved-link checks for the workspace worker."""
+"""Independent saved-channel and saved-link checks for operators."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from app.search import DiscoveryQuery, SourceClass
 from app.telegram_community_registry import TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE
 from app.telegram_discovery_stage_queue import public_candidate_ref
 from app.telegram_linked_community_leads import scan_linked_communities
+from app.telegram_manual_native import operator_handle
 from app.telegram_native_flood_wait import record_research_flood_wait, research_flood_wait_until
 from app.telegram_public_post_links import canonical_public_post, is_community_candidate
 from app.telegram_research import (
@@ -24,10 +25,13 @@ _CURSOR = "telegram_manual_post_cursor"
 
 def run_links(store, product_id):
     scan = scan_linked_communities(store, product_id)
+    omitted = ("private", "bot", "unsupported", "self_link", "duplicate", "deferred", "known", "restricted")
+    rejected = {key.upper(): scan.diagnostics[key] for key in omitted if scan.diagnostics[key]}
     return {
         "status": "COMPLETED", "reason": "LINKS_SCANNED", "attempted": False,
         "checked": scan.diagnostics["sources"], "found": scan.diagnostics["found"],
-        "added": len(scan.handles), "handles": list(scan.handles),
+        "added": len(scan.handles), "handles": [h for h in scan.handles if operator_handle(h)],
+        **({"rejected": rejected} if rejected else {}),
     }
 
 
@@ -187,5 +191,6 @@ async def run_posts(adapter, product, icps, *, now):
     return {
         "status": "COMPLETED" if complete else "FAILED", "attempted": True,
         "reason": "POSTS_CHECKED" if complete else "PARTIAL_INSPECTION",
-        "checked": checked, "found": found, "added": len(added), "handles": added,
+        "checked": checked, "found": found, "added": len(added),
+        "handles": [h for h in added if operator_handle(h)],
     }

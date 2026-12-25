@@ -97,7 +97,8 @@ async def test_new_latest_post_persists_once_and_links_require_a_separate_reques
         "found": 2, "added": 2, "handles": ["nextpeer", "frombutton"],
     }
     assert len(setup.transport.calls) == 2
-    assert run_links(setup.store, setup.product)["added"] == 0
+    repeat = run_links(setup.store, setup.product)
+    assert repeat["added"] == 0 and repeat["rejected"] == {"KNOWN": 2}
     for name in ("telegram_registered_native_refresh_cursor", "audience_distribution_map",
                  "distribution_play_generation", "customer_telegram_automation_authorization"):
         assert not setup.store.list_namespace(name)
@@ -174,6 +175,7 @@ def test_link_scan_counts_occurrences_but_exposes_only_new_public_handles(setup)
     assert run_links(setup.store, setup.product) == {
         "status": "COMPLETED", "reason": "LINKS_SCANNED", "attempted": False,
         "checked": 1, "found": 6, "added": 3, "handles": ["onepeer", "twopeer", "threepeer"],
+        "rejected": {"PRIVATE": 1, "DUPLICATE": 1, "DEFERRED": 1},
     }
     assert not setup.transport.calls
     for row in setup.adapter._registry.list_for_product(setup.product):
