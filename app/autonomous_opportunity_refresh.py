@@ -86,6 +86,7 @@ from app.telegram_search_requests import (
     SEARCH_LOCK,
     TelegramSearchRequests,
 )
+from app.telegram_search_shadow import finish_adaptive, initial_binding, observe_adaptive
 from app.telegram_search_surfaces import missing_surfaces, target_language_allowed
 from app.telegram_searxng import scheduled_scope
 from app.telegram_sender_formats import reconcile_reviewed_sender
@@ -341,6 +342,9 @@ class AutonomousOpportunityRefreshService:
                 if not due and str(project_id) != request["binding"]["project_id"]:
                     requests.finish(key, request, "CANCELLED", datetime.now(UTC))
                     return {"product_id": key, "status": "NOT_DUE", "reason": "PROJECT_CHANGED"}
+                shadow_binding = None
+                if consume_requests and due and not request and project_id:
+                    shadow_binding = initial_binding(self._store, candidate, str(project_id), started_at)
                 icps = await self._search_segments(project_id, candidate, product, recurring=consume_requests)
                 web_scope = None
                 if consume_requests:
@@ -396,6 +400,12 @@ class AutonomousOpportunityRefreshService:
                         "discover_with_hints",
                         None,
                     )
+                    observation = None
+                    if shadow_binding and callable(discover_with_hints):
+                        observation = observe_adaptive(
+                            self._store, key, str(project_id), preflight.selection, datetime.now(UTC),
+                            shadow_binding,
+                        )
                     while (
                         (draftable_count < TARGET_READY_TELEGRAM_OPPORTUNITIES or gaps)
                         and adaptive_rounds < MAX_ADAPTIVE_DISCOVERY_ROUNDS
@@ -448,6 +458,8 @@ class AutonomousOpportunityRefreshService:
                             product, candidate, distribution, preflight, planning_inputs,
                         )
                         gaps = preflight.surface_gaps(candidate)
+                    if observation is not None:
+                        finish_adaptive(self._store, observation, adaptive_rounds > 1, datetime.now(UTC))
                     if draftable_count >= TARGET_READY_TELEGRAM_OPPORTUNITIES and not gaps:
                         adaptive_stop_reason = "TARGET_READY_REACHED"
                     elif adaptive_rounds >= MAX_ADAPTIVE_DISCOVERY_ROUNDS:

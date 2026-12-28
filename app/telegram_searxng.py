@@ -283,7 +283,13 @@ class SearxngExpansion:
         with runtime_advisory_lock(self._store, "searxng_worker_lock", "instance") as held:
             if not held:
                 return {"status": "ALREADY_CLAIMED", "attempted": False}
-            return await self._tick(at, fixed=now is not None)
+            from app.telegram_search_shadow import finish_web, observe_web
+
+            observation = observe_web(self._store, at)
+            result = await self._tick(at, fixed=now is not None)
+            if observation is not None:
+                finish_web(self._store, observation, at if now is not None else datetime.now(UTC))
+            return result
 
     async def _tick(self, now, *, fixed):
         service = self._store.get(SEARXNG_SERVICE, "instance")

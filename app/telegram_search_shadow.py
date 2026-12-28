@@ -1,0 +1,369 @@
+"""One private seven-day search comparison. Only A owns the production decision.
+
+The observer receives already measured inputs. It has no transport, does not
+submit work and can only append bounded summaries in its own namespace.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from dataclasses import dataclass, replace
+from datetime import timedelta
+from functools import wraps
+from typing import Literal
+from uuid import UUID
+
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from app.config import get_settings
+from app.customer_telegram_activity import timestamp
+from app.telegram_native_flood_wait import research_flood_wait_until
+from app.telegram_search_requests import REFRESH_NAMESPACE
+from app.telegram_searxng import (
+    SEARXNG_SERVICE,
+    _candidate,
+    _collection_status,
+    _context,
+    _for_scope,
+    _query,
+)
+from app.telegram_searxng_limits import project_due, service_due
+from app.telegram_searxng_reserve import CAPACITY, SEARXNG_RUN, pending_checks, verification_plan
+from app.telegram_shadow_policy import decide
+from app.telegram_target_selection import TelegramTargetSelection
+
+JOURNAL = "telegram_search_shadow_v1"
+_DAY = timedelta(days=1)
+_WINDOW = 7 * _DAY
+_MAX_ROWS = 2 * 7 * 24 * 4  # two stages, at most one pair per 15-minute scheduled refresh
+_MODE = {"CHANNEL_COMMENT": "COMMENT", "GROUP_REPLY": "REPLY", "STANDALONE_POST": "STANDALONE_POST"}
+_Task = Literal["ANY", "COMMENT", "REPLY", "STANDALONE_POST"]
+_Action = Literal["ADAPT", "COLLECT", "VERIFY", "WAIT", "UNKNOWN"]
+_Gate = Literal[
+    "NA", "ENOUGH_TARGETS", "RESERVE_FULL", "RESERVE_EMPTY", "WAITING", "QUEUED",
+    "NO_QUERY", "AWAITING_SCAN", "PENDING_CHECKS",
+]
+_LOG = logging.getLogger(__name__)
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+
+
+class _Day(_Strict):
+    # A reviewed control scenario, never inferred from unused publication quota.
+    tasks: tuple[_Task, ...] = Field(max_length=10)
+    slots: int = Field(ge=0, le=10)
+    backup: bool = False
+
+
+class _Pilot(_Strict):
+    product: UUID
+    project: UUID
+    start: AwareDatetime
+    release: str = Field(pattern=r"^[a-f0-9]{40}$")
+    days: tuple[_Day, ...] = Field(min_length=7, max_length=7)
+    adaptive_minutes: int = Field(ge=1, le=1440)
+    verify_minutes: int = Field(ge=1, le=1440)
+    collect_minutes: int = Field(ge=1, le=1440)
+
+
+class _Row(_Strict):
+    stage: Literal["WEB", "ADAPTIVE"]
+    at: AwareDatetime
+    deadline: AwareDatetime
+    tasks: int = Field(ge=0, le=10)
+    covered: int | None = Field(ge=0, le=10)
+    a: _Action
+    b: _Action
+    reason: Literal[
+        "NO_TASKS", "SLOT_LIMIT", "COVERED", "TOO_LATE", "PENDING", "VERIFY_BLOCKED",
+        "COLLECT_BLOCKED", "GAP", "BACKUP", "INCOMPLETE",
+    ]
+    target: _Task | None
+    collection: _Gate
+    verification: _Gate
+    attempted: bool | None = None
+    reserved: int | None = Field(default=None, ge=0, le=CAPACITY)
+    released: int | None = Field(default=None, ge=0, le=3)
+
+
+@dataclass(frozen=True)
+class _Sample:
+    pilot: _Pilot
+    binding: str
+    event: str
+    row: _Row
+    before: dict | None = None
+    measurement: str | None = None
+
+
+def _optional(func):
+    @wraps(func)
+    def isolated(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except Exception:
+            # Never log model validation details, inputs or operator configuration.
+            _LOG.warning("Telegram shadow observation unavailable")
+            return None
+    return isolated
+
+
+def _pilot():
+    raw = getattr(get_settings(), "telegram_search_shadow_json", None)
+    if not raw:
+        return None
+    return _Pilot.model_validate_json(raw.get_secret_value())
+
+
+def _active(pilot, now):
+    return (pilot and pilot.start <= now < pilot.start + _WINDOW
+            and get_settings().partizan_release_sha == pilot.release)
+
+
+def _digest(run):
+    return hashlib.sha256(json.dumps(run, sort_keys=True).encode()).hexdigest()
+
+
+def _binding(store, pilot, scope):
+    project = str(pilot.project)
+    grant = store.get("customer_telegram_automation_authorization", project) or {}
+    connection = store.get("customer_telegram_connection", project) or {}
+    if any(row.get("project_id", project) != project for row in (grant, connection)):
+        raise ValueError("Mismatched binding")
+    mandate = store.get("growth_mandate", str(pilot.product)) or {}
+    fields = (scope, tuple(sorted(mandate["allowed_actions"])), grant.get("authorized_at"),
+              grant.get("max_publishes_per_day"), pilot.model_dump_json())
+    return hashlib.sha256(repr(fields).encode()).hexdigest()
+
+
+def _history(store, pilot, binding):
+    old = store.get(JOURNAL, str(pilot.project))
+    if old is None:
+        return None, {}
+    if old.get("binding") != binding:
+        # Never blend a changed plan, owner, revision or account into a running pilot.
+        if timestamp(old["end"]) > pilot.start:
+            raise ValueError("Shadow context changed")
+        return old, {}
+    return old, old["events"]
+
+
+def _append(store, sample, now):
+    pilot = sample.pilot
+    if _pilot() != pilot or not _active(pilot, now) or now < sample.row.at:
+        return
+    context = _context(store, str(pilot.product), str(pilot.project), now)
+    if not context or _binding(store, pilot, context.scope) != sample.binding:
+        return
+    key = str(pilot.project)
+    old, events = _history(store, pilot, sample.binding)
+    if sample.event in events or len(events) >= _MAX_ROWS:
+        return
+    updated = {
+        "binding": sample.binding, "end": (pilot.start + _WINDOW).isoformat(),
+        "events": {**events, sample.event: sample.row.model_dump(mode="json")},
+    }
+    # Losing a race may lose a diagnostic. It must never replay the production action.
+    if not store.replace_snapshots([(JOURNAL, key, old, updated)]):
+        _LOG.warning("Telegram shadow observation conflicted")
+
+
+def _opportunities(selection, allowed):
+    if not selection or selection.partial:
+        return None
+    by_handle = {}
+    for row in selection.targets:
+        if row.access != "READY":
+            continue
+        if row.reason != "ELIGIBLE" and not (
+            row.reason in {"PENDING", "GROUP_DRAFT_PENDING", "GROUP_DRAFT_AVAILABLE"}
+            and row.comment_review in (None, "RESTORED")
+            and row.draft_reason not in {"NO_FRESH_CONTEXT", "UNSUITABLE_CONTEXT", "HANDLED"}
+        ):
+            continue
+        if not row.handle or row.mode not in _MODE:
+            return None
+        mode = _MODE[row.mode]
+        if mode in allowed:
+            by_handle.setdefault(row.handle, set()).add(mode)
+    return tuple(tuple(sorted(modes)) for modes in by_handle.values())
+
+
+def _compare(store, pilot, ctx, now, selection, *, stage, a, collection="NA", verification="NA",
+             reserve=0, pending=0, collect="QUEUED", verify="QUEUED", earliest=None):
+    index = (now - pilot.start).days
+    day = pilot.days[index]
+    deadline = pilot.start + (index + 1) * _DAY
+    grant = store.get("customer_telegram_automation_authorization", ctx.project) or {}
+    cap = grant.get("max_publishes_per_day", 1)
+    mandate = store.get("growth_mandate", ctx.key)
+    allowed = set(mandate["allowed_actions"]) & set(_MODE.values())
+    opportunities = _opportunities(selection, allowed)
+    fields = dict(stage=stage, at=now, deadline=deadline, tasks=len(day.tasks),
+                  a=a, collection=collection, verification=verification)
+    if (opportunities is None or not allowed or not set(day.tasks) <= allowed | {"ANY"}
+            or type(cap) is not int or not 1 <= cap <= 10):
+        return _Row(**fields, covered=None, b="UNKNOWN", reason="INCOMPLETE", target=None)
+    lead = pilot.adaptive_minutes
+    if stage == "WEB":
+        lead = pilot.verify_minutes if reserve else pilot.collect_minutes
+    # A later scheduled check or FloodWait is a lower bound, never a promise of availability.
+    flood = research_flood_wait_until(store, now=now, clear_expired=False)
+    start = max(now, earliest or now, flood or now)
+    outcome = decide(
+        tasks=day.tasks, opportunities=opportunities, slots=min(day.slots, cap),
+        reserve=reserve, pending=pending, collect=collect, verify=verify,
+        minutes_left=int((deadline - start).total_seconds() // 60), lead_minutes=lead, backup=day.backup,
+    )
+    action = outcome.pop("action")
+    if stage == "ADAPTIVE" and action == "COLLECT":
+        action = "ADAPT"
+    return _Row(**fields, b=action, **outcome)
+
+
+@_optional
+def initial_binding(store, mandate, project, now):
+    """Pin the reviewed project and sender before any awaits in the first round."""
+    pilot = _pilot()
+    key = str(mandate.product_id)
+    if not _active(pilot, now) or (key, project) != (str(pilot.product), str(pilot.project)):
+        return None
+    ctx = _context(store, key, project, now)
+    current = store.get("growth_mandate", key) or {}
+    if (not ctx or str(current.get("id")) != str(mandate.id) or current.get("version") != mandate.version
+            or set(current["allowed_actions"]) != set(mandate.allowed_actions)):
+        return None
+    return _binding(store, pilot, ctx.scope)
+
+
+@_optional
+def observe_adaptive(store, key, project, selection, now, binding):
+    """Freeze first-round supply before A has a chance to improve it."""
+    pilot = _pilot()
+    if not _active(pilot, now) or (key, project) != (str(pilot.product), str(pilot.project)):
+        return None
+    ctx = _context(store, key, project, now)
+    if not binding or not ctx or binding != _binding(store, pilot, ctx.scope):
+        return None
+    row = _compare(store, pilot, ctx, now, selection, stage="ADAPTIVE", a="UNKNOWN")
+    return _Sample(pilot, binding, f"ADAPTIVE:{now.isoformat()}", row)
+
+
+@_optional
+def finish_adaptive(store, sample, continued, now):
+    # A round can be local. Do not equate it with a real Telegram request.
+    row = sample.row.model_copy(update={"a": "ADAPT" if continued else "WAIT"})
+    _append(store, replace(sample, row=row), now)
+
+
+@_optional
+def observe_web(store, now):
+    """Observe the first shared-queue turn per fresh measurement, including A's no-op."""
+    pilot = _pilot()
+    if not _active(pilot, now):
+        return None
+    key, project = str(pilot.product), str(pilot.project)
+    run = store.get(REFRESH_NAMESPACE, key) or {}
+    measured = timestamp(run.get("last_success_at"))
+    started = timestamp(run.get("attempted_at"))
+    if not measured or not started or started < pilot.start or run.get("manual_search"):
+        return None
+    if run.get("telegram_preflight_project_id") != project or not run.get("telegram_searxng_scope"):
+        return None
+    measurement = _digest(run)
+    event = f"WEB:{measured.isoformat()}"
+    binding = _binding(store, pilot, run["telegram_searxng_scope"])
+    if event in _history(store, pilot, binding)[1]:
+        return None
+    ctx = _candidate(store, key, now)
+    if not ctx or ctx.project != project or ctx.scope != run["telegram_searxng_scope"]:
+        return None
+    prior = store.get(SEARXNG_RUN, key) or {}
+    state = _for_scope(ctx, prior, now)
+    size = state.get("reserve_size", 0)
+    if (prior.get("project_id", project) != project or type(size) is not int or not 0 <= size <= CAPACITY
+            or size != len(state.get("reserve", []))):
+        return None
+    service = store.get(SEARXNG_SERVICE, "instance") or {}
+    due = max(project_due(prior), service_due(service, now))
+    collection = _collection_status(ctx, state, now, due)
+    if collection == "QUEUED" and not _query(ctx, state):
+        collection = "NO_QUERY"
+    verification, _ = verification_plan(store, ctx, prior, now)
+    a = "VERIFY" if verification == "QUEUED" else "COLLECT" if collection == "QUEUED" else "WAIT"
+    # B can disagree with A on demand. Keep the same rotation, queue limits and already claimed work.
+    demand = replace(ctx.demand, gaps=ctx.allowed, channels=0, groups=0)
+    proposed = replace(ctx, demand=demand)
+    collect = _collection_status(proposed, state, now, due)
+    verify, _ = verification_plan(store, proposed, prior, now)
+    pending = pending_checks(store, ctx, now, limit=10)
+    selection = TelegramTargetSelection.from_saved(
+        run["telegram_target_selection"], run["telegram_draftable_target_count"],
+    )
+    row = _compare(
+        store, pilot, ctx, now, selection, stage="WEB", a=a, collection=collection, verification=verification,
+        reserve=size, pending=pending, collect=collect, verify=verify,
+        earliest=timestamp(run.get("next_attempt_at")),
+    )
+    if row.b == "COLLECT":
+        gaps = ctx.allowed if row.target == "ANY" else ("CHANNEL" if row.target == "COMMENT" else "GROUP",)
+        query = _query(replace(ctx, demand=replace(demand, gaps=gaps)), state)
+        if not query:
+            row = row.model_copy(update={"b": "WAIT", "reason": "COLLECT_BLOCKED"})
+    if _digest(store.get(REFRESH_NAMESPACE, key)) != measurement:
+        return None
+    return _Sample(pilot, binding, event, row, prior, measurement)
+
+
+@_optional
+def finish_web(store, sample, now):
+    """Only acknowledge durable receipts that appeared in this turn, never a previous success."""
+    key = str(sample.pilot.product)
+    state = store.get(SEARXNG_RUN, key) or {}
+    before = sample.before or {}
+    measured = sample.event.removeprefix("WEB:")
+    if _digest(store.get(REFRESH_NAMESPACE, key)) != sample.measurement:
+        return
+    if state and (state.get("project_id") != str(sample.pilot.project)
+                  or _binding(store, sample.pilot, state["scope"]) != sample.binding):
+        return
+    facts = {}
+    last = state.get("last_result") or {}
+    if (last != before.get("last_result") and last.get("attempted") is True
+            and timestamp(state.get("measured_at")) == timestamp(measured)
+            and sample.row.at <= timestamp(state["last_attempt_at"])
+            <= timestamp(last["recorded_at"]) <= now):
+        facts.update(attempted=True, reserved=last.get("reserved_count"))
+    elif state.get("last_attempt_at") == before.get("last_attempt_at"):
+        facts["attempted"] = False
+    transfer = state.get("last_release") or {}
+    if (transfer != before.get("last_release") and transfer.get("status") == "RELEASED"
+            and timestamp(state.get("released_for")) == timestamp(measured)
+            and timestamp(transfer.get("recorded_at")) == sample.row.at):
+        facts["released"] = transfer.get("staged_count")
+    row = _Row.model_validate({**sample.row.model_dump(), **facts})
+    _append(store, replace(sample, row=row), now)
+
+
+def report(store, *, now):
+    """Server-side read only. Revalidate the binding and allow-list every output field."""
+    try:
+        pilot = _pilot()
+        if pilot and now >= pilot.start and (now >= pilot.start + _WINDOW or _active(pilot, now)):
+            ctx = _context(store, str(pilot.product), str(pilot.project), now)
+            if ctx:
+                _, events = _history(store, pilot, _binding(store, pilot, ctx.scope))
+                end = pilot.start + _WINDOW
+                rows = [_Row.model_validate_json(json.dumps(row)) for row in events.values()]
+                if len(rows) <= _MAX_ROWS and all(pilot.start <= r.at < end and r.at <= now for r in rows):
+                    status = "FINISHED" if now >= end else "OK" if rows else "EMPTY"
+                    return {"status": status, "start": pilot.start.isoformat(), "end": end.isoformat(),
+                            "release": pilot.release[:8],
+                            "rows": [r.model_dump(mode="json") for r in sorted(rows, key=lambda x: x.at)]}
+    except Exception:
+        _LOG.warning("Telegram shadow report unavailable")
+    return {"status": "UNAVAILABLE", "rows": []}
