@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from functools import partial
 from uuid import UUID
 
+from app import telegram_search_ab as ab
 from app.audience_intelligence_service import (
     InMemoryAudienceIntelligenceService,
     audience_intelligence_service,
@@ -339,16 +340,25 @@ class AutonomousOpportunityRefreshService:
             draftable_count = 0
             membership: dict[str, int] | None = None
             discovery_options = {}
+            experiment = None
+            incomplete_search = False
             try:
                 product = product_intake_service.get_product(candidate.product_id)
                 project_id = self._project_id_for_product(candidate.product_id)
                 if not due and str(project_id) != request["binding"]["project_id"]:
                     requests.finish(key, request, "CANCELLED", datetime.now(UTC))
                     return {"product_id": key, "status": "NOT_DUE", "reason": "PROJECT_CHANGED"}
+                if project_id:
+                    experiment = ab.begin(
+                        self._store, candidate, str(project_id), started_at,
+                        scheduled=bool(consume_requests and due and not request and not force),
+                    )
                 shadow_binding = None
                 if consume_requests and due and not request and project_id:
                     shadow_binding = initial_binding(self._store, candidate, str(project_id), started_at)
-                icps = await self._search_segments(project_id, candidate, product, recurring=consume_requests)
+                icps = await self._search_segments(
+                    project_id, candidate, product, recurring=consume_requests and not experiment,
+                )
                 web_scope = None
                 if consume_requests:
                     try:
@@ -356,7 +366,7 @@ class AutonomousOpportunityRefreshService:
                     except Exception as exc:
                         logging.getLogger(__name__).warning("Web scope unavailable (%s)", type(exc).__name__)
                 if (
-                    prepare_group_memberships
+                    prepare_group_memberships and not experiment
                     and project_id is not None
                     and candidate.autonomous_prepare
                     and {DistributionActionType.STANDALONE_POST, DistributionActionType.COMMENT}.intersection(
@@ -374,6 +384,7 @@ class AutonomousOpportunityRefreshService:
                             started_at, visited, membership,
                         )
                 with (
+                    ab.dispatch(self._store, experiment),
                     scheduled_workspace_llm_cost_context(self._store, product.id),
                     capture_telegram_rounds(product.id, telegram_rounds),
                 ):
@@ -391,10 +402,11 @@ class AutonomousOpportunityRefreshService:
                 }
                 observation = None
                 preflight = _RefreshPreflight(
-                    measure_communities=bool(shadow_binding and shadow_binding.expansion),
+                    measure_communities=bool(experiment or (shadow_binding and shadow_binding.expansion)),
                 )
                 if project_id is not None:
-                    distribution = await self._check_round(project_id, candidate, distribution, preflight)
+                    with ab.dispatch(self._store, experiment):
+                        distribution = await self._check_round(project_id, candidate, distribution, preflight)
                     draftable_count = self._draftable_count(
                         product, candidate, distribution, preflight, planning_inputs,
                     )
@@ -411,8 +423,11 @@ class AutonomousOpportunityRefreshService:
                             self._store, key, str(project_id), preflight.selection, datetime.now(UTC),
                             shadow_binding,
                         )
+                    variant_b = bool(experiment and experiment.arm == "B")
                     while (
-                        (draftable_count < TARGET_READY_TELEGRAM_OPPORTUNITIES or gaps)
+                        (draftable_count < TARGET_READY_TELEGRAM_OPPORTUNITIES or gaps
+                         or (variant_b and adaptive_rounds == 1))
+                        and (not variant_b or ab.expanding(self._store, experiment, datetime.now(UTC)))
                         and adaptive_rounds < MAX_ADAPTIVE_DISCOVERY_ROUNDS
                         and callable(discover_with_hints)
                     ):
@@ -438,11 +453,14 @@ class AutonomousOpportunityRefreshService:
                         # this deficit without claiming an invalid hint as a query.
                         selected_hints = ([hint for hint in hints if usable_hint(hint)] or hints)[:4]
                         if isinstance(self._audience_service, InMemoryAudienceIntelligenceService):
-                            discovery_options["telegram_surface_gaps"] = gaps
+                            discovery_options["telegram_surface_gaps"] = (
+                                ab.surfaces(self._store, experiment) if variant_b and not gaps else gaps
+                            )
                         proposed_hints.update(
                             self._normalized_hint(hint) for hint in selected_hints
                         )
                         with (
+                            ab.dispatch(self._store, experiment),
                             scheduled_workspace_llm_cost_context(self._store, product.id),
                             capture_telegram_rounds(product.id, telegram_rounds),
                         ):
@@ -457,7 +475,10 @@ class AutonomousOpportunityRefreshService:
                             attempted_hints.add(attempted)
                         adaptive_rounds = next_round
 
-                        distribution = await self._check_round(project_id, candidate, distribution, preflight)
+                        with ab.dispatch(self._store, experiment):
+                            distribution = await self._check_round(
+                                project_id, candidate, distribution, preflight,
+                            )
 
                         draftable_count = self._draftable_count(
                             product, candidate, distribution, preflight, planning_inputs,
@@ -473,19 +494,24 @@ class AutonomousOpportunityRefreshService:
                     # If the first pass found no new hints, a full registry can still
                     # hide a shortage of writable posts. Use the same optional free
                     # prospecting path as for a full plan, never after an adaptive pass.
-                    if prospect_telegram and adaptive_rounds == 1:
+                    if (prospect_telegram and adaptive_rounds == 1
+                            and (not variant_b or ab.expanding(self._store, experiment, datetime.now(UTC)))):
                         prospect = getattr(self._audience_service, "prospect_telegram", None)
                         if callable(prospect):
                             try:
-                                if isinstance(self._audience_service, InMemoryAudienceIntelligenceService):
-                                    await prospect(product, icps, telegram_surface_gaps=gaps)
-                                else:
-                                    await prospect(product, icps)
+                                with ab.dispatch(self._store, experiment):
+                                    if isinstance(self._audience_service,
+                                                  InMemoryAudienceIntelligenceService):
+                                        await prospect(product, icps, telegram_surface_gaps=gaps)
+                                    else:
+                                        await prospect(product, icps)
                             except Exception as exc:
+                                incomplete_search = True
                                 logging.getLogger(__name__).warning(
                                     "Scheduled Telegram prospecting failed (%s)", type(exc).__name__
                                 )
 
+                ab.require_live(self._store, experiment)
                 plays = distribution_play_service.generate(
                     product,
                     distribution,
@@ -579,6 +605,8 @@ class AutonomousOpportunityRefreshService:
                 "last_success_at": completed_at.isoformat(),
                 "updated_at": completed_at.isoformat(),
             }
+            if experiment:
+                record["telegram_ab_window"] = ab.tag(experiment)
             if web_scope:
                 record["telegram_searxng_scope"] = web_scope
             if membership:
@@ -624,6 +652,9 @@ class AutonomousOpportunityRefreshService:
                                 previous=previous, source_retry_at=source_retry_at)
             else:
                 self._store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, key, record)
+            if experiment:
+                ab.record(self._store, experiment, record, preflight.shadow_peers, completed_at,
+                          partial=incomplete_search)
             if observation is not None:
                 finish_adaptive(self._store, observation, adaptive_rounds > 1, completed_at,
                                 record=record, peers=preflight.shadow_peers)
@@ -1347,6 +1378,7 @@ class AutonomousOpportunityRefreshService:
             return observed
         if not check_if_new:
             return None
+        ab.check_transport()
         if moved:
             result = await self._telegram_preflight.check_target(
                 project_id, target_url, mode, require_latest=True,

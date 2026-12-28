@@ -104,8 +104,15 @@ def manage(store, settings, *, expected_release, action, now):
     control = Window(pilot=pilot, binding=binding).model_dump(mode="json")
     journal = {"binding": binding, "end": (now + shadow._WINDOW).isoformat(), "events": {}}
     # Even a previous empty journal is preserved. One winner across concurrent attempts.
-    if not store.insert_snapshots([(CONTROL, project, control), (shadow.JOURNAL, project, journal)]):
-        return "conflict"
+    from app import telegram_search_ab as ab
+    from app.database_advisory_lock import runtime_advisory_lock
+    from app.telegram_search_requests import SEARCH_LOCK
+
+    with runtime_advisory_lock(store, SEARCH_LOCK, scope._PRODUCT_ID) as held:
+        if not held or store.get(ab.CONTROL, project) is not None:
+            return "conflict"
+        if not store.insert_snapshots([(CONTROL, project, control), (shadow.JOURNAL, project, journal)]):
+            return "conflict"
     current = load(store, settings, now)
     return "started" if current and current.binding == binding else "unconfirmed"
 

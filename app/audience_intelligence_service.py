@@ -2,6 +2,7 @@ from collections.abc import Awaitable, Callable
 from uuid import UUID, uuid4
 
 from app import customer_live_opportunities as _customer_live_opportunities
+from app import telegram_search_ab as ab
 from app.community_first_audience_engine import (
     CommunityFirstAudienceIntelligenceEngine as AudienceIntelligenceEngine,
 )
@@ -139,10 +140,11 @@ class InMemoryAudienceIntelligenceService:
             DistributionOpportunityView(id=uuid4(), **seed.model_dump())
             for seed in seeds
         ]
-        discovered = await telegram_participant_research_service.enrich(
-            discovered,
-            top_icps,
-        )
+        if not ab.assigned(self._store, product.id):
+            discovered = await telegram_participant_research_service.enrich(
+                discovered,
+                top_icps,
+            )
         diagnostics = self._diagnostics(engine)
 
         previous = self._store.get(AUDIENCE_MAP_NAMESPACE, key)

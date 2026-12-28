@@ -8,6 +8,7 @@ from itertools import zip_longest
 from urllib.parse import unquote, urlsplit
 from uuid import UUID
 
+from app import telegram_search_ab as ab
 from app.customer_live_opportunities import (
     CUSTOMER_LIVE_OPPORTUNITY_NAMESPACE,
     CUSTOMER_PROJECT_NAMESPACE,
@@ -883,10 +884,15 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             else:
                 return False
         claim = {"product_id": state_key, "claimed_at": checked_at.isoformat()}
-        if not self._store.replace_snapshots([
+        changes = [
             (TELEGRAM_NATIVE_REPLENISH_NAMESPACE, state_key, prior, started),
             (TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE, claim_key, None, claim),
-        ]):
+        ]
+        window = ab.assigned(self._store, state_key)
+        source = "similar" if started.get("source") == "TELEGRAM_SIMILAR" else "native"
+        reserved = (ab.reserve_request(self._store, window, source, datetime.now(UTC), changes=changes)
+                    if window else self._store.replace_snapshots(changes))
+        if not reserved:
             return False
         old_day = (checked_at - timedelta(days=3)).date().isoformat()
         for suffix in _NATIVE_DAY_SUFFIXES:
@@ -921,10 +927,14 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             if manual is not None:
                 manual.attempted = True
                 manual.seed = seed.handle
+            window = ab.assigned(self._store, key)
             peers = await self._research_connector.recommend_public_channels(
                 seed_entity_id=seed.entity_id, seed_handle=seed.handle,
             )
             requested = peers is not None
+            if window:
+                ab.require_live(self._store, window)
+                ab.finish_request(self._store, window, "similar", datetime.now(UTC), requested=requested)
             # A different product revision or newer worker cannot inherit this response.
             if (scope != native_audience_scope(self._store, product, icps)
                     or self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, key) != started):
@@ -1611,6 +1621,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 else:
                     if manual is not None:
                         manual.attempted = True
+                    window = ab.assigned(self._store, self._product_id)
                     snapshots = await self._research_connector.discover(
                         query=request.topic or request.discovery_query.query,
                         known_handles=handles,
@@ -1618,6 +1629,9 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                         excluded_entity_ids=excluded_ids,
                         search_surface=search_surface,
                     )
+                    if window:
+                        ab.require_live(self._store, window)
+                        ab.finish_request(self._store, window, "native", datetime.now(UTC))
                 incomplete = isinstance(snapshots, PartialTelegramSnapshots)
                 inspected_count = len(snapshots)
                 if manual is not None:
@@ -1648,6 +1662,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             elif not paid_web_results:
                 if manual is not None:
                     manual.attempted = True
+                if ab.assigned(self._store, self._product_id):
+                    raise ValueError("Unverified research connector")
                 enriched = await TelegramDiscoveryAdapter.enrich_candidates(self, request, unknown)
                 if manual is not None:
                     check_current()

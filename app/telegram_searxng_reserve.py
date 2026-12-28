@@ -95,7 +95,7 @@ def pending_checks(store, candidate, now, *, limit):
     return pending
 
 
-def release(store, candidate, prior, now):
+def release(store, candidate, prior, now, *, guard=None):
     """Transfer only a measured shortage. The backlog and the registry commit together."""
     _, limit = verification_plan(store, candidate, prior, now)
     if not limit:
@@ -135,4 +135,6 @@ def release(store, candidate, prior, now):
             "reserve_size": len(left), "recorded_at": now.isoformat(),
         })
     # An alias claimed by native discovery in the meantime aborts the whole batch.
+    if guard is not None and not guard():
+        return
     store.replace_snapshots([(SEARXNG_RUN, candidate.key, prior, updated), *changes])
