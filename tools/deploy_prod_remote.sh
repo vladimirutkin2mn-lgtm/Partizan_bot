@@ -374,3 +374,31 @@ if [[ -n "${PARTIZAN_PUBLIC_URL}" ]]; then
 fi
 
 echo "==> Partizan production deployment verified at ${PARTIZAN_RELEASE_SHA}"
+
+# One consented, passive observation on the first verified release of this PR only.
+# Keep deployment success independent of the optional observer. Never retry an unknown outcome.
+if [[ "${GITHUB_REPOSITORY:-}" == "vladimirutkin2mn-lgtm/Partizan_bot" &&
+      "${GITHUB_WORKFLOW:-}" == "Deploy production" && "${GITHUB_EVENT_NAME:-}" == workflow_run &&
+      "${GITHUB_REF:-}" == refs/heads/main && "${GITHUB_SHA:-}" == "$PARTIZAN_RELEASE_SHA" &&
+      "${GITHUB_RUN_ATTEMPT:-}" == 1 && -f "${GITHUB_EVENT_PATH:-}" ]] &&
+    jq -e --arg release "$PARTIZAN_RELEASE_SHA" '
+      .workflow_run | .run_attempt == 1 and .event == "push" and .head_branch == "main"
+        and .conclusion == "success" and .head_sha == $release
+    ' "$GITHUB_EVENT_PATH" >/dev/null 2>&1 &&
+    [[ "$(git rev-parse HEAD)" == "$PARTIZAN_RELEASE_SHA" ]] &&
+    [[ "$(git cat-file commit HEAD | sed -n '/^$/q; /^parent /p')" =~ ^parent\ ba62cac3a4c5b7d239ae832bf92eb1aa2ce31c92$'\n'parent\ [0-9a-f]{40}$ ]] &&
+    [[ "$(git log -1 --format=%s)" =~ ^Merge\ pull\ request\ #[0-9]+\ from\ vladimirutkin2mn-lgtm/codex/telegram-shadow-observe-ab-20261228$ ]] &&
+    [[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$PARTIZAN_RELEASE_SHA" ]]; then
+  if observation="$(ssh_remote "cd '${DEPLOY_PATH}' && ${RELEASE_ENV} timeout 30s ${REMOTE_COMPOSE} exec -T autonomous-growth-worker python -B -m app.telegram_shadow_window --action start --expected-release '${PARTIZAN_RELEASE_SHA}'" 2>/dev/null)"; then
+    case "$observation" in
+      started) echo "Passive search observation started" ;;
+      existing) echo "Previous observation preserved" ;;
+      *) echo "::warning::Observation status unconfirmed" ;;
+    esac
+  else
+    case "$observation" in
+      blocked|conflict) echo "::warning::Observation prerequisites not met or journal occupied" ;;
+      *) echo "::warning::Observation status unconfirmed" ;;
+    esac
+  fi
+fi

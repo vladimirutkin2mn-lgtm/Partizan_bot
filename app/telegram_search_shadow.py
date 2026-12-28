@@ -85,6 +85,10 @@ class _Expansion(_Window):
     collect_minutes: int = Field(ge=1, le=1440)
 
 
+class _Observed(_Expansion):
+    """A single server-authorized window. Cannot be selected by the environment parser."""
+
+
 _CONFIG = TypeAdapter(_Expansion | _Pilot)
 
 
@@ -143,9 +147,17 @@ def _optional(func):
 
 def _pilot():
     raw = getattr(get_settings(), "telegram_search_shadow_json", None)
-    if not raw:
-        return None
-    return _CONFIG.validate_json(raw.get_secret_value())
+    return _CONFIG.validate_json(raw.get_secret_value()) if raw else None
+
+
+def _current(store, now, *, project=None):
+    settings = get_settings()
+    if getattr(settings, "app_env", None) != "production" or settings.telegram_search_shadow_json is not None:
+        return _pilot()
+    from app.telegram_shadow_window import load
+
+    window = load(store, settings, now, project=project)
+    return window.pilot if window else None
 
 
 def _active(pilot, now):
@@ -195,7 +207,7 @@ def _ledger(old, events):
 
 def _append(store, sample, now, evidence=None):
     pilot = sample.pilot
-    if _pilot() != pilot or not _active(pilot, now) or now < sample.row.at:
+    if _current(store, now) != pilot or not _active(pilot, now) or now < sample.row.at:
         return
     context = _context(store, str(pilot.product), str(pilot.project), now)
     if not context or _binding(store, pilot, context.scope) != sample.binding:
@@ -217,7 +229,16 @@ def _append(store, sample, now, evidence=None):
         updated["ledger"] = ledger.model_dump(mode="json")
     updated["events"] = {**events, sample.event: row.model_dump(mode="json", exclude_unset=True)}
     # Losing a race may lose a diagnostic. It must never replay the production action.
-    if not store.replace_snapshots([(JOURNAL, key, old, updated)]):
+    changes = [(JOURNAL, key, old, updated)]
+    if isinstance(pilot, _Observed):
+        from app.telegram_shadow_window import CONTROL, Window
+
+        if not old or old.get("binding") != sample.binding:
+            return
+        # Check the control in the same transaction. A concurrent stop wins over a late write.
+        control = Window(pilot=pilot, binding=sample.binding).model_dump(mode="json")
+        changes.append((CONTROL, key, control, control))
+    if not store.replace_snapshots(changes):
         _LOG.warning("Telegram shadow observation conflicted")
 
 
@@ -290,7 +311,7 @@ def _compare(store, pilot, ctx, now, selection, *, stage, a, collection="NA", ve
 @_optional
 def initial_binding(store, mandate, project, now):
     """Pin the reviewed project and sender before any awaits in the first round."""
-    pilot = _pilot()
+    pilot = _current(store, now, project=project)
     key = str(mandate.product_id)
     if not _active(pilot, now) or (key, project) != (str(pilot.product), str(pilot.project)):
         return None
@@ -305,7 +326,7 @@ def initial_binding(store, mandate, project, now):
 @_optional
 def observe_adaptive(store, key, project, selection, now, binding):
     """Freeze first-round supply before A has a chance to improve it."""
-    pilot = _pilot()
+    pilot = _current(store, now, project=project)
     if not _active(pilot, now) or (key, project) != (str(pilot.product), str(pilot.project)):
         return None
     ctx = _context(store, key, project, now)
@@ -379,7 +400,7 @@ def finish_adaptive(store, sample, continued, now, *, record, peers):
 @_optional
 def observe_web(store, now):
     """Observe the first shared-queue turn per fresh measurement, including A's no-op."""
-    pilot = _pilot()
+    pilot = _current(store, now)
     if not _active(pilot, now):
         return None
     key, project = str(pilot.product), str(pilot.project)
@@ -482,19 +503,37 @@ def _hide_cost(row):
     return row.model_copy(update={"receipt": masked})
 
 
-def report(store, *, now):
+def private_observation_report(store, *, now):
+    """Only the one reviewed window can be shown in its owner's private workspace."""
+    result = report(store, now=now, private_only=True)
+    return result if result["status"] != "UNAVAILABLE" else None
+
+
+def report(store, *, now, private_only=False):
     """Server-side read only. Revalidate the binding and allow-list every output field."""
     try:
-        pilot = _pilot()
-        if pilot and now >= pilot.start and (now >= pilot.start + _WINDOW or _active(pilot, now)):
+        from app.telegram_shadow_window import load
+
+        settings = get_settings()
+        window = load(store, settings, now, reading=True) if getattr(
+            settings, "app_env", None,
+        ) == "production" else None
+        if private_only and window is None:
+            return {"status": "UNAVAILABLE", "rows": []}
+        pilot = window.pilot if window else _pilot()
+        if pilot and now >= pilot.start and (window or now >= pilot.start + _WINDOW or _active(pilot, now)):
             ctx = _context(store, str(pilot.product), str(pilot.project), now)
             if ctx:
                 binding = _binding(store, pilot, ctx.scope)
                 old, events = _history(store, pilot, binding)
+                if window and (binding != window.binding or not old or old.get("binding") != binding):
+                    return {"status": "UNAVAILABLE", "rows": []}
                 end = pilot.start + _WINDOW
                 rows = [_Row.model_validate_json(json.dumps(row)) for row in events.values()]
                 if len(rows) <= _MAX_ROWS and all(pilot.start <= r.at < end and r.at <= now for r in rows):
                     status = "FINISHED" if now >= end else "OK" if rows else "EMPTY"
+                    if window and (window.stopped or settings.partizan_release_sha != pilot.release):
+                        status = "STOPPED" if window.stopped else "OTHER_RELEASE"
                     output = {"status": status, "start": pilot.start.isoformat(), "end": end.isoformat(),
                               "release": pilot.release[:8]}
                     if isinstance(pilot, _Expansion):

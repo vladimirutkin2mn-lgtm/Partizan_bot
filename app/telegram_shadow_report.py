@@ -10,6 +10,8 @@ from app.telegram_shadow_metrics import SOURCES, growth_fields, growth_summary
 
 _MSK = timezone(timedelta(hours=3))
 _STATUS = {"OK": "Идёт наблюдение", "FINISHED": "Наблюдение завершено",
+           "STOPPED": "Запись остановлена, показаны сохранённые замеры",
+           "OTHER_RELEASE": "Версия изменилась, полнота периода не подтверждена",
            "EMPTY": "Пока нет снимков", "UNAVAILABLE": "Отчёт недоступен"}
 _STAGE = {"ADAPTIVE": "После прохода Telegram", "WEB": "Веб-поиск"}
 _STEPS = {"ADAPTIVE": {"ADAPT", "WAIT"}, "WEB": {"COLLECT", "VERIFY", "WAIT"}}
@@ -93,7 +95,8 @@ def _output(data):
     status = data.get("status")
     if status not in _STATUS:
         status = "UNAVAILABLE"
-    rows = [_safe_row(r) for r in data.get("rows", [])] if status in ("OK", "FINISHED") else []
+    measured = status in ("OK", "FINISHED", "STOPPED", "OTHER_RELEASE")
+    rows = [_safe_row(r) for r in data.get("rows", [])] if measured else []
     growth = data.get("objective") == "NEW_COMMUNITIES" and status != "UNAVAILABLE"
     counts = summary(rows) if status != "UNAVAILABLE" else None
     if growth:
