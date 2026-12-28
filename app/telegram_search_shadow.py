@@ -15,11 +15,12 @@ from functools import wraps
 from typing import Literal
 from uuid import UUID
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, TypeAdapter
 
 from app.config import get_settings
 from app.customer_telegram_activity import timestamp
 from app.telegram_native_flood_wait import research_flood_wait_until
+from app.telegram_public_post_links import canonical_public_post
 from app.telegram_search_requests import REFRESH_NAMESPACE
 from app.telegram_searxng import (
     SEARXNG_SERVICE,
@@ -29,9 +30,13 @@ from app.telegram_searxng import (
     _for_scope,
     _query,
 )
+from app.telegram_searxng_demand import VERIFICATION_BATCH
 from app.telegram_searxng_limits import project_due, service_due
 from app.telegram_searxng_reserve import CAPACITY, SEARXNG_RUN, pending_checks, verification_plan
-from app.telegram_shadow_policy import decide
+from app.telegram_shadow_communities import community_evidence
+from app.telegram_shadow_ledger import Ledger
+from app.telegram_shadow_policy import decide, expand
+from app.telegram_shadow_receipts import Receipt, costs_allowed, search_receipts
 from app.telegram_target_selection import TelegramTargetSelection
 
 JOURNAL = "telegram_search_shadow_v1"
@@ -59,28 +64,41 @@ class _Day(_Strict):
     backup: bool = False
 
 
-class _Pilot(_Strict):
+class _Window(_Strict):
     product: UUID
     project: UUID
     start: AwareDatetime
     release: str = Field(pattern=r"^[a-f0-9]{40}$")
+
+
+class _Pilot(_Window):
     days: tuple[_Day, ...] = Field(min_length=7, max_length=7)
     adaptive_minutes: int = Field(ge=1, le=1440)
     verify_minutes: int = Field(ge=1, le=1440)
     collect_minutes: int = Field(ge=1, le=1440)
 
 
+class _Expansion(_Window):
+    objective: Literal["NEW_COMMUNITIES"]
+    adaptive_minutes: int = Field(ge=1, le=1440)
+    verify_minutes: int = Field(ge=1, le=1440)
+    collect_minutes: int = Field(ge=1, le=1440)
+
+
+_CONFIG = TypeAdapter(_Expansion | _Pilot)
+
+
 class _Row(_Strict):
     stage: Literal["WEB", "ADAPTIVE"]
     at: AwareDatetime
     deadline: AwareDatetime
-    tasks: int = Field(ge=0, le=10)
+    tasks: int | None = Field(ge=0, le=10)
     covered: int | None = Field(ge=0, le=10)
     a: _Action
     b: _Action
     reason: Literal[
         "NO_TASKS", "SLOT_LIMIT", "COVERED", "TOO_LATE", "PENDING", "VERIFY_BLOCKED",
-        "COLLECT_BLOCKED", "GAP", "BACKUP", "INCOMPLETE",
+        "COLLECT_BLOCKED", "GAP", "BACKUP", "INCOMPLETE", "EXPAND", "FLOOD_WAIT",
     ]
     target: _Task | None
     collection: _Gate
@@ -88,11 +106,22 @@ class _Row(_Strict):
     attempted: bool | None = None
     reserved: int | None = Field(default=None, ge=0, le=CAPACITY)
     released: int | None = Field(default=None, ge=0, le=3)
+    channels: int | None = Field(default=None, ge=0)
+    groups: int | None = Field(default=None, ge=0)
+    communities: int | None = Field(default=None, ge=0)
+    receipt: Receipt | None = None
+    complete: bool | None = None
+
+
+@dataclass(frozen=True)
+class _Binding:
+    fingerprint: str
+    expansion: bool
 
 
 @dataclass(frozen=True)
 class _Sample:
-    pilot: _Pilot
+    pilot: _Pilot | _Expansion
     binding: str
     event: str
     row: _Row
@@ -116,7 +145,7 @@ def _pilot():
     raw = getattr(get_settings(), "telegram_search_shadow_json", None)
     if not raw:
         return None
-    return _Pilot.model_validate_json(raw.get_secret_value())
+    return _CONFIG.validate_json(raw.get_secret_value())
 
 
 def _active(pilot, now):
@@ -137,6 +166,13 @@ def _binding(store, pilot, scope):
     mandate = store.get("growth_mandate", str(pilot.product)) or {}
     fields = (scope, tuple(sorted(mandate["allowed_actions"])), grant.get("authorized_at"),
               grant.get("max_publishes_per_day"), pilot.model_dump_json())
+    if isinstance(pilot, _Expansion):
+        # Join permission can be withdrawn without issuing a new authorization.
+        owner = store.get("customer_acquisition_projects", project) or {}
+        fields += (
+            grant.get("allow_community_joins"), grant.get("status"), owner.get("access_recovered_at"),
+            (owner.get("channel_publisher_modes") or {}).get("TELEGRAM"), connection.get("status"),
+        )
     return hashlib.sha256(repr(fields).encode()).hexdigest()
 
 
@@ -152,7 +188,12 @@ def _history(store, pilot, binding):
     return old, old["events"]
 
 
-def _append(store, sample, now):
+def _ledger(old, events):
+    # A subsequent non-overlapping window must not inherit the previous cohort.
+    return Ledger.model_validate_json(json.dumps(old["ledger"])) if events else Ledger()
+
+
+def _append(store, sample, now, evidence=None):
     pilot = sample.pilot
     if _pilot() != pilot or not _active(pilot, now) or now < sample.row.at:
         return
@@ -163,10 +204,18 @@ def _append(store, sample, now):
     old, events = _history(store, pilot, sample.binding)
     if sample.event in events or len(events) >= _MAX_ROWS:
         return
-    updated = {
-        "binding": sample.binding, "end": (pilot.start + _WINDOW).isoformat(),
-        "events": {**events, sample.event: sample.row.model_dump(mode="json")},
-    }
+    row = sample.row
+    updated = {"binding": sample.binding, "end": (pilot.start + _WINDOW).isoformat()}
+    if isinstance(pilot, _Expansion):
+        ledger = _ledger(old, events)
+        if evidence is not None:
+            row = row.model_copy(update=ledger.additions(evidence, context.allowed))
+        try:
+            ledger.observe_waits(store, pilot.start, now)
+        except Exception:
+            ledger.waits_incomplete = True
+        updated["ledger"] = ledger.model_dump(mode="json")
+    updated["events"] = {**events, sample.event: row.model_dump(mode="json", exclude_unset=True)}
     # Losing a race may lose a diagnostic. It must never replay the production action.
     if not store.replace_snapshots([(JOURNAL, key, old, updated)]):
         _LOG.warning("Telegram shadow observation conflicted")
@@ -195,6 +244,19 @@ def _opportunities(selection, allowed):
 
 def _compare(store, pilot, ctx, now, selection, *, stage, a, collection="NA", verification="NA",
              reserve=0, pending=0, collect="QUEUED", verify="QUEUED", earliest=None):
+    if isinstance(pilot, _Expansion):
+        end = pilot.start + _WINDOW
+        flood = research_flood_wait_until(store, now=now, clear_expired=False)
+        lead = pilot.adaptive_minutes
+        if stage == "WEB":
+            lead = pilot.verify_minutes if reserve else pilot.collect_minutes
+        action, reason = expand(
+            stage=stage, reserve=reserve, pending=pending, batch_size=VERIFICATION_BATCH,
+            collect=collect, verify=verify, paused=flood is not None,
+            minutes_left=int((end - max(now, earliest or now)).total_seconds() // 60), lead_minutes=lead,
+        )
+        return _Row(stage=stage, at=now, deadline=end, tasks=None, covered=None, a=a, b=action,
+                    reason=reason, target="ANY", collection=collection, verification=verification)
     index = (now - pilot.start).days
     day = pilot.days[index]
     deadline = pilot.start + (index + 1) * _DAY
@@ -237,7 +299,7 @@ def initial_binding(store, mandate, project, now):
     if (not ctx or str(current.get("id")) != str(mandate.id) or current.get("version") != mandate.version
             or set(current["allowed_actions"]) != set(mandate.allowed_actions)):
         return None
-    return _binding(store, pilot, ctx.scope)
+    return _Binding(_binding(store, pilot, ctx.scope), isinstance(pilot, _Expansion))
 
 
 @_optional
@@ -247,17 +309,71 @@ def observe_adaptive(store, key, project, selection, now, binding):
     if not _active(pilot, now) or (key, project) != (str(pilot.product), str(pilot.project)):
         return None
     ctx = _context(store, key, project, now)
-    if not binding or not ctx or binding != _binding(store, pilot, ctx.scope):
+    if not binding or not ctx or binding.fingerprint != _binding(store, pilot, ctx.scope):
         return None
     row = _compare(store, pilot, ctx, now, selection, stage="ADAPTIVE", a="UNKNOWN")
-    return _Sample(pilot, binding, f"ADAPTIVE:{now.isoformat()}", row)
+    return _Sample(pilot, binding.fingerprint, f"ADAPTIVE:{now.isoformat()}", row)
 
 
 @_optional
-def finish_adaptive(store, sample, continued, now):
-    # A round can be local. Do not equate it with a real Telegram request.
+def eligible_peers(targets, qualified):
+    """Use the full final selection before display truncation, including the exact post."""
+    channels, groups = set(), set()
+    for item in qualified:
+        _, _, row, peer = targets[item.id]
+        if row.access != "READY" or row.reason != "ELIGIBLE":
+            continue
+        if row.mode == "CHANNEL_COMMENT":
+            if canonical_public_post(item.metadata.get("action_target_url")):
+                channels.add(peer)
+            else:
+                channels.add(None)
+        elif row.mode in {"STANDALONE_POST", "GROUP_REPLY"}:
+            groups.add(peer)
+    return channels, groups
+
+
+@_optional
+def _receipt(store, scope, record, started, completed):
+    return Receipt.model_validate(search_receipts(
+        store, **scope, record=record, started=started, completed=completed,
+    ))
+
+
+@_optional
+def _communities(store, scope, peers, allowed, start, completed):
+    channels, groups = peers or (None, None)
+    return community_evidence(
+        store, **scope, start=start, completed=completed,
+        eligible_channel_peers=channels if "CHANNEL" in allowed else None,
+        eligible_group_peers=groups if "GROUP" in allowed else None,
+    )
+
+
+@_optional
+def finish_adaptive(store, sample, continued, now, *, record, peers):
+    # A round can be local. Only a completed refresh can attest to the final supply.
     row = sample.row.model_copy(update={"a": "ADAPT" if continued else "WAIT"})
-    _append(store, replace(sample, row=row), now)
+    pilot = sample.pilot
+    evidence = None
+    if isinstance(pilot, _Expansion):
+        key, project = str(pilot.product), str(pilot.project)
+        ctx = _context(store, key, project, now)
+        started = timestamp(record.get("attempted_at"))
+        if (not ctx or _binding(store, pilot, ctx.scope) != sample.binding
+                or record.get("status") != "REFRESHED" or record.get("manual_search")
+                or record.get("product_id") != key or record.get("telegram_preflight_project_id") != project
+                or not started or not pilot.start <= started <= row.at <= now
+                or timestamp(record.get("last_success_at")) != now
+                or store.get(REFRESH_NAMESPACE, key) != record):
+            return
+        scope = {"product": key, "project": project}
+        evidence = _communities(store, scope, peers, ctx.allowed, pilot.start, now)
+        row = row.model_copy(update={"receipt": _receipt(store, scope, record, started, now)})
+        if store.get(REFRESH_NAMESPACE, key) != record:
+            return
+        sample = replace(sample, event=f"ADAPTIVE:{started.isoformat()}")
+    _append(store, replace(sample, row=row), now, evidence)
 
 
 @_optional
@@ -297,6 +413,9 @@ def observe_web(store, now):
     a = "VERIFY" if verification == "QUEUED" else "COLLECT" if collection == "QUEUED" else "WAIT"
     # B can disagree with A on demand. Keep the same rotation, queue limits and already claimed work.
     demand = replace(ctx.demand, gaps=ctx.allowed, channels=0, groups=0)
+    if isinstance(pilot, _Expansion):
+        # The independent verification batch still has a ceiling and pending work.
+        demand = replace(demand, daily=VERIFICATION_BATCH)
     proposed = replace(ctx, demand=demand)
     collect = _collection_status(proposed, state, now, due)
     verify, _ = verification_plan(store, proposed, prior, now)
@@ -349,6 +468,20 @@ def finish_web(store, sample, now):
     _append(store, replace(sample, row=row), now)
 
 
+@_optional
+def _can_read_cost(store, pilot):
+    return costs_allowed(store, str(pilot.product), str(pilot.project))
+
+
+def _hide_cost(row):
+    if not row.receipt:
+        return row
+    masked = row.receipt.model_copy(update={
+        "window_llm_observed": None, "window_llm_priced": None, "window_llm_estimated_usd": None,
+    })
+    return row.model_copy(update={"receipt": masked})
+
+
 def report(store, *, now):
     """Server-side read only. Revalidate the binding and allow-list every output field."""
     try:
@@ -356,14 +489,30 @@ def report(store, *, now):
         if pilot and now >= pilot.start and (now >= pilot.start + _WINDOW or _active(pilot, now)):
             ctx = _context(store, str(pilot.product), str(pilot.project), now)
             if ctx:
-                _, events = _history(store, pilot, _binding(store, pilot, ctx.scope))
+                binding = _binding(store, pilot, ctx.scope)
+                old, events = _history(store, pilot, binding)
                 end = pilot.start + _WINDOW
                 rows = [_Row.model_validate_json(json.dumps(row)) for row in events.values()]
                 if len(rows) <= _MAX_ROWS and all(pilot.start <= r.at < end and r.at <= now for r in rows):
                     status = "FINISHED" if now >= end else "OK" if rows else "EMPTY"
-                    return {"status": status, "start": pilot.start.isoformat(), "end": end.isoformat(),
-                            "release": pilot.release[:8],
-                            "rows": [r.model_dump(mode="json") for r in sorted(rows, key=lambda x: x.at)]}
+                    output = {"status": status, "start": pilot.start.isoformat(), "end": end.isoformat(),
+                              "release": pilot.release[:8]}
+                    if isinstance(pilot, _Expansion):
+                        ledger = _ledger(old, events)
+                        output.update(objective=pilot.objective,
+                                      flood=ledger.wait_totals(pilot.start, min(now, end)))
+                        if not _can_read_cost(store, pilot):
+                            rows = [_hide_cost(r) for r in rows]
+                        current = _context(store, ctx.key, ctx.project, now)
+                        if not current or _binding(store, pilot, current.scope) != binding:
+                            return {"status": "UNAVAILABLE", "rows": []}
+                    hidden = set() if isinstance(pilot, _Expansion) else {
+                        "receipt", "channels", "groups", "communities", "complete",
+                    }
+                    output["rows"] = [
+                        r.model_dump(mode="json", exclude=hidden) for r in sorted(rows, key=lambda x: x.at)
+                    ]
+                    return output
     except Exception:
         _LOG.warning("Telegram shadow report unavailable")
     return {"status": "UNAVAILABLE", "rows": []}

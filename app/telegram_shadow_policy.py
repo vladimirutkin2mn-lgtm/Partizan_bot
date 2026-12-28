@@ -100,3 +100,24 @@ def decide(
     if reserve:
         return result("VERIFY", reason) if verify == "QUEUED" else result("WAIT", "VERIFY_BLOCKED")
     return result("COLLECT", reason) if collect == "QUEUED" else result("WAIT", "COLLECT_BLOCKED")
+
+
+def expand(*, stage, reserve, pending, batch_size, collect, verify, minutes_left, lead_minutes, paused):
+    """Seek new communities until the observation ends, independent of publication inventory."""
+    if stage not in ("ADAPTIVE", "WEB") or type(paused) is not bool:
+        raise ValueError("Invalid discovery stage")
+    if (any(type(n) is not int or n < 0 for n in (reserve, pending, batch_size, lead_minutes))
+            or not batch_size or not lead_minutes or type(minutes_left) is not int):
+        raise ValueError("Invalid discovery limits")
+    if paused:
+        return "WAIT", "FLOOD_WAIT"
+    if minutes_left < lead_minutes:
+        return "WAIT", "TOO_LATE"
+    if stage == "ADAPTIVE":
+        # Intent only. The actual round also needs a fresh topic and transport permission.
+        return "ADAPT", "EXPAND"
+    if pending >= batch_size:
+        return "WAIT", "PENDING"
+    if reserve:
+        return ("VERIFY", "EXPAND") if verify == "QUEUED" else ("WAIT", "VERIFY_BLOCKED")
+    return ("COLLECT", "EXPAND") if collect == "QUEUED" else ("WAIT", "COLLECT_BLOCKED")

@@ -86,7 +86,7 @@ from app.telegram_search_requests import (
     SEARCH_LOCK,
     TelegramSearchRequests,
 )
-from app.telegram_search_shadow import finish_adaptive, initial_binding, observe_adaptive
+from app.telegram_search_shadow import eligible_peers, finish_adaptive, initial_binding, observe_adaptive
 from app.telegram_search_surfaces import missing_surfaces, target_language_allowed
 from app.telegram_searxng import scheduled_scope
 from app.telegram_sender_formats import reconcile_reviewed_sender
@@ -170,6 +170,8 @@ class _RefreshPreflight:
     current: dict[str, TelegramOpportunityPreflightResult] = field(default_factory=dict)
     selection: TelegramTargetSelection | None = None
     eligible_channel_peers: set[int] = field(default_factory=set)
+    measure_communities: bool = False
+    shadow_peers: tuple[set[int | None], set[int | None]] | None = None
     contextual_replies: dict[str, str] = field(default_factory=dict)
     group_evidence: dict[UUID, tuple[str, int | None]] = field(default_factory=dict)
     checked_messages: dict[str, tuple[int, str]] = field(default_factory=dict)
@@ -194,6 +196,7 @@ class _RefreshPreflight:
             self.current.clear()
             self.selection = None
             self.eligible_channel_peers.clear()
+            self.shadow_peers = None
 
 
 class AutonomousOpportunityRefreshService:
@@ -386,7 +389,10 @@ class AutonomousOpportunityRefreshService:
                     "community_policies": distribution_control_plane_service.list_policies(),
                     "campaign_slots": distribution_control_plane_service.list_campaign_slots(),
                 }
-                preflight = _RefreshPreflight()
+                observation = None
+                preflight = _RefreshPreflight(
+                    measure_communities=bool(shadow_binding and shadow_binding.expansion),
+                )
                 if project_id is not None:
                     distribution = await self._check_round(project_id, candidate, distribution, preflight)
                     draftable_count = self._draftable_count(
@@ -400,7 +406,6 @@ class AutonomousOpportunityRefreshService:
                         "discover_with_hints",
                         None,
                     )
-                    observation = None
                     if shadow_binding and callable(discover_with_hints):
                         observation = observe_adaptive(
                             self._store, key, str(project_id), preflight.selection, datetime.now(UTC),
@@ -458,8 +463,6 @@ class AutonomousOpportunityRefreshService:
                             product, candidate, distribution, preflight, planning_inputs,
                         )
                         gaps = preflight.surface_gaps(candidate)
-                    if observation is not None:
-                        finish_adaptive(self._store, observation, adaptive_rounds > 1, datetime.now(UTC))
                     if draftable_count >= TARGET_READY_TELEGRAM_OPPORTUNITIES and not gaps:
                         adaptive_stop_reason = "TARGET_READY_REACHED"
                     elif adaptive_rounds >= MAX_ADAPTIVE_DISCOVERY_ROUNDS:
@@ -621,6 +624,9 @@ class AutonomousOpportunityRefreshService:
                                 previous=previous, source_retry_at=source_retry_at)
             else:
                 self._store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, key, record)
+            if observation is not None:
+                finish_adaptive(self._store, observation, adaptive_rounds > 1, completed_at,
+                                record=record, peers=preflight.shadow_peers)
             if project_id is not None and plays and record["telegram_play_ids"]:
                 restore_channel_comments(self._store, project_id, candidate.product_id, preflight, record)
                 restore_group_reviews(self._store, project_id, candidate.product_id, record)
@@ -991,6 +997,8 @@ class AutonomousOpportunityRefreshService:
             peer for _, _, row, peer in targets.values()
             if peer and row.mode == "CHANNEL_COMMENT" and row.access == "READY" and row.reason == "ELIGIBLE"
         }
+        if preflight.measure_communities:
+            preflight.shadow_peers = eligible_peers(targets, qualified)
         return trace.eligible_count
 
     def _record_plan_decisions(self, product_id, mandate, plays, targets, planning_inputs) -> None:

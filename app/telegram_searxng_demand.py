@@ -12,6 +12,8 @@ from app.runtime_store import RuntimeStateStore
 from app.telegram_search_requests import REFRESH_NAMESPACE
 from app.telegram_target_selection import TelegramTargetSelection
 
+VERIFICATION_BATCH = 3
+
 
 @dataclass(frozen=True, slots=True)
 class Demand:
@@ -28,7 +30,7 @@ class Demand:
     @property
     def needed(self) -> int:
         """Shared verification allowance, independent of the free collection queue."""
-        return max(0, min(3, self.daily - self.ready))
+        return max(0, min(VERIFICATION_BATCH, self.daily - self.ready))
 
 
 def _stock(selection: TelegramTargetSelection) -> dict[str, int]:
