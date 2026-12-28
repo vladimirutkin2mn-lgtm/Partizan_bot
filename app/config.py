@@ -52,6 +52,8 @@ class Settings(BaseSettings):
     telegram_catalog_discovery_enabled: bool = False
     # The private SearXNG service is supplied by Compose. No public endpoint fallback.
     telegram_searxng_enabled: bool = False
+    # A finite, operator-supplied comparison plan. No execution rights or automatic defaults.
+    telegram_search_shadow_json: SecretStr | None = Field(default=None, repr=False, exclude=True)
     telegram_paid_discovery_enabled: bool = False
     # Validate this optional restriction at the reservation boundary. A bad value
     # blocks paid Telegram research without preventing the other services starting.

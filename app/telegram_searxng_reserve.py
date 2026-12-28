@@ -71,6 +71,13 @@ def verification_plan(store, candidate, prior, now):
         return "WAITING", 0
     if prior.get("released_for") == candidate.measured_at:
         return "AWAITING_SCAN", 0
+    pending = pending_checks(store, candidate, now, limit=candidate.demand.needed)
+    if pending >= candidate.demand.needed:
+        return "PENDING_CHECKS", 0
+    return "QUEUED", candidate.demand.needed - pending
+
+
+def pending_checks(store, candidate, now, *, limit):
     registry = TelegramCommunityRegistry(store)
     restrictions = TelegramCommunityRestrictionMemory(store)
     # Bound pending work without permanently blocking the queue on a dead
@@ -83,9 +90,9 @@ def verification_plan(store, candidate, prior, now):
                 and meta.get("native_research_status") == "NOT_CHECKED"
                 and meta.get("handle") and not restrictions.get(candidate.project, meta["handle"])):
             pending += 1
-            if pending >= candidate.demand.needed:
-                return "PENDING_CHECKS", 0
-    return "QUEUED", candidate.demand.needed - pending
+            if pending >= limit:
+                break
+    return pending
 
 
 def release(store, candidate, prior, now):
