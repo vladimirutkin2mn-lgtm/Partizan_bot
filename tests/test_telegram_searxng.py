@@ -64,16 +64,17 @@ def _measure(store, product, project, now, ready=0, *, pending_groups=0):
         trace.include(("CHANNEL_COMMENT", str(i)), TelegramSelectionRow(
             handle=f"post_{i}", mode="CHANNEL_COMMENT", access="READY", reason="ELIGIBLE",
         ))
+    # These scheduling fixtures have no review actions. Model groups still awaiting
+    # drafting with fresh evidence. Real pending actions are exercised in test_telegram_publication_stock.
     for i in range(pending_groups):
         trace.include(("STANDALONE_POST", str(i)), TelegramSelectionRow(
-            handle=f"group_{i}", mode="STANDALONE_POST", access="READY", reason="PENDING",
-            draft_reason="RECENT",
+            handle=f"group_{i}", mode="STANDALONE_POST", access="READY",
+            reason="ELIGIBLE",
         ))
     store.put(REFRESH_NAMESPACE, str(product.id), {
         "product_id": str(product.id), "telegram_preflight_project_id": str(project), "status": "REFRESHED",
-        "telegram_draftable_target_count": ready, "telegram_target_selection": trace.snapshot().model_dump(
-            mode="json",
-        ),
+        "telegram_draftable_target_count": trace.eligible_count,
+        "telegram_target_selection": trace.snapshot().model_dump(mode="json"),
         "last_success_at": now.isoformat(), "attempted_at": now.isoformat(),
         "telegram_searxng_scope": scheduled_scope(store, product.id, project, now),
     })

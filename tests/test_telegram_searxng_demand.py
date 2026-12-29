@@ -50,7 +50,7 @@ def context():
     (0, 3, 3, ("CHANNEL",), 0),
     (4, 0, 2, ("GROUP",), 0),
     (5, 1, 3, (), 0),
-    (52, 5, 10, (), 0),
+    (45, 5, 10, (), 0),
 ])
 def test_stock_separates_collection_from_verification(context, channels, groups, daily, gaps, needed):
     rows = [_target(f"channel_{i}") for i in range(channels)]
@@ -62,7 +62,7 @@ def test_stock_separates_collection_from_verification(context, channels, groups,
     assert demand.ready == channels + groups
 
 
-def test_budget_estimate_counts_current_review_work_once_and_only_for_allowed_formats(context):
+def test_unverified_reservations_are_not_confirmed_supply_or_evidence_of_shortage(context):
     rows = [
         _target("open_post"),
         _target("restored_post", reason="PENDING", comment_review="RESTORED"),
@@ -76,9 +76,21 @@ def test_budget_estimate_counts_current_review_work_once_and_only_for_allowed_fo
         _target("held_group", "GROUP_REPLY", "PENDING"),
     ]
     _save(context["store"], context["product_id"], context["project_id"], rows, 5)
-    assert demand_for(**context, now=NOW, allowed=BOTH) == Demand(BOTH, 2, 2, 5)
-    assert demand_for(**context, now=NOW, allowed=("CHANNEL",)) == Demand(("CHANNEL",), 2, 0, 5)
-    assert demand_for(**context, now=NOW, allowed=("GROUP",)) == Demand(("GROUP",), 0, 2, 5)
+    for allowed, channels, groups in [(BOTH, 1, 0), (("CHANNEL",), 1, 0), (("GROUP",), 0, 0)]:
+        demand = demand_for(**context, now=NOW, allowed=allowed)
+        assert (demand.channels, demand.groups) == (channels, groups)
+        assert demand.stock.partial and demand.needed == 0
+        assert all(t.surface in allowed for t in demand.stock.targets)
+        assert len([t for t in demand.stock.targets if t.handle == "held_group"]) == int("GROUP" in allowed)
+
+
+def test_truncated_scan_does_not_authorize_more_research(context):
+    rows = [_target(f"channel_{i}") for i in range(52)]
+    rows += [_target(f"group_{i}", "GROUP_REPLY") for i in range(5)]
+    _save(context["store"], context["product_id"], context["project_id"], rows, 10)
+    demand = demand_for(**context, now=NOW, allowed=BOTH)
+    assert demand.stock.partial and demand.needed == 0
+    assert demand.stock.count("CHANNEL") == 50
 
 
 @pytest.mark.parametrize("change", [

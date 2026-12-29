@@ -133,7 +133,7 @@ def scheduled_scope(store, product_id, project_id, now):
     return None
 
 
-def _candidate(store, key, now):
+def _candidate(store, key, now, *, explain=False):
     run = store.get(REFRESH_NAMESPACE, key) or {}
     project = run.get("telegram_preflight_project_id")
     if not project or not run.get("telegram_searxng_scope"):
@@ -142,7 +142,7 @@ def _candidate(store, key, now):
     if not ctx or ctx.scope != run["telegram_searxng_scope"]:
         return None
     demand = demand_for(store, product_id=key, project_id=project, allowed=ctx.allowed, now=now)
-    if demand is None:
+    if demand is None or (not explain and demand.stock and demand.stock.partial):
         return None
     return _Candidate(key, project, ctx.scope, ctx.product, ctx.segments, ctx.languages, ctx.allowed,
                       demand, run["last_success_at"])
@@ -152,7 +152,7 @@ def _scheduled(store, key, prior, now, *, action):
     """Bind an actual worker turn. An expired tag never falls back to a regular search."""
     from app import telegram_search_ab as ab
 
-    candidate = _candidate(store, key, now)
+    candidate = _candidate(store, key, now, explain=action == "PLAN")
     if not candidate:
         return None
     run = store.get(REFRESH_NAMESPACE, key) or {}
@@ -279,6 +279,9 @@ def current_plan(store, product_id, project_id, *, now, paused=False):
         if (type(size) is not int or not isinstance(entries, list)
                 or size != len(entries) or not 0 <= size <= CAPACITY):
             return blocked("UNAVAILABLE")
+        stock = candidate.demand.stock
+        if stock and stock.partial:
+            return {**blocked("UNAVAILABLE"), "stock": stock.public(), "reserve_size": size}
         service = store.get(SEARXNG_SERVICE, "instance") or {}
         due = max(project_due(prior), service_due(service, now))
         collection = _collection_status(candidate, state, now, due)
@@ -290,6 +293,8 @@ def current_plan(store, product_id, project_id, *, now, paused=False):
             "collection": collection, "verification": verification,
             "formats": list(demand.gaps), "daily": demand.daily, "reserve_size": size,
         }
+        if stock:
+            plan["stock"] = stock.public()
         # A disabled format or a truncated list of pending items cannot prove a zero.
         if not run["telegram_target_selection"]["partial"]:
             if "CHANNEL" in candidate.allowed:
@@ -373,7 +378,7 @@ class SearxngExpansion:
                                                   action="VERIFY") == ctx
 
                             release(self._store, candidate, state, at,
-                                    guard=authorized if candidate.window else None)
+                                    guard=authorized)
                             if candidate.window and candidate.window.arm == "B":
                                 continue  # Verification takes the entire B turn.
                             prior = self._store.get(SEARXNG_RUN, key)
