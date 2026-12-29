@@ -335,8 +335,11 @@
     TELEGRAM_CONNECTION_FAILED: ['Could not connect to Telegram.', 'Не удалось подключиться к Telegram.'],
     PREFLIGHT_UNAVAILABLE: ['The access check was unavailable for this format.', 'Для этого формата проверка доступа была недоступна.'],
   };
-  const accessFailureLabel = (code, localize = tr) => typeof code === 'string' && Object.hasOwn(accessFailures, code)
-    ? localize(...accessFailures[code]) : '';
+  const accessFailureLabel = (code, stars, localize = tr) => {
+    const reason = window.PartizanChannels?.priceNotice?.(code, stars)
+      || (typeof code === 'string' && Object.hasOwn(accessFailures, code) && accessFailures[code]);
+    return reason ? localize(...reason) : '';
+  };
   const channelReasons = {
     ...accessFailures,
     ACCOUNT_UNVERIFIED: ['A saved restriction needs to be checked for the current account.', 'Нужно проверить, действует ли прежнее ограничение для этого аккаунта.'],
@@ -418,7 +421,7 @@
     const name = tr('Target ', 'Цель ') + (index + 1) + (validHandle ? ' · @' + handle : '');
     const mode = targetLabel(targetModes, item?.mode, tr('Format unknown', 'Формат неизвестен'));
     const access = targetLabel(targetAccess, item?.access, tr('Access unknown', 'Нет данных о доступе'));
-    const failure = item?.access === 'PRECHECK_FAILED' ? accessFailureLabel(item.access_failure) : '';
+    const failure = item?.access === 'PRECHECK_FAILED' ? accessFailureLabel(item.access_failure, item.required_stars) : '';
     const channel = item?.mode === 'CHANNEL_COMMENT';
     const explanation = channel && validHandle && channelReason(item.channel_reason);
     const reason = explanation ? tr(...explanation) : channel && item.reason === 'PENDING'
@@ -1525,7 +1528,7 @@
       const accessLabel = ({BLOCKED:'Writing blocked', RECHECK_REQUIRED:'Access needs review', JOIN_REQUIRED:'Join needed', READY:'Saved access check'})[item.write_access_state] || 'Access not confirmed';
       const accessDetail = item.write_access_detail || 'Writing access for the connected account has not been confirmed.';
       const failure = item.write_access_state === 'RECHECK_REQUIRED'
-        ? accessFailureLabel(item.write_access_failure, (en, ru) =>
+        ? accessFailureLabel(item.write_access_failure, item.required_stars, (en, ru) =>
           `<p class="tg-community-note" data-i18n="${escapeHtml(ru)}">${escapeHtml(en)}</p>`) : '';
       const access = explanation ? `<div class="tg-community-write-access" aria-label="Writing access">
         <strong data-i18n="Почему недоступен комментарий">Why commenting is unavailable</strong>
@@ -1780,7 +1783,11 @@
       window.clearTimeout(manualTimer);
       communitiesTab = 'saved';
       targetsSnapshot = null;
-      activitySnapshot = null; workspaceSnapshot = null; renderActivityStatus();
+      activitySnapshot = null;
+      // The first project poll can run after workspace-ready on a URL with no
+      // project parameter. Preserve that project's freshly loaded pause state.
+      if (workspaceSnapshot?.projectId !== projectId) workspaceSnapshot = null;
+      renderActivityStatus();
       [PANEL_ID, RESEARCH_PANEL_ID, DISCOVERY_PANEL_ID, COMMUNITIES_PANEL_ID].forEach(id => document.getElementById(id)?.classList.add('hidden'));
     }
     lastProjectId = projectId;

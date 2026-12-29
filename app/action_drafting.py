@@ -56,6 +56,7 @@ from app.publication_ratings import rating_examples
 from app.reddit_research import action_target_is_fresh
 from app.runtime_store import get_runtime_store
 from app.schemas import ProductProfileView, product_prompt_facts
+from app.telegram_group_cadence import require_group_draft_cadence
 from app.telegram_group_draft_history import TelegramGroupReviewChanged, pending_group_review_opportunities
 from app.telegram_group_draft_scope import TelegramGroupDraftScope, current_group_draft_opportunity
 from app.telegram_message_precheck import precheck_telegram_target
@@ -1012,6 +1013,14 @@ class DistributionActionDraftingService:
                 project_id, play.action_type, str(target), metadata,
             )
 
+    def _check_group_cadence(self, product_id, play, opportunity, project_id, scope=None):
+        if play.platform == "TELEGRAM" and play.action_type in {"REPLY", "STANDALONE_POST"}:
+            require_group_draft_cadence(
+                self._publisher_access.store, project_id or self._publisher_access.project_id(product_id),
+                product_id, play.action_type, opportunity.metadata,
+                account_id=scope.telegram_user_id if scope else None,
+            )
+
     async def _compose_single(
         self,
         product: ProductProfileView,
@@ -1026,6 +1035,7 @@ class DistributionActionDraftingService:
         if review_scope and str(target.url or "").rstrip("/").casefold() != review_scope.target_url:
             raise TelegramGroupReviewChanged("Telegram group draft target changed")
         self._require_unprocessed_telegram_target(product, play, target, opportunity, review_scope)
+        self._check_group_cadence(product.id, play, opportunity, project_id, review_scope)
         policy = self._applied_policy(play, opportunity)
         selected_project = self._voice_project_for_draft(
             product.id, play.platform, project_id=project_id
@@ -1176,6 +1186,7 @@ class DistributionActionDraftingService:
             distribution_execution_service.require_active_slot(product.id, play)
         target = self._selector.select(play, opportunity)
         self._require_unprocessed_telegram_target(product, play, target, opportunity)
+        self._check_group_cadence(product.id, play, opportunity, project_id)
         policy = self._applied_policy(play, opportunity)
         template = next(item for item in TACTIC_CATALOG if item.tactic_id == play.tactic_id)
         briefs = conversion_scenario_planner.variants(

@@ -1440,6 +1440,27 @@ test('Home renders recorded daily customers and uses the same total-cost numerat
   assert.deepEqual(ui.errors, []);
 });
 
+test('Home preserves a loaded pause on the first discovery poll and clears it on a project change', async t => {
+  let pollProject;
+  const ui = await open('/workspace', {beforeScripts(w) {
+    const interval = w.setInterval.bind(w);
+    w.setInterval = (callback, delay, ...args) => {
+      if (delay === 1500) { pollProject = callback; return 0; }
+      return interval(callback, delay, ...args);
+    };
+  }});
+  t.after(ui.close);
+  const {w,d} = ui;
+  assert.match(d.getElementById('growth-run-title').textContent, /paused/);
+  pollProject(); await flush(); await flush();
+  assert.match(d.getElementById('growth-run-title').textContent, /paused/);
+  w.history.replaceState({}, '', '/workspace?project=other');
+  pollProject(); await flush(); await flush();
+  assert.doesNotMatch(d.getElementById('growth-run-title').textContent, /paused/);
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
 test('workspace refresh replaces old result measurements rather than leaving the last project totals', async t => {
   const ui = await open('/workspace'); t.after(ui.close);
   const data = structuredClone(fixture);
@@ -5611,4 +5632,218 @@ test('SearXNG worker in Activity distinguishes reserve, queued addresses and err
   assert.match(checks()[1],/Поисковая система ограничила частоту запросов.*Пауза поисковой системы до.*12:00 МСК/s);
   assert.doesNotMatch(checks()[1],/Найдено публичных адресов|Добавлено в резерв/);
   assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+const groupDelivery = {
+  ...reviewComment, action_type:'STANDALONE_POST', target_url:'https://t.me/studio_one',
+  review_destination_title:'Design studio', prepared_at:'2026-12-28T20:27:21Z',
+};
+test('Telegram group delivery distinguishes lookalike names, cooldown, paid chat and safe draft controls', async t => {
+  let actions = [
+    {...groupDelivery, action_id:'recent', last_group_publication_at:'2026-12-28T20:22:13Z',
+      delivery_status:'COOLDOWN', delivery_retry_at:'2026-12-31T20:22:13Z', review_publish_allowed:false},
+    {...groupDelivery, action_id:'paid', target_url:'https://t.me/studio_two/162', action_type:'REPLY',
+      delivery_status:'PAID_MESSAGE_REQUIRED', delivery_stars:200, review_publish_allowed:false},
+    {...groupDelivery, action_id:'private', target_url:'https://t.me/+PrivateValue', delivery_status:'MESSAGE_PRICE_UNKNOWN',
+      delivery_stars:'<b>unsafe</b>', review_publish_allowed:false},
+  ];
+  const ui = await reviewFixture(() => actions); t.after(ui.close);
+  const {w,d} = ui;
+  const row = id => d.querySelector('#workspace-review-queue [data-review-community-action="'+id+'"]').closest('article');
+  assert.match(row('recent').textContent, /@studio_one.*Last published.*28 Dec.*23:22 MSK.*31 Dec.*23:22:13 MSK/s);
+  assert.match(row('paid').textContent, /@studio_two.*200 Stars/s);
+  assert.doesNotMatch(row('paid').textContent,/23:22/);
+  assert.doesNotMatch(row('private').textContent,/PrivateValue|unsafe/);
+  assert.equal(d.getElementById('task-review-badge').hidden,true);
+  row('recent').querySelector('button').click();
+  assert.match(d.getElementById('community-action-policy-note').textContent,/31 Dec.*23:22:13 MSK/);
+  assert.equal(d.getElementById('community-action-publish').hidden,true);
+  assert.equal(d.getElementById('community-action-skip').hidden,false);
+  d.getElementById('community-action-close').click();
+  const picker = d.getElementById('partizan-ui-language');
+  picker.value='ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
+  assert.match(row('paid').textContent,/200 звёзд/);
+  assert.match(row('recent').textContent,/31 дек.*23:22:13 МСК/);
+  assert.match(d.querySelector('[data-action-id="paid"]').textContent,/200 звёзд/);
+  actions = [{...groupDelivery, action_id:'recent'}];
+  newReviewCheck(w,'2027-01-01T10:00:00Z'); await flush(); await flush();
+  assert.equal(row('recent').dataset.draftState,'ready');
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('Telegram group delivery protects unknown outcomes even after a plan change and invalidates earlier consent', async t => {
+  let actions = [groupDelivery];
+  const ui = await reviewFixture(() => actions); t.after(ui.close);
+  const {w,d} = ui, queue=d.getElementById('workspace-review-queue');
+  queue.querySelector('button').click();
+  d.getElementById('community-action-confirm').click();
+  actions = [{...groupDelivery,action_status:'APPROVED',execution_outcome:'IN_PROGRESS',review_close_allowed:true}];
+  newReviewCheck(w,'2026-12-28T21:00:00Z'); await flush(); await flush();
+  assert.equal(d.getElementById('community-action-publish').hidden,true);
+  assert.equal(d.getElementById('community-action-confirm').checked,false);
+  assert.equal(d.getElementById('task-review-badge').hidden,true);
+  d.getElementById('community-action-close').click();
+  queue.querySelector('button').click();
+  for (const id of ['publish','skip','save','confirm-label']) assert.equal(d.getElementById('community-action-'+id).hidden,true);
+  d.getElementById('community-action-close').click();
+  actions=[{...actions[0], saved_from_previous_plan:true, review_queue_eligible:false, delivery_status:'DELIVERY_UNKNOWN'}];
+  newReviewCheck(w,'2026-12-29T08:00:00Z'); await flush(); await flush();
+  const previous = d.getElementById('review-previous-drafts');
+  assert.match(previous.textContent,/@studio_one.*Delivery unconfirmed/s);
+  assert.match(d.querySelector('[data-action-id="sample-comment"]').textContent,/Delivery unconfirmed/);
+  assert.doesNotMatch(d.querySelector('[data-action-id="sample-comment"]').textContent,/has not been sent/);
+  previous.querySelector('button').click();
+  assert.match(d.getElementById('community-action-policy-note').textContent,/Do not send again/);
+  for (const id of ['publish','skip','save','confirm-label']) assert.equal(d.getElementById('community-action-'+id).hidden,true);
+  assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
+});
+
+test('Telegram group delivery lets an owner close only an eligible old approval without sending', async t => {
+  const action={...groupDelivery, action_status:'APPROVED', saved_from_previous_plan:true, review_queue_eligible:false,
+    review_publish_allowed:false, review_edit_allowed:false, review_close_allowed:true, delivery_status:'NOT_SENT'};
+  const ui=await open('/workspace',{query:'?project=project-1',respond:manageRespond(manageChannels(),call=>{
+    if(call.url.endsWith('/community-actions'))return [action];
+    if(call.method==='PATCH'&&call.url.endsWith('/draft')){Object.assign(action,{review_close_allowed:false,action_status:'SKIPPED'});return {};}
+  })}); t.after(ui.close);
+  const {d}=ui, previous=d.getElementById('review-previous-drafts');
+  assert.match(previous.textContent,/No publication confirmed/);
+  previous.querySelector('button').click();
+  assert.equal(d.getElementById('community-action-edit'),null);
+  assert.equal(d.getElementById('community-action-publish').hidden,true);
+  const close=d.getElementById('community-action-skip');
+  assert.equal(close.hidden,false);
+  assert.equal(close.textContent,'Close without sending');
+  assert.match(d.getElementById('community-action-policy-note').textContent,/history/);
+  close.click();close.click();await flush();await flush();
+  assert.deepEqual(mutations(ui).map(c=>[c.method,c.url,c.body]),[
+    ['PATCH','/customer/workspace/project-1/telegram/actions/sample-comment/draft',{
+      expected_target_url:action.target_url,expected_content_text:action.content_text,edited_text:null,close_without_sending:true}],
+  ]);
+  assert.equal(previous.hidden,true);
+  assert.deepEqual(ui.errors,[]);
+});
+
+test('Telegram group delivery refreshes a rejected approval and never retries the send',async t=>{
+  const action={...groupDelivery, action_id:'paused'};
+  const ui=await open('/workspace',{query:'?project=project-1',
+    fail:{'/customer/workspace/project-1/telegram/actions/paused/publish':409},
+    respond:manageRespond(manageChannels(),call=>{
+      if(call.url.endsWith('/telegram/connection'))return {status:'ACTIVE',telegram_user_id:27};
+      if(call.url.endsWith('/community-actions'))return [action];
+      if(call.url.endsWith('/publish'))Object.assign(action,{action_status:'APPROVED',review_publish_allowed:false,
+        delivery_status:'COOLDOWN',delivery_retry_at:'2026-12-28T21:52:13Z'});
+    })}); t.after(ui.close);
+  const {d}=ui;
+  d.querySelector('#workspace-review-queue button').click();
+  d.getElementById('community-action-confirm').click();d.getElementById('community-action-publish').click();
+  await flush();await flush();
+  assert.match(d.getElementById('community-action-result').textContent,/00:52:13 MSK/);
+  assert.match(d.getElementById('workspace-review-queue').textContent,/00:52:13 MSK/);
+  assert.equal(d.getElementById('community-action-publish').hidden,true);
+  assert.deepEqual(mutations(ui).map(c=>c.method),['POST']);assert.deepEqual(ui.errors,[]);
+});
+
+test('Telegram group delivery in registry and search separates paid chat from access checks', async t=>{
+  const activity=activityExample();
+  const targets=['PAID_MESSAGE_REQUIRED','MESSAGE_PRICE_UNKNOWN'].map((code,i)=>({
+    handle:'studio_'+i, mode:'STANDALONE_POST', access:'PRECHECK_FAILED', reason:'PRECHECK_FAILED',
+    access_failure:code, required_stars:i?'<script>unsafe</script>':200}));
+  const ui=await open('/workspace',{query:'?project=project-1',fixture:acquisitionFixture(),respond:call=>{
+    if(call.url.endsWith('/telegram-communities')) return targets.map(row=>({
+      community_id:row.handle, title:row.handle, audience_decision:'CONFIRMED', group_suitability:'ELIGIBLE',
+      write_access_state:'RECHECK_REQUIRED',write_access_failure:row.access_failure, required_stars:row.required_stars}));
+    if(call.url.endsWith('/telegram-discovery')) return {activity,stages:[],latest_search:{
+      completed_at:activity.last_success_at,draftable_targets:0,access:{checked:2,ready:0,excluded:2,join_required:0},
+      target_selection:{total:2,partial:false,targets}}};
+  }});t.after(ui.close);
+  for(const node of ui.d.querySelectorAll('#tg-saved-list,[data-target-selection]')){
+    assert.match(node.textContent,/200 Stars/);assert.match(node.textContent,/verify the message price/);
+    assert.doesNotMatch(node.textContent,/unsafe|PAID_MESSAGE_REQUIRED|MESSAGE_PRICE_UNKNOWN/);
+  }
+  assert.deepEqual(mutations(ui),[]);assert.deepEqual(ui.errors,[]);
+});
+
+test('Telegram group delivery never repeats a refused closure or offers another send',async t=>{
+  const action={...groupDelivery,action_status:'APPROVED',review_publish_allowed:false,
+    review_edit_allowed:false,review_close_allowed:true,delivery_status:'PAID_MESSAGE_REQUIRED',delivery_stars:200};
+  const ui=await open('/workspace',{query:'?project=project-1',
+    fail:{'/customer/workspace/project-1/telegram/actions/sample-comment/draft':409},
+    respond:manageRespond(manageChannels(),call=>{
+      if(call.url.endsWith('/telegram/connection'))return {status:'ACTIVE',telegram_user_id:27};
+      if(call.url.endsWith('/community-actions'))return [action];
+      if(call.method==='PATCH')Object.assign(action,{review_close_allowed:false,delivery_status:'DELIVERY_UNKNOWN'});
+    })}); t.after(ui.close);
+  const {d}=ui,close=()=>d.getElementById('community-action-skip');
+  d.querySelector('#workspace-review-queue button').click();
+  assert.match(d.getElementById('community-action-policy-note').textContent,/200 Stars/);
+  close().click();await flush();await flush();close().click();await flush();
+  assert.match(d.getElementById('community-action-result').textContent,/Closure unconfirmed/);
+  assert.match(d.getElementById('workspace-review-queue').textContent,/Do not send again/);
+  assert.equal(close().hidden,true);
+  assert.equal(d.getElementById('community-action-publish').hidden,true);
+  assert.deepEqual(mutations(ui).map(c=>c.method),['PATCH']);assert.deepEqual(ui.errors,[]);
+});
+
+test('Telegram group delivery reads only the known price fields from a failed receipt', async t=>{
+  const action={...groupDelivery};
+  const ui=await open('/workspace',{query:'?project=project-1',respond:manageRespond(manageChannels(),call=>{
+    if(call.url.endsWith('/telegram/connection'))return {status:'ACTIVE',telegram_user_id:27};
+    if(call.url.endsWith('/community-actions'))return [action];
+    if(call.url.endsWith('/publish')){
+      Object.assign(action,{action_status:'APPROVED',review_publish_allowed:false,delivery_status:'PAID_MESSAGE_REQUIRED',
+        delivery_stars:200,review_close_allowed:true,execution_outcome:'FAILED',execution_message:'sensitive detail'});
+      return {outcome:'FAILED',metadata:{error_code:'PAID_MESSAGE_REQUIRED',required_stars:200,raw:'sensitive detail'}};
+    }
+  })}); t.after(ui.close);
+  const {d}=ui;
+  d.querySelector('#workspace-review-queue button').click();
+  d.getElementById('community-action-confirm').click();d.getElementById('community-action-publish').click();
+  await flush();await flush();
+  assert.match(d.getElementById('community-action-result').textContent,/200 Stars/);
+  assert.match(d.getElementById('workspace-review-queue').textContent,/200 Stars/);
+  assert.equal(d.getElementById('community-action-publish').hidden,true);
+  assert.doesNotMatch(d.body.textContent,/sensitive detail/);
+  assert.deepEqual(mutations(ui).map(c=>c.method),['POST']);assert.deepEqual(ui.errors,[]);
+});
+
+test('Telegram group delivery drops a late receipt after switching projects', async t=>{
+  let finish;
+  const receipt=new Promise(resolve=>{finish=resolve;});
+  const ui=await open('/workspace',{query:'?project=project-1',respond:manageRespond(manageChannels(),call=>{
+    if(call.url.endsWith('/telegram/connection'))return {status:'ACTIVE',telegram_user_id:27};
+    if(call.url.endsWith('/community-actions'))return [groupDelivery];
+    if(call.url.endsWith('/publish'))return receipt;
+  })}); t.after(ui.close);
+  const {w,d}=ui;
+  d.querySelector('#workspace-review-queue button').click();
+  d.getElementById('community-action-confirm').click();d.getElementById('community-action-publish').click();
+  await flush();
+  w.history.replaceState({},'', '/workspace?project=other');
+  w.dispatchEvent(new w.CustomEvent('partizan:workspace-loading',{detail:{projectId:'other'}}));
+  finish({outcome:'EXECUTED',executed_url:'https://t.me/studio_one/75'});
+  await flush();await flush();
+  assert.equal(d.getElementById('community-action-modal'),null);
+  assert.doesNotMatch(d.body.textContent,/studio_one\/75/);
+  assert.deepEqual(mutations(ui).map(c=>c.method),['POST']);assert.deepEqual(ui.errors,[]);
+});
+
+test('Telegram group delivery applies an unresolved server check after an ambiguous failure', async t=>{
+  const action={...groupDelivery};
+  const ui=await open('/workspace',{query:'?project=project-1',respond:manageRespond(manageChannels(),call=>{
+    if(call.url.endsWith('/telegram/connection'))return {status:'ACTIVE',telegram_user_id:27};
+    if(call.url.endsWith('/community-actions'))return [action];
+    if(call.url.endsWith('/publish')){
+      Object.assign(action,{action_status:'APPROVED',review_publish_allowed:false,
+        delivery_status:'DELIVERY_UNKNOWN',execution_outcome:'FAILED'});
+      return {outcome:'FAILED',metadata:{provider_error_type:'sensitive detail'}};
+    }
+  })}); t.after(ui.close);
+  const {d}=ui;
+  d.querySelector('#workspace-review-queue button').click();
+  d.getElementById('community-action-confirm').click();d.getElementById('community-action-publish').click();
+  await flush();await flush();
+  assert.match(d.getElementById('community-action-result').textContent,/Do not send again/);
+  assert.equal(d.getElementById('community-action-publish').hidden,true);
+  assert.doesNotMatch(d.body.textContent,/sensitive detail/);
+  assert.deepEqual(mutations(ui).map(c=>c.method),['POST']);assert.deepEqual(ui.errors,[]);
 });

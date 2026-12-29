@@ -17,6 +17,7 @@ from app.telegram_access_failure import AccessFailure, access_failure_code
 from app.telegram_client_publishing import customer_telegram_client_publish_service
 from app.telegram_comment_access import _send_messages_blocked, preflight_comment_access
 from app.telegram_community_restrictions import telegram_community_restriction_memory
+from app.telegram_paid_messages import group_message_price, star_amount
 from app.telegram_participation_target import TelegramParticipationMode, channel_post_fingerprint
 from app.telegram_public_post_links import referenced_public_posts
 from app.telegram_research import (
@@ -74,6 +75,9 @@ class TelegramOpportunityPreflightResult:
     latest_comment_post: str | None = field(default=None, repr=False, compare=False)
     newer_group_message: GroupMessageSnapshot | None = field(default=None, repr=False, compare=False)
 
+    required_stars: int | None = None
+    peer_id: int | None = field(default=None, repr=False, compare=False)
+
     @property
     def execution_ready(self) -> bool:
         return self.status == "READY"
@@ -92,6 +96,8 @@ class TelegramOpportunityPreflightResult:
             payload["linked_chat_id"] = self.linked_chat_id
         if self.reason is not None:
             payload["reason"] = self.reason
+        if self.required_stars:
+            payload["required_stars"] = self.required_stars
         if self.action_target_mode is not None:
             payload["action_target_mode"] = self.action_target_mode
         return payload
@@ -256,8 +262,7 @@ class TelegramOpportunityPreflightService:
             entity = await client.get_entity(f"@{handle}")
             if bool(getattr(entity, "megagroup", False)):
                 stage = "MEMBERSHIP_LOOKUP_FAILED"
-                status, reason = await self._group_write_status(client, entity)
-                return TelegramOpportunityPreflightResult(status=status, handle=handle, reason=reason)
+                return await self._group_result(client, entity, handle)
             stage = "DISCUSSION_LOOKUP_FAILED"
             access = await self._access_checker(client, entity)
             status, reason = _discussion_result(access)
@@ -266,6 +271,8 @@ class TelegramOpportunityPreflightService:
                 handle=handle,
                 reason=reason,
                 linked_chat_id=getattr(access, "linked_chat_id", None),
+                required_stars=star_amount(getattr(access, "required_stars", None)),
+                peer_id=getattr(entity, "id", None),
             )
         except Exception as exc:
             return _check_error(exc, stage, handle)
@@ -355,6 +362,8 @@ class TelegramOpportunityPreflightService:
                 handle=target.handle,
                 post_id=target.post_id,
                 linked_chat_id=(int(getattr(access, "linked_chat_id", 0) or 0) or None),
+                required_stars=star_amount(getattr(access, "required_stars", None)),
+                peer_id=getattr(entity, "id", None),
                 reason=reason,
                 action_target_mode=mode,
                 latest_comment_post=channel_post_fingerprint(
@@ -490,20 +499,23 @@ class TelegramOpportunityPreflightService:
                         return failed("TARGET_MESSAGE_CHANGED")
 
             stage = "MEMBERSHIP_LOOKUP_FAILED"
-            status, reason = await self._group_write_status(client, entity)
-            return TelegramOpportunityPreflightResult(
-                status=status,
-                handle=handle,
-                post_id=post_id,
-                reason=reason,
-                action_target_mode=mode,
-            )
+            return await self._group_result(client, entity, handle, post_id, mode)
         except Exception as exc:
             return _check_error(exc, stage, handle, post_id, mode)
         finally:
             await self._disconnect_safely(client)
 
-    async def _group_write_status(self, client: Any, entity: Any) -> tuple[str, str | None]:
+    async def _group_result(self, client, entity, handle, post_id=None, mode=None):
+        status, detail = await self._group_write_status(client, entity)
+        stars = star_amount(detail)
+        return TelegramOpportunityPreflightResult(
+            status=status, handle=handle, post_id=post_id, action_target_mode=mode,
+            reason="PAID_MESSAGE_REQUIRED" if stars else detail, required_stars=stars,
+            peer_id=getattr(entity, "id", None),
+        )
+
+    async def _group_write_status(self, client: Any, entity: Any) -> tuple[str, str | int | None]:
+        """Second value is a failure code or the required number of Stars for this sender."""
         if type(entity).__name__ == "ChannelForbidden" or getattr(entity, "kicked", False):
             return "PRECHECK_FAILED", "COMMUNITY_UNAVAILABLE"
         if getattr(entity, "min", False):
@@ -529,12 +541,17 @@ class TelegramOpportunityPreflightService:
             return "NO_WRITE_ACCESS", "WRITE_ACCESS_RIGHTS_BLOCKED"
         if type(participant).__name__ == "ChannelParticipantBanned" or getattr(participant, "kicked", False):
             return "PRECHECK_FAILED", "MEMBERSHIP_RESTRICTED"
-        if participant is None or type(participant).__name__ == "ChannelParticipantLeft":
-            if not public_join_aliases(entity):
-                return "PRECHECK_FAILED", "PUBLIC_GROUP_UNVERIFIED"
-            return "JOIN_REQUIRED", "USER_NOT_PARTICIPANT"
-        if getattr(participant, "left", False):
+        outside = participant is None or type(participant).__name__ == "ChannelParticipantLeft"
+        if outside and not public_join_aliases(entity):
+            return "PRECHECK_FAILED", "PUBLIC_GROUP_UNVERIFIED"
+        if not outside and getattr(participant, "left", False):
             return "PRECHECK_FAILED", "MEMBERSHIP_LOOKUP_FAILED"
+        # This same check runs immediately before an automated join and for pool senders.
+        price = await group_message_price(client, entity)
+        if price != 0:
+            return "PRECHECK_FAILED", price or "MESSAGE_PRICE_UNKNOWN"
+        if outside:
+            return "JOIN_REQUIRED", "USER_NOT_PARTICIPANT"
         return "READY", None
 
     async def _publisher_account_matches(self, project_id, client):

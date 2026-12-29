@@ -21,6 +21,7 @@ from app.llm import get_llm_provider
 from app.product_revisions import assert_source_current, require_current_result
 from app.project_marketing_memory import ProjectMarketingMemoryService
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_group_cadence import require_group_draft_cadence
 from app.telegram_group_draft_scope import find_group_draft_scope
 from app.telegram_group_format import latest_group_message
 from app.telegram_processed_targets import (
@@ -204,6 +205,11 @@ async def _prepare(store, product, play, mandate, assignment):
     review_scope = None
     if target.mode != "CHANNEL_COMMENT":
         from app.workspace_pool_allocation import verify_group_assignment
+
+        require_group_draft_cadence(
+            store, assignment.project_id, product.id, play.action_type, opportunity.metadata,
+            account_id=candidate.identity.native_account_id,
+        )
 
         if not await verify_group_assignment(store, product.id, play, assignment):
             return "BLOCKED"
