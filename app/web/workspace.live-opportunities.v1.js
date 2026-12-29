@@ -259,11 +259,11 @@
     }
     const ru = document.documentElement.lang === 'ru';
     const reasons = ru ? [
-      access.blocked ? `Нет права отправки или обсуждения (${access.blocked})` : '',
+      access.blocked ? `Бесплатная отправка недоступна (${access.blocked})` : '',
       access.check_failed ? `Незавершённые проверки (${access.check_failed})` : '',
       access.other ? `Другие причины (${access.other})` : '',
     ] : [
-      access.blocked ? `${access.blocked} without write access or an available discussion` : '',
+      access.blocked ? `Free posting unavailable (${access.blocked})` : '',
       access.check_failed ? `${countText(access.check_failed, 'access check')} could not finish` : '',
       access.other ? `${access.other} other ${access.other === 1 ? 'exclusion' : 'exclusions'}` : '',
     ];

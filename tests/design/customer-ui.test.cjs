@@ -5753,13 +5753,20 @@ test('Telegram group delivery in registry and search separates paid chat from ac
       community_id:row.handle, title:row.handle, audience_decision:'CONFIRMED', group_suitability:'ELIGIBLE',
       write_access_state:'RECHECK_REQUIRED',write_access_failure:row.access_failure, required_stars:row.required_stars}));
     if(call.url.endsWith('/telegram-discovery')) return {activity,stages:[],latest_search:{
-      completed_at:activity.last_success_at,draftable_targets:0,access:{checked:2,ready:0,excluded:2,join_required:0},
+      completed_at:activity.last_success_at,draftable_targets:0,
+      access:{checked:2,ready:0,excluded:2,join_required:0,blocked:1,check_failed:1,other:0},
       target_selection:{total:2,partial:false,targets}}};
   }});t.after(ui.close);
+  const note=()=>ui.d.querySelector('[data-latest-search-access-note]').textContent;
+  assert.match(note(),/Free posting unavailable \(1\).*1 access check could not finish/);
   for(const node of ui.d.querySelectorAll('#tg-saved-list,[data-target-selection]')){
     assert.match(node.textContent,/200 Stars/);assert.match(node.textContent,/verify the message price/);
     assert.doesNotMatch(node.textContent,/unsafe|PAID_MESSAGE_REQUIRED|MESSAGE_PRICE_UNKNOWN/);
   }
+  const picker=ui.d.getElementById('partizan-ui-language');
+  picker.value='ru';picker.dispatchEvent(new ui.w.Event('change',{bubbles:true}));await flush();
+  assert.match(note(),/Бесплатная отправка недоступна \(1\).*Незавершённые проверки \(1\)/);
+  assert.match(ui.d.querySelector('[data-target-selection]').textContent,/200 звёзд/);
   assert.deepEqual(mutations(ui),[]);assert.deepEqual(ui.errors,[]);
 });
 
