@@ -9,6 +9,7 @@ import pytest
 from test_telegram_searxng import NOW, _active, _service
 
 from app import workspace_llm_cost_pilot as pilot
+from app.action_preparation_basis import ACTION_BASIS_NAMESPACE, content_fingerprint
 from app.autonomous_opportunity_refresh import AutonomousOpportunityRefreshService
 from app.config import get_settings
 from app.customer_telegram_discovery_diagnostics import CustomerTelegramDiscoveryService
@@ -93,6 +94,21 @@ class Scenario:
                 "url": f"https://t.me/{name}",
                 "metadata": {"action_target_mode": mode, "action_target_url": url},
             }
+        question = "Could anyone recommend a book on landscape design?"
+        if kind == "REPLY" and current:
+            self.targets[name, mode]["metadata"].update(
+                native_research_status="VERIFIED",
+                telegram_entity_id=8031,
+                surface_kind="GROUP",
+                recent_context=[
+                    {
+                        "url": url,
+                        "message_id": post,
+                        "text": question,
+                        "published_at": (NOW - timedelta(hours=23)).isoformat(),
+                    }
+                ],
+            )
         if not draft:
             return
         self.store.put(
@@ -110,6 +126,22 @@ class Scenario:
                 "attribution_level": "ACTION",
             },
         )
+        operational = {"distribution_play_id": play}
+        if kind == "REPLY":
+            operational.update(
+                telegram_target_entity_id=8031,
+                telegram_draft_account_id=123,
+                telegram_reply_text_sha256=content_fingerprint(question),
+            )
+            self.store.put(
+                ACTION_BASIS_NAMESPACE,
+                act,
+                {
+                    "action_id": act,
+                    "product_id": self.key,
+                    "target_fingerprint": content_fingerprint(url),
+                },
+            )
         self.store.put(
             "distribution_action",
             act,
@@ -122,7 +154,8 @@ class Scenario:
                 "target_url": url,
                 "status": "EXECUTED" if sent else "PREPARED",
                 "distribution_identity_id": self.identity,
-                "operational_metadata": {"distribution_play_id": play},
+                "operational_metadata": operational,
+                "content_payload": {"context_text": question} if kind == "REPLY" else {},
                 "content_text": "Private text for review",
                 "prepared_at": (sent or NOW).isoformat(),
                 "executed_at": sent.isoformat() if sent else None,
@@ -516,3 +549,65 @@ def test_updated_unrelated_post_and_profile_requirement(scenario):
     mapping["opportunities"][0]["metadata"]["action_target_url"] = "https://t.me/book_channel/322"
     s.store.put("audience_distribution_map", s.key, mapping)
     assert codes(s.view())["book_channel"] == "NO_CONTEXT"
+
+
+@pytest.mark.parametrize("outcome", ["IN_PROGRESS", "FAILED"])
+async def test_uncertain_channel_receipt_takes_precedence_over_cadence(scenario, outcome):
+    s = scenario
+    action = s.action("book_channel", kind="COMMENT")
+    s.scan(channel("book_channel"))
+    receipt(
+        s,
+        action,
+        outcome=outcome,
+        action_type="COMMENT",
+        target_username="book_channel",
+        reply_to_message_id=123,
+        **({"error_code": "PUBLISH_FAILED"} if outcome == "FAILED" else {}),
+    )
+    plan = s.view()
+    assert codes(plan) == {"book_channel": "UNKNOWN"}
+    assert plan["collection"] == plan["verification"] == "UNAVAILABLE"
+    worker, search = _service(s.store, return_value=("other_channel",))
+    assert await worker.run_once(now=NOW) is None
+    search.assert_not_awaited()
+
+
+@pytest.mark.parametrize("draft", [True, False])
+def test_reply_expires_at_24_hours_while_selection_is_fresh(scenario, draft):
+    s = scenario
+    s.action("garden_chat", kind="REPLY", draft=draft)
+    s.scan(
+        TelegramSelectionRow(
+            handle="garden_chat",
+            mode="GROUP_REPLY",
+            access="READY",
+            reason="PENDING" if draft else "ELIGIBLE",
+        )
+    )
+    assert codes(s.view()) == {"garden_chat": "READY" if draft else "AVAILABLE"}
+    at_limit = current_plan(s.store, s.key, s.project, now=NOW + timedelta(hours=1))
+    assert codes(at_limit) == {"garden_chat": "NO_CONTEXT"}
+    assert at_limit["groups"] == 0
+
+
+@pytest.mark.parametrize("lost", ["text", "sender", "basis", "peer", "edited"])
+def test_reply_requires_the_original_question_and_binding(scenario, lost):
+    s = scenario
+    act = s.action("garden_chat", kind="REPLY")
+    row = s.store.get("distribution_action", act)
+    if lost == "text":
+        row["content_payload"].clear()
+    elif lost == "sender":
+        row["operational_metadata"].pop("telegram_draft_account_id")
+    elif lost == "basis":
+        s.store.delete(ACTION_BASIS_NAMESPACE, act)
+    elif lost == "peer":
+        row["operational_metadata"]["telegram_target_entity_id"] = 9999
+    else:
+        s.targets["garden_chat", "GROUP_REPLY"]["metadata"]["recent_context"][0]["text"] = "Changed question?"
+    s.store.put("distribution_action", act, row)
+    s.scan(TelegramSelectionRow(handle="garden_chat", mode="GROUP_REPLY", access="READY", reason="PENDING"))
+    plan = s.view()
+    assert codes(plan) == {"garden_chat": "NO_CONTEXT"}
+    assert not plan["groups"] and not plan["stock"]["ready"]

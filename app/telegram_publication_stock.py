@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import asdict, dataclass
 from uuid import UUID
 
+from app.action_preparation_basis import ACTION_BASIS_NAMESPACE, content_fingerprint
 from app.customer_execution_boundary import is_telegram_group_review_only, telegram_group_draft_visible
 from app.customer_telegram_communities import telegram_handle, timestamp
 from app.distribution_execution_schemas import DistributionExperimentView
@@ -15,6 +16,7 @@ from app.telegram_community_restrictions import TelegramCommunityRestrictionMemo
 from app.telegram_group_cadence import CLOSABLE_GROUP_FAILURES, GroupDeliveryHistory
 from app.telegram_group_delivery import account_retry_at, review_delivery
 from app.telegram_group_draft_scope import resolve_group_review
+from app.telegram_group_format import GROUP_REPLY_WINDOW, latest_group_message
 from app.telegram_message_cadence import (
     AMBIGUOUS_TELEGRAM_PUBLISH_ERRORS,
     CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE,
@@ -83,6 +85,19 @@ def _entries(store, product, project):
         yield DistributionActionView.model_validate(raw), DistributionExperimentView.model_validate(exp), None
 
 
+def _fresh_question(meta, target, now):
+    latest = latest_group_message(meta, target.rsplit("/", 1)[0])
+    if not latest or canonical_public_post(latest.get("url")) != target:
+        return None
+    published = timestamp(latest.get("published_at"))
+    if not published or not published <= now < published + GROUP_REPLY_WINDOW:
+        return None
+    if meta.get("target_published_at") and timestamp(meta["target_published_at"]) != published:
+        return None
+    text = latest.get("text")
+    return text.strip() if isinstance(text, str) else None
+
+
 class _Review:
     """Request-local joins only. A reservation can protect against duplicates without adding supply."""
 
@@ -95,6 +110,7 @@ class _Review:
         entries = list(_entries(store, product, project))
         self.history = GroupDeliveryHistory(store, project, product, now=now, entries=entries)
         self.actions = defaultdict(list)
+        self.receipts = {}
         self.plays = {}
         self.packs = {}
         self.planned = {}
@@ -153,7 +169,17 @@ class _Review:
             self.actions[surface, telegram_handle(action.target_url)].append((action, exp))
         self.retry = account_retry_at(store, self.connection, now)
 
+    def _current(self, action, exp):
+        return exp.distribution_play_id in self.plays or (
+            action.prepared_at and timestamp(action.prepared_at) >= self.started
+        )
+
     def _receipt(self, action):
+        if action.id not in self.receipts:
+            self.receipts[action.id] = self._read_receipt(action)
+        return self.receipts[action.id]
+
+    def _read_receipt(self, action):
         receipt = self.store.get(CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE, str(action.id))
         if receipt is None:
             return None
@@ -172,6 +198,27 @@ class _Review:
         ):
             return "UNKNOWN"
         return "PAID" if code == "PAID_MESSAGE_REQUIRED" else "BLOCKED"
+
+    def _reply_current(self, action, target):
+        # Never repair a missing original question using a more recent observation.
+        _, native = self.planned.get((telegram_handle(target), "GROUP_REPLY"), (None, {}))
+        question = _fresh_question(native, target, self.now)
+        original = action.content_payload.get("context_text")
+        binding = action.operational_metadata
+        basis = self.store.get(ACTION_BASIS_NAMESPACE, str(action.id)) or {}
+        peer = binding.get("telegram_target_entity_id")
+        return (
+            question
+            and isinstance(original, str)
+            and original.strip() == question
+            and type(peer) is int
+            and peer > 0
+            and peer == native.get("telegram_entity_id")
+            and str(binding.get("telegram_draft_account_id")) == str(self.connection.get("telegram_user_id"))
+            and content_fingerprint(question) == binding.get("telegram_reply_text_sha256")
+            and basis.get("action_id") == str(action.id)
+            and basis.get("target_fingerprint") == content_fingerprint(action.target_url)
+        )
 
     def _pending(self, action, exp, post_id):
         if receipt := self._receipt(action):
@@ -207,6 +254,8 @@ class _Review:
             target = canonical_public_post(action.target_url)
             if not target or (post_id and target.rsplit("/", 1)[-1] != str(post_id)):
                 return "NO_CONTEXT"
+            if action.action_type == "REPLY" and not self._reply_current(action, target):
+                return "NO_CONTEXT"
             if action.action_type == "COMMENT":
                 saved = self.store.get("audience_distribution_opportunity", str(action.opportunity_id)) or {}
                 native = saved.get("metadata") or {}
@@ -241,6 +290,12 @@ class _Review:
         return "COOLDOWN" if self.retry else "READY"
 
     def reason(self, row, surface):
+        # The cadence history also records ambiguous attempts. A pause is not proof
+        # that the attempt completed and must not open a new verification budget.
+        for action, exp in self.actions[surface, row.handle]:
+            if action.status in _OPEN or self._current(action, exp):
+                if self._receipt(action) == "UNKNOWN":
+                    return "UNKNOWN"
         if row.access_failure == "PAID_MESSAGE_REQUIRED":
             return "PAID"
         if row.reason == "PROCESSED" or row.draft_reason == "HANDLED":
@@ -259,7 +314,12 @@ class _Review:
         post_id = row.latest_message_id
         if row.mode != "STANDALONE_POST" and meta:
             post = canonical_public_post(meta.get("action_target_url"))
-            if not post or outdated_channel_post(meta, post, self.now):
+            if not post:
+                return "NO_CONTEXT"
+            if row.mode == "GROUP_REPLY":
+                if not _fresh_question(meta, post, self.now):
+                    return "NO_CONTEXT"
+            elif outdated_channel_post(meta, post, self.now):
                 return "NO_CONTEXT"
             post_id = int(post.rsplit("/", 1)[-1])
         if checked and checked >= self.started:
@@ -297,9 +357,7 @@ class _Review:
                 ):
                     continue
                 pending.append(self._pending(action, exp, post_id))
-            elif exp.distribution_play_id in self.plays or (
-                action.prepared_at and timestamp(action.prepared_at) >= self.started
-            ):
+            elif self._current(action, exp):
                 if (
                     post_id
                     and action.action_type != "STANDALONE_POST"
@@ -364,9 +422,10 @@ def publication_stock(store, product, project, run, selection, allowed, now):
             continue
         reason = review.reason(row, surface)
         previous = targets.get(row.handle)
-        if previous and previous.reason == "READY":
-            continue
-        if previous and previous.reason == "AVAILABLE" and reason != "READY":
-            continue
+        if previous and reason != "UNKNOWN":
+            if previous.reason in {"UNKNOWN", "READY"}:
+                continue
+            if previous.reason == "AVAILABLE" and reason != "READY":
+                continue
         targets[row.handle] = Target(row.handle, surface, reason)
     return Stock(tuple(targets.values()), partial or any(t.reason == "UNKNOWN" for t in targets.values()))
