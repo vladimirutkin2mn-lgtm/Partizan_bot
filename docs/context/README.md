@@ -1,5 +1,12 @@
 # Контекст Партизана
 
+## 29 декабря 2026 · диагностика отбора внешних ссылок
+
+В [кандидате №727](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/pull/727)
+на базе `4dc26123` [закрытый отчёт](../SEARXNG.md#закрытый-отчёт-оператора)
+различает признаки переадресации, распознаваемую ссылку в описании и реальный
+отбор. См. [решение](DECISIONS.md) и [границы проверки](OPEN_ISSUES.md).
+
 ## 29 декабря 2026 · работа агентов V4.2
 
 Начни с [правил проекта](../../AGENTS.md). До распределения задач проверь
@@ -61,10 +68,18 @@
 [знания о продукте клиента](../PROJECT_MARKETING_MEMORY.md) и решения о разработке.
 [Основание](DECISIONS.md) и [проверка в новом чате](OPEN_ISSUES.md).
 
+## 26 декабря 2026 · выдача SearXNG для оператора
+
+[Выпуск №726](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/actions/runs/51855441280)
+развёрнут на `fddfcb17`. В 01:32 МСК [первая ручная проверка](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/actions/runs/51857960426)
+вернула десять результатов с причиной `NOT_TELEGRAM`. У прежнего выпуска
+нет копии этих страниц выдачи. В кандидате реализован [закрытый отчёт](../SEARXNG.md#закрытый-отчёт-оператора)
+для следующих запросов. [Решение](DECISIONS.md) и [критерии приёмки](OPEN_ISSUES.md).
+
 ## 26 декабря 2026 · служебная диагностика источников
 
 [Журнал SearXNG №725](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/actions/runs/51846221615)
-развёрнут на `a3cdf000`. В [кандидате №726](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/pull/726)
+развёрнут на `a3cdf000`. В [версии №726](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/pull/726)
 выбор источника перенесён из экспериментального интерфейса в GitHub Actions.
 [Команда и отчёт](TELEGRAM_DRAFT_JOURNEY.md#служебная-проверка-источников),
 [решение](DECISIONS.md) и [приёмка](OPEN_ISSUES.md).

@@ -6,7 +6,7 @@ import asyncio
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
@@ -20,6 +20,7 @@ _TIMEOUT = 8.0
 _MAX_BYTES = 256 * 1024
 _MAX_HANDLES = 20
 _MAX_ROWS = 100
+SNIPPET_LIMIT = 2048
 # SearXNG interprets special query tokens before the engine and language form fields.
 _TOPIC = r'"[a-zA-Zа-яА-ЯёЁ0-9][a-zA-Zа-яА-ЯёЁ0-9 ]{0,99}"'
 _SITE = re.compile(
@@ -44,6 +45,8 @@ class SearxngEvidence:
     result_count: int
     rows: list[dict]
     truncated: bool
+    # Never mix the original search hits with the public Telegram link decisions.
+    previews: list[dict] = field(default_factory=list, repr=False)
 
 
 class SearxngError(RuntimeError):
@@ -204,7 +207,17 @@ def _bounded_rows(rows: list[dict]) -> list[dict]:
     return [rows[i] for i in sorted(keep)]
 
 
-def _extract(data: dict, *, web: bool) -> SearxngEvidence:
+def snippet_links(content: object):
+    """Whole tokens only. A redirect URL containing a Telegram link is not a referral."""
+    if not isinstance(content, str) or len(content) > SNIPPET_LIMIT:
+        return
+    for token in content.split():
+        token = token.strip("()[]{}«»\"'.,;:")
+        if _TELEGRAM.match(token):
+            yield token
+
+
+def _extract(data: dict, *, web: bool, capture: bool = False) -> SearxngEvidence:
     direct, snippets, rows = {}, {}, []
     results = data["results"]
     for rank, row in enumerate(results[:_MAX_ROWS], 1):
@@ -223,13 +236,8 @@ def _extract(data: dict, *, web: bool) -> SearxngEvidence:
         if len(url) > 2048 or not url.isprintable():
             rows.append({"rank": rank, "reason": "INVALID"})
         elif web and _external(url):
-            content = row.get("content")
-            if isinstance(content, str) and len(content) <= 2048:
-                # Whole tokens only. A redirect URL containing a Telegram link is not a referral.
-                for token in content.split():
-                    token = token.strip("()[]{}«»\"'.,;:")
-                    if _TELEGRAM.match(token):
-                        rows.append(_add(snippets, rank, token))
+            for token in snippet_links(row.get("content")):
+                rows.append(_add(snippets, rank, token))
             if not rows or rows[-1]["rank"] != rank:
                 rows.append({"rank": rank, "reason": "NO_PUBLIC_LINK"})
         else:
@@ -243,9 +251,21 @@ def _extract(data: dict, *, web: bool) -> SearxngEvidence:
             item["reason"] = "LIMIT"
         else:
             direct[handle] = item
+    previews = []
+    if capture:
+        # The private formatter reuses this module's Telegram URL checks.
+        from app.telegram_searxng_preview import capture_preview
+
+        try:
+            previews = [capture_preview(row, i) for i, row in enumerate(results[:_MAX_ROWS], 1)]
+        except Exception:
+            # An optional excerpt failure must not discard the already selected communities.
+            # Do not log untrusted response data or substitute an empty search result.
+            previews = []
     return SearxngEvidence(
         handles=tuple(direct), result_count=len(results), rows=_bounded_rows(rows),
         truncated=len(rows) > _MAX_ROWS or len(results) > _MAX_ROWS,
+        previews=previews,
     )
 
 
@@ -257,7 +277,9 @@ class SearxngClient:
         page = await self.search_with_evidence(query=query, language=language, engine=engine)
         return page.handles
 
-    async def search_with_evidence(self, *, query: str, language: str, engine: str) -> SearxngEvidence:
+    async def search_with_evidence(
+        self, *, query: str, language: str, engine: str, capture: bool = False,
+    ) -> SearxngEvidence:
         web = isinstance(query, str) and bool(_WEB.fullmatch(query))
         if (
             not isinstance(query, str) or not (web or _SITE.fullmatch(query))
@@ -275,7 +297,7 @@ class SearxngClient:
                 },
             ) as client, client.stream("POST", _SEARCH, data=data) as response:
                 http_status = response.status_code
-                return _extract(await _read(response, engine), web=web)
+                return _extract(await _read(response, engine), web=web, capture=capture)
         except SearxngError as exc:
             exc.http_status = http_status
             raise
