@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from app import telegram_search_ab as ab
 from app.runtime_store import RuntimeStateStore
 from app.telegram_catalog_import import MAX_CATALOG_ROWS, import_public_catalog
 from app.telegram_search_surfaces import preferred_surface
@@ -157,6 +158,7 @@ class TGStatPublicCatalog:
                 follow_redirects=False,
                 headers={"Accept": "text/html", "User-Agent": "PartizanCommunityResearch/1.0"},
             ) as client:
+                ab.check_transport("tgstat")
                 async with client.stream("GET", url) as response:
                     if response.status_code != 200:
                         raise TGStatCatalogError.from_response(response)
@@ -288,11 +290,13 @@ class TGStatCatalogExpansion:
             last = {"chats": "GROUP", "channels": "CHANNEL"}.get(state.get("surface"))
             surface = "channels" if preferred_surface(surface_gaps, last) == "CHANNEL" else "chats"
         claim_key = f"{key}:{checked.date().isoformat()}"
-        if not self._store.put_if_absent(
-            TGSTAT_CATALOG_DAILY_CLAIM_NAMESPACE,
-            claim_key,
-            {"product_id": key, "claimed_at": checked.isoformat()},
-        ):
+        window = ab.assigned(self._store, key)
+        claim = {"product_id": key, "claimed_at": checked.isoformat()}
+        reserved = (ab.reserve_request(
+            self._store, window, "tgstat", datetime.now(UTC),
+            changes=[(TGSTAT_CATALOG_DAILY_CLAIM_NAMESPACE, claim_key, None, claim)],
+        ) if window else self._store.put_if_absent(TGSTAT_CATALOG_DAILY_CLAIM_NAMESPACE, claim_key, claim))
+        if not reserved:
             return {"status": "ALREADY_CLAIMED", "staged_count": 0}
 
         local_due = checked + TGSTAT_COOLDOWN
@@ -315,7 +319,9 @@ class TGStatCatalogExpansion:
         }
         self._store.put(TGSTAT_CATALOG_RUN_NAMESPACE, key, state)
         try:
+            ab.require_live(self._store, window)
             candidates = await self._source.fetch(category=category, surface=surface)
+            ab.require_live(self._store, window)
             if not isinstance(candidates, list):
                 raise TGStatCatalogError("FORMAT_UNKNOWN")
             # Reuse source validation and the canonical alias-aware registry.
@@ -348,4 +354,6 @@ class TGStatCatalogExpansion:
             state["status"] = "RETRYABLE_FAILED"
             state["error_type"] = type(exc).__name__
         self._store.put(TGSTAT_CATALOG_RUN_NAMESPACE, key, state)
+        if window and state["status"] not in ("RETRYABLE_FAILED", "SOURCE_UNAVAILABLE"):
+            ab.finish_request(self._store, window, "tgstat", datetime.now(UTC))
         return {"status": state["status"], "staged_count": state["staged_count"]}

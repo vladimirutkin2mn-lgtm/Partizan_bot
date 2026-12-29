@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from itertools import zip_longest
 
+from app import telegram_search_ab as ab
 from app.audience_intelligence import AudienceIntelligenceEngine
 from app.community_first_telegram_adapter import (
     TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES,
@@ -287,6 +288,10 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                         if adapter.platform != DistributionPlatform.TELEGRAM
                     ]
 
+        if ab.assigned(self._store, getattr(product, "id", None)):
+            # Both arms use the same free sources. No paid discovery fallback.
+            eligible = []
+            self.last_paid_fallback_gate = "PAID_SEARCH_DISABLED"
         self._adapters = eligible
         web_provider = self._provider
         paid_provider = None
