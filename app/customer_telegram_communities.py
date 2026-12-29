@@ -22,6 +22,7 @@ from app.telegram_group_suitability import (
     group_language,
     group_suitability,
 )
+from app.telegram_paid_messages import PRICE_FAILURES, star_amount
 from app.telegram_participation_target import outdated_channel_post
 from app.telegram_public_post_links import canonical_public_post
 from app.telegram_search_languages import search_languages
@@ -85,6 +86,7 @@ class CustomerTelegramCommunityView(BaseModel):
     write_access_detail: str = "Writing access for the connected account has not been confirmed."
     write_access_checked_at: datetime | None = None
     write_access_failure: AccessFailure | None = None
+    required_stars: int | None = Field(default=None, exclude_if=lambda value: value is None)
     channel_reason: ChannelReason | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -118,7 +120,7 @@ class CustomerTelegramCommunityService:
         self._registry = TelegramCommunityRegistry(self._store)
         self._restrictions = TelegramCommunityRestrictionMemory(self._store)
 
-    def _write_access(self, project_id, handle, current, *, channel=None):
+    def _write_access(self, project_id, handle, current, *, channel=None, peer_id=None):
         if not handle:
             return {"channel_reason": "SOURCE_UNVERIFIED"} if channel is not None else {}
         restriction = self._restrictions.get(project_id, handle)
@@ -151,6 +153,11 @@ class CustomerTelegramCommunityService:
             return {"channel_reason": reason or "ACCESS_NOT_CHECKED"} if channel is not None else {}
         state = access.get("status") or access.get("state")
         failure = access_failure_code(access.get("reason")) if state == "PRECHECK_FAILED" else None
+        if failure in PRICE_FAILURES and (
+            current - checked > SNAPSHOT_DISPLAY_WINDOW
+            or type(peer_id) is not int or peer_id != access.get("peer_id")
+        ):
+            failure = None
         if channel is not None:
             post_id = access.get("post_id")
             if target and post_id is not None and post_id != int(target.rsplit("/", 1)[1]):
@@ -166,7 +173,14 @@ class CustomerTelegramCommunityService:
                 reason = reason or "ACCESS_EXPIRED"
             elif state != "READY":
                 reason = reason or "ACCESS_NOT_CHECKED"
-        if state == "READY" and current - checked <= SNAPSHOT_DISPLAY_WINDOW:
+        stars = star_amount(access.get("required_stars")) if failure == "PAID_MESSAGE_REQUIRED" else None
+        if failure in PRICE_FAILURES:
+            state = "RECHECK_REQUIRED"
+            if failure == "MESSAGE_PRICE_UNKNOWN":
+                detail = "The price of sending a message could not be verified."
+            else:
+                detail = f"Sending a message requires {stars or 'Telegram'} Stars."
+        elif state == "READY" and current - checked <= SNAPSHOT_DISPLAY_WINDOW:
             state, detail = "READY", (
                 "The last saved check allowed this account to write. "
                 "Access is checked again before drafting and sending."
@@ -184,12 +198,14 @@ class CustomerTelegramCommunityService:
         return dict(
             channel_reason=reason,
             write_access_state=state, write_access_detail=detail,
-            write_access_checked_at=checked, write_access_failure=failure,
+            write_access_checked_at=checked, write_access_failure=failure, required_stars=stars,
         )
 
     def channel_reason(self, project_id, handle, metadata, current) -> ChannelReason | None:
         """Take a diagnostic snapshot only. Never restore access from a saved decision."""
-        return self._write_access(project_id, handle, current, channel=metadata).get("channel_reason")
+        return self._write_access(
+            project_id, handle, current, channel=metadata, peer_id=metadata.get("telegram_entity_id"),
+        ).get("channel_reason")
 
     def _rows(self, project_id: UUID) -> list[dict]:
         project = self._store.get("customer_acquisition_projects", str(project_id)) or {}
@@ -338,6 +354,12 @@ class CustomerTelegramCommunityService:
                 post = standalone = None
                 if handle and decision != "REJECTED":
                     group.setdefault("group_suitability", "RECHECK_REQUIRED")
+            access = self._write_access(
+                project_id, handle, current, peer_id=peer,
+                channel=metadata if row.get("kind") == "CHANNEL" and decision != "REJECTED" else None,
+            )
+            if access.get("write_access_failure") in PRICE_FAILURES:
+                post = standalone = None
             state = "UNVERIFIED"
             if (post or standalone) and checked and verified:
                 state = "CHECKED" if timedelta(0) <= current - checked <= SNAPSHOT_DISPLAY_WINDOW else "OLDER"
@@ -358,10 +380,7 @@ class CustomerTelegramCommunityService:
                 last_checked_at=checked, last_message_language=language,
                 snapshot_state=state,
                 **group,
-                **self._write_access(
-                    project_id, handle, current,
-                    channel=metadata if row.get("kind") == "CHANNEL" and decision != "REJECTED" else None,
-                ),
+                **access,
             ))
         return sorted(result, key=lambda item: (item.title.casefold(), item.community_id))
 

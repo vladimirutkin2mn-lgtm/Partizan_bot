@@ -550,7 +550,13 @@
     for (const draft of drafts) counts[draftState(draft)]++;
     return counts;
   };
-  const draftBlocker = action => window.PartizanChannels?.reviewBlocker(action.review_blocker_code, action.review_group_reason, action.action_type);
+  const deliveryNotice = action => window.PartizanChannels?.deliveryNotice?.(action);
+  const draftBlocker = action => deliveryNotice(action)
+    || window.PartizanChannels?.reviewBlocker(action.review_blocker_code, action.review_group_reason, action.action_type);
+  const groupLine = (action, title) => {
+    const label = window.PartizanChannels?.groupLabel?.(action, title);
+    return label ? `<small class="v5-group-label" data-i18n-ignore>${escapeHtml(label)}</small>` : '';
+  };
   const draftType = (action, full = false) => {
     if (action.action_type === 'STANDALONE_POST') return reviewText(full ? 'Standalone group message' : 'Group message','Сообщение в группу');
     if (action.action_type !== 'REPLY') return reviewText('Comment','Комментарий');
@@ -614,10 +620,10 @@
     const reason = blocker ? reviewText(...blocker.help) : reviewText(state, translated);
     return `<article class="task-queue-row" data-draft-state="${draftState(action)}">
       <div class="v5-draft-meta"><span data-i18n="${escapeHtml(translated)}">${escapeHtml(state)}</span><small>${escapeHtml(stamp)}</small></div>
-      <div><strong data-i18n-ignore>${escapeHtml(queueTitle(action))}</strong><small>${action.platform === 'TELEGRAM' ? 'Telegram' : 'Reddit'} · ${type}</small></div>
+      <div><strong data-i18n-ignore>${escapeHtml(queueTitle(action))}</strong>${groupLine(action, queueTitle(action))}<small>${action.platform === 'TELEGRAM' ? 'Telegram' : 'Reddit'} · ${type}</small></div>
       <blockquote data-i18n-ignore>${escapeHtml(action.content_text || reviewText('Text unavailable','Текст недоступен'))}</blockquote>
       <small>${reviewText('Sender','Отправитель')} · <b data-i18n-ignore>${escapeHtml(sender || reviewText('Not confirmed','Не подтверждён'))}</b></small>
-      ${!ready && reason !== reviewText(state,translated) ? `<p>${escapeHtml(reason)}</p>` : ''}
+      ${(!ready || deliveryNotice(action)) && reason !== reviewText(state,translated) ? `<p>${escapeHtml(reason)}</p>` : ''}
       <button class="button ${ready ? 'button-primary' : 'button-secondary'}" type="button" data-review-community-action="${escapeHtml(action.action_id)}">${draftButton(action)}</button>
     </article>`;
   };
@@ -646,7 +652,8 @@
     homeReview.hidden = !rows.length;
     const first = rows[0], context = action => (action.platform === 'TELEGRAM' ? 'Telegram' : 'Reddit')
       + ' · ' + draftType(action, true)
-      + (isPreview(action) && draftBlocker(action) ? ' · ' + reviewText(...draftBlocker(action).title)
+      + (deliveryNotice(action) ? ' · ' + reviewText(...deliveryNotice(action).help)
+        : isPreview(action) && draftBlocker(action) ? ' · ' + reviewText(...draftBlocker(action).title)
         : canReviewNow(action) ? reviewText(' · Not sent',' · Не отправлено') : reviewText(' · Confirmation unavailable',' · Согласование недоступно'));
     const button = $('workspace-next-review-open');
     if (first) {
@@ -655,7 +662,8 @@
       homeReview.setAttribute('aria-label', state);
       setText($('workspace-next-review-label'), state);
       setText($('workspace-next-review-title'), queueTitle(first));
-      setText($('workspace-next-review-context'), context(first));
+      const group = window.PartizanChannels?.groupLabel?.(first, queueTitle(first));
+      setText($('workspace-next-review-context'), [group, context(first)].filter(Boolean).join(' · '));
       setText(button, draftButton(first));
       button.dataset.reviewCommunityAction = first.action_id;
     } else {
@@ -676,13 +684,21 @@
     const previous = actionRead.previous || [];
     archivedDrafts.hidden = !previous.length;
     if (!previous.length) archivedDrafts.open = false;
-    const archive = previous.length ? `<summary>${reviewText('Drafts from previous plans','Черновики прошлых планов')} · ${previous.length}</summary>
+    const pending = previous.filter(action => action.action_status === 'APPROVED' && deliveryNotice(action)).length;
+    const archive = previous.length ? `<summary>${reviewText('Drafts from previous plans','Черновики прошлых планов')} · ${previous.length}${pending
+      ? reviewText(' · No publication confirmed for ', ' · Без подтверждения отправки · ') + pending : ''}</summary>
       <p>${reviewText('These drafts are saved for reference. They cannot be sent.', 'Эти черновики сохранены для просмотра. Отправка недоступна.')}</p>
-      ${previous.map(action => `<div class="task-queue-row">
-        <div><strong data-i18n-ignore>${escapeHtml(window.PartizanChannels?.actionDestinationName(action, actionProject) || queueTitle(action))}</strong>
+      ${previous.map(action => {
+        const notice = deliveryNotice(action);
+        const title = window.PartizanChannels?.actionDestinationName(action, actionProject) || queueTitle(action);
+        return `<div class="task-queue-row">
+        <div><strong data-i18n-ignore>${escapeHtml(title)}</strong>
+        ${groupLine(action, title)}
+        ${notice ? `<small class="delivery-note">${escapeHtml(reviewText(...notice.title))}${action.delivery_status === 'NOT_SENT' && !notice.uncertain ? '' : ' · ' + escapeHtml(reviewText(...notice.help))}</small>` : ''}
         <small>${action.review_archived ? draftType(action) + ' · ' : ''}${escapeHtml(draftStamp(action))}</small></div>
-        <button type="button" class="ws-text-link" data-review-community-action="${escapeHtml(action.action_id)}">${reviewText('View draft','Посмотреть черновик')}</button>
-      </div>`).join('')}` : '';
+        <button type="button" class="ws-text-link" data-review-community-action="${escapeHtml(action.action_id)}">${action.review_close_allowed && !notice?.uncertain
+          ? reviewText('Review status','Проверить статус') : reviewText('View draft','Посмотреть черновик')}</button>
+      </div>`; }).join('')}` : '';
     if (reviewArchiveMarkup !== archive) {
       reviewArchiveMarkup = archive;
       archivedDrafts.innerHTML = archive;

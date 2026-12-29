@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_paid_messages import PRICE_FAILURES, star_amount
 
 TELEGRAM_COMMUNITY_RESTRICTION_NAMESPACE = "telegram_community_restriction"
 TELEGRAM_PUBLISHER_ACCESS_NAMESPACE = "telegram_publisher_access"
@@ -71,6 +72,17 @@ class TelegramCommunityRestrictionMemory:
         status = str(getattr(result, "status", "PRECHECK_FAILED"))
         reason = str(getattr(result, "reason", "") or "")
         post_id = getattr(result, "post_id", None)
+        price = {}
+        # Legacy READY results predate tariff checks. Only a new group preflight
+        # can supply this proof to the manual path that reuses the saved search.
+        if status == "READY" and getattr(result, "action_target_mode", None) in {
+            "GROUP_REPLY", "STANDALONE_POST",
+        }:
+            price["group_message_free"] = True
+        if status == "PRECHECK_FAILED" and reason in PRICE_FAILURES:
+            price = self._price_fields(
+                reason, getattr(result, "peer_id", None), getattr(result, "required_stars", None),
+            )
         self._store.put(
             TELEGRAM_PUBLISHER_ACCESS_NAMESPACE,
             self._key(project_id, handle),
@@ -82,6 +94,7 @@ class TelegramCommunityRestrictionMemory:
                 "post_id": post_id if type(post_id) is int and post_id > 0 else None,
                 "reason": reason or None,
                 "checked_at": datetime.now(UTC).isoformat(),
+                **price,
             },
         )
         # Only explicit provider write denials/rights evidence become durable.
@@ -202,6 +215,45 @@ class TelegramCommunityRestrictionMemory:
             payload["blocked_count"] = sum(p.get("status") == "BLOCKED" for p in payload["plays"])
             self._store.put("distribution_play_generation", str(product_id), payload)
 
+    @staticmethod
+    def _price_fields(reason, peer, amount):
+        price = {}
+        if type(peer) is int and peer > 0:
+            price["peer_id"] = peer
+        if reason == "PAID_MESSAGE_REQUIRED" and star_amount(amount):
+            price["required_stars"] = amount
+        return price
+
+    def _observe_price_failure(self, project_id, receipt, code, metadata):
+        # The publisher can return an existing receipt. Its timestamp must never
+        # refresh an old price or overwrite newer rights for this account.
+        handle = self._normalize_handle(metadata.get("target_username"))
+        account = self.account_key_from_user_id(metadata.get("telegram_user_id"))
+        observed = getattr(receipt, "created_at", None)
+        if (
+            not handle or not account or account != self.account_key(project_id)
+            or not isinstance(observed, datetime) or observed.utcoffset() is None
+            or observed > datetime.now(UTC)
+        ):
+            return
+        key = self._key(project_id, handle)
+        previous = self._store.get(TELEGRAM_PUBLISHER_ACCESS_NAMESPACE, key)
+        if previous:
+            try:
+                if datetime.fromisoformat(previous["checked_at"]) >= observed:
+                    return
+            except (KeyError, ValueError, TypeError):
+                return
+        post_id = metadata.get("reply_to_message_id")
+        row = {
+            "project_id": str(project_id), "community_handle": handle,
+            "publisher_account_key": account, "status": "PRECHECK_FAILED",
+            "post_id": post_id if type(post_id) is int and post_id > 0 else None,
+            "reason": code, "checked_at": observed.astimezone(UTC).isoformat(),
+            **self._price_fields(code, metadata.get("source_community_id"), metadata.get("required_stars")),
+        }
+        self._store.replace_snapshots([(TELEGRAM_PUBLISHER_ACCESS_NAMESPACE, key, previous, row)])
+
     def observe_publish_receipt(self, project_id: UUID, receipt: Any) -> dict | None:
         outcome = getattr(getattr(receipt, "outcome", None), "value", None)
         if str(outcome or getattr(receipt, "outcome", "")).upper() != "FAILED":
@@ -210,6 +262,9 @@ class TelegramCommunityRestrictionMemory:
         if not isinstance(metadata, dict):
             return None
         code = str(metadata.get("error_code") or "").upper()
+        if code in PRICE_FAILURES:
+            self._observe_price_failure(project_id, receipt, code, metadata)
+            return None
         signal = str(metadata.get("restriction_signal") or "").upper()
         if code not in _HARD_RESTRICTION_CODES and signal not in _HARD_RESTRICTION_SIGNALS:
             return None

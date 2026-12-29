@@ -172,7 +172,7 @@ def candidate():
             f"{project}:example_group",
             {
                 "project_id": str(project),
-                "community_handle": "example_group",
+                "community_handle": "example_group", "group_message_free": True,
                 "publisher_account_key": TelegramCommunityRestrictionMemory.account_key_from_user_id(1234),
                 "checked_at": (START + timedelta(seconds=1)).isoformat(),
                 "status": "READY",
@@ -265,6 +265,7 @@ def test_group_format_and_sender_in_the_current_plan_are_separate(candidate):
         ("customer_telegram_connection", "connected_at", (CHECK + timedelta(seconds=1)).isoformat()),
         ("telegram_publisher_access", "publisher_account_key", "another-account"),
         ("telegram_publisher_access", "status", "NO_WRITE_ACCESS"),
+        ("telegram_publisher_access", "group_message_free", None),
         ("autonomous_opportunity_refresh", "next_attempt_at", NOW.isoformat()),
         ("autonomous_opportunity_refresh", "telegram_preflight_project_id", str(uuid4())),
         ("telegram_community_registry", "audience_fit.status", "REJECTED"),

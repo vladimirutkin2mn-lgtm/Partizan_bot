@@ -282,7 +282,9 @@ class AutonomousGrowthSweepService:
                 if manual_drafts:
                     try:
                         draft = await self._prepare_group_for_review(run_id, mandate, product, play)
-                    except (TelegramTargetLanguageError, PreviouslyRejectedDraft) as exc:
+                    except (
+                        TelegramTargetLanguageError, PreviouslyRejectedDraft, TelegramPublishCadenceError,
+                    ) as exc:
                         decisions.append(self._record(
                             run_id=run_id, mandate=mandate, play_id=play.id,
                             platform=play.platform.value, action_type=play.action_type.value,
@@ -705,7 +707,7 @@ class AutonomousGrowthSweepService:
                 plan = await self._drafting_service.prepare_telegram_group_review(
                     product=product, play=play, scope=scope,
                 )
-        except (TelegramTargetLanguageError, PreviouslyRejectedDraft):
+        except (TelegramTargetLanguageError, PreviouslyRejectedDraft, TelegramPublishCadenceError):
             # The writer was never called in this turn. Yield it to another play.
             raise
         except TelegramGroupReviewChanged:

@@ -709,7 +709,12 @@
             ? `<a href="${escapeHtml(item.executed_url)}" target="_blank" rel="noopener noreferrer">Open in Telegram ↗</a>`
             : '';
           const checked = item.observation_checked_at ? ` · checked ${escapeHtml(dateLabel(item.observation_checked_at))}` : '';
-          return `<article class="execution-log-item"><div class="execution-log-head"><div><strong>${escapeHtml(item.platform)} · ${escapeHtml(item.action_type)}</strong><div class="execution-log-meta">${target}<span>${escapeHtml(dateLabel(item.execution_at) || 'Time unavailable')}</span></div></div><span class="execution-log-status">${escapeHtml(executionLabel(item.execution_outcome))}</span></div><p class="execution-log-content">${escapeHtml(item.content_text || 'No content stored')}</p><div class="execution-log-result"><span>${escapeHtml(observationLabel(item.observation_state, item.execution_outcome))}${checked}</span><span>Execution fee ${escapeHtml(moneyPrecise(item.execution_fee_usd))}</span>${delivered}</div>${item.execution_outcome !== 'EXECUTED' && item.execution_message ? `<p class="customer-results-error">${escapeHtml(item.execution_message)}</p>` : ''}</article>`;
+          const notice = window.PartizanChannels?.deliveryNotice?.(item);
+          const local = pair => window.PartizanLocale?.t(...pair) ?? pair[0];
+          const status = notice ? local(notice.title) : executionLabel(item.execution_outcome);
+          const observation = notice ? local(notice.help) : observationLabel(item.observation_state, item.execution_outcome);
+          const message = !notice && item.execution_outcome !== 'EXECUTED' && item.execution_message;
+          return `<article class="execution-log-item"><div class="execution-log-head"><div><strong>${escapeHtml(item.platform)} · ${escapeHtml(item.action_type)}</strong><div class="execution-log-meta">${target}<span>${escapeHtml(dateLabel(item.execution_at) || 'Time unavailable')}</span></div></div><span class="execution-log-status">${escapeHtml(status)}</span></div><p class="execution-log-content">${escapeHtml(item.content_text || 'No content stored')}</p><div class="execution-log-result"><span>${escapeHtml(observation)}${checked}</span><span>Execution fee ${escapeHtml(moneyPrecise(item.execution_fee_usd))}</span>${delivered}</div>${message ? `<p class="customer-results-error">${escapeHtml(message)}</p>` : ''}</article>`;
         }).join('');
       };
 

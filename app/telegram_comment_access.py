@@ -11,6 +11,8 @@ from telethon.tl.functions.channels import (
     JoinChannelRequest,
 )
 
+from app.telegram_paid_messages import group_message_price
+
 _READY = "READY"
 _JOIN_REQUIRED = "JOIN_REQUIRED"
 _NO_WRITE_ACCESS = "NO_WRITE_ACCESS"
@@ -33,6 +35,7 @@ class TelegramCommentAccess:
     rpc_code: int | None = None
     rpc_message: str | None = None
     _linked_entity: Any | None = None
+    required_stars: int | None = None
 
     @property
     def ready(self) -> bool:
@@ -44,6 +47,8 @@ class TelegramCommentAccess:
             "linked_chat_id": self.linked_chat_id,
             "joined": self.joined,
         }
+        if self.required_stars:
+            payload["required_stars"] = self.required_stars
         if self.error_type:
             payload["error_type"] = self.error_type
         if self.rpc_code is not None:
@@ -174,6 +179,14 @@ async def preflight_comment_access(client: Any, channel: Any) -> TelegramComment
         return incomplete("COMMUNITY_UNAVAILABLE")
     if not getattr(linked_entity, "megagroup", False) or getattr(linked_entity, "min", False):
         return incomplete("DISCUSSION_ACCESS_FLAGS_UNKNOWN")
+
+    # A linked discussion is itself a group, including when a guest can comment.
+    price = await group_message_price(client, linked_entity)
+    if price != 0:
+        return TelegramCommentAccess(
+            status=_PRECHECK_FAILED, linked_chat_id=linked_chat_id, required_stars=price,
+            error_type="PAID_MESSAGE_REQUIRED" if price else "MESSAGE_PRICE_UNKNOWN",
+        )
 
     try:
         participant_result = await client(GetParticipantRequest(linked_entity, "me"))
