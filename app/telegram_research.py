@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal, Protocol
 
+from app import telegram_search_ab as ab
 from app.config import Settings, get_settings
 from app.telegram_public_post_links import is_community_candidate, message_references
 
@@ -47,6 +48,7 @@ async def latest_group_entry(client, peer, entity_id: int, newest, *, expected_i
     cursor = checked_id(newest)
     if expected_id is not None and cursor <= expected_id:
         return None
+    ab.check_transport("inspect")
     older = await client.get_messages(peer, limit=MAX_GROUP_EVENT_LOOKBACK, offset_id=cursor)
     for entry in (older or [])[:MAX_GROUP_EVENT_LOOKBACK]:
         mid = checked_id(entry)
@@ -219,6 +221,7 @@ class TelegramResearchConnector:
         if not handle.isascii() or not is_community_candidate(handle.lower()):
             return None
         async with self._lock:
+            ab.check_transport("similar")
             return await self._transport.recommend_public_channels(
                 seed_entity_id=seed_entity_id, seed_handle=handle.lower(),
             )
@@ -292,6 +295,7 @@ class TelegramResearchConnector:
                 }
             if search_surface and getattr(self._transport, "supports_surface_priority", False):
                 exclusions["search_surface"] = search_surface
+            ab.check_transport("native")
             snapshots = await self._transport.discover_public(
                 normalized_query,
                 normalized_handles,
@@ -378,6 +382,7 @@ class TelethonTelegramResearchTransport:
             # identities before using a transient access hash. An omitted channel would
             # request account-wide suggestions, which are never appropriate here.
             try:
+                ab.check_transport("similar")
                 resolved = await client(ResolveUsernameRequest(username=seed_handle))
             except (UsernameInvalidError, UsernameNotOccupiedError):
                 return None
@@ -391,6 +396,7 @@ class TelethonTelegramResearchTransport:
             ):
                 return None
             channel = InputChannel(seed.id, seed.access_hash)
+            ab.check_transport("similar")
             requested = True
             result = await client(GetChannelRecommendationsRequest(channel=channel))
             peers = {}
@@ -452,7 +458,10 @@ class TelethonTelegramResearchTransport:
 
         try:
             session = StringSession(self._session_string)
-            client = TelegramClient(session, self._api_id, self._api_hash)
+            options = (dict(request_retries=0, connection_retries=0, auto_reconnect=False,
+                            flood_sleep_threshold=0, receive_updates=False)
+                       if ab.check_transport("native") else {})
+            client = TelegramClient(session, self._api_id, self._api_hash, **options)
         except Exception as exc:
             raise TelegramResearchUnavailableError(
                 "Telegram research session could not be initialized"
@@ -474,6 +483,7 @@ class TelethonTelegramResearchTransport:
             # contacts.Search has no offset. Overfetch public identities in one
             # bounded request, without increasing the number of peer inspections.
             search_limit = min(100, result_limit + len(excluded_handles) + len(excluded_entity_ids))
+            ab.check_transport("native")
             search_result = await client(SearchRequest(q=query, limit=search_limit))
             for entity in getattr(search_result, "chats", []) or []:
                 names = self._public_usernames(entity) if isinstance(entity, Channel) else ()
@@ -494,6 +504,7 @@ class TelethonTelegramResearchTransport:
                 if handle.casefold() in excluded_handles:
                     continue
                 try:
+                    ab.check_transport("inspect")
                     entity = await client.get_entity(f"@{handle}")
                 except peer_errors:
                     inspection_failed = True
@@ -510,8 +521,11 @@ class TelethonTelegramResearchTransport:
             snapshots: list[TelegramCommunitySnapshot] = []
             for entity, public_name in list(entities.values())[: result_limit + len(known_handles)]:
                 try:
+                    ab.check_transport("inspect")
                     input_entity = await client.get_input_entity(entity)
+                    ab.check_transport("inspect")
                     full = await client(GetFullChannelRequest(input_entity))
+                    ab.check_transport("inspect")
                     messages = await client.get_messages(
                         input_entity,
                         limit=recent_message_limit,
@@ -559,7 +573,10 @@ class TelethonTelegramResearchTransport:
         except ImportError as exc:
             raise TelegramResearchUnavailableError("Telethon is not installed for Telegram research") from exc
 
-        client = TelegramClient(StringSession(self._session_string), self._api_id, self._api_hash)
+        options = (dict(request_retries=0, connection_retries=0, auto_reconnect=False,
+                        flood_sleep_threshold=0, receive_updates=False)
+                   if ab.check_transport("inspect") else {})
+        client = TelegramClient(StringSession(self._session_string), self._api_id, self._api_hash, **options)
         await client.connect()
         try:
             if not await client.is_user_authorized():
@@ -567,13 +584,16 @@ class TelethonTelegramResearchTransport:
             inspections: list[TelegramKnownCommunityInspection] = []
             for handle in handles:
                 try:
+                    ab.check_transport("inspect")
                     entity = await client.get_entity(f"@{handle}")
                     names = self._public_usernames(entity) if isinstance(entity, Channel) else ()
                     if not names:
                         inspections.append(TelegramKnownCommunityInspection(handle, "NOT_FOUND"))
                         continue
                     peer = await client.get_input_entity(entity)
+                    ab.check_transport("inspect")
                     full = await client(GetFullChannelRequest(peer))
+                    ab.check_transport("inspect")
                     messages = list(await client.get_messages(peer, limit=recent_message_limit) or [])
                     inspect_album = recent_message_limit == 1
                     if entity.megagroup and recent_message_limit == 1 and messages:
@@ -643,6 +663,7 @@ class TelethonTelegramResearchTransport:
         newest_id = int(getattr(newest, "id", 0) or 0)
         if not group_id or newest_id <= 0 or str(getattr(newest, "message", "") or "").strip():
             return []
+        ab.check_transport("inspect")
         older = await client.get_messages(
             peer,
             limit=MAX_LATEST_ALBUM_SIBLINGS,

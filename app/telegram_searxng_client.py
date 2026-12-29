@@ -20,6 +20,7 @@ _TIMEOUT = 8.0
 _MAX_BYTES = 256 * 1024
 _MAX_HANDLES = 20
 _MAX_ROWS = 100
+SNIPPET_LIMIT = 2048
 # SearXNG interprets special query tokens before the engine and language form fields.
 _TOPIC = r'"[a-zA-Zа-яА-ЯёЁ0-9][a-zA-Zа-яА-ЯёЁ0-9 ]{0,99}"'
 _SITE = re.compile(
@@ -206,6 +207,16 @@ def _bounded_rows(rows: list[dict]) -> list[dict]:
     return [rows[i] for i in sorted(keep)]
 
 
+def snippet_links(content: object):
+    """Whole tokens only. A redirect URL containing a Telegram link is not a referral."""
+    if not isinstance(content, str) or len(content) > SNIPPET_LIMIT:
+        return
+    for token in content.split():
+        token = token.strip("()[]{}«»\"'.,;:")
+        if _TELEGRAM.match(token):
+            yield token
+
+
 def _extract(data: dict, *, web: bool, capture: bool = False) -> SearxngEvidence:
     direct, snippets, rows = {}, {}, []
     results = data["results"]
@@ -225,13 +236,8 @@ def _extract(data: dict, *, web: bool, capture: bool = False) -> SearxngEvidence
         if len(url) > 2048 or not url.isprintable():
             rows.append({"rank": rank, "reason": "INVALID"})
         elif web and _external(url):
-            content = row.get("content")
-            if isinstance(content, str) and len(content) <= 2048:
-                # Whole tokens only. A redirect URL containing a Telegram link is not a referral.
-                for token in content.split():
-                    token = token.strip("()[]{}«»\"'.,;:")
-                    if _TELEGRAM.match(token):
-                        rows.append(_add(snippets, rank, token))
+            for token in snippet_links(row.get("content")):
+                rows.append(_add(snippets, rank, token))
             if not rows or rows[-1]["rank"] != rank:
                 rows.append({"rank": rank, "reason": "NO_PUBLIC_LINK"})
         else:
@@ -248,9 +254,14 @@ def _extract(data: dict, *, web: bool, capture: bool = False) -> SearxngEvidence
     previews = []
     if capture:
         # The private formatter reuses this module's Telegram URL checks.
-        from app.telegram_searxng_preview import preview
+        from app.telegram_searxng_preview import capture_preview
 
-        previews = [preview(row, i) for i, row in enumerate(results[:_MAX_ROWS], 1)]
+        try:
+            previews = [capture_preview(row, i) for i, row in enumerate(results[:_MAX_ROWS], 1)]
+        except Exception:
+            # An optional excerpt failure must not discard the already selected communities.
+            # Do not log untrusted response data or substitute an empty search result.
+            previews = []
     return SearxngEvidence(
         handles=tuple(direct), result_count=len(results), rows=_bounded_rows(rows),
         truncated=len(rows) > _MAX_ROWS or len(results) > _MAX_ROWS,

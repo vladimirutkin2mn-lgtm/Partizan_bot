@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from uuid import UUID
 
@@ -16,11 +16,13 @@ from app.database_advisory_lock import runtime_advisory_lock
 from app.product_revisions import product_revision, require_current_result
 from app.runtime_store import RuntimeStateStore
 from app.telegram_audience_decisions import audience_fingerprint
+from app.telegram_native_flood_wait import research_flood_wait_until
+from app.telegram_search_experiment import Window
 from app.telegram_search_languages import default_topic_language, search_languages
 from app.telegram_search_requests import REFRESH_NAMESPACE, SEARCH_LOCK, TelegramSearchRequests
 from app.telegram_search_surfaces import missing_surfaces
 from app.telegram_searxng_client import SearxngClient, SearxngError
-from app.telegram_searxng_demand import Demand, demand_for
+from app.telegram_searxng_demand import VERIFICATION_BATCH, Demand, demand_for
 from app.telegram_searxng_history import HISTORY, attempt_evidence, history_change, public_history
 from app.telegram_searxng_limits import (
     PROJECT_GAP,
@@ -36,10 +38,12 @@ from app.telegram_searxng_reserve import (
     SEARXNG_RUN,
     add_stats,
     can_release,
+    pending_checks,
     release,
     reserve,
     verification_plan,
 )
+from app.telegram_shadow_policy import expand
 
 SEARXNG_SERVICE = "telegram_searxng_service"
 _LOG = logging.getLogger(__name__)
@@ -60,6 +64,8 @@ class _Context:
 class _Candidate(_Context):
     demand: Demand
     measured_at: str
+    window: Window | None = None
+    stock: Demand | None = None
 
 
 def _context(store, key, project, now):
@@ -142,11 +148,63 @@ def _candidate(store, key, now):
                       demand, run["last_success_at"])
 
 
+def _scheduled(store, key, prior, now, *, action):
+    """Bind an actual worker turn. An expired tag never falls back to a regular search."""
+    from app import telegram_search_ab as ab
+
+    candidate = _candidate(store, key, now)
+    if not candidate:
+        return None
+    run = store.get(REFRESH_NAMESPACE, key) or {}
+    window = ab.current(store, key, candidate.project, now)
+    if window is None:
+        return None if "telegram_ab_window" in run else candidate
+    started, measured = timestamp(run.get("attempted_at")), timestamp(run.get("last_success_at"))
+    if (
+        run.get("telegram_ab_window") != ab.tag(window) or run.get("manual_search")
+        or run.get("status") != "REFRESHED" or run.get("product_id") != key
+        or run.get("telegram_preflight_project_id") != candidate.project
+        or run.get("telegram_searxng_scope") != candidate.scope
+        or run.get("last_success_at") != candidate.measured_at or not started or not measured
+        or not window.start <= started <= measured <= now < window.end
+        or prior.get("project_id", candidate.project) != candidate.project
+    ):
+        return None
+    state = _for_scope(candidate, prior, now)
+    size, entries = state.get("reserve_size", 0), state.get("reserve", [])
+    if (type(size) is not int or not isinstance(entries, list)
+            or size != len(entries) or not 0 <= size <= CAPACITY):
+        return None
+    if window.arm == "A":
+        return replace(candidate, window=window)
+    if action == "PLAN":
+        # The stock-based public plan cannot explain B's discovery target or window limits.
+        return None
+
+    # Keep true publication stock for fair scheduling. B only changes the batch and formats.
+    demand = Demand(gaps=candidate.allowed, channels=0, groups=0, daily=VERIFICATION_BATCH)
+    proposed = replace(candidate, demand=demand, stock=candidate.demand, window=window)
+    earliest = timestamp(run.get("next_attempt_at"))
+    if run.get("next_attempt_at") is not None and not earliest:
+        return None
+    verify, _ = verification_plan(store, proposed, prior, now)
+    # The shared slot and project cooldown are checked before collection, never before verification.
+    step, _ = expand(
+        stage="WEB", reserve=size, pending=pending_checks(store, candidate, now, limit=VERIFICATION_BATCH),
+        batch_size=VERIFICATION_BATCH, collect=_collection_status(proposed, state, now, project_due(prior)),
+        verify=verify, paused=research_flood_wait_until(store, now=now, clear_expired=False) is not None,
+        minutes_left=int((window.end - max(now, earliest or now)).total_seconds() // 60),
+        lead_minutes=15 if size else 30,
+    )
+    return proposed if step == action else None
+
+
 def _priority(candidate, state):
     # Give every new product a turn. A deeper shortage buys up to one slot
     # of priority, so busy projects cannot permanently starve smaller ones.
     last = timestamp(state.get("last_attempt_at"))
-    fraction = min(1, candidate.demand.ready / candidate.demand.daily)
+    stock = candidate.stock or candidate.demand
+    fraction = min(1, stock.ready / stock.daily)
     return (last or datetime.min.replace(tzinfo=UTC)) + SLOT * fraction, candidate.key
 
 
@@ -209,10 +267,10 @@ def current_plan(store, product_id, project_id, *, now, paused=False):
     if completed and completed <= now - SNAPSHOT_DISPLAY_WINDOW:
         return blocked("STALE_SCAN")
     try:
-        candidate = _candidate(store, key, now)
+        prior = store.get(SEARXNG_RUN, key) or {}
+        candidate = _scheduled(store, key, prior, now, action="PLAN")
         if not candidate or candidate.project != project:
             return blocked("UNAVAILABLE")
-        prior = store.get(SEARXNG_RUN, key) or {}
         if prior.get("project_id", project) != project:
             return blocked("UNAVAILABLE")
         state = prior if prior.get("scope") == candidate.scope else {}
@@ -283,7 +341,13 @@ class SearxngExpansion:
         with runtime_advisory_lock(self._store, "searxng_worker_lock", "instance") as held:
             if not held:
                 return {"status": "ALREADY_CLAIMED", "attempted": False}
-            return await self._tick(at, fixed=now is not None)
+            from app.telegram_search_shadow import finish_web, observe_web
+
+            observation = observe_web(self._store, at)
+            result = await self._tick(at, fixed=now is not None)
+            if observation is not None:
+                finish_web(self._store, observation, at if now is not None else datetime.now(UTC))
+            return result
 
     async def _tick(self, now, *, fixed):
         service = self._store.get(SEARXNG_SERVICE, "instance")
@@ -300,14 +364,23 @@ class SearxngExpansion:
                     with runtime_advisory_lock(self._store, SEARCH_LOCK, key) as acquired:
                         if not acquired:
                             continue
-                        candidate = _candidate(self._store, key, now)
+                        at = now if fixed else datetime.now(UTC)
+                        candidate = _scheduled(self._store, key, state, at, action="VERIFY")
                         if candidate and candidate.demand.needed:
-                            release(self._store, candidate, state, now)
+                            def authorized(ctx=candidate, snapshot=state):
+                                checked = now if fixed else datetime.now(UTC)
+                                return _scheduled(self._store, ctx.key, snapshot, checked,
+                                                  action="VERIFY") == ctx
+
+                            release(self._store, candidate, state, at,
+                                    guard=authorized if candidate.window else None)
+                            if candidate.window and candidate.window.arm == "B":
+                                continue  # Verification takes the entire B turn.
                             prior = self._store.get(SEARXNG_RUN, key)
                             state = prior or {}
                 if now < due or now < project_due(state):
                     continue
-                candidate = _candidate(self._store, key, now)
+                candidate = _scheduled(self._store, key, state, now, action="COLLECT")
                 if not candidate or _collection_status(candidate, state, now, due) != "QUEUED":
                     continue
                 candidates.append((_priority(candidate, state), candidate, prior))
@@ -316,12 +389,16 @@ class SearxngExpansion:
                 _LOG.warning("Skipped invalid SearXNG project snapshot")
         if now < due:
             return {"status": "NOT_DUE", "attempted": False, "next_attempt_at": due.isoformat()}
+        status = "NO_QUERY"
         for _, candidate, prior in sorted(candidates, key=lambda row: row[0]):
             state = _for_scope(candidate, prior, now)
             plan = _query(candidate, state)
             if plan:
-                return await self._request(candidate, plan, prior, state, service, now if fixed else None)
-        return {"status": "NO_QUERY", "attempted": False} if candidates else None
+                result = await self._request(candidate, plan, prior, state, service, now if fixed else None)
+                if result is not None:
+                    return result
+                status = "NOT_DUE"
+        return {"status": status, "attempted": False} if candidates else None
 
     async def collect_manual(self, context, *, now=None, run_id=None):
         """Under SEARCH_LOCK. Only collect links, never grant verification or paid fallback."""
@@ -347,7 +424,10 @@ class SearxngExpansion:
     async def _request(self, candidate, plan, prior, state, service, fixed, *, run_id=None):
         now = fixed or datetime.now(UTC)
         key = candidate.key
+        from app import telegram_search_ab as ab
+
         scheduled = isinstance(candidate, _Candidate)
+        window = candidate.window if scheduled else None
         engine, claimed = reserve_slot(service or {}, prior or {}, now)
         attempt = {
             "engine": engine, "surface": plan.surface, "language": plan.language, "query_kind": plan.kind,
@@ -356,22 +436,27 @@ class SearxngExpansion:
         started = {
             **state, **attempt, "last_attempt_at": now.isoformat(), "status": "RUNNING",
             "rotation": plan.progress, "measured_at": candidate.measured_at if scheduled else None,
-            "collection_only": not scheduled or not candidate.demand.needed,
+            "collection_only": not scheduled or candidate.stock is not None or not candidate.demand.needed,
         }
-        if not self._store.replace_snapshots([
-            (SEARXNG_RUN, key, prior, started), (SEARXNG_SERVICE, "instance", service, claimed),
-        ]):
+        changes = [(SEARXNG_RUN, key, prior, started), (SEARXNG_SERVICE, "instance", service, claimed)]
+        if window:
+            if (_scheduled(self._store, key, prior or {}, now, action="COLLECT") != candidate
+                    or not ab.reserve_request(self._store, window, "web", now, changes=changes)):
+                # No shared turn was claimed. Leave it for the next eligible project.
+                return None
+        elif not self._store.replace_snapshots(changes):
             return {"status": "ALREADY_CLAIMED", "attempted": False}
 
         def current():
             at = fixed or datetime.now(UTC)
-            live = (_candidate(self._store, key, at) if scheduled
+            live = (_scheduled(self._store, key, prior or {}, at, action="COLLECT") if scheduled
                     else _context(self._store, key, candidate.project, at))
             return live == candidate and self._store.get(SEARXNG_RUN, key) == started
 
         result = {**attempt, "attempted": False, "status": "STALE_SCOPE"}
         updated, shared = started, claimed
         extra, decisions = {}, {}
+        known = False
         # The pilot ownership check depends on account services that import discovery.
         from app.telegram_searxng_operator import capture_allowed, operator_change
 
@@ -392,6 +477,7 @@ class SearxngExpansion:
                     # Handle-only transports do not establish the number of results before filtering.
                     handles = await self._client.search(**params)
             except SearxngError as exc:
+                known = exc.http_status is not None or exc.status not in {"TIMEOUT", "UNAVAILABLE"}
                 result["status"] = exc.status
                 extra.update(http_status=exc.http_status, detail=exc.detail)
                 shared, engine_due = apply_refusal(claimed, engine, exc, fixed or datetime.now(UTC))
@@ -403,11 +489,12 @@ class SearxngExpansion:
                 result["status"] = "UNAVAILABLE"
             else:
                 if current():
+                    known = True
                     updated, decisions = reserve(self._store, candidate, started, handles, plan, engine, now)
                     count = updated["reserve_size"] - len(started.get("reserve", ()))
                     if page is not None:
                         extra.update(result_count=page.result_count, rows=page.rows, truncated=page.truncated)
-                        previews = page.previews
+                        previews = getattr(page, "previews", [])
                     status = "RESERVED" if count else "NO_NEW_COMMUNITIES"
                     result.update(status=status if handles else "NO_PUBLIC_LINKS", found_count=len(handles),
                                   reserved_count=count, reserve_size=updated["reserve_size"])
@@ -430,16 +517,26 @@ class SearxngExpansion:
                 result["evidence"] = entry
             # Never attach original search hits to the shared state or customer journal.
             if capture and result["status"] != "STALE_SCOPE":
-                history.append(operator_change(
-                    self._store, candidate, entry, previews, started=now, completed=completed,
-                    scheduled=scheduled, run_id=run_id,
-                ))
+                try:
+                    history.append(operator_change(
+                        self._store, candidate, entry, previews, started=now, completed=completed,
+                        scheduled=scheduled, run_id=run_id,
+                    ))
+                except Exception:
+                    # Only preparation is optional. Never retry a failed or ambiguous transaction.
+                    _LOG.warning("SearXNG private evidence unavailable")
         changes = [(SEARXNG_RUN, key, started, {**updated, "status": result["status"]})]
         changes.extend(change for change in history if change)
+        if window and not current():
+            # Do not carry late responses or evidence into another arm or a changed project.
+            self._store.compare_and_swap(SEARXNG_RUN, key, started, {**started, "status": "STALE_SCOPE"})
+            return {"status": "STALE_SCOPE", "attempted": result["attempted"]}
         if not self._store.replace_snapshots(changes):
             _LOG.warning("SearXNG result changed before the attempt could be recorded")
             if not scheduled:
                 return {"status": "STALE_SCOPE", "attempted": result["attempted"]}
+        elif window and known:
+            ab.finish_request(self._store, window, "web", completed)
         return result
 
 

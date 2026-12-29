@@ -9,16 +9,14 @@ from uuid import UUID
 
 from app import workspace_llm_cost_pilot as pilot
 from app.config import get_settings
-from app.customer_telegram_activity import timestamp
 from app.runtime_store import RuntimeStateStore
 from app.telegram_searxng_history import (
     ATTEMPTS,
-    WINDOW,
     history_binding,
     scoped_attempts,
     validated_attempt,
 )
-from app.telegram_searxng_preview import preview
+from app.telegram_searxng_preview import saved_preview
 
 PAGES = "telegram_searxng_operator_pages"
 RUN_ID = re.compile("[1-9][0-9]{0,19}")
@@ -59,37 +57,51 @@ def operator_change(store, ctx, entry, previews, *, started, completed, schedule
     """Include a scoped copy in the same transaction as the final link decisions."""
     if not entry or (not scheduled and not RUN_ID.fullmatch(run_id or "")):
         return None
+    previous = store.get(PAGES, ctx.key)
     current = {**entry, "mode": "scheduled" if scheduled else "manual"}
     if not scheduled:
         current["run_id"] = run_id
     if "rows" in entry and len(previews) == min(100, entry["result_count"]):
         current["previews"] = previews
-    previous = store.get(PAGES, ctx.key)
     history = [
-        item for item in scoped_attempts(previous, ctx)
-        if isinstance(item, dict) and (at := timestamp(item.get("started_at")))
-        and completed - WINDOW <= at < started
+        old for old in _attempts(previous, ctx, completed)
+        if datetime.fromisoformat(old["started_at"]) < started
     ]
+    # Discovery can remain enabled after private access was revoked while waiting for HTTP.
+    if not capture_allowed(store, ctx):
+        return None
     snapshot = {**history_binding(ctx), "attempts": [current, *history[:ATTEMPTS - 1]]}
     return PAGES, ctx.key, previous, snapshot
 
 
-def _results(raw, evidence):
-    # Results and extracted addresses are different: a WEB snippet can contain
-    # several Telegram URLs, while a rejected site hit still has its own title.
+def _previews(raw, evidence):
     previews = raw.get("previews")
     if not isinstance(previews, list) or len(previews) != min(100, evidence["result_count"]):
         return None
-    decisions = defaultdict(list)
-    for row in evidence["rows"]:
-        decisions[row["rank"]].append({k: v for k, v in row.items() if k != "rank"})
     items = []
     for rank, row in enumerate(previews, 1):
         if not isinstance(row, dict) or type(row.get("rank")) is not int or row["rank"] != rank:
             return None
-        item = preview({k: row.get(k) for k in ("title", "snippet", "url", "shortened")}, rank)
-        items.append({**item, "decisions": decisions[rank]})
+        items.append(saved_preview(row, rank))
     return items
+
+
+def _attempts(snapshot, ctx, now):
+    """Never forward unvalidated fields, even when retaining an older entry."""
+    phrases = {}
+    for raw in scoped_attempts(snapshot, ctx):
+        entry = validated_attempt(raw, ctx, now, phrases)
+        if not entry or raw.get("mode") not in ("manual", "scheduled"):
+            continue
+        entry["mode"] = raw["mode"]
+        if raw["mode"] == "manual":
+            run_id = raw.get("run_id")
+            if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
+                continue
+            entry["run_id"] = run_id
+        if "rows" in entry and (previews := _previews(raw, entry)) is not None:
+            entry["previews"] = previews
+        yield entry
 
 
 def read_attempts(store: RuntimeStateStore, *, owner: UUID | None = None) -> list[dict]:
@@ -101,18 +113,15 @@ def read_attempts(store: RuntimeStateStore, *, owner: UUID | None = None) -> lis
     ctx = saved_context(store, pilot._PRODUCT_ID, pilot._PROJECT_ID)
     if not ctx:
         return []
-    now, phrases, reports = datetime.now(UTC), {}, []
-    for raw in scoped_attempts(store.get(PAGES, ctx.key), ctx):
-        entry = validated_attempt(raw, ctx, now, phrases)
-        if not entry or raw.get("mode") not in ("manual", "scheduled"):
-            continue
-        entry["mode"] = raw["mode"]
-        if raw["mode"] == "manual":
-            run_id = raw.get("run_id")
-            if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
-                continue
-            entry["run_id"] = run_id
-        if "rows" in entry and (results := _results(raw, entry)) is not None:
-            entry["results"] = results
+    reports = []
+    for entry in _attempts(store.get(PAGES, ctx.key), ctx, datetime.now(UTC)):
+        # A WEB result can cite several addresses, each with its own final decision.
+        if "previews" in entry:
+            decisions = defaultdict(list)
+            for row in entry["rows"]:
+                decisions[row["rank"]].append({k: v for k, v in row.items() if k != "rank"})
+            entry["results"] = [
+                {**item, "decisions": decisions[item["rank"]]} for item in entry.pop("previews")
+            ]
         reports.append(entry)
     return reports

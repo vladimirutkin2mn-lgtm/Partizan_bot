@@ -1061,6 +1061,12 @@ body.workspace-task-layout #design-budget #balance-available { font:700 35px/1.2
   overflow-wrap:anywhere;
 }
 #workspace #workspace-review-queue .task-queue-row[hidden] { display:none; }
+#workspace .task-queue-row .v5-group-label { color:var(--rd-ink); overflow-wrap:anywhere; }
+#workspace #review-previous-drafts .task-queue-row { flex-wrap:wrap; }
+#review-previous-drafts .task-queue-row > div { flex:1 1 270px; min-width:0; overflow-wrap:anywhere; }
+#workspace .task-queue-row .delivery-note, #workspace .community-action-card .delivery-note {
+  margin:6px 0; color:#82550b; font-size:13px; line-height:1.55; overflow-wrap:anywhere;
+}
 .v5-draft-meta { display:flex; gap:8px; align-items:center; flex-wrap:wrap; justify-content:space-between; }
 .v5-draft-meta span { padding:6px 10px; font-size:12px; font-weight:600; color:#82550b; background:#fff3d8; border-radius:20px; }
 [data-draft-state="ready"] .v5-draft-meta span { color:#076448; background:#e4f4e9; }

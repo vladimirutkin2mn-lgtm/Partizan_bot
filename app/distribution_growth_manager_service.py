@@ -24,6 +24,7 @@ from app.distribution_types import DistributionActionStatus, DistributionActionT
 from app.growth_planning import growth_planning_engine
 from app.product_intake import product_intake_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_group_cadence import GroupDeliveryHistory
 from app.telegram_group_draft_history import telegram_group_review_already_handled
 from app.telegram_processed_targets import (
     processed_telegram_targets_by_identity,
@@ -269,6 +270,17 @@ class InMemoryDistributionGrowthManagerService:
 
         scored: list[tuple[float, DistributionPlayView, list[str]]] = []
         groups = {}
+        revisits = set()
+        history = None
+        if (include_telegram_review_drafts or exclude_processed_telegram_targets) and any(
+            play.platform == "TELEGRAM" and play.action_type in _TELEGRAM_GROUP_MODES for play in candidates
+        ):
+            projects = [
+                p for p in self._store.list_namespace("customer_acquisition_projects")
+                if p.get("product_id") == str(product_id) and not p.get("deleted_at") and p.get("id")
+            ]
+            if len(projects) == 1:
+                history = GroupDeliveryHistory(self._store, projects[0]["id"], product_id)
         for play in candidates:
             metadata = self._opportunity_metadata(play)
             if play.platform == DistributionPlatform.TELEGRAM:
@@ -289,6 +301,12 @@ class InMemoryDistributionGrowthManagerService:
                         if scope is None:
                             continue
                         identity, target_url = scope.identity_id, scope.target_url
+                    if history is not None:
+                        status = history.candidate(play.action_type, metadata)
+                        if status.blocked_reason:
+                            continue
+                        if status.last_sent_at:
+                            revisits.add(play.id)
                     groups[play.id] = peer or telegram_handle(target_url) or play.opportunity_id
                 used = handled_targets.get(str(identity), set())
                 if "*" in handled_targets:
@@ -339,6 +357,12 @@ class InMemoryDistributionGrowthManagerService:
                 play_id = item[1].id
                 unique.setdefault(groups.get(play_id, play_id), item)
             scored = list(unique.values())
+            # Prefer unvisited conversations without displacing another platform or a channel slot.
+            if revisits:
+                order = sorted((item for item in scored if item[1].id in groups),
+                               key=lambda item: item[1].id in revisits)
+                ordered_groups = iter(order)
+                scored = [next(ordered_groups) if item[1].id in groups else item for item in scored]
         scored = self._retain_observed_tactics(
             scored,
             executed,

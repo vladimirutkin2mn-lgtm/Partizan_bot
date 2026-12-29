@@ -17,6 +17,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field, ValidationError
 
+from app import telegram_search_ab as ab
 from app.config import get_settings
 from app.openai_usage import capture_openai_usage_rows, log_openai_usage
 from app.product_revisions import product_revision
@@ -274,20 +275,25 @@ class TelegramAudienceSemanticFit:
 
     def _reserve(self, product_id: UUID, digest: str, now: datetime) -> bool:
         """Atomic reservations across workers. Failed calls still count toward cap."""
+        window = ab.assigned(self.store, product_id)
+        if window and (self.femdom_v2_calibration_once
+                       or self.model != get_settings().telegram_audience_semantic_model):
+            return False
         day = now.strftime("%Y-%m-%d")
         for slot in range(self.daily_max):
             key = f"{product_id}:{day}:{slot:02d}"
-            if self.store.put_if_absent(
-                self._budget_namespace,
-                key,
-                {
-                    "product_id": str(product_id),
-                    "date": day,
-                    "fingerprint": digest,
-                    "reserved_at": now.isoformat(),
-                    "model": self.model,
-                },
-            ):
+            claim = {
+                "product_id": str(product_id), "date": day, "fingerprint": digest,
+                "reserved_at": now.isoformat(), "model": self.model,
+            }
+            if window:
+                if self.store.get(self._budget_namespace, key) is not None:
+                    continue
+                return ab.reserve_request(
+                    self.store, window, "paid", datetime.now(UTC),
+                    changes=[(self._budget_namespace, key, None, claim)],
+                )
+            if self.store.put_if_absent(self._budget_namespace, key, claim):
                 return True
         return False
 
@@ -519,6 +525,7 @@ class TelegramAudienceSemanticFit:
             )
         usage_rows: list[dict] = []
         response_details: dict = {}
+        window = ab.assigned(self.store, product_id)
         phase = "PROVIDER_CALL"
         try:
             if self.judge is None:
@@ -534,8 +541,12 @@ class TelegramAudienceSemanticFit:
                 with capture_openai_usage_rows(
                     usage_rows, task="telegram_audience_fit", product_id=product_id
                 ):
+                    def submit(**kwargs):
+                        ab.check_transport("paid")
+                        return client.responses.create(**kwargs)
+
                     response = await asyncio.to_thread(
-                        client.responses.create,
+                        submit,
                         **options,
                         input=[
                             {"role": "system", "content": system},
@@ -552,11 +563,16 @@ class TelegramAudienceSemanticFit:
                         options=options,
                         duration_seconds=time.perf_counter() - started,
                     )
+                if window:
+                    ab.finish_request(self.store, window, "paid", datetime.now(UTC))
                 phase = "VALIDATE_VERDICT"
                 judgment = _parse_judgment_response(response)
             else:
                 judgment = await self.judge(system, prompt)
+                if window:
+                    ab.finish_request(self.store, window, "paid", datetime.now(UTC))
             phase = "VALIDATE_VERDICT"
+            ab.require_live(self.store, window)
             verdict = AudienceFitJudgment.model_validate(judgment)
         except Exception as exc:
             failure = {"status": "PROVIDER_ERROR", **response_details, **_failure_details(exc, phase)}

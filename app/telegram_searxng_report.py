@@ -34,7 +34,13 @@ _REASONS = {
     "DUPLICATE": "Повтор адреса", "LIMIT": "Достигнут лимит отбора",
     "PRIVATE": "Закрытая ссылка или приглашение", "BOT": "Ссылка на бота", "SERVICE": "Служебная страница",
     "INVALID": "Неподдерживаемый адрес", "NOT_TELEGRAM": "Ссылка вне Telegram",
-    "NO_PUBLIC_LINK": "В описании нет публичной ссылки Telegram",
+    "NO_PUBLIC_LINK": "Публичная ссылка Telegram не извлечена",
+}
+_SNIPPET_CHECK = {
+    "PUBLIC_LINK": "распознана",
+    "NONE": "не распознана",
+    "MISSING": "нет описания",
+    "TOO_LONG": "описание длиннее лимита WEB",
 }
 
 
@@ -68,6 +74,18 @@ def _render(entry):
     )
     if entry.get("results"):
         lines.append("Адреса показаны без параметров и фрагментов. Закрытые ссылки скрыты.")
+        external = [
+            hit for hit in entry["results"]
+            if any(d["reason"] == "NOT_TELEGRAM" for d in hit["decisions"])
+        ]
+        if entry["query_kind"] != "WEB" and external:
+            eligible = sum(hit.get("snippet_check") == "PUBLIC_LINK" for hit in external)
+            checked = sum(hit.get("snippet_check") in ("PUBLIC_LINK", "NONE") for hit in external)
+            lines.append(
+                f"Внешних позиций в разборе · {len(external)}. Описаний проверено · {checked}. "
+                f"С публичной ссылкой · {eligible if checked else '—'}."
+            )
+            lines.append("Для site:t.me в отборе участвует адрес страницы. Ссылки в описании не отбираются.")
     if entry.get("truncated"):
         lines.append("Часть выдачи или решений не сохранилась.")
     if "results" not in entry:
@@ -75,6 +93,11 @@ def _render(entry):
     for item in entry.get("results", []):
         lines.extend(["", f'{item["rank"]}. {item.get("title", "—")}', f'   URL · {item.get("url", "—")}'])
         lines.append(f'   Описание · {item.get("snippet", "—")}')
+        if "snippet_check" in item or any(d["reason"] == "NOT_TELEGRAM" for d in item["decisions"]):
+            check = _SNIPPET_CHECK.get(item.get("snippet_check"), "нет данных")
+            lines.append(f"   Публичная ссылка в описании по правилам WEB · {check}")
+        if item.get("redirect_hint"):
+            lines.append("   Возможна переадресация. Конечный адрес не проверялся.")
         if item.get("shortened"):
             lines.append("   Текст сокращён.")
         if not item["decisions"]:

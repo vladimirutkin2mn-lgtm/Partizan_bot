@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+from base64 import b64encode
+from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Annotated
 from uuid import UUID
 
 import stripe
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
+from fastapi.responses import HTMLResponse
 
+from app import workspace_llm_cost_pilot as pilot
 from app.audience_audit import read_audience_audit
 from app.audience_intelligence_service import audience_intelligence_service
 from app.audience_privacy import audience_operator
@@ -65,6 +70,7 @@ from app.preview_progress import preview_status
 from app.runtime_store import get_runtime_store
 from app.self_dogfood import self_dogfood_service
 from app.stripe_objects import stripe_field
+from app.telegram_shadow_report import _STYLE, render_html
 from app.workspace_llm_costs import (
     WorkspaceLlmCostsView,
     workspace_llm_costs,
@@ -336,6 +342,65 @@ def get_audience_audit(
         raise HTTPException(status_code=404, detail="Audience diagnostics unavailable")
     response.headers["Cache-Control"] = "private, no-store"
     return read_audience_audit(get_runtime_store(), project)
+
+
+@router.get(
+    "/customer/workspace/{project_id}/telegram-search-observation",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+def get_telegram_search_observation(
+    project_id: UUID,
+    settings: Annotated[Settings, Depends(get_settings)],
+    session_token: Annotated[str | None, Depends(_session_cookie)] = None,
+) -> HTMLResponse:
+    """Private saved evidence only. Never assemble a workspace or refresh a search."""
+    from app.telegram_search_shadow import private_observation_report
+
+    style_hash = b64encode(sha256(_STYLE.encode()).digest()).decode()
+    headers = {
+        "Cache-Control": "private, no-store",
+        "Content-Security-Policy": (
+            f"default-src 'none'; style-src 'sha256-{style_hash}'; "
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        ),
+        "Referrer-Policy": "no-referrer",
+        "X-Frame-Options": "DENY",
+        "X-Content-Type-Options": "nosniff",
+        "X-Robots-Tag": "noindex, nofollow",
+    }
+    denied = HTMLResponse("Отчёт недоступен.", status_code=404, headers=headers)
+    owner = settings.workspace_llm_cost_operator_account_id
+    if (not owner or project_id != settings.workspace_llm_cost_project_id
+            or str(project_id) != pilot._PROJECT_ID):
+        return denied
+    store = get_runtime_store()
+
+    def authorized():
+        project = customer_account_service.read_project_for_session(
+            session_token=session_token, project_id=project_id,
+        )
+        return (
+            project.get("customer_account_id") == str(owner)
+            and project.get("product_id") == pilot._PRODUCT_ID
+            and not project.get("archived_at") and not project.get("autopilot_pause_reason")
+            and project.get("status") not in {"ARCHIVED", "DELETED", "PAUSED", "INACTIVE"}
+            and pilot.resolve_pilot_owner(store) == owner
+        )
+
+    try:
+        if not authorized():
+            return denied
+        data = private_observation_report(store, now=datetime.now(UTC))
+        if not data or data.get("status") not in {"OK", "EMPTY", "FINISHED", "STOPPED", "OTHER_RELEASE"}:
+            return denied
+        page = render_html(data)
+        # Ownership or session access may have changed while reading the journal.
+        return HTMLResponse(page, headers=headers) if authorized() else denied
+    except CustomerAccountAuthenticationError:
+        return HTMLResponse("Войдите в Partizan.", status_code=401, headers=headers)
+    except (CustomerProjectNotFoundError, CustomerProjectAccessError, KeyError, TypeError, ValueError):
+        return denied
 
 
 @router.get("/customer/workspace/{project_id}/llm-costs", response_model=WorkspaceLlmCostsView)

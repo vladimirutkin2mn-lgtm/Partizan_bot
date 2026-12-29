@@ -88,7 +88,8 @@ async def test_ten_external_results_are_reviewable_without_repeating_the_query(
     assert attempt["result_count"] == 10 and attempt["found_count"] == attempt["reserved_count"] == 0
     assert attempt["results"] == [
         {"rank": n, "url": f"https://example.org/books/{n}", "title": f"Книга {n}",
-         "snippet": f"Аннотация {n} [REDACTED]", "decisions": [{"reason": "NOT_TELEGRAM"}]}
+         "snippet": f"Аннотация {n} [REDACTED]", "snippet_check": "NONE", "redirect_hint": False,
+         "decisions": [{"reason": "NOT_TELEGRAM"}]}
         for n in range(1, 11)
     ]
     if mode == "manual":
@@ -188,3 +189,112 @@ async def test_journal_is_bounded_and_expires_without_new_search(work):
     assert len(read_attempts(c.store)) == ATTEMPTS
     entry["started_at"] = (datetime.now(UTC) - WINDOW - timedelta(seconds=1)).isoformat()
     assert not read_attempts(c.store) and len(c.web) == 1
+
+
+@pytest.mark.parametrize("case", ["ok", "expired", "timeout", "refused", "conflict", "revoked", "offline"])
+async def test_operator_evidence_respects_live_web_receipts(work, monkeypatch, case):
+    """Exercise both journals, shared reservation and real A/B accounting on a synthetic HTTP turn."""
+    from app import telegram_search_ab as ab
+    from app.telegram_search_experiment import Plan, Requests
+    from app.telegram_search_requests import REFRESH_NAMESPACE
+
+    c = work
+    project = str(c.project)
+    now = datetime.now(UTC)
+    monkeypatch.setattr(ab, "_pilot_binding", lambda *_: "e" * 64)
+    plan = Plan(
+        scope="e" * 64, objective="NEW_COMMUNITIES", seed=0, start=now, pairs=1, minutes=360,
+        caps=Requests(native=0, similar=0, tgstat=0, paid=0, web=2),
+        budget_usd_cents=0, attribution_minutes=0,
+    )
+    trial = ab._Trial(release="a" * 40, inventory="b" * 64, plan=plan)
+    c.store.put(ab.CONTROL, project, ab._pack(trial))
+    tag = ab.tag(ab.current(c.store, c.key, project, now))
+    _measure(c.store, c.product, c.project, now)
+    run = c.store.get(REFRESH_NAMESPACE, c.key)
+    c.store.put(REFRESH_NAMESPACE, c.key, {**run, "telegram_ab_window": tag})
+    get = c.store.get
+
+    def without_pages(namespace, key):
+        if namespace == PAGES:
+            raise RuntimeError("no private history")
+        return get(namespace, key)
+
+    def respond(request):
+        c.web.append(request)
+        if case == "expired":
+            monkeypatch.setattr(ab, "_pilot_binding", lambda *_: None)
+        if case == "timeout":
+            raise httpx.ReadTimeout("indeterminate")
+        if case == "refused":
+            return httpx.Response(429)
+        if case == "conflict":
+            monkeypatch.setattr(c.store, "replace_snapshots", lambda _: False)
+        if case == "revoked":
+            access_key = f'{c.owner["customer_account_id"]}:{project}'
+            c.store.delete("customer_account_project_access", access_key)
+        if case == "offline":
+            monkeypatch.setattr(c.store, "get", without_pages)
+        return httpx.Response(200, json={"unresponsive_engines": [], "results": [
+            {"url": "https://t.me/BookOne", "title": "Книги"},
+            {"url": "https://www.bing.com/ck/a?u=hidden", "content": "См. https://t.me/BookTwo"},
+        ]})
+
+    client = SearxngClient(httpx.MockTransport(respond))
+    await SearxngExpansion(c.store, client=client, enabled=True).run_once(now=now)
+    saved = get(ab.CONTROL, project)
+    counts = saved["counts"][tag]
+    confirmed = case in ("ok", "refused", "revoked", "offline")
+    committed = case not in ("expired", "conflict")
+    assert len(c.web) == 1 and counts["reserved"] == {"web": 1}
+    assert counts["confirmed"] == ({"web": 1} if confirmed else {})
+    assert saved["pending"] == ({} if confirmed else {"web": tag})
+    assert bool(get(HISTORY, c.key)) == committed
+    assert bool(get(PAGES, c.key)) == (case in ("ok", "refused", "timeout"))
+    assert get(SEARXNG_RUN, c.key)["reserve_size"] == int(case in ("ok", "revoked", "offline"))
+    if case == "ok":
+        item = read_attempts(c.store)[0]["results"][1]
+        assert item["snippet_check"] == "PUBLIC_LINK" and item["redirect_hint"] is True
+        assert item["decisions"] == [{"reason": "NOT_TELEGRAM"}]
+        assert "BookTwo" not in str(item) and "hidden" not in str(item)
+        assert "snippet_check" not in str(get(HISTORY, c.key))
+
+
+async def test_corrupt_private_timestamp_does_not_block_a_new_turn(work):
+    c = work
+    ctx = command._context(c.store)
+    c.store.put(PAGES, c.key, {
+        "scope": ctx.scope, "product_id": c.key, "project_id": str(c.project),
+        "attempts": [{"started_at": "0001-01-01T00:00:00+10:00"}],
+    })
+    _measure(c.store, c.product, c.project, datetime.now(UTC))
+    result = await SearxngExpansion(c.store, enabled=True).run_once()
+    assert result["status"] == "RESERVED" and len(c.web) == 1
+    assert len(c.store.get(PAGES, c.key)["attempts"]) == 1
+    assert read_attempts(c.store)[0]["result_count"] == 3
+
+
+async def test_private_report_counts_only_checked_site_descriptions(work, monkeypatch, pilot_client):
+    c = work
+    _page(c, monkeypatch, [
+        {"url": "https://www.bing.com/ck/a?u=hidden", "content": "See https://t.me/BookOne"},
+        {"url": "https://example.org/2", "content": "See https://t.me/+hidden"},
+        {"url": "https://example.org/3"},
+        {"url": "https://example.org/4", "content": "x" * 2049},
+    ])
+    public = await command.execute_check(c.store, "SEARXNG", "501")
+    text = pilot_client.get(PATH).text
+    assert "Внешних позиций в разборе · 4. Описаний проверено · 2. С публичной ссылкой · 1." in text
+    assert "нет описания" in text and "длиннее лимита" in text
+    assert "Возможна переадресация" in text and "Ссылки в описании не отбираются" in text
+    assert not any(s in text for s in ("hidden", "BookOne"))
+    assert not any(s in str(public) for s in ("snippet_check", "redirect_hint", "example.org"))
+    assert not c.store.get(SEARXNG_RUN, c.key)["reserve_size"]
+    saved = c.store.get(PAGES, c.key)
+    for hit in saved["attempts"][0]["previews"]:
+        hit.update(snippet_check="hidden", redirect_hint="hidden")
+    c.store.put(PAGES, c.key, saved)
+    text = pilot_client.get(PATH).text
+    assert "Описаний проверено · 0. С публичной ссылкой · —." in text
+    assert "hidden" not in text and "Возможна переадресация" not in text
+    assert len(c.web) == 1

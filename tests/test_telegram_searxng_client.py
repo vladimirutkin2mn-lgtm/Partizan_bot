@@ -303,3 +303,41 @@ def test_evidence_url_revalidation_rejects_any_noncanonical_or_private_input():
                 "https://t.me/+private", "https://t.me/c/123/456", "https://t.me/share",
                 "https://t.me.evil.org/books", "https://t.me/books/12?comment=25"):
         assert api.public_handle(url) is None
+
+
+def test_operator_evidence_distinguishes_external_hits_without_changing_site_or_web_selection():
+    hits = [
+        {"url": "https://forum.example/books", "content": "See https://t.me/BookOne"},
+        {"url": "https://forum.example/books", "content": "See https://t.me/+hidden"},
+        {"url": "https://forum.example/books", "content": "See https://other.example/books"},
+        {"url": "https://forum.example/books", "content": "See https://t.me/BookBot"},
+        {"url": "https://forum.example/books", "content": "See https://t.me/share/url"},
+        {"url": "https://forum.example/books"},
+        {"url": "https://forum.example/books", "content": "x" * 2049 + " https://t.me/BookOne"},
+        {"url": "https://www.bing.com/ck/a?u=hidden", "content": "Book club"},
+        {"url": "https://forum.example/out?url=hidden", "content": "Book https://t.me/s/BookTwo/2"},
+        {"url": "https://forum.example/books?q=hidden", "content": "Book https://t.me/BookOne"},
+    ]
+    for web in (False, True):
+        unchanged = api._extract({"results": hits}, web=web)
+        page = api._extract({"results": hits}, web=web, capture=True)
+        assert page.handles == unchanged.handles == (("bookone", "booktwo") if web else ())
+        assert page.rows == unchanged.rows and not unchanged.previews
+        assert page.result_count == 10 and not page.truncated
+        assert [p["snippet_check"] for p in page.previews] == [
+            "PUBLIC_LINK", "NONE", "NONE", "NONE", "NONE", "MISSING", "TOO_LONG",
+            "NONE", "PUBLIC_LINK", "PUBLIC_LINK",
+        ]
+        assert [p["rank"] for p in page.previews if p["redirect_hint"]] == [8, 9]
+        assert not any(s in str(page.previews) for s in ("BookOne", "BookTwo", "hidden", "?"))
+        if not web:
+            assert all(r["reason"] == "NOT_TELEGRAM" for r in page.rows)
+
+
+def test_optional_previews_cannot_discard_valid_results(monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("private data")
+
+    monkeypatch.setattr("app.telegram_searxng_preview.preview", broken)
+    page = api._extract({"results": [{"url": "https://t.me/BookOne"}]}, web=False, capture=True)
+    assert page.handles == ("bookone",) and not page.previews

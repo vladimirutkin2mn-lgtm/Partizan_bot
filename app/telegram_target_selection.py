@@ -17,6 +17,7 @@ from app.telegram_access_failure import (
 )
 from app.telegram_group_draft_history import GroupReviewDecision
 from app.telegram_group_format import GroupFormatReason
+from app.telegram_paid_messages import MAX_STARS, star_amount
 
 _MAX_ROWS = 50
 CommentReview = Literal[
@@ -55,6 +56,9 @@ class TelegramSelectionRow(BaseModel):
     reason: _Reason
     duplicates: int = Field(default=0, ge=0)
     access_failure: AccessFailure | None = Field(default=None, exclude_if=lambda value: value is None)
+    required_stars: int | None = Field(
+        default=None, gt=0, le=MAX_STARS, exclude_if=lambda value: value is None,
+    )
     channel_reason: ChannelReason | None = Field(default=None, exclude_if=lambda value: value is None)
     comment_review: CommentReview | None = Field(default=None, exclude_if=lambda value: value is None)
     format_reason: GroupFormatReason | Literal["EXCLUDED"] | None = Field(
@@ -147,6 +151,8 @@ class TelegramTargetSelection(BaseModel):
                     "TARGET_UNVERIFIED", "ACCESS_UNVERIFIED", "AUDIENCE_UNCONFIRMED",
                 }:
                     return None
+            if row.required_stars is not None and row.access_failure != "PAID_MESSAGE_REQUIRED":
+                return None
             if row.access_failure and (
                 row.access != "PRECHECK_FAILED"
                 or row.reason not in {"PRECHECK_FAILED", "AUDIENCE_UNCONFIRMED"}
@@ -180,12 +186,14 @@ def selection_row(mode, url, observed, *, reason=None) -> TelegramSelectionRow:
             reason = "ACCESS_UNVERIFIED"
         else:
             reason = access
+    failure = access_failure_code(getattr(observed, "reason", None)) if access == "PRECHECK_FAILED" else None
     return TelegramSelectionRow(
         handle=handle, mode=mode if mode in get_args(_Mode) else "UNKNOWN", access=access, reason=reason,
         channel_reason=discussion_reason(getattr(observed, "reason", None))
         if handle and mode == "CHANNEL_COMMENT" and access == "NO_DISCUSSION" else None,
-        access_failure=access_failure_code(getattr(observed, "reason", None))
-        if access == "PRECHECK_FAILED" else None,
+        access_failure=failure,
+        required_stars=star_amount(getattr(observed, "required_stars", None))
+        if failure == "PAID_MESSAGE_REQUIRED" else None,
     )
 
 

@@ -25,7 +25,7 @@ from app.action_preparation_basis import ACTION_BASIS_NAMESPACE, content_fingerp
 from app.channel_execution import PublisherMode
 from app.config import Settings, get_settings
 from app.customer_funnel import customer_funnel_service
-from app.database_advisory_lock import postgres_session_advisory_lock
+from app.database_advisory_lock import postgres_session_advisory_lock, runtime_advisory_lock
 from app.distribution_execution_schemas import DistributionActionExecutionRequest
 from app.distribution_execution_service import distribution_execution_service
 from app.distribution_types import (
@@ -40,6 +40,8 @@ from app.provider_secret_store import (
     provider_secret_store,
 )
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_group_cadence import group_delivery_status
+from app.telegram_group_delivery import GROUP_LOCK, group_action
 from app.telegram_group_format import GROUP_REPLY_WINDOW
 from app.telegram_group_suitability import MIN_GROUP_MEMBERS
 from app.telegram_group_target_guard import group_target_allowed
@@ -87,8 +89,10 @@ class TelegramClientPublishTransportError(RuntimeError):
         code: str,
         *,
         restriction_signal: str | None = None,
+        required_stars: int | None = None,
     ) -> None:
         super().__init__(code)
+        self.required_stars = required_stars
         self.code = code
         self.restriction_signal = restriction_signal
 
@@ -665,6 +669,15 @@ class TelethonClientPublishTransport:
             send_options = self._send_message_thread_kwargs(action_type, target)
             if target.literal_review_text:
                 send_options["parse_mode"] = None
+            if action_type in {DistributionActionType.STANDALONE_POST, DistributionActionType.REPLY}:
+                from app.telegram_paid_messages import group_message_price
+
+                price = await group_message_price(client, entity)
+                if price != 0:
+                    raise TelegramClientPublishTransportError(
+                        "PAID_MESSAGE_REQUIRED" if price else "MESSAGE_PRICE_UNKNOWN",
+                        required_stars=price,
+                    )
             send_started = True
             message = await client.send_message(entity, text, **send_options)
             published_at = message.date
@@ -932,6 +945,11 @@ class TelethonClientPublishTransport:
         )
 
     def _safe_error(self, exc: Exception, fallback: str) -> TelegramClientPublishTransportError:
+        from app.telegram_paid_messages import paid_message_error_price
+
+        price = paid_message_error_price(exc)
+        if price is not None:
+            return TelegramClientPublishTransportError("PAID_MESSAGE_REQUIRED", required_stars=price or None)
         name = type(exc).__name__
         mapping = {
             "ChatWriteForbiddenError": ("WRITE_FORBIDDEN", "WRITE_RESTRICTED"),
@@ -1488,7 +1506,9 @@ class CustomerTelegramClientPublishService:
         target = self._parse_target(action.action_type, str(action.target_url or ""))
         fingerprint = self._fingerprint(target, text)
 
-        async with self._lock_publisher_account(project_id, connection) as account_id:
+        async with self._lock_publisher_account(
+            project_id, connection, group=group_action(action),
+        ) as account_id:
             # Both the API and worker can receive the same action before either has a receipt.
             existing = self.get_receipt(action_id)
             if existing is not None:
@@ -1498,6 +1518,8 @@ class CustomerTelegramClientPublishService:
                     raise CustomerTelegramClientPublishError(
                         "The previous Telegram publish outcome is unknown; reconcile before retrying"
                     )
+            if group_action(action) and distribution_execution_service.get_action(action_id) != action:
+                raise CustomerTelegramClientPublishError("The group approval changed. Review it again.")
             # Approval and today's product language settings may be from different runs.
             if not action_language_allowed(self._store, experiment.product_id, action):
                 raise CustomerTelegramClientPublishError(PUBLICATION_LANGUAGE_NOTICE)
@@ -1568,6 +1590,19 @@ class CustomerTelegramClientPublishService:
                     target, expected_reply_text_sha256=digest, expected_sender_id=account_id,
                     literal_review_text=True,
                 )
+            if group_action(action):
+                group = group_delivery_status(self._store, project_id, experiment.product_id, action)
+                if group.blocked_reason == "GROUP_DELIVERY_UNKNOWN":
+                    raise CustomerTelegramClientPublishError(
+                        "The previous Telegram publish outcome is unknown; reconcile before retrying"
+                    )
+                if group.retry_at:
+                    raise TelegramPublishCadenceError(
+                        f"Wait before sending another message to this group. Try after "
+                        f"{group.retry_at:%d %b %H:%M:%S} UTC"
+                    )
+                if group.blocked_reason:
+                    raise TelegramPublishCadenceError("Wait for a new conversation and review a fresh draft.")
             target = self._cadence_target(account_id, target, action.action_type, source_id=source_id)
             self._enforce_publish_guard(project_id, fingerprint)
             in_progress = TelegramClientPublishReceipt(
@@ -1616,6 +1651,7 @@ class CustomerTelegramClientPublishService:
                     metadata={
                         **in_progress.metadata,
                         "error_code": exc.code,
+                        **({"required_stars": exc.required_stars} if exc.required_stars else {}),
                         "restriction_signal": exc.restriction_signal,
                     },
                     created_at=datetime.now(UTC),
@@ -1675,7 +1711,7 @@ class CustomerTelegramClientPublishService:
             return receipt
 
     @asynccontextmanager
-    async def _lock_publisher_account(self, project_id: UUID, connection: dict):
+    async def _lock_publisher_account(self, project_id: UUID, connection: dict, *, group=False):
         account_id = connection.get("telegram_user_id")
         if type(account_id) is not int or account_id <= 0:
             raise CustomerTelegramClientPublishError("Reconnect Telegram so Partizan can verify the account")
@@ -1699,7 +1735,13 @@ class CustomerTelegramClientPublishService:
                     raise CustomerTelegramClientPublishError(
                         "The connected Telegram account changed; review the message again"
                     )
-                yield account_id
+                # Also serialize different senders of the same project with closure of an
+                # unresolved approval. Re-read the action under both locks before dispatch.
+                group_lock = runtime_advisory_lock(self._store, GROUP_LOCK, str(project_id))
+                with group_lock if group else nullcontext(True) as locked:
+                    if not locked:
+                        raise TelegramPublishCadenceError("A group delivery is already being checked.")
+                    yield account_id
 
     def _native_community_id(self, action, target: TelegramPublishTarget) -> int | None:
         from app.audience_intelligence_service import AUDIENCE_OPPORTUNITY_NAMESPACE

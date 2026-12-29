@@ -5,8 +5,11 @@ from html import unescape
 from urllib.parse import unquote, urlsplit
 
 from app.telegram_production_diagnostics import redact
-from app.telegram_searxng_client import _address
+from app.telegram_searxng_client import SNIPPET_LIMIT, _address, _external, snippet_links
 
+_PHONE = re.compile(r"(?<!\d)\d(?:[ .-]?\d){9,11}(?!\d)")
+_REDIRECT_PATH = re.compile(r"/(?:ck/a|l|url|redirect|out|go)/?$", re.I)
+_REDIRECT_KEY = re.compile(r"(?:^|&)(?:url|target|redirect(?:_url)?|destination|uddg)=", re.I)
 _SENSITIVE_PATH = re.compile(
     r"(?:^|[/._-])(?:joinchat|invite|private|login|oauth|auth|session|token|key|secret|"
     r"password|reset|verify|api)(?:$|[/._-])|\.\.|//|/r/[a-z0-9_-]{16,}(?:/|$)|[a-z0-9_]{32}|"
@@ -37,6 +40,8 @@ def _url(value: object) -> str | None:
         return None
     path = unquote(parts.path)
     if not re.fullmatch(r"[\w. /~-]{0,400}", path) or _SENSITIVE_PATH.search(path):
+        return None
+    if _PHONE.search(parts.netloc + path) or redact(parts.netloc + path) != parts.netloc + path:
         return None
     return "https://" + parts.netloc.lower() + path.replace(" ", "%20")
 
@@ -76,3 +81,34 @@ def preview(row: object, rank: int) -> dict:
         if text:
             out[key] = text[:limit].rstrip()
     return out
+
+
+def capture_preview(row: object, rank: int) -> dict:
+    """Record only categorical hints from the original, never a nested URL or its query."""
+    item = preview(row, rank)
+    if "url" not in item or not _external(item["url"]):
+        return item
+    parts = urlsplit(row["url"])
+    item["redirect_hint"] = bool(_REDIRECT_PATH.search(parts.path) or _REDIRECT_KEY.search(parts.query))
+    content = row.get("content")
+    if not isinstance(content, str) or not content.strip():
+        check = "MISSING"
+    elif len(content) > SNIPPET_LIMIT:
+        check = "TOO_LONG"
+    elif any(_address(token)[1] for token in snippet_links(content)):
+        check = "PUBLIC_LINK"
+    else:
+        check = "NONE"
+    item["snippet_check"] = check
+    return item
+
+
+def saved_preview(row: dict, rank: int) -> dict:
+    """Recheck persisted safe fields. A redacted snippet cannot reconstruct a missing hint."""
+    item = preview({k: row.get(k) for k in ("url", "title", "snippet", "shortened")}, rank)
+    if "url" in item and _external(item["url"]):
+        if row.get("snippet_check") in ("PUBLIC_LINK", "NONE", "MISSING", "TOO_LONG"):
+            item["snippet_check"] = row["snippet_check"]
+        if type(row.get("redirect_hint")) is bool:
+            item["redirect_hint"] = row["redirect_hint"]
+    return item

@@ -146,7 +146,7 @@ def _saved_group(store, project_id, product):
     store.put("telegram_publisher_access", f"{project_id}:fixture_review_group", {
         "project_id": str(project_id), "community_handle": "fixture_review_group",
         "publisher_account_key": TelegramCommunityRestrictionMemory.account_key_from_user_id(ACCOUNT_ID),
-        "status": "READY", "checked_at": checked_at.isoformat(),
+        "status": "READY", "group_message_free": True, "checked_at": checked_at.isoformat(),
     })
     store.put(AUTONOMOUS_OPPORTUNITY_REFRESH_NAMESPACE, str(product.id), {
         "product_id": str(product.id), "status": "REFRESHED",
@@ -549,6 +549,7 @@ def test_reviewed_group_text_reaches_telethon_verbatim(monkeypatch):
     transport = TelethonClientPublishTransport()
     entity = MagicMock(spec=Channel)
     entity.id = 991042
+    entity.megagroup = True
     message = SimpleNamespace(id=32, date=datetime.now(UTC), peer_id=None)
     client = SimpleNamespace(
         connect=AsyncMock(), disconnect=AsyncMock(), is_user_authorized=AsyncMock(return_value=True),

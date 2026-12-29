@@ -344,6 +344,7 @@ def _checked_for_connection(
         )
         and str(preflight.get("handle") or "").casefold() == handle
         and access.get("status") == "READY"
+        and (channel or access.get("group_message_free") is True)
         and (not channel or access.get("post_id") == post_id)
         and access.get("project_id") == str(project_id)
         and access.get("community_handle") == handle

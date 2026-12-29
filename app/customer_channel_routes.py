@@ -62,6 +62,16 @@ from app.telegram_client_publishing import (
 )
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
+from app.telegram_group_cadence import GroupDeliveryHistory
+from app.telegram_group_delivery import (
+    Delivery,
+    account_retry_at,
+    close_approval,
+    group_action,
+    may_close,
+    record_block,
+    review_delivery,
+)
 from app.telegram_group_draft_scope import (
     GroupReviewBlocker,
     GroupSenderReason,
@@ -143,6 +153,12 @@ class CustomerCommunityActionView(BaseModel):
     context_text: str | None = None
     replies: int | None = 0
     removals: int | None = 0
+    last_group_publication_at: datetime | None = None
+    delivery_status: str | None = None
+    delivery_retry_at: datetime | None = None
+    delivery_checked_at: datetime | None = None
+    delivery_stars: int | None = None
+    review_close_allowed: bool = False
     execution_outcome: str | None = None
     execution_message: str | None = None
     executed_url: str | None = None
@@ -188,6 +204,7 @@ class TelegramCustomerDraftUpdate(BaseModel):
     expected_content_text: str = Field(max_length=12000)
     # null skips this draft. It does not change the community or channel preferences.
     edited_text: str | None = Field(max_length=4000)
+    close_without_sending: bool = Field(default=False, strict=True)
 
 
 def _telegram_review_blocker(project_id: UUID, project: dict, action) -> str | None:
@@ -382,6 +399,10 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
         if row.get("kind") == "GROUP"
     ] if has_group_action else []
     connection = store.get(CUSTOMER_TELEGRAM_CONNECTION_NAMESPACE, str(project_id)) or {}
+    group_history = GroupDeliveryHistory(store, project_id, product_id, now=now, entries=entries)
+    account_retry = account_retry_at(store, connection, now) if any(
+        group_action(a) and a.status in {"APPROVED", "PREPARED"} for a, _, _ in entries
+    ) else None
     sender_bindings = {}
     result: list[CustomerCommunityActionView] = []
     for action, experiment, item in entries:
@@ -457,6 +478,15 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
             get_runtime_store(), action.id, platform, action.status.value,
             getattr(action, "executed_at", None),
         )
+        # Receipt persistence can precede a crash during the separate action update.
+        # Project the confirmed delivery without changing history or offering another send.
+        delivered = bool(
+            pending and group_action(action) and receipt and receipt.action_id == action.id
+            and receipt.outcome == "EXECUTED" and published and published <= now
+        )
+        if delivered:
+            pending = False
+            review_blocker = "Telegram already confirmed this publication."
         eligible = (
             pending and (item is not None or review_only)
             and not metadata.get("customer_execution_request_id")
@@ -497,13 +527,50 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
             elif language_issue := action_language_blocker(store, product_id, action):
                 blocker_code = language_issue
                 review_blocker = PUBLICATION_LANGUAGE_NOTICE
+        delivery = Delivery()
+        close_allowed = False
+        last_group_publication = None
+        if group_action(action) and (pending or receipt or metadata.get("closed_unsent_at")):
+            group = group_history.status(action) if pending else None
+            if group:
+                last_group_publication = group.last_sent_at
+            delivery = review_delivery(
+                store, project_id, action, receipt, connection=connection, now=now, group=group,
+                retry_at=account_retry, current=bool(eligible and sender),
+            )
+            if (not review_blocker and delivery.status == "COOLDOWN"
+                    and account_retry and delivery.retry_at == account_retry and eligible):
+                review_blocker = (
+                    f"Wait 90 minutes between messages from this Telegram account. "
+                    f"Try after {account_retry:%d %b %H:%M:%S} UTC"
+                )
+            review_blocker = review_blocker or delivery.blocker
+            if pending and receipt and (receipt.outcome == "EXECUTED" or receipt.action_id != action.id):
+                delivery = Delivery("DELIVERY_UNKNOWN", receipt.created_at)
+                review_blocker = delivery.blocker
+                execution_outcome, executed_url = "UNKNOWN", None
+            if delivery.status in {"WRITE_FORBIDDEN", "PAID_MESSAGE_REQUIRED", "MESSAGE_PRICE_UNKNOWN"}:
+                access_status = None
+            if receipt and receipt.outcome != "EXECUTED":
+                review_blocker = review_blocker or "Review the recorded delivery before trying again."
+            close_allowed = (
+                profile_pack_id is None and not review_only and delivery.status != "DELIVERY_UNKNOWN"
+                and may_close(action, experiment, project, project_id, receipt)
+                and _telegram_review_sender(store, project_id, action, connection)[0] is None
+            )
         result.append(
             CustomerCommunityActionView(
+                last_group_publication_at=last_group_publication,
+                delivery_status=delivery.status,
+                delivery_stars=delivery.stars,
+                delivery_retry_at=delivery.retry_at,
+                delivery_checked_at=delivery.checked_at,
+                review_close_allowed=close_allowed,
                 action_id=action.id,
                 experiment_id=experiment.id,
                 platform=platform,
                 action_type=action.action_type.value,
-                action_status=action.status.value,
+                action_status="EXECUTED" if delivered else action.status.value,
                 experiment_status=experiment.status.value,
                 publisher_mode=(
                     item.publisher_mode if item else
@@ -541,7 +608,7 @@ def _community_actions(project_id: UUID, customer_token: str) -> list[CustomerCo
                 review_only=review_only,
                 review_queue_eligible=eligible,
                 review_edit_allowed=(
-                    eligible and platform == "TELEGRAM"
+                    eligible and platform == "TELEGRAM" and delivery.status != "DELIVERY_UNKNOWN"
                     and action.status.value == "PREPARED"
                     and metadata.get("customer_exact_content_locked") is not True
                     and profile_pack_id is None and bool(action.target_url)
@@ -1408,6 +1475,16 @@ def update_customer_telegram_draft(
         (item for item in _community_actions(project_id, customer_token) if item.action_id == action_id),
         None,
     )
+    if payload.close_without_sending:
+        if reviewed is None or not reviewed.review_close_allowed or payload.edited_text is not None:
+            raise HTTPException(status_code=409, detail="This approval cannot be closed.")
+        try:
+            close_approval(
+                get_runtime_store(), project_id, action_id, payload, sender_check=_telegram_review_sender,
+            )
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"status": "SKIPPED"}
     if reviewed is None or not reviewed.review_edit_allowed:
         raise HTTPException(status_code=409, detail="This draft is no longer editable")
     try:
@@ -1484,6 +1561,10 @@ async def publish_customer_telegram_action(
             raise HTTPException(
                 status_code=409, detail="The connected Telegram account changed; review the message again"
             )
+    # A refused check is not a publish attempt. Keep the last reason even if a
+    # later search swaps out this play. Never persist free-form provider content.
+    refused = Delivery(reviewed.delivery_status, retry_at=reviewed.delivery_retry_at,
+                       stars=reviewed.delivery_stars)
     try:
         if reviewed.action_status == "APPROVED" and not reviewed.review_publish_allowed:
             raise CustomerTelegramClientPublishError(
@@ -1535,6 +1616,12 @@ async def publish_customer_telegram_action(
                         project_id, payload.expected_target_url, "STANDALONE_POST",
                     )
                 if access.status != "READY":
+                    reason = getattr(access, "reason", None)
+                    if reason in {"PAID_MESSAGE_REQUIRED", "MESSAGE_PRICE_UNKNOWN"}:
+                        refused = Delivery(reason, stars=getattr(access, "required_stars", None))
+                        raise CustomerTelegramClientPublishError(refused.blocker)
+                    if access.status == "NO_WRITE_ACCESS":
+                        refused = Delivery("WRITE_FORBIDDEN")
                     raise CustomerTelegramClientPublishError(
                         "The connected account cannot currently post in this group."
                     )
@@ -1563,6 +1650,12 @@ async def publish_customer_telegram_action(
             ),
         )
     except (CustomerTelegramClientPublishError, ValueError, KeyError) as exc:
+        if (group_action(action) and reviewed.review_queue_eligible and not reviewed.execution_outcome
+                and (reviewed.action_status == "APPROVED" or payload.confirm_approval)):
+            record_block(
+                get_runtime_store(), project_id, action, refused.status or "NOT_SENT",
+                retry_at=refused.retry_at, stars=refused.stars,
+            )
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 

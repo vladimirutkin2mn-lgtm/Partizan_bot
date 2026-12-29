@@ -89,7 +89,7 @@
       } catch (_) {
         // Keep the HTTP fallback.
       }
-      throw new Error(message);
+      throw Object.assign(new Error(message), {status:response.status});
     }
     if (response.status === 204) return null;
     const payload = await response.json();
@@ -587,6 +587,9 @@
 
   window.PartizanChannels = {
     reviewBlocker,
+    deliveryNotice,
+    groupLabel,
+    priceNotice,
     refreshDrafts() { scheduleReviewRead(); },
     actionDestinationName(action, projectId) {
       return action && projectId === currentProjectId() ? actionDestinationName(action) : null;
@@ -688,6 +691,80 @@
 
   const selectedModeFor = (platform) => latestChannels.find((item) => item.platform === platform)?.publisher_mode || 'MANUAL';
   const isPendingDraft = (action) => ['PREPARED', 'APPROVED'].includes(action?.action_status);
+  const moscowTime = (value, locale, seconds = false) => {
+    const date = typeof value === 'string' && new Date(value);
+    if (!date || !Number.isFinite(date.getTime())) return '';
+    return date.toLocaleString(locale, {day:'numeric', month:'short', hour:'2-digit', minute:'2-digit',
+      second:seconds && date.getUTCSeconds() ? '2-digit' : undefined, timeZone:'Europe/Moscow'})
+      + (locale === 'ru-RU' ? ' МСК' : ' MSK');
+  };
+  function groupLabel(action, title) {
+    if (action.platform !== 'TELEGRAM' || !['STANDALONE_POST','REPLY'].includes(action.action_type)) return '';
+    const url = safeActionTarget(action);
+    const handle = url && ['t.me','telegram.me'].includes(url.host)
+      && url.pathname.match(/^\/([a-z][a-z0-9_]{3,31})(?:\/\d+)?\/?$/i)?.[1];
+    const name = handle && !/^(?:joinchat|share|proxy|login|addstickers|resolve|invoice|socks)$/i.test(handle)
+      ? '@' + handle : '';
+    const last = moscowTime(action.last_group_publication_at, tr('en-GB','ru-RU'));
+    return [name !== title ? name : '', last ? tr('Last published here · ','Последняя публикация здесь · ') + last : '']
+      .filter(Boolean).join(' · ');
+  }
+  function priceNotice(code, stars) {
+    if (code === 'MESSAGE_PRICE_UNKNOWN') return [
+      'Could not verify the message price. Sending is on hold.',
+      'Не удалось проверить стоимость сообщения. Отправка приостановлена.',
+    ];
+    if (code !== 'PAID_MESSAGE_REQUIRED') return null;
+    if (!Number.isSafeInteger(stars) || stars <= 0) return [
+        'This group charges Telegram Stars per message. Free posting is unavailable.',
+        'В группе нужно платить звёздами Telegram за каждое сообщение. Бесплатная отправка недоступна.'];
+    const word = {one:'звезда', few:'звезды'}[new Intl.PluralRules('ru').select(stars)] || 'звёзд';
+    return [`This group charges ${stars} ${stars === 1 ? 'Star' : 'Stars'} per message. Partizan will not pay automatically.`,
+      `Цена сообщения в группе · ${stars} ${word} Telegram. Partizan не оплачивает отправку автоматически.`];
+  }
+  // Use only machine-readable results. An old approval or a missing receipt
+  // never proves delivery, and the browser clock must not clear a server hold.
+  function deliveryNotice(action) {
+    if (action?.platform !== 'TELEGRAM' || action.action_status === 'EXECUTED') return null;
+    const code = ['IN_PROGRESS','UNKNOWN'].includes(action.execution_outcome)
+      ? 'DELIVERY_UNKNOWN' : action.delivery_status;
+    const price = priceNotice(code, action.delivery_stars);
+    if (price) return {title:code === 'MESSAGE_PRICE_UNKNOWN'
+      ? ['Price unverified','Цена не подтверждена'] : ['Paid group','Платная группа'], help:price};
+    switch (code) {
+      case 'DELIVERY_UNKNOWN': return {
+        uncertain:true, title:['Delivery unconfirmed','Доставка не подтверждена'],
+        help:['Check the original destination in Telegram. Do not send again until delivery is verified.',
+          'Проверьте исходную переписку в Telegram. Не повторяйте отправку до выяснения результата.'],
+      };
+      case 'COOLDOWN': {
+        const en = moscowTime(action.delivery_retry_at, 'en-GB', true);
+        const ru = moscowTime(action.delivery_retry_at, 'ru-RU', true);
+        return {title:['Waiting between messages','Пауза между сообщениями'],
+          help:en ? ['Earliest send time · ' + en, 'Отправка возможна не раньше ' + ru]
+            : ['Wait for the sending interval to end.', 'Дождитесь окончания паузы между сообщениями.']};
+      }
+      case 'WRITE_FORBIDDEN':
+      case 'ACCOUNT_BANNED_IN_COMMUNITY': return {
+        title:['Writing unavailable','Отправка недоступна'],
+        help:['The sending account cannot write here.', 'У выбранного аккаунта нет права писать сюда.'],
+      };
+      case 'FRESH_CONTEXT_REQUIRED': return {
+        title:['Waiting for new activity','Ждём новой активности'],
+        help:['Another message needs a new, relevant discussion in the group.',
+          'Для следующего сообщения нужен новый повод в обсуждении группы.'],
+      };
+      case 'NOT_SENT': return {
+        title:['No publication confirmed','Подтверждения публикации нет'],
+        help:['The text was approved. Partizan has no confirmation of delivery.',
+          'Текст одобрен. Подтверждения отправки в Telegram нет.'],
+      };
+      default: return null;
+    }
+  }
+  const canCloseApproval = action => action?.platform === 'TELEGRAM' && action.action_status === 'APPROVED'
+    && action.review_close_allowed === true && !deliveryNotice(action)?.uncertain
+    && action.execution_outcome !== 'EXECUTED';
   // The queue, overview and detail dialog all describe the same action. A
   // positive group access check alone does not clear sender or plan blockers.
   const reviewBlockers = {
@@ -827,6 +904,7 @@
       }
     }
     const blocked = reviewBlockers[code]?.account;
+    const notice = deliveryNotice(action);
     const label = blocked || id === null ? null : action.review_sender_label || account?.account_label
       || (account?.username ? '@' + account.username : account?.display_name);
     return {...action, review_sender_label:label, review_blocker_code:code,
@@ -834,7 +912,8 @@
       review_preview_only:code === 'GROUP_IDENTITY_REQUIRED' && action.review_preview_only === true,
       review_access_status:blocked ? null : action.review_access_status,
       review_access_checked_at:blocked ? null : action.review_access_checked_at,
-      review_publish_allowed:code || action.review_preview_only
+      review_publish_allowed:code || action.review_preview_only || notice?.uncertain
+        || (notice && action.delivery_status !== 'NOT_SENT')
         ? false : action.review_publish_allowed};
   };
   const hasPreviousPlanBlocker = (action) =>
@@ -850,6 +929,7 @@
     || (isPendingDraft(action) && action.review_queue_eligible === false);
   const canConfirmCommunityPublish = (action) => selectedModeFor(action?.platform) === 'CLIENT_OWNED'
     && !isSavedOnlyDraft(action)
+    && !deliveryNotice(action)?.uncertain
     && (action?.platform === 'TELEGRAM'
       ? ['PREPARED', 'APPROVED'].includes(action.action_status) && action.review_publish_allowed === true
       : action?.action_status === 'APPROVED');
@@ -880,6 +960,8 @@
 
   const actionStatusLabel = (action) => {
     if (isArchivedDraft(action)) return tr('Archived draft', 'Архивный черновик');
+    const delivery = deliveryNotice(action);
+    if (delivery && action.action_status !== 'SKIPPED') return tr(...delivery.title);
     if (isPreviousPlanDraft(action)) return 'Saved draft · Previous plan';
     const blocker = reviewBlocker(action.review_blocker_code, action.review_group_reason, action.action_type);
     if (isPendingDraft(action) && blocker) return tr(...blocker.title);
@@ -984,7 +1066,11 @@
       ordered.forEach(action => { const key = dateGroup(action); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(action); });
       inbox.innerHTML = '<header><div><p>Opening a draft never publishes it.</p></div></header><div class="community-action-list">' + [...groups].map(([day, items]) => `<section class="community-action-day"><h4>${escapeHtml(day)}</h4>${items.map(action => {
         const published = action.action_status === 'EXECUTED';
-        const observations = published ? (action.observation_checked_at
+        const delivery = deliveryNotice(action);
+        const checkedAt = moscowTime(action.delivery_checked_at || action.execution_at, tr('en-GB','ru-RU'));
+        const notice = delivery ? '<p class="delivery-note">' + escapeHtml(tr(...delivery.help))
+          + (checkedAt ? tr(' Checked · ', ' Проверено · ') + escapeHtml(checkedAt) : '') + '</p>' : '';
+        const observations = delivery ? '' : published ? (action.observation_checked_at
           ? (action.replies == null ? '<p>Observation available.</p>' : `<p>${Number(action.replies || 0)} replies · ${Number(action.removals || 0) > 0 ? 'Removal reported' : 'Observation available'}</p>`)
           : '<p>Results are being collected.</p>') : ['PREPARED', 'APPROVED'].includes(action.action_status)
             ? '<p>This message has not been sent.</p>' : '<p>No confirmed publication is recorded.</p>';
@@ -995,7 +1081,7 @@
         const details = usesHistoryDraftPreview(action)
           ? `<div class="community-action-details"><div class="community-action-actions"><small>${stamp}</small>${button}</div></div>`
           : `<details class="community-action-details" data-action-details="${escapeHtml(action.action_id)}"${expanded.has(String(action.action_id)) ? ' open' : ''}><summary><span>${stamp}</span><span>${published ? tr('View publication','Посмотреть публикацию') : tr('View draft','Посмотреть черновик')}</span></summary><div class="community-action-expanded"><pre>${escapeHtml(action.content_text || 'No saved text')}</pre><p>${tr('Account mode','Режим работы')} · <span data-ui-publisher-mode>${escapeHtml(publisherModeLabel(action.publisher_mode))}</span></p>${observations}<div class="community-action-actions">${button || '<span>Review this action in activity details.</span>'}</div></div></details>`;
-        return `<article class="community-action-card" data-action-id="${escapeHtml(action.action_id)}" data-display-at="${escapeHtml(actionDate(action)?.toISOString() || '')}" data-prepared-at="${escapeHtml(action.prepared_at || '')}" data-platform="${escapeHtml(action.platform)}" data-action-status="${escapeHtml(action.action_status)}" data-executed-at="${escapeHtml(action.execution_at || '')}" data-action-type="${escapeHtml(action.action_type)}"><div class="community-action-heading"><strong data-i18n-ignore>${escapeHtml(actionDestinationName(action))}</strong><span class="community-action-status${published ? ' is-published' : ''}">${escapeHtml(actionStatusLabel(action))}</span></div><div class="community-action-context">${escapeHtml(action.platform === 'TELEGRAM' ? 'Telegram' : action.platform === 'REDDIT' ? 'Reddit' : action.platform)} · <span>${escapeHtml(actionTypeLabel(action))}</span> · ${actionTarget(action) || 'Target not recorded'}</div><p class="community-action-copy">${escapeHtml(action.content_text || 'No saved text')}</p>${details}</article>`;
+        return `<article class="community-action-card" data-action-id="${escapeHtml(action.action_id)}" data-display-at="${escapeHtml(actionDate(action)?.toISOString() || '')}" data-prepared-at="${escapeHtml(action.prepared_at || '')}" data-platform="${escapeHtml(action.platform)}" data-action-status="${escapeHtml(action.action_status)}" data-executed-at="${escapeHtml(action.execution_at || '')}" data-action-type="${escapeHtml(action.action_type)}"><div class="community-action-heading"><strong data-i18n-ignore>${escapeHtml(actionDestinationName(action))}</strong><span class="community-action-status${published ? ' is-published' : ''}">${escapeHtml(actionStatusLabel(action))}</span></div><div class="community-action-context">${escapeHtml(action.platform === 'TELEGRAM' ? 'Telegram' : action.platform === 'REDDIT' ? 'Reddit' : action.platform)} · <span>${escapeHtml(actionTypeLabel(action))}</span> · ${actionTarget(action) || 'Target not recorded'}</div><p class="community-action-copy">${escapeHtml(action.content_text || 'No saved text')}</p>${notice}${details}</article>`;
       }).join('')}</section>`).join('') + '</div>';
     }
     syncCommunityExperimentRows();
@@ -1112,6 +1198,8 @@
     action.review_sender_account_id, action.review_blocker_code, action.review_publish_allowed,
     action.review_group_reason, action.review_preview_only, action.review_archived, action.review_restored,
     action.review_edit_allowed, action.review_queue_eligible, action.saved_from_previous_plan,
+    action.last_group_publication_at, action.delivery_status, action.delivery_retry_at,
+    action.delivery_stars, action.execution_outcome, action.review_close_allowed,
   ]);
   const reconcileOpenReview = actions => {
     const previous = selectedCommunityAction;
@@ -1158,6 +1246,8 @@
     selectedReviewAccountId = connectionState.get(action.platform)?.telegram_user_id ?? null;
     const modal = ensureCommunityActionModal();
     const canPublish = canConfirmCommunityPublish(action);
+    const closeAllowed = canCloseApproval(action);
+    const delivery = deliveryNotice(action);
     const savedOnly = isSavedOnlyDraft(action);
     const previousPlan = isPreviousPlanDraft(action);
     $('community-action-review-label').textContent = `${action.platform === 'TELEGRAM' ? 'Telegram' : action.platform} · ${savedOnly ? actionStatusLabel(action) : publisherModeLabel(selectedModeFor(action.platform))}`;
@@ -1171,34 +1261,35 @@
       ? groupReply ? tr('Group reply preview', 'Предпросмотр ответа в группе')
         : tr('Group message preview', 'Предпросмотр сообщения в группу') : comment ? 'Review comment' : 'Review message';
     const targetUrl = safeActionTarget(action);
+    const group = groupLabel(action, actionDestinationName(action));
     const target = targetUrl
       ? `<a href="${escapeHtml(targetUrl.href)}" target="_blank" rel="noopener noreferrer">${standalone
         && action.platform === 'TELEGRAM' ? tr('Open group in Telegram ↗', 'Открыть группу в Telegram ↗')
         : groupReply ? tr('Open original message in Telegram ↗', 'Открыть исходное сообщение в Telegram ↗')
           : escapeHtml(targetUrl.href)}</a>`
       : '<em>No target URL stored</em>';
-    const blocker = reviewBlocker(action.review_blocker_code, action.review_group_reason, action.action_type);
-    const waitingForAccess = action.review_blocker_code === 'WAITING_FOR_GROUP_ACCESS'
+    const blocker = delivery || reviewBlocker(action.review_blocker_code, action.review_group_reason, action.action_type);
+    const waitingForAccess = !delivery && (action.review_blocker_code === 'WAITING_FOR_GROUP_ACCESS'
       || (action.action_type === 'STANDALONE_POST' && action.review_only === true && !canPublish
-        && !action.review_blocker_code && !action.review_publish_blocker);
+        && !action.review_blocker_code && !action.review_publish_blocker));
     if (!savedOnly && !canPublish && (blocker || waitingForAccess)) {
       $('community-action-review-label').textContent = 'Telegram · ' + tr(...(blocker || reviewBlockers.WAITING_FOR_GROUP_ACCESS).title);
     }
     const account = blocker?.account ? null : action.review_sender_label;
-    const editable = !savedOnly && action.review_edit_allowed === true;
+    const editable = !savedOnly && !closeAllowed && !delivery?.uncertain && action.review_edit_allowed === true;
     const source = standalone ? '<p>Standalone message to the whole group. It is not a reply to a post.</p>' +
       (action.context_text ? `<details><summary>${tr('Saved group context', 'Сохранённый контекст группы')}</summary><pre>${escapeHtml(action.context_text)}</pre></details>` : '')
       : action.context_text ? `<pre>${escapeHtml(action.context_text)}</pre>` : '<p>No source text was saved. Open the destination to check the context.</p>';
     const sendingAs = canPublish || (account && !savedOnly) ? `<p id="community-action-sender">${canPublish ? tr('Sending as:', 'Отправитель:') : tr('Draft account:', 'Аккаунт для черновика:')} <strong ${account ? 'data-i18n-ignore' : 'data-ui-publisher-mode'}>${escapeHtml(account || publisherModeLabel(selectedModeFor(action.platform)))}</strong></p>` : '';
     const checkedAt = action.review_access_checked_at ? new Date(action.review_access_checked_at) : null;
-    const checkLabel = action.review_access_status === 'READY'
+    const checkLabel = action.review_access_status === 'READY' && !delivery
       ? tr('Writing allowed at last check:', 'Право писать подтверждено при проверке:')
       : tr('Last recorded access check:', 'Последняя сохранённая проверка доступа:');
     const checked = checkedAt && Number.isFinite(checkedAt.getTime()) ? `<p id="community-action-access">${checkLabel} <time datetime="${escapeHtml(checkedAt.toISOString())}">${escapeHtml(checkedAt.toLocaleString(tr('en-GB', 'ru-RU'), {
       day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Moscow',
     }))} ${tr('MSK', 'МСК')}</time></p>` : action.review_blocker_code === 'WAITING_FOR_GROUP_ACCESS'
       ? `<p>${tr('No access check recorded for this group and account.', 'Для этой группы и аккаунта проверка доступа не зафиксирована.')}</p>` : '';
-    $('community-action-review').innerHTML = `<div class="community-action-destination"><span>${standalone?'Group destination':'Saved discussion context'}</span><strong data-i18n-ignore>${escapeHtml(actionDestinationName(action))}</strong><code>${target}</code>${source}${sendingAs}${checked}</div><div class="community-action-message"><span>${comment?'Your comment':'Your message'}</span>${editable ? `<textarea id="community-action-edit" maxlength="4000" rows="5" aria-label="Message text">${escapeHtml(action.content_text || '')}</textarea><small id="community-action-edit-tip"></small>` : `<pre>${escapeHtml(action.content_text || 'No content text stored')}</pre>`}</div>`;
+    $('community-action-review').innerHTML = `<div class="community-action-destination"><span>${standalone?'Group destination':'Saved discussion context'}</span><strong data-i18n-ignore>${escapeHtml(actionDestinationName(action))}</strong><code>${group ? escapeHtml(group) + " · " : ""}${target}</code>${source}${sendingAs}${checked}</div><div class="community-action-message"><span>${comment?'Your comment':'Your message'}</span>${editable ? `<textarea id="community-action-edit" maxlength="4000" rows="5" aria-label="Message text">${escapeHtml(action.content_text || '')}</textarea><small id="community-action-edit-tip"></small>` : `<pre>${escapeHtml(action.content_text || 'No content text stored')}</pre>`}</div>`;
     $('community-action-confirm-label').querySelector('span').textContent = `I confirm sending this exact ${comment?'comment':'message'} from ${account || 'my connected account'}.`;
     $('community-action-result').textContent = '';
     $('community-action-result').classList.remove('community-action-success');
@@ -1211,7 +1302,9 @@
         ? action.review_publish_blocker : 'This saved draft cannot be sent from Activity.';
     const blockedPolicy = blocker ? tr(...blocker.help)
       : action.review_publish_blocker || 'Choose Use my account in channel settings to publish. Viewing this draft does not approve or send it.';
-    $('community-action-policy-note').textContent = !canPublish
+    $('community-action-policy-note').textContent = delivery && !canPublish
+      ? tr(...delivery.help) + (previousPlan ? tr(' This draft belongs to a previous plan.', ' Это черновик из прошлого плана.') : '')
+      : !canPublish
       ? (savedOnly ? savedPolicy : blockedPolicy)
       : action.platform === 'TELEGRAM' && !comment && action.review_restored === true
       ? tr('This group draft was restored from a previous plan. Check the text and destination before confirming again.',
@@ -1222,6 +1315,11 @@
       : action.platform === 'REDDIT'
       ? 'Reddit policy stays fail-closed. This confirmation does not resolve ambiguous or stale community policy; the backend will still block the publish if policy clearance is missing.'
       : 'Only this message will be sent. Automatic activity stays as configured, including any pause.';
+    if (delivery && canPublish) $('community-action-policy-note').textContent =
+      tr(...delivery.help) + ' ' + $('community-action-policy-note').textContent;
+    if (closeAllowed) $('community-action-policy-note').textContent += tr(
+      ' Closing keeps the text in history and sends nothing.',
+      ' При закрытии текст останется в истории. Сообщение не отправится.');
     $('community-action-setup').hidden = canPublish || savedOnly || waitingForAccess || (blocker && !blocker.account) || action.platform !== 'TELEGRAM';
     const latestChecks = $('community-action-checks');
     latestChecks.hidden = savedOnly || !waitingForAccess || canPublish;
@@ -1234,7 +1332,9 @@
     $('community-action-publish').hidden = !canPublish;
     $('community-action-publish').disabled = true;
     $('community-action-save').hidden = !editable;
-    $('community-action-skip').hidden = !editable;
+    $('community-action-skip').hidden = !editable && !closeAllowed;
+    $('community-action-skip').textContent = closeAllowed
+      ? tr('Close without sending','Закрыть без отправки') : tr('Skip this opportunity','Пропустить возможность');
     $('community-action-save').disabled = true;
     $('community-action-skip').disabled = false;
     const editor = $('community-action-edit');
@@ -1270,13 +1370,24 @@
     $('community-action-setup').hidden = true;
     $('community-action-checks').hidden = true;
     result.classList.toggle('community-action-success', published);
-    result.textContent = published ? 'Publication confirmed. ' : 'Publication was not confirmed. Check the result before trying again. ';
+    if ($('community-action-edit')) $('community-action-edit').readOnly = true;
+    $('community-action-access')?.remove();
+    const delivery = deliveryNotice({
+      platform:selectedCommunityAction?.platform, execution_outcome:receipt?.outcome,
+      delivery_status:receipt?.metadata?.error_code, delivery_stars:receipt?.metadata?.required_stars,
+    });
+    result.textContent = published ? 'Publication confirmed. ' : delivery ? tr(...delivery.help)
+      : tr('Publication was not confirmed. Check the destination before trying again.',
+        'Публикация не подтверждена. Перед новой попыткой проверьте отправку.');
     if (receipt?.outcome === 'EXECUTED' && /^https:\/\/t\.me\//.test(receipt.executed_url || '')) {
       const link = document.createElement('a');
       link.href = receipt.executed_url; link.textContent = 'Open publication ↗';
       link.target = '_blank'; link.rel = 'noopener noreferrer'; result.append(link);
     }
+    $('community-action-confirm').checked = false;
+    $('community-action-confirm').disabled = true;
     $('community-action-confirm-label').hidden = true;
+    button.disabled = true;
     button.hidden = true;
     $('community-action-save').hidden = true;
     $('community-action-skip').hidden = true;
@@ -1290,24 +1401,36 @@
   };
   async function updateReviewedDraft(skip) {
     const action = selectedCommunityAction, projectId = currentProjectId(), editor = $('community-action-edit');
-    if (communityPublishInFlight || !action?.review_edit_allowed || !editor || !projectId || projectId !== communityActionsProjectId
+    const closeApproval = skip && canCloseApproval(action);
+    if (communityPublishInFlight || (!closeApproval && (!action?.review_edit_allowed || !editor))
+      || !projectId || projectId !== communityActionsProjectId
       || (!skip && (!draftTextChanged() || !editor.value.trim()))) return;
     communityPublishInFlight = true;
-    editor.disabled = true;
+    if (editor) editor.disabled = true;
     for (const id of ['save', 'skip', 'publish', 'confirm']) $('community-action-' + id).disabled = true;
     try {
       await api(`/customer/workspace/${encodeURIComponent(projectId)}/telegram/actions/${encodeURIComponent(action.action_id)}/draft`, {
         method: 'PATCH',
-        body: JSON.stringify({expected_target_url: action.target_url, expected_content_text: action.content_text ?? '', edited_text: skip ? null : editor.value.trim()}),
+        body: JSON.stringify({expected_target_url: action.target_url, expected_content_text: action.content_text ?? '',
+          edited_text: skip ? null : editor.value.trim(), ...(closeApproval ? {close_without_sending:true} : {})}),
       });
-      if (projectId !== currentProjectId()) return;
+      if (projectId !== currentProjectId() || selectedCommunityAction !== action) return;
       await refreshCommunityActions();
-      if (projectId !== currentProjectId()) return;
+      if (projectId !== currentProjectId() || selectedCommunityAction !== action) return;
       communityPublishInFlight = false;
       closeCommunityActionModal();
-      showNotice(skip ? 'Opportunity skipped. The community remains eligible.' : 'Draft saved. Nothing was sent.');
+      showNotice(closeApproval ? tr('Closed without sending. The text is in history.', 'Закрыто без отправки. Текст остался в истории.')
+        : skip ? 'Opportunity skipped. The community remains eligible.' : 'Draft saved. Nothing was sent.');
     } catch (error) {
       if (projectId === currentProjectId() && selectedCommunityAction === action) {
+        if (closeApproval) {
+          $('community-action-result').textContent = tr('Closure unconfirmed. Reopen history to check the status.',
+            'Закрытие не подтверждено. Проверьте статус в истории.');
+          $('community-action-skip').hidden = true;
+          selectedCommunityAction = null;
+          await refreshCommunityActions();
+          return;
+        }
         $('community-action-result').textContent = error.message;
         editor.disabled = false;
         $('community-action-skip').disabled = false;
@@ -1316,6 +1439,17 @@
     } finally { communityPublishInFlight = false; }
   }
 
+  const reconcileDeliveryResult = (action, status) => {
+    const current = communityActions.find(item => item.action_id === action.action_id);
+    if (current?.action_status === 'EXECUTED' && current.execution_outcome === 'EXECUTED'
+        && current.target_url === action.target_url && current.content_text === action.content_text) {
+      renderCommunityPublication({outcome:'EXECUTED', executed_url:current.executed_url});
+      return;
+    }
+    const delivery = deliveryNotice(current);
+    if (delivery) $('community-action-result').textContent = tr(...delivery.help);
+    else if (status) $('community-action-result').textContent += ' (' + status + ')';
+  };
   async function publishSelectedCommunityAction() {
     const action = selectedCommunityAction;
     const projectId = currentProjectId();
@@ -1342,14 +1476,25 @@
         method: 'POST',
         body: JSON.stringify(body),
       });
+      if (projectId !== currentProjectId() || selectedCommunityAction !== action) return;
       renderCommunityPublication(receipt);
       await refreshCommunityActions();
+      if (projectId !== currentProjectId() || selectedCommunityAction !== action) return;
+      if (action.platform === 'TELEGRAM' && receipt?.outcome !== 'EXECUTED') reconcileDeliveryResult(action);
       notifyCommunityActionUpdated(projectId, action.action_id, 'publish');
     } catch (error) {
       if (projectId !== currentProjectId() || selectedCommunityAction !== action) return;
-      $('community-action-result').textContent = error.message;
-      $('community-action-confirm').checked = false;
-      button.disabled = true;
+      // Approval can be saved before a send is refused. Re-read only, never
+      // repeat the POST or carry the user's confirmation to a changed draft.
+      if (action.platform !== 'TELEGRAM') {
+        $('community-action-result').textContent = error.message;
+        $('community-action-confirm').checked = false;
+        return;
+      }
+      renderCommunityPublication(null);
+      await refreshCommunityActions();
+      if (projectId !== currentProjectId() || selectedCommunityAction !== action) return;
+      reconcileDeliveryResult(action, error.status);
     } finally {
       communityPublishInFlight = false;
     }

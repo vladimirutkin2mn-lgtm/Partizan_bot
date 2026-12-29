@@ -77,3 +77,13 @@ def test_highlighting_does_not_split_invite_codes_and_ordinary_paths_remain_visi
     assert item["url"] == url and item["title"] == "A book"
     assert "ABCDXYZ" not in str(item) and "private" not in str(item)
     assert preview(item, 1) == item
+
+
+@pytest.mark.parametrize("path", [
+    "contact/79995550000", "news/sk-DEMO-CODE", "news/ghp_fakeexample", "user/7-999-555-00-00",
+    "phone/79995550000", "contact/%37%39%39%39%35%35%35%30%30%30%30",
+])
+def test_contacts_and_keys_are_removed_from_paths_on_capture_and_read(path):
+    for key in ("content", "snippet"):
+        row = {"url": "https://forum.example/" + path, "title": "Hidden", key: "Hidden"}
+        assert preview(row, 1) == {"rank": 1}
