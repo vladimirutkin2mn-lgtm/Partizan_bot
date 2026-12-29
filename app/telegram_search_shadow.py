@@ -416,7 +416,7 @@ def observe_web(store, now):
     binding = _binding(store, pilot, run["telegram_searxng_scope"])
     if event in _history(store, pilot, binding)[1]:
         return None
-    ctx = _candidate(store, key, now)
+    ctx = _candidate(store, key, now, explain=True)
     if not ctx or ctx.project != project or ctx.scope != run["telegram_searxng_scope"]:
         return None
     prior = store.get(SEARXNG_RUN, key) or {}
@@ -425,6 +425,19 @@ def observe_web(store, now):
     if (prior.get("project_id", project) != project or type(size) is not int or not 0 <= size <= CAPACITY
             or size != len(state.get("reserve", []))):
         return None
+    if ctx.demand.stock and ctx.demand.stock.partial:
+        # Incomplete evidence prevents a worker turn, but is itself an observation.
+        # Never report a shortage, sufficient supply or a hypothetical request.
+        deadline, tasks = pilot.start + _WINDOW, None
+        if isinstance(pilot, _Pilot):
+            index = (now - pilot.start).days
+            deadline = pilot.start + (index + 1) * _DAY
+            tasks = len(pilot.days[index].tasks)
+        row = _Row(stage="WEB", at=now, deadline=deadline, tasks=tasks, covered=None, a="WAIT",
+                   b="UNKNOWN", reason="INCOMPLETE", target=None, collection="NA", verification="NA")
+        if _digest(store.get(REFRESH_NAMESPACE, key)) != measurement:
+            return None
+        return _Sample(pilot, binding, event, row, prior, measurement)
     service = store.get(SEARXNG_SERVICE, "instance") or {}
     due = max(project_due(prior), service_due(service, now))
     collection = _collection_status(ctx, state, now, due)

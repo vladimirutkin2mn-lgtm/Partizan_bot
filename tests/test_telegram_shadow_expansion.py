@@ -292,3 +292,22 @@ def test_changed_permissions_without_reauthorization(monkeypatch, pilot, change)
     shadow.finish_web(store, later, NOW + SIX)
     assert store.get(shadow.JOURNAL, scope) == before
     assert shadow.report(store, now=NOW + SIX)["status"] == "UNAVAILABLE"
+
+
+async def test_partial_stock_logs_unknown_without_acting_on_the_reserve(monkeypatch, pilot):  # noqa: F811
+    store, product, project = pilot
+    _expand(monkeypatch, product, project)
+    service, search = _service(store, return_value=("another_chat",))
+    await service.run_once(now=NOW)
+    assert store.get(SEARXNG_RUN, str(product.id))["reserve_size"] == 1
+    at = NOW + SIX
+    _measure(store, product, project, at, ready=52)
+    before = deepcopy(_non_shadow(store))
+    for _ in range(2):
+        assert await service.run_once(now=at) is None
+    search.assert_awaited_once()
+    assert _non_shadow(store) == before
+    _, row = _rows(store, at)
+    assert (row["a"], row["b"], row["reason"]) == ("WAIT", "UNKNOWN", "INCOMPLETE")
+    assert row["collection"] == row["verification"] == "NA"
+    assert row["covered"] is None and row["attempted"] is False and row["released"] is None
