@@ -69,6 +69,7 @@ from app.telegram_opportunity_preflight import (
     TelegramOpportunityPreflightService,
     telegram_opportunity_preflight_service,
 )
+from app.telegram_paid_messages import star_amount
 from app.telegram_participation_target import TelegramParticipationMode, latest_linked_comment_target
 from app.telegram_previous_group_drafts import restore_group_reviews
 from app.telegram_processed_targets import (
@@ -559,8 +560,15 @@ class AutonomousOpportunityRefreshService:
 
             completed_at = datetime.now(UTC)
             statuses = [result.status for result, _ in preflight.checked.values()]
-            blocked = sum(status in {"NO_WRITE_ACCESS", "NO_DISCUSSION"} for status in statuses)
-            check_failed = statuses.count("PRECHECK_FAILED")
+            # A verified tariff blocks the target but is a complete observation for A/B.
+            # Keep the original denial on the target and count uncertain prices as failures.
+            paid = sum(
+                result.status == "PRECHECK_FAILED" and result.reason == "PAID_MESSAGE_REQUIRED"
+                and star_amount(result.required_stars) is not None
+                for result, _ in preflight.checked.values()
+            )
+            blocked = sum(status in {"NO_WRITE_ACCESS", "NO_DISCUSSION"} for status in statuses) + paid
+            check_failed = statuses.count("PRECHECK_FAILED") - paid
             excluded = sum(status not in {"READY", "JOIN_REQUIRED"} for status in statuses)
             source_retry_at = (
                 self._next_source_retry(candidate.product_id, after=started_at, now=completed_at)
