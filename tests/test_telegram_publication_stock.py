@@ -611,3 +611,27 @@ def test_reply_requires_the_original_question_and_binding(scenario, lost):
     plan = s.view()
     assert codes(plan) == {"garden_chat": "NO_CONTEXT"}
     assert not plan["groups"] and not plan["stock"]["ready"]
+
+
+def test_history_read_cost_and_cache_do_not_grow_per_action_or_survive_a_skip(scenario, monkeypatch):
+    s = scenario
+    act = s.action("garden_chat")
+    s.scan(group("garden_chat"))
+    reads = []
+    original = s.store.get
+
+    def counted(namespace, key):
+        reads.append(namespace)
+        return original(namespace, key)
+
+    monkeypatch.setattr(s.store, "get", counted)
+    before = current_plan(s.store, s.key, s.project, now=NOW)
+    baseline = len(reads)
+    for i in range(300):
+        s.action(f"older_{i}", current=False, sent=NOW - timedelta(days=40 + i))
+    reads.clear()
+    assert current_plan(s.store, s.key, s.project, now=NOW) == before
+    assert len(reads) <= baseline + 1
+    assert "distribution_action" not in reads and RECEIPT not in reads
+    s.skip(act)
+    assert codes(s.view()) == {"garden_chat": "SKIPPED"}

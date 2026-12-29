@@ -61,8 +61,40 @@ class Stock:
         }
 
 
+class _StockReads:
+    """One calculation only. Never reuse these observations for a second decision or a write."""
+
+    def __init__(self, store):
+        self.source = store
+        self.ephemeral = store.ephemeral
+        self.rows = {}
+        self.receipt_history = None
+
+    def preload(self, namespace, keys):
+        if not hasattr(self.source, "get_many"):
+            return
+        keys = list(dict.fromkeys(keys))
+        rows = self.source.get_many(namespace, keys)
+        for key in keys:
+            self.rows[namespace, key] = rows.get(key)
+
+    def get(self, namespace, key):
+        if (namespace, key) not in self.rows:
+            self.rows[namespace, key] = self.source.get(namespace, key)
+        return self.rows[namespace, key]
+
+    def list_namespace(self, namespace, *, match=None):
+        if namespace != CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE:
+            return self.source.list_namespace(namespace, match=match)
+        if self.receipt_history is None or self.receipt_history[0] != match:
+            self.receipt_history = (match, self.source.list_namespace(namespace, match=match))
+        return self.receipt_history[1]
+
+
 def _entries(store, product, project):
-    for exp in store.list_namespace("distribution_experiment", match={"product_id": str(product)}):
+    experiments = store.list_namespace("distribution_experiment", match={"product_id": str(product)})
+    store.preload("distribution_action", (str(exp.get("action_id")) for exp in experiments))
+    for exp in experiments:
         raw = store.get("distribution_action", str(exp.get("action_id"))) or {}
         if raw.get("platform") != "TELEGRAM" or raw.get("action_type") not in {
             "COMMENT",
@@ -108,9 +140,9 @@ class _Review:
         self.access = TelegramCommunityRestrictionMemory(store)
         self.started = timestamp(run.get("attempted_at") or run["last_success_at"])
         entries = list(_entries(store, product, project))
+        store.preload(CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE, (str(a.id) for a, _, _ in entries))
         self.history = GroupDeliveryHistory(store, project, product, now=now, entries=entries)
         self.actions = defaultdict(list)
-        self.receipts = {}
         self.plays = {}
         self.packs = {}
         self.planned = {}
@@ -175,11 +207,6 @@ class _Review:
         )
 
     def _receipt(self, action):
-        if action.id not in self.receipts:
-            self.receipts[action.id] = self._read_receipt(action)
-        return self.receipts[action.id]
-
-    def _read_receipt(self, action):
         receipt = self.store.get(CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE, str(action.id))
         if receipt is None:
             return None
@@ -410,7 +437,7 @@ class _Review:
 
 
 def publication_stock(store, product, project, run, selection, allowed, now):
-    review = _Review(store, UUID(str(product)), UUID(str(project)), run, now)
+    review = _Review(_StockReads(store), UUID(str(product)), UUID(str(project)), run, now)
     targets = {}
     partial = selection.partial
     for row in selection.targets:

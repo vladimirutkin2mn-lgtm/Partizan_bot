@@ -17,6 +17,8 @@ class RuntimeStateStore(Protocol):
 
     def get(self, namespace: str, entity_key: str) -> dict | None: ...
 
+    def get_many(self, namespace: str, keys: list[str]) -> dict[str, dict]: ...
+
     def put(self, namespace: str, entity_key: str, payload: dict) -> None: ...
 
     def put_if_absent(self, namespace: str, entity_key: str, payload: dict) -> bool: ...
@@ -50,6 +52,12 @@ class MemoryRuntimeStateStore:
     def get(self, namespace: str, entity_key: str) -> dict | None:
         payload = self._payloads.get((namespace, entity_key))
         return dict(payload) if payload is not None else None
+
+    def get_many(self, namespace: str, keys: list[str]) -> dict[str, dict]:
+        return {
+            key: dict(row) for key in keys
+            if (row := self._payloads.get((namespace, key))) is not None
+        }
 
     def put(self, namespace: str, entity_key: str, payload: dict) -> None:
         self._payloads[(namespace, entity_key)] = dict(payload)
@@ -120,6 +128,21 @@ class DatabaseRuntimeStateStore:
                 {"namespace": namespace, "entity_key": entity_key},
             )
             return dict(row.payload) if row is not None else None
+
+    def get_many(self, namespace: str, keys: list[str]) -> dict[str, dict]:
+        """Read only the requested keys. Limit the number of bound parameters per query."""
+        result = {}
+        if not keys:
+            return result
+        session_factory = get_sync_session_factory()
+        with session_factory() as session:
+            for offset in range(0, len(keys), 500):
+                query = select(RuntimeSnapshot.entity_key, RuntimeSnapshot.payload).where(
+                    RuntimeSnapshot.namespace == namespace,
+                    RuntimeSnapshot.entity_key.in_(keys[offset : offset + 500]),
+                )
+                result.update((key, dict(payload)) for key, payload in session.execute(query))
+        return result
 
     def put(self, namespace: str, entity_key: str, payload: dict) -> None:
         session_factory = get_sync_session_factory()
