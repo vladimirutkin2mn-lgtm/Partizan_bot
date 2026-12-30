@@ -34,18 +34,27 @@ def _catalog(store, ctx):
     return catalog
 
 
-def _entries(snapshot, ctx, now, catalog):
-    for item in scoped_attempts(snapshot, ctx):
-        if not isinstance(item, dict):
+def _entries(store, snapshot, ctx, now, catalog):
+    # Rebuild the exact phrase from the separate, immutable claim. A different allowed
+    # phrase in a damaged page must never inherit another observation's matching trace.
+    items = [
+        item for item in scoped_attempts(snapshot, ctx)
+        if isinstance(item, dict) and isinstance(item.get("code"), str)
+        and probe.BASELINE.fullmatch(item["code"])
+    ]
+    claims = store.get_many(RECEIPTS, ["g-code:" + item["code"] for item in items])
+    for item in items:
+        claim = claims.get("g-code:" + item["code"], {})
+        key = claim.get("phrase_key")
+        if claim.get("scope") != ctx.scope or not isinstance(key, str) or key not in catalog:
             continue
-        language, query, code = item.get("language"), item.get("query"), item.get("code")
-        if not all(isinstance(value, str) for value in (language, query, code)):
-            continue
-        if not probe.BASELINE.fullmatch(code) or probe._phrase_key(ctx, language, query) not in catalog:
+        row = catalog[key]
+        if (item.get("language"), item.get("query")) != (row["language"], row["query"]):
             continue
         result = validated_comparison(item.get("google"), (now - WINDOW).isoformat(), now)
-        if result.get("control") == "NO_LR":
-            yield {"query": query, "language": language, "code": code, "google": result}
+        if (result.get("control") == "NO_LR" and claim.get("run_id") == result["run_id"]
+                and claim.get("at") == result["at"]):
+            yield {"query": row["query"], "language": row["language"], "code": item["code"], "google": result}
 
 
 def _bound(store):
@@ -63,7 +72,7 @@ def private_report(store):
     if not ctx:
         return None
     catalog = _catalog(store, ctx)
-    entries = list(_entries(store.get(GOOGLE_PAGES, ctx.key), ctx, datetime.now(UTC), catalog))
+    entries = list(_entries(store, store.get(GOOGLE_PAGES, ctx.key), ctx, datetime.now(UTC), catalog))
     return catalog, entries
 
 
@@ -88,7 +97,7 @@ async def _check(store, ctx, code, run_id):
         return probe._public("REPLAYED", "ALREADY_CLAIMED")
     catalog = _catalog(store, ctx)
     snapshot = store.get(GOOGLE_PAGES, ctx.key)
-    entries = list(_entries(snapshot, ctx, now, catalog))
+    entries = list(_entries(store, snapshot, ctx, now, catalog))
     if not run_id:
         for entry in entries:
             if entry["code"] == code:

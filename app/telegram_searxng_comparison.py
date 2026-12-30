@@ -138,7 +138,11 @@ async def _observe(store, ctx, now, prior, service, run_id, receipt, previous,
     started = {"status": "UNKNOWN", "at": now.isoformat(), "run_id": run_id, "control": "NO_LR"}
     row["google"] = started
     pending = {**history_binding(ctx), "attempts": entries}
-    claimed = _claim(store, ctx, prior, service, now, run_id, receipt, [
+    claim = {"at": now.isoformat(), "run_id": run_id, "release": get_settings().partizan_release_sha}
+    if namespace != PAGES:
+        claim.update(scope=ctx.scope, phrase_key=key)
+    claimed = _claim(store, ctx, prior, service, now, run_id, [
+        (RECEIPTS, receipt, None, claim),
         (namespace, ctx.key, snapshot, pending), (RECEIPTS, key, previous, started),
     ])
     if not claimed:
@@ -172,15 +176,13 @@ def _limit(store, ctx, prior, service, now):
     return None
 
 
-def _claim(store, ctx, prior, service, now, run_id, key, changes):
+def _claim(store, ctx, prior, service, now, run_id, changes):
     # Claim once, including on transport loss or process death. Keep the normal plan,
     # rotation, results, reservation and verification budgets intact.
     _, claimed = reserve_slot(service or {}, prior or {}, now, engines=("google",))
     cooldown = {**(prior or {}), "next_attempt_at": (now + PROJECT_GAP).isoformat()}
     if store.replace_snapshots([
         *changes, (RECEIPTS, run_id, None, {"at": now.isoformat()}),
-        (RECEIPTS, key, None, {"at": now.isoformat(), "run_id": run_id,
-                               "release": get_settings().partizan_release_sha}),
         (SEARXNG_RUN, ctx.key, prior, cooldown), (SEARXNG_SERVICE, "instance", service, claimed),
     ]):
         return claimed

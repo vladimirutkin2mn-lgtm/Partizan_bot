@@ -1,5 +1,6 @@
 """Standalone Google uses the current approved phrase, never a historical Bing row."""
 
+import asyncio
 import json
 import re
 from copy import deepcopy
@@ -256,3 +257,56 @@ async def test_private_evidence_checked_again_on_read(work, pilot_client, monkey
     c.store.put(GOOGLE_PAGES, c.key, snapshot)
     assert pilot_client.get(PATH + "?google=201").status_code == 404
     assert "unapproved" not in _list(pilot_client)
+
+
+@pytest.mark.parametrize("field", ["query", "run_id", "at", "receipt"])
+async def test_result_bound_to_the_claimed_phrase_and_run(work, pilot_client, monkeypatch, field):
+    c = work
+    _fake(c, monkeypatch)
+    code = _code(pilot_client)
+    assert (await search(c.store, code, execute=True, run_id="773"))["state"] == "COMPLETED"
+    snapshot = c.store.get(GOOGLE_PAGES, c.key)
+    row = snapshot["attempts"][0]
+    if field == "query":
+        row["query"] = QUERY + " discussion"
+        assert f'en · {row["query"]} · ' in _list(pilot_client)
+    if field == "run_id":
+        row["google"]["run_id"] = "774"
+    if field == "at":
+        row["google"]["at"] = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    if field == "receipt":
+        c.store.delete(RECEIPTS, "g-code:" + code)
+    c.store.put(GOOGLE_PAGES, c.key, snapshot)
+    assert pilot_client.get(PATH + "?google=" + row["google"]["run_id"]).status_code == 404
+    assert (await search(c.store, code))["state"] != "COMPLETED"
+    assert len(c.web) == 1
+
+
+async def test_interrupted_worker_holds_the_only_slot(work, pilot_client, monkeypatch):
+    c = work
+    start = asyncio.Event()
+
+    async def wait_for_response(req):
+        c.web.append(req)
+        start.set()
+        await asyncio.Event().wait()
+
+    client = SearxngClient(httpx.MockTransport(wait_for_response))
+    monkeypatch.setattr(probe, "SearxngClient", lambda: client)
+    code = _code(pilot_client)
+    task = asyncio.create_task(search(c.store, code, execute=True, run_id="161"))
+    try:
+        await asyncio.wait_for(start.wait(), timeout=3)
+        assert f"en · {QUERY} · UNKNOWN" in _list(pilot_client)
+        second = await search(c.store, code, execute=True, run_id="162")
+        assert second["reason"] == "SEARCH_IN_PROGRESS"
+        assert (await command.execute_check(c.store, "ALL", "163"))["reason"] == "SEARCH_IN_PROGRESS"
+        assert not c.store.get_many(RECEIPTS, ["162", "163"])
+        assert len(c.store.get(SEARXNG_SERVICE, "instance")["history"]) == 1
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    _elapsed(c)
+    assert (await search(c.store, code, execute=True, run_id="164"))["state"] == "REPLAYED"
+    assert f"en · {QUERY} · UNKNOWN" in _list(pilot_client) and len(c.web) == 1
