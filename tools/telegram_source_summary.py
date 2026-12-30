@@ -88,7 +88,8 @@ def _unique(pairs):
 def _comparison(data, execute):
     blocked = {"SETUP_REQUIRED", "SEARCH_IN_PROGRESS", "DISABLED", "STALE_SCOPE", "EXPERIMENT_ACTIVE",
                "PAUSED", "INACTIVE", "NO_BASELINE", "ALREADY_CLAIMED", "RESERVE_FULL", "COOLDOWN"}
-    failed = {"CAPTCHA", "BLOCKED", "RATE_LIMITED", "UNKNOWN", "TRUNCATED", "ENGINE_BLOCKED",
+    failed = {"NO_PARSED_RESULTS", "CAPTCHA", "BLOCKED", "RATE_LIMITED", "UNKNOWN", "TRUNCATED",
+              "ENGINE_BLOCKED",
               "ENGINE_RATE_LIMITED", "ENGINE_UNAVAILABLE", "INVALID_RESPONSE", "RESPONSE_TOO_LARGE"}
     if not isinstance(data, dict):
         raise ValueError
@@ -98,7 +99,7 @@ def _comparison(data, execute):
         if set(data) != {"state", "reason", "checked", "found", "extra"} or reason is not None:
             raise ValueError
         n, found, extra = (_count(data[k]) for k in ("checked", "found", "extra"))
-        if not 0 <= int(extra) <= int(found) <= int(n) <= 100:
+        if not 0 <= int(extra) <= int(found) <= int(n) <= 100 or not int(n):
             raise ValueError
         return (f"### {label} · Google · COMPLETED\n"
                 f"Результатов {n}, уникальных адресов {found}, только у Google {extra}. В резерве +0.")

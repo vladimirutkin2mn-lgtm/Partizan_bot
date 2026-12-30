@@ -151,7 +151,8 @@ def google():
 
     calls = []
     web = SimpleNamespace(
-        engines={"google": object()}, refs=["google"], request_error=None, SearxParameterException=ValueError,
+        engines={"google": object()}, refs=["google"], request_error=None, status=200,
+        SearxParameterException=ValueError,
         sxng_request=SimpleNamespace(
             path="/partizan/google-compare", args={},
             form={"engines": "google", "q": 'site:t.me/s/ "Books"', "language": "en",
@@ -189,10 +190,10 @@ def google():
             assert kwargs["allow_redirects"] is False
             if web.request_error:
                 raise web.request_error
-            return "response"
+            return SimpleNamespace(status_code=web.status)
 
         def patch_response(self, response, check):
-            assert response == "response" and check
+            assert response.status_code == web.status and check
             return "checked"
 
     class Processor:
@@ -233,6 +234,15 @@ def test_google_missing_or_wrong_selection_never_falls_back(google):
     web.sxng_request.path = "/search"
     assert web.search()[1] == 400
     assert not calls
+
+
+@pytest.mark.parametrize("status", [204, 206, 301, 303, 307, 308])
+def test_google_incomplete_or_redirected_http_never_supplies_results(google, status):
+    web, _, calls = google
+    web.status = status
+    with pytest.raises(ValueError, match="Incomplete Google response"):
+        web.compare()
+    assert calls == ["GET"]
 
 
 def test_google_one_checked_response_and_no_reconnect(google):

@@ -95,7 +95,10 @@ def _previews(raw, evidence):
 
 def baseline_id(row, ctx):
     """An opaque selection, never a user-supplied query or moving history offset."""
+    trace = row.get("bing_trace", {})
     if (row["engine"] != "bing" or row.get("http_status") != 200
+            or trace.get("http_status", 200) != 200
+            or "DIFFERENT" in (trace.get("input_q"), trace.get("request_q"))
             or not row.get("query", "").startswith("site:t.me") or "rows" not in row
             or row["truncated"] or any(r["reason"] == "LIMIT" for r in row["rows"])):
         return None
@@ -124,11 +127,11 @@ def _comparison(raw, started, now):
     result = {"status": "UNKNOWN", "at": at.isoformat(), "run_id": run_id}
     if raw.get("status") in (
         "CAPTCHA", "ENGINE_BLOCKED", "ENGINE_RATE_LIMITED", "ENGINE_UNAVAILABLE", "BLOCKED",
-        "RATE_LIMITED", "INVALID_RESPONSE", "RESPONSE_TOO_LARGE", "TRUNCATED",
+        "RATE_LIMITED", "INVALID_RESPONSE", "RESPONSE_TOO_LARGE", "TRUNCATED", "NO_PARSED_RESULTS",
     ):
         result["status"] = raw["status"]
     links = raw.get("links")
-    if (raw.get("status") == "COMPLETED" and isinstance(links, list) and len(links) <= 100
+    if (raw.get("status") == "COMPLETED" and isinstance(links, list) and 0 < len(links) <= 100
             and all(url is None or public_handle(url) for url in links)):
         result.update(status="COMPLETED", links=links)
     return result

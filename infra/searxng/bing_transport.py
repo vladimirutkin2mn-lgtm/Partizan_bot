@@ -1,7 +1,7 @@
-"""Passive Bing observations for the pinned SearXNG 83df62b08 JSON hand-off.
+"""Private adapters for pinned SearXNG 83df62b08.
 
-No change to the network client, redirects, retry, engine parser or error policy.
-Only the opt-in private request carries the observation to the JSON serializer.
+Observe opt-in Bing requests without changing the engine's network policy.
+Google comparisons require a separate, single-attempt route.
 """
 
 import base64
@@ -219,7 +219,12 @@ def install_google(webapp, processor, network, processors):
         client = await self.get_client(**self.extract_kwargs_clients(kwargs))
         kwargs["allow_redirects"] = False
         response = await client.request("GET", url, **kwargs)
-        return self.patch_response(response, check)
+        checked = self.patch_response(response, check)
+        # Google handles 302 as CAPTCHA. Other redirects and partial pages
+        # must not become a successful comparison, even with parsable HTML.
+        if response.status_code not in (200, 302):
+            raise ValueError("Incomplete Google response")
+        return checked
 
     webapp.app.add_url_rule(path, "partizan_google_compare", compare, methods=["POST"])
     webapp.get_search_query_from_webapp = prepare

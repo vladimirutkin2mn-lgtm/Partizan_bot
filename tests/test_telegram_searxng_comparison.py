@@ -58,6 +58,8 @@ def _transport(c, monkeypatch, outcome):
             raise httpx.ReadTimeout("private")
         if outcome == "captcha":
             data["unresponsive_engines"] = [["google", "CAPTCHA secret"]]
+        if outcome == "external":
+            data["results"] = [{"url": "https://example.org", "engine": "google"}]
         if outcome == "mismatch":
             data["query"] = "wrong"
         if outcome == "other":
@@ -106,15 +108,20 @@ async def test_exact_pair_slot_and_private_receipt(work, baseline, pilot_client,
 
 @pytest.mark.parametrize(("mode", "reason"), [
     ("timeout", "UNKNOWN"), ("captcha", "CAPTCHA"), ("changed", "UNKNOWN"),
-    ("mismatch", "INVALID_RESPONSE"), ("other", "INVALID_RESPONSE"), ("empty", None),
+    ("mismatch", "INVALID_RESPONSE"), ("other", "INVALID_RESPONSE"), ("empty", "NO_PARSED_RESULTS"),
+    ("external", None),
 ])
 async def test_ambiguity_empty_and_refusal(work, baseline, monkeypatch, mode, reason):
     _elapsed(work)
     _transport(work, monkeypatch, mode)
     result = await probe.compare(work.store, baseline, execute=True, run_id="165")
     assert result["reason"] == reason
-    if mode == "empty":
-        assert result["found"] == result["extra"] == result["checked"] == 0
+    if mode == "external":
+        assert result["found"] == result["extra"] == 0 and result["checked"] == 1
+    elif mode == "empty":
+        assert "found" not in result and result["state"] == "FAILED"
+        assert read_attempts(work.store)[0]["google"]["status"] == reason
+        assert reason in summary(json.dumps(result).encode(), "GOOGLE_COMPARE", "true")
     else:
         assert result["state"] == "FAILED"
         assert "found" not in result and "otherbooks" not in str(work.store.get(PAGES, work.key))
@@ -191,6 +198,19 @@ def test_cli_and_public_summary(work, baseline, monkeypatch, capsys):
     raw = capsys.readouterr().out.encode()
     assert "только у Google 1" in summary(raw, "GOOGLE_COMPARE", "true")
     assert b"otherbooks" not in raw and baseline.encode() not in raw
+
+
+@pytest.mark.parametrize("trace", [
+    {"http_status": 301}, {"http_status": 206}, {"request_q": "DIFFERENT"}, {"input_q": "DIFFERENT"},
+])
+async def test_refuse_unmatched_or_incomplete_bing_page(work, baseline, trace):
+    _elapsed(work)
+    stored = work.store.get(PAGES, work.key)
+    stored["attempts"][0]["bing_trace"] = trace
+    work.store.put(PAGES, work.key, stored)
+    assert "baseline" not in read_attempts(work.store)[0]
+    result = await probe.compare(work.store, baseline, execute=True, run_id="550")
+    assert result == {"state": "BLOCKED", "reason": "NO_BASELINE"} and len(work.web) == 1
 
 
 async def test_unknown_result_survives_older_worker_rewriting_history(work, baseline, monkeypatch):

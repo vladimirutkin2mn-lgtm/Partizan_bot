@@ -11,6 +11,7 @@ import curl_cffi
 
 calls = []
 disconnect = False
+status = 200
 
 
 async def simulated(self, method, url, **kwargs):
@@ -25,7 +26,7 @@ async def simulated(self, method, url, **kwargs):
         raise CurlConnectionError("synthetic disconnect")
     response = SXNG_Response()
     response.url = url
-    response.status_code = 200
+    response.status_code = status
     response.headers["Content-Type"] = "text/html; charset=utf-8"
     if parts.hostname == "www.bing.com":
         page = (
@@ -48,7 +49,7 @@ def deny(*args, **kwargs):
 
 
 def check():
-    global disconnect
+    global disconnect, status
     sys.path[:0] = ["/etc/searxng", "/usr/local/searxng"]
     os.environ["SEARXNG_SECRET"] = secrets.token_hex(32)
     curl_cffi.AsyncSession.request = simulated
@@ -78,10 +79,16 @@ def check():
     }
     assert "bing_trace" not in client.post("/search", data=bing).get_json()
     assert calls[1:] == [("www.bing.com", phrase)] * 2
+    # A partial page or redirect is not an empty search. Never follow it.
+    status = 307
+    partial = client.post(path, data=form).get_json()
+    assert partial["unresponsive_engines"] and not partial["results"]
+    assert calls[3:] == [("www.google.com", phrase)]
+    status = 200
     disconnect = True
     failed = client.post(path, data=form).get_json()
     assert failed["unresponsive_engines"] and not failed["results"]
-    assert calls[3:] == [("www.google.com", phrase)]
+    assert calls[4:] == [("www.google.com", phrase)]
     print("Offline transport and selection checks passed")
 
 

@@ -76,6 +76,8 @@ def _google_lines(entry):
         return lines
     stamp = _msk(result["at"]) if result.get("at") else "время неизвестно"
     lines.append(f"Google · {stamp} · {result['status']}")
+    if result["status"] == "NO_PARSED_RESULTS":
+        lines.append("SearXNG не распознал ни одной позиции. Число адресов неизвестно.")
     if result["status"] != "COMPLETED":
         return [*lines, "Сравнение недоступно. Повтор для этой попытки отключён."]
     links = result["links"]

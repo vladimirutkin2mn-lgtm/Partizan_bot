@@ -127,6 +127,9 @@ async def _locked(store, ctx, baseline, run_id):
         page = await SearxngClient().google_comparison(row["query"], row["language"])
         if page.truncated or any(item["reason"] == "LIMIT" for item in page.rows):
             result.update(status="TRUNCATED")
+        elif not page.rows:
+            # A consent wall or unknown markup can also yield HTTP 200 and zero results.
+            result.update(status="NO_PARSED_RESULTS")
         else:
             # Keep the original position of every admissible public link. Nothing enters the reserve.
             result.update(status="COMPLETED", links=[item.get("url") for item in page.rows])
