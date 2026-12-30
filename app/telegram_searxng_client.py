@@ -6,7 +6,7 @@ import asyncio
 import json
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit
@@ -16,6 +16,7 @@ import httpx
 from app.telegram_public_post_links import excluded_link_reason, is_community_candidate
 
 _SEARCH = "http://searxng:8080/search"
+_COMPARE = "http://searxng:8080/partizan/google-compare"
 _TIMEOUT = 8.0
 _MAX_BYTES = 256 * 1024
 _MAX_HANDLES = 20
@@ -47,6 +48,23 @@ class SearxngEvidence:
     truncated: bool
     # Never mix the original search hits with the public Telegram link decisions.
     previews: list[dict] = field(default_factory=list, repr=False)
+    bing_trace: dict = field(default_factory=dict, repr=False)
+
+
+def clean_trace(raw) -> dict:
+    """The probe is optional. Never copy provider text, URLs or headers to storage."""
+    if not isinstance(raw, dict):
+        return {}
+    out = {}
+    for key in ("input_q", "request_q", "page_q"):
+        if raw.get(key) in ("SAME", "DIFFERENT", "UNKNOWN"):
+            out[key] = raw[key]
+    if type(raw.get("correction")) is bool:
+        out["correction"] = raw["correction"]
+    for key, low, high in (("http_status", 100, 599), ("html_tme", 0, 10000), ("parsed_tme", 0, 10000)):
+        if type(raw.get(key)) is int and low <= raw[key] <= high:
+            out[key] = raw[key]
+    return out
 
 
 class SearxngError(RuntimeError):
@@ -54,6 +72,7 @@ class SearxngError(RuntimeError):
 
     def __init__(self, status: str, retry_after_seconds: int | None = None, *,
                  http_status: int | None = None, detail: str | None = None):
+        self.bing_trace = {}
         self.status = status
         self.retry_after_seconds = retry_after_seconds
         self.http_status = http_status
@@ -95,7 +114,7 @@ def _engine_error(errors: list, engine: str) -> tuple[str, str]:
     return status, detail
 
 
-async def _read(response: httpx.Response, engine: str) -> dict:
+async def _read(response: httpx.Response, engine: str, trace=None, *, expected=None) -> dict:
     if response.status_code != 200:
         codes = {401: "BLOCKED", 403: "BLOCKED", 429: "RATE_LIMITED"}
         status = codes.get(response.status_code, "UNAVAILABLE")
@@ -127,6 +146,11 @@ async def _read(response: httpx.Response, engine: str) -> dict:
     # This is a single-engine request. Even a 200 response can report a suspended engine.
     if not isinstance(data.get("unresponsive_engines"), list):
         raise SearxngError("INVALID_RESPONSE")
+    if trace is not None:
+        trace.update(clean_trace(data.get("bing_trace")))
+        echo = data.get("query")
+        trace["input_q"] = ("SAME" if echo == expected else
+                            "DIFFERENT" if isinstance(echo, str) and echo else "UNKNOWN")
     if data["unresponsive_engines"]:
         status, detail = _engine_error(data["unresponsive_engines"], engine)
         raise SearxngError(
@@ -286,8 +310,22 @@ class SearxngClient:
             or language not in ("ru", "en") or engine not in ("duckduckgo", "bing")
         ):
             raise ValueError("Invalid search parameters")
+        return await self._fetch(query, language, engine, web=web, capture=capture)
+
+    async def google_comparison(self, query: str, language: str) -> SearxngEvidence:
+        """Not part of the normal engine allowlist. Only compare a saved, revalidated site search."""
+        if not isinstance(query, str) or not _SITE.fullmatch(query) or language not in ("ru", "en"):
+            raise ValueError("Invalid comparison")
+        return await self._fetch(query, language, "google", web=False, capture=False)
+
+    async def _fetch(self, query, language, engine, *, web, capture):
         # Adding categories=general here would also invoke the other engines in that category.
         data = {"q": query, "language": language, "engines": engine, "pageno": "1", "format": "json"}
+        trace = None
+        if capture and engine == "bing":
+            data["engine_data-bing-trace"] = "1"
+            trace = {}
+        endpoint = _COMPARE if engine == "google" else _SEARCH
         http_status = None
         try:
             async with asyncio.timeout(_TIMEOUT), httpx.AsyncClient(
@@ -295,10 +333,17 @@ class SearxngClient:
                 headers={
                     "Accept": "application/json", "Accept-Encoding": "identity", "Accept-Language": "en",
                 },
-            ) as client, client.stream("POST", _SEARCH, data=data) as response:
+            ) as client, client.stream("POST", endpoint, data=data) as response:
                 http_status = response.status_code
-                return _extract(await _read(response, engine), web=web, capture=capture)
+                payload = await _read(response, engine, trace, expected=query)
+                if engine == "google" and (payload.get("query") != query or any(
+                    not isinstance(row, dict) or row.get("engine") != engine for row in payload["results"]
+                )):
+                    raise SearxngError("INVALID_RESPONSE")
+                evidence = _extract(payload, web=web, capture=capture)
+                return replace(evidence, bing_trace=clean_trace(trace)) if trace else evidence
         except SearxngError as exc:
+            exc.bing_trace = clean_trace(trace)
             exc.http_status = http_status
             raise
         except (TimeoutError, httpx.TimeoutException):

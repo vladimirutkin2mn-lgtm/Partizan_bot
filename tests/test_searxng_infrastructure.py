@@ -45,15 +45,19 @@ def test_search_container_has_no_public_port_or_application_credentials() -> Non
     probe = service["healthcheck"]["test"][-1]
     assert "http://127.0.0.1:8080/config" in probe
     assert "/search" not in probe
+    compile(probe, "healthcheck", "exec")
     startup = (ROOT / "infra/searxng/start.sh").read_text(encoding="utf-8")
     assert "secrets.token_hex(32)" in startup
     assert "export SEARXNG_SECRET" in startup
 
 
-def test_only_two_web_engines_are_available_without_suggestions_or_retries() -> None:
+def test_google_requires_explicit_selection_and_only_two_engines_are_enabled_by_default() -> None:
     config = _yaml("infra/searxng/settings.yml")
     expected = {"duckduckgo", "bing"}
-    assert set(config["use_default_settings"]["engines"]["keep_only"]) == expected
+    assert set(config["use_default_settings"]["engines"]["keep_only"]) == expected | {"google"}
+    assert {"name": "google", "disabled": True} in config["engines"]
+    probe = _yaml("docker-compose.searxng.yml")["services"]["searxng"]["healthcheck"]["test"][-1]
+    assert '"google": False' in probe and 'X-Partizan-Bing-Trace' in probe
     assert {e["name"] for e in config["engines"] if not e["disabled"]} == expected
     assert config["search"]["formats"] == ["json"]
     assert config["search"]["max_page"] == 1

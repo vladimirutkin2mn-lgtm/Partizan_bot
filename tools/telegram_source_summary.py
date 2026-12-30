@@ -85,10 +85,40 @@ def _unique(pairs):
     return obj
 
 
+def _comparison(data, execute):
+    blocked = {"SETUP_REQUIRED", "SEARCH_IN_PROGRESS", "DISABLED", "STALE_SCOPE", "EXPERIMENT_ACTIVE",
+               "PAUSED", "INACTIVE", "NO_BASELINE", "ALREADY_CLAIMED", "RESERVE_FULL", "COOLDOWN"}
+    failed = {"NO_PARSED_RESULTS", "CAPTCHA", "BLOCKED", "RATE_LIMITED", "UNKNOWN", "TRUNCATED",
+              "ENGINE_BLOCKED",
+              "ENGINE_RATE_LIMITED", "ENGINE_UNAVAILABLE", "INVALID_RESPONSE", "RESPONSE_TOO_LARGE"}
+    if not isinstance(data, dict):
+        raise ValueError
+    state, reason = data["state"], data["reason"]
+    label = "Запуск" if execute == "true" else "Сохранённое сравнение"
+    if state == "COMPLETED":
+        if set(data) != {"state", "reason", "checked", "found", "extra"} or reason is not None:
+            raise ValueError
+        n, found, extra = (_count(data[k]) for k in ("checked", "found", "extra"))
+        if not 0 <= int(extra) <= int(found) <= int(n) <= 100 or not int(n):
+            raise ValueError
+        return (f"### {label} · Google · COMPLETED\n"
+                f"Результатов {n}, уникальных адресов {found}, только у Google {extra}. В резерве +0.")
+    if (data.keys() - {"state", "reason", "retry_at"} or not (
+        (state == "NO_DATA" and reason is None)
+        or (state in {"BLOCKED", "SKIPPED", "REPLAYED"} and reason in blocked)
+        or (state == "FAILED" and reason in failed)
+    )):
+        raise ValueError
+    retry = " · доступно с " + _time(data["retry_at"]) + " МСК" if data.get("retry_at") else ""
+    return f"### {label} · Google · {state} · {reason or '—'}{retry}"
+
+
 def summary(raw: bytes, source: str, execute: str) -> str:
     if len(raw) > MAX_BYTES or len(raw.splitlines()) != 1 or execute not in {"true", "false"}:
         raise ValueError
     data = json.loads(raw, object_pairs_hook=_unique)
+    if source == "GOOGLE_COMPARE":
+        return _comparison(data, execute)
     if (
         not isinstance(data, dict) or data.keys() - {"state", "source", "reports", "reason"}
         or source not in SOURCES | {"ALL"} or data["source"] != source or data["state"] not in STATES

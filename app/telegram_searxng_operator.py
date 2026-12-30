@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections import defaultdict
 from datetime import UTC, datetime
@@ -10,6 +12,7 @@ from uuid import UUID
 from app import workspace_llm_cost_pilot as pilot
 from app.config import get_settings
 from app.runtime_store import RuntimeStateStore
+from app.telegram_searxng_client import clean_trace, public_handle
 from app.telegram_searxng_history import (
     ATTEMPTS,
     history_binding,
@@ -19,6 +22,7 @@ from app.telegram_searxng_history import (
 from app.telegram_searxng_preview import saved_preview
 
 PAGES = "telegram_searxng_operator_pages"
+RECEIPTS = "telegram_operator_source_receipts"
 RUN_ID = re.compile("[1-9][0-9]{0,19}")
 
 
@@ -53,18 +57,21 @@ def capture_allowed(store, ctx):
         return False
 
 
-def operator_change(store, ctx, entry, previews, *, started, completed, scheduled, run_id):
+def operator_change(store, ctx, entry, previews, *, started, completed, scheduled, run_id,
+                    bing_trace=None):
     """Include a scoped copy in the same transaction as the final link decisions."""
     if not entry or (not scheduled and not RUN_ID.fullmatch(run_id or "")):
         return None
     previous = store.get(PAGES, ctx.key)
     current = {**entry, "mode": "scheduled" if scheduled else "manual"}
+    if entry["engine"] == "bing" and (trace := clean_trace(bing_trace)):
+        current["bing_trace"] = trace
     if not scheduled:
         current["run_id"] = run_id
     if "rows" in entry and len(previews) == min(100, entry["result_count"]):
         current["previews"] = previews
     history = [
-        old for old in _attempts(previous, ctx, completed)
+        old for old in private_attempts(previous, ctx, completed)
         if datetime.fromisoformat(old["started_at"]) < started
     ]
     # Discovery can remain enabled after private access was revoked while waiting for HTTP.
@@ -86,7 +93,51 @@ def _previews(raw, evidence):
     return items
 
 
-def _attempts(snapshot, ctx, now):
+def baseline_id(row, ctx):
+    """An opaque selection, never a user-supplied query or moving history offset."""
+    trace = row.get("bing_trace", {})
+    if (row["engine"] != "bing" or row.get("http_status") != 200
+            or trace.get("http_status", 200) != 200
+            or "DIFFERENT" in (trace.get("input_q"), trace.get("request_q"))
+            or not row.get("query", "").startswith("site:t.me") or "rows" not in row
+            or row["truncated"] or any(r["reason"] == "LIMIT" for r in row["rows"])):
+        return None
+    fields = [ctx.scope, row["started_at"], row["query"], row["language"], row["rows"]]
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:24]
+
+
+def comparison_key(baseline):
+    # Unlike a field in the rolling report, this claim survives a downgrade of the worker.
+    return "google:" + baseline
+
+
+def _comparison(raw, started, now):
+    """Corrupt or partial receipts stay spent and can never disclose arbitrary text."""
+    if not isinstance(raw, dict):
+        return {"status": "UNKNOWN"}
+    try:
+        at = datetime.fromisoformat(raw.get("at"))
+        if not datetime.fromisoformat(started) <= at <= now:
+            return {"status": "UNKNOWN"}
+    except (TypeError, ValueError, OverflowError):
+        return {"status": "UNKNOWN"}
+    run_id = raw.get("run_id")
+    if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
+        return {"status": "UNKNOWN"}
+    result = {"status": "UNKNOWN", "at": at.isoformat(), "run_id": run_id}
+    if raw.get("status") in (
+        "CAPTCHA", "ENGINE_BLOCKED", "ENGINE_RATE_LIMITED", "ENGINE_UNAVAILABLE", "BLOCKED",
+        "RATE_LIMITED", "INVALID_RESPONSE", "RESPONSE_TOO_LARGE", "TRUNCATED", "NO_PARSED_RESULTS",
+    ):
+        result["status"] = raw["status"]
+    links = raw.get("links")
+    if (raw.get("status") == "COMPLETED" and isinstance(links, list) and 0 < len(links) <= 100
+            and all(url is None or public_handle(url) for url in links)):
+        result.update(status="COMPLETED", links=links)
+    return result
+
+
+def private_attempts(snapshot, ctx, now):
     """Never forward unvalidated fields, even when retaining an older entry."""
     phrases = {}
     for raw in scoped_attempts(snapshot, ctx):
@@ -94,6 +145,10 @@ def _attempts(snapshot, ctx, now):
         if not entry or raw.get("mode") not in ("manual", "scheduled"):
             continue
         entry["mode"] = raw["mode"]
+        if entry["engine"] == "bing" and (trace := clean_trace(raw.get("bing_trace"))):
+            entry["bing_trace"] = trace
+        if entry["engine"] == "bing" and "google" in raw:
+            entry["google"] = _comparison(raw["google"], entry["started_at"], now)
         if raw["mode"] == "manual":
             run_id = raw.get("run_id")
             if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
@@ -114,7 +169,9 @@ def read_attempts(store: RuntimeStateStore, *, owner: UUID | None = None) -> lis
     if not ctx:
         return []
     reports = []
-    for entry in _attempts(store.get(PAGES, ctx.key), ctx, datetime.now(UTC)):
+    for entry in private_attempts(store.get(PAGES, ctx.key), ctx, datetime.now(UTC)):
+        if key := baseline_id(entry, ctx):
+            entry["baseline"] = key
         # A WEB result can cite several addresses, each with its own final decision.
         if "previews" in entry:
             decisions = defaultdict(list)
@@ -124,4 +181,9 @@ def read_attempts(store: RuntimeStateStore, *, owner: UUID | None = None) -> lis
                 {**item, "decisions": decisions[item["rank"]]} for item in entry.pop("previews")
             ]
         reports.append(entry)
+    missing = {comparison_key(entry["baseline"]): entry for entry in reports
+               if "baseline" in entry and "google" not in entry}
+    if missing:
+        for key in store.get_many(RECEIPTS, list(missing)):
+            missing[key]["google"] = {"status": "UNKNOWN"}
     return reports

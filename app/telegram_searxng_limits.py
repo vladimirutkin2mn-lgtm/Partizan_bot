@@ -36,23 +36,23 @@ def _engine_due(shared, recent, engine):
     )
 
 
-def service_due(shared, now):
+def service_due(shared, now, *, engines=ENGINES):
     recent = _recent(shared, now)
     return max(
         timestamp(shared.get("next_attempt_at")) or _EPOCH,
         timestamp(recent[-1]["at"]) + SLOT if recent else _EPOCH,
         timestamp(recent[-4]["at"]) + 4 * SLOT if len(recent) >= 4 else _EPOCH,
         timestamp(recent[-32]["at"]) + DAY if len(recent) >= 32 else _EPOCH,
-        min(_engine_due(shared, recent, engine) for engine in ENGINES),
+        min(_engine_due(shared, recent, engine) for engine in engines),
     )
 
 
-def reserve_slot(shared, state, now):
+def reserve_slot(shared, state, now, *, engines=ENGINES):
     """Prefer the less used engine, breaking ties by the project's rotation."""
     recent = _recent(shared, now)
     counts = Counter(row["engine"] for row in recent)
     engine = min(
-        (e for e in ENGINES if _engine_due(shared, recent, e) <= now),
+        (e for e in engines if _engine_due(shared, recent, e) <= now),
         key=lambda e: (counts[e], state.get("engine") == e),
     )
     return engine, {

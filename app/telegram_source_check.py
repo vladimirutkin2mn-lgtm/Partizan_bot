@@ -24,10 +24,9 @@ from app.telegram_search_requests import (
     TelegramSearchRequests,
 )
 from app.telegram_search_sources import SOURCES, Selection, SourceReport
-from app.telegram_searxng_operator import RUN_ID, read_attempts
+from app.telegram_searxng_operator import RECEIPTS, RUN_ID, read_attempts
 
 JOURNAL = "telegram_operator_source_checks"
-RECEIPTS = "telegram_operator_source_receipts"
 WINDOW = timedelta(days=30)
 HISTORY_SIZE = 32
 # Favour recommendations when eligible. Both Telegram searches spend the same slot.
@@ -190,13 +189,19 @@ async def execute_check(store, source: Selection, request_id: str, *, public=Tru
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--target", choices=["femdom"], required=True)
-    parser.add_argument("--source", choices=(*SOURCES, "ALL"), required=True)
+    parser.add_argument("--source", choices=(*SOURCES, "ALL", "GOOGLE_COMPARE"), required=True)
     parser.add_argument("--expected-release", required=True)
+    parser.add_argument("--bing-attempt", help="Opaque key of one private Bing site search")
     parser.add_argument("--request-id", help="Unique Actions run ID for execution")
     parser.add_argument("--report-id", help="Read a specific previous run")
     parser.add_argument("--execute", action="store_true", help="Check sources and save discoveries")
     parser.add_argument("--public", action="store_true", help="Allowlisted anonymous counters only")
     args = parser.parse_args(argv)
+    if (args.source == "GOOGLE_COMPARE") != (args.bing_attempt is not None) or (
+        args.bing_attempt is not None
+        and (args.report_id or not re.fullmatch("[a-f0-9]{24}", args.bing_attempt))
+    ):
+        parser.error("Choose a saved Bing attempt only for GOOGLE_COMPARE")
     if args.execute and (args.report_id or not RUN_ID.fullmatch(args.request_id or "")):
         parser.error("Execution requires a valid request ID and no report ID")
     try:
@@ -211,7 +216,12 @@ def main(argv=None):
             ):
                 raise ValueError("Wrong deployment")
             store = get_runtime_store()
-            if args.execute:
+            if args.source == "GOOGLE_COMPARE":
+                from app.telegram_searxng_comparison import compare
+
+                response = asyncio.run(compare(store, args.bing_attempt, execute=args.execute,
+                                               run_id=args.request_id))
+            elif args.execute:
                 response = asyncio.run(execute_check(store, args.source, args.request_id, public=args.public))
             else:
                 response = read_check(store, args.source, public=args.public, report_id=args.report_id)
