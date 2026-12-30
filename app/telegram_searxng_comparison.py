@@ -21,6 +21,7 @@ from app.telegram_searxng_operator import (
     capture_allowed,
     comparison_key,
     private_attempts,
+    validated_comparison,
 )
 from app.telegram_source_check import JOURNAL, _block, _context
 
@@ -109,7 +110,7 @@ async def _locked(store, ctx, baseline, run_id):
     # rotation, results, reservation and verification budgets intact.
     _, claimed = reserve_slot(service or {}, prior, now, engines=("google",))
     cooldown = {**prior, "next_attempt_at": (now + PROJECT_GAP).isoformat()}
-    started = {"status": "UNKNOWN", "at": now.isoformat(), "run_id": run_id}
+    started = {"status": "UNKNOWN", "at": now.isoformat(), "run_id": run_id, "control": "NO_LR"}
     row["google"] = started
     pending = {**snapshot, "attempts": entries}
     if not store.replace_snapshots([
@@ -125,15 +126,23 @@ async def _locked(store, ctx, baseline, run_id):
     result = dict(started)
     try:
         page = await SearxngClient().google_comparison(row["query"], row["language"])
+        result.update(http_status=200, trace=page.google_trace)
+        if page.rows:
+            # Site queries have one decision per position. Previews are optional and private.
+            previews = {item["rank"]: item for item in page.previews}
+            result.update(
+                links=[item.get("url") for item in page.rows],
+                positions=[{**previews.get(item["rank"], {}), **item} for item in page.rows],
+            )
         if page.truncated or any(item["reason"] == "LIMIT" for item in page.rows):
             result.update(status="TRUNCATED")
         elif not page.rows:
             # A consent wall or unknown markup can also yield HTTP 200 and zero results.
             result.update(status="NO_PARSED_RESULTS")
         else:
-            # Keep the original position of every admissible public link. Nothing enters the reserve.
-            result.update(status="COMPLETED", links=[item.get("url") for item in page.rows])
+            result.update(status="COMPLETED")
     except SearxngError as exc:
+        result.update(http_status=exc.http_status, trace=exc.google_trace)
         result["status"] = "UNKNOWN" if exc.status in ("TIMEOUT", "UNAVAILABLE") else exc.status
         if exc.detail == "CAPTCHA":
             result["status"] = "CAPTCHA"
@@ -145,7 +154,7 @@ async def _locked(store, ctx, baseline, run_id):
 
     if _live(store, ctx, datetime.now(UTC)):
         return _public("FAILED", "UNKNOWN")
-    finished = {**row, "google": result}
+    finished = {**row, "google": validated_comparison(result, row["started_at"], datetime.now(UTC))}
     saved = {**pending, "attempts": [finished if item is row else item for item in entries]}
     if not store.compare_and_swap(PAGES, ctx.key, pending, saved):
         return _public("FAILED", "UNKNOWN")

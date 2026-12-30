@@ -58,6 +58,7 @@ def test_google_requires_explicit_selection_and_only_two_engines_are_enabled_by_
     assert {"name": "google", "disabled": True} in config["engines"]
     probe = _yaml("docker-compose.searxng.yml")["services"]["searxng"]["healthcheck"]["test"][-1]
     assert '"google": False' in probe and 'X-Partizan-Bing-Trace' in probe
+    assert 'X-Partizan-Google-Trace' in probe
     assert {e["name"] for e in config["engines"] if not e["disabled"]} == expected
     assert config["search"]["formats"] == ["json"]
     assert config["search"]["max_page"] == 1

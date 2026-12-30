@@ -49,15 +49,42 @@ def _transport(c, monkeypatch, outcome):
     def respond(request):
         c.web.append(request)
         args = parse_qs(request.content.decode())
-        assert request.url.path == "/partizan/google-compare"
+        assert request.url.path == "/partizan/google-compare-no-lr"
         assert args["engines"] == ["google"]
         original = parse_qs(c.web[0].content.decode())
         assert all(args[k] == original[k] for k in ("language", "pageno", "q"))
         data = {"results": [], "unresponsive_engines": [], "query": args["q"][0]}
+        data["google_trace"] = {
+            "request_q": "SAME", "page_q": "UNKNOWN", "http_status": 200, "lr_present": False,
+            "hl": "en", "html_tme": 3, "html_card_tme": 1, "parsed_tme": 0, "headers": "secret",
+        }
+        if outcome == "origins":
+            data["google_trace"].update(origins=["DIRECT", "GOOGLE", "QUERY", "MIXED", None], parsed_tme=4)
+            data["results"] = [{"engine": "google", "url": url} for url in (
+                "https://t.me/firstbooks", "https://t.me/bookshelf", "https://t.me/nestedbooks",
+                "https://t.me/mixedbooks", "https://example.org",
+            )]
+        if outcome == "mixed":
+            data["results"] = [
+                {"url": url, "engine": "google", "title": "Private secret" if i > 1 else "Books"}
+                for i, url in enumerate((
+                    "https://t.me/samplecode", "https://t.me/s/samplecode/1", "https://t.me/+secret",
+                    "https://t.me/secretbot", "https://t.me/a", "https://t.me/share/url",
+                ))
+            ]
+        if outcome == "truncated":
+            data["results"] = [{"engine": "google", "url": f"https://t.me/books{n}"} for n in range(21)]
+        if outcome == "ten":
+            data["results"] = [
+                {"engine": "google", "title": f"Позиция {n}", "content": "Книги https://t.me/+secret",
+                 "url": f"https://example.org/item/{n}?target=secret#private"}
+                for n in range(1, 11)
+            ]
         if outcome == "timeout":
             raise httpx.ReadTimeout("private")
         if outcome == "captcha":
             data["unresponsive_engines"] = [["google", "CAPTCHA secret"]]
+            data["google_trace"] = {"http_status": 302, "request_q": "SAME", "lr_present": False}
         if outcome == "external":
             data["results"] = [{"url": "https://example.org", "engine": "google"}]
         if outcome == "mismatch":
@@ -71,6 +98,15 @@ def _transport(c, monkeypatch, outcome):
             )]
         if outcome == "changed":
             c.store.put(PROJECT, str(c.project), {**c.owner, "status": "PAUSED"})
+        data["google_trace"]["parsed_count"] = len(data["results"])
+        if outcome in ("no_trace", "bad_q", "with_lr"):
+            data["results"] = [{"engine": "google", "title": "Review", "url": "https://example.org"}]
+            if outcome == "no_trace":
+                del data["google_trace"]
+            elif outcome == "bad_q":
+                data["google_trace"]["request_q"] = "DIFFERENT"
+            else:
+                data["google_trace"]["lr_present"] = True
         return httpx.Response(200, json=data)
 
     fake = SearxngClient(httpx.MockTransport(respond))
@@ -233,10 +269,121 @@ async def test_prior_engine_without_comparison_route_does_not_fall_back(work, ba
 
     def legacy(request):
         work.web.append(request)
-        assert request.url.path == "/partizan/google-compare"
+        assert request.url.path == "/partizan/google-compare-no-lr"
         return httpx.Response(404)
 
     monkeypatch.setattr(probe, "SearxngClient", lambda: SearxngClient(httpx.MockTransport(legacy)))
     result = await probe.compare(work.store, baseline, execute=True, run_id="520")
     assert result == {"state": "FAILED", "reason": "UNKNOWN"}
     assert len(work.web) == 2 and work.web[-1].url.path != "/search"
+
+
+async def test_google_ten_positions_zero_links_remain_explainable(work, baseline, pilot_client, monkeypatch):
+    _elapsed(work)
+    _transport(work, monkeypatch, "ten")
+    result = await probe.compare(work.store, baseline, execute=True, run_id="610")
+    assert result == {"state": "COMPLETED", "checked": 10, "found": 0, "extra": 0, "reason": None}
+    report = pilot_client.get(PATH + "?baseline=" + baseline).text
+    assert report.count("Google #") == 10
+    assert "Google #10 · Позиция 10" in report
+    assert "https://example.org/item/10" in report and "Описание · Книги" in report
+    assert report.split("Google #1 · ")[1].count("(NOT_TELEGRAM)") == 10
+    assert "Возможна переадресация" in report
+    assert "Запрос к Google и план Partizan · совпадает" in report
+    assert "hl · en" in report and "lr · отсутствует" in report
+    assert "t.me в HTML · 3" in report and "в карточках · 1" in report
+    assert "После разбора Google · 10 позиций, из них t.me · 0" in report
+    assert "secret" not in str(work.store.get(PAGES, work.key)) and "secret" not in report
+    assert not any(word in json.dumps(result) for word in ("html_tme", "example.org", "trace"))
+    assert len(work.web) == 2 and await probe.compare(work.store, baseline) == result
+
+
+@pytest.mark.parametrize(("mode", "reason", "signal"), [
+    ("no_trace", "UNVERIFIED", "lr · нет данных"),
+    ("with_lr", "UNVERIFIED", "lr · присутствует"),
+    ("bad_q", "UNVERIFIED", "Запрос к Google и план Partizan · отличается"),
+    ("truncated", "TRUNCATED", "Google #21"),
+    ("empty", "NO_PARSED_RESULTS", "Основные ссылки t.me в карточках · 1"),
+    ("captcha", "CAPTCHA", "HTTP Google · 302"),
+    ("timeout", "UNKNOWN", "HTTP Google · нет данных"),
+])
+async def test_failed_comparison_has_no_counts_or_retry(work, baseline, pilot_client, monkeypatch,
+                                                        mode, reason, signal):
+    _elapsed(work)
+    _transport(work, monkeypatch, mode)
+    result = await probe.compare(work.store, baseline, execute=True, run_id="611")
+    assert result == {"state": "FAILED", "reason": reason}
+    assert await probe.compare(work.store, baseline) == result
+    assert reason in summary(json.dumps(result).encode(), "GOOGLE_COMPARE", "true")
+    report = pilot_client.get(PATH + "?baseline=" + baseline).text
+    assert signal in report and "Уникальные адреса · Bing" not in report
+    if reason == "UNVERIFIED":
+        assert "Google #1 · Review" in report and "Точный запрос без языкового фильтра" in report
+    assert (await probe.compare(work.store, baseline, execute=True, run_id="612"))["state"] == "REPLAYED"
+    assert len(work.web) == 2
+
+
+async def test_google_rejection_details_survive_next_page_and_are_rechecked(
+    work, baseline, pilot_client, monkeypatch,
+):
+    _elapsed(work)
+    _transport(work, monkeypatch, "mixed")
+    result = await probe.compare(work.store, baseline, execute=True, run_id="613")
+    assert result["found"] == 1 and result["checked"] == 6
+    assert "secret" not in str(work.store.get(PAGES, work.key))
+    _elapsed(work)
+    await command.execute_check(work.store, "SEARXNG", "614")
+    assert len(work.web) == 3
+    private = pilot_client.get(PATH + "?baseline=" + baseline).text
+    assert "Google #1 · Books" in private and "есть у Bing" in private
+    for reason in ("CANDIDATE", "DUPLICATE", "PRIVATE", "BOT", "INVALID", "SERVICE"):
+        assert f"({reason})" in private.split("Google #1 · ")[1]
+    saved = work.store.get(PAGES, work.key)
+    receipt = saved["attempts"][1]["google"]
+    receipt["trace"].update(hl="hidden", html_tme=True, request_q="hidden", cookies="hidden")
+    receipt["positions"][0]["title"] = "<script>hidden</script>Books"
+    receipt["positions"][2].update(url="https://example.org/", title="hidden")
+    work.store.put(PAGES, work.key, saved)
+    report = pilot_client.get(PATH + "?baseline=" + baseline).text
+    assert "hidden" not in report and "UNVERIFIED" in report and "Google #1 · Books" in report
+    assert "hidden" not in str(read_attempts(work.store))
+    receipt["positions"][1]["reason"] = "hidden"
+    work.store.put(PAGES, work.key, saved)
+    assert "positions" not in read_attempts(work.store)[1]["google"]
+    assert "hidden" not in pilot_client.get(PATH + "?baseline=" + baseline).text
+    assert len(work.web) == 3
+
+
+async def test_legacy_google_pair_cannot_be_relabelled_or_resubmitted(work, baseline, pilot_client):
+    _elapsed(work)
+    saved = work.store.get(PAGES, work.key)
+    saved["attempts"][0]["google"] = {
+        "at": datetime.now(UTC).isoformat(), "run_id": "615", "status": "COMPLETED",
+        "links": [None, "https://t.me/samplecode"], "trace": {"lr_present": False},
+    }
+    work.store.put(PAGES, work.key, saved)
+    report = pilot_client.get(PATH + "?baseline=" + baseline).text
+    assert "Google #2 · https://t.me/samplecode · есть у Bing" in report
+    assert "Подробности позиций Google недоступны" in report and "lr · отсутствует" not in report
+    assert (await probe.compare(work.store, baseline))["checked"] == 2
+    assert (await probe.compare(work.store, baseline, execute=True, run_id="616"))["state"] == "REPLAYED"
+    assert len(work.web) == 1
+
+
+async def test_google_card_origins_are_private_and_checked(work, baseline, pilot_client, monkeypatch):
+    _elapsed(work)
+    _transport(work, monkeypatch, "origins")
+    result = await probe.compare(work.store, baseline, execute=True, run_id="617")
+    assert result == {"state": "COMPLETED", "reason": None, "checked": 5, "found": 4, "extra": 4}
+    report = pilot_client.get(PATH + "?baseline=" + baseline).text
+    hits = report.split("Google #")[1:]
+    assert "Прямая ссылка t.me" in hits[0] and "Переход Google" in hits[1]
+    assert "параметра q" in hits[2] and "Прямая ссылка t.me" not in hits[2]
+    assert "нескольких типов" in hits[3] and "Источник адреса" not in hits[4]
+    for invalid in (["DIRECT"], ["secret"] * 5, ["QUERY", None, True, 1, {}]):
+        saved = work.store.get(PAGES, work.key)
+        saved["attempts"][0]["google"]["trace"]["origins"] = invalid
+        work.store.put(PAGES, work.key, saved)
+        assert "origins" not in read_attempts(work.store)[0]["google"]["trace"]
+        assert "secret" not in pilot_client.get(PATH + "?baseline=" + baseline).text
+    assert len(work.web) == 2

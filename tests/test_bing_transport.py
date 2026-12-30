@@ -6,7 +6,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Thread
 from types import SimpleNamespace
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 from xml.etree import ElementTree
 
 import pytest
@@ -152,9 +152,15 @@ def google():
     calls = []
     web = SimpleNamespace(
         engines={"google": object()}, refs=["google"], request_error=None, status=200,
+        webutils=SimpleNamespace(
+            get_json_response=lambda sq, rc: json.dumps({"query": sq.query, "results": web.ordered})
+        ),
+        ordered=[],
+        page="<html/>", rows=None, repeat=False,
+        extra="&lr=lang_en&hl=en&adtest=on&lr=&adtest=preview&%6Cr=lang_ru&cr=",
         SearxParameterException=ValueError,
         sxng_request=SimpleNamespace(
-            path="/partizan/google-compare", args={},
+            path="/partizan/google-compare-no-lr", args={},
             form={"engines": "google", "q": 'site:t.me/s/ "Books"', "language": "en",
                   "pageno": "1", "format": "json"},
         ),
@@ -187,10 +193,14 @@ def google():
 
         async def request(self, method, url, **kwargs):
             calls.append(method)
+            web.outbound = url
             assert kwargs["allow_redirects"] is False
             if web.request_error:
                 raise web.request_error
-            return SimpleNamespace(status_code=web.status)
+            phrase = parse_qs(urlsplit(url).query)["q"][0]
+            response = _reply(phrase, web.page.replace("PHRASE", phrase), web.status)
+            response.url = getattr(web, "effective_url", url)
+            return response
 
         def patch_response(self, response, check):
             assert response.status_code == web.status and check
@@ -200,19 +210,29 @@ def google():
         engine = SimpleNamespace(name="google")
 
         def _search_basic(self, query, params):
-            return asyncio.run(Network().call_client(
-                False, "GET", "https://www.google.com/search?" + urlencode({"q": query}),
-                curl_options={"once": 1},
-            ))
+            for _ in range(2 if web.repeat else 1):
+                checked = asyncio.run(Network().call_client(
+                    False, "GET", "https://www.google.com/search?" + urlencode({"q": query}) + web.extra,
+                    curl_options={"once": 1},
+                ))
+            return web.rows if web.rows is not None else checked
 
-    def search():
+    def run(form):
         try:
-            sq, = web.get_search_query_from_webapp(None, web.sxng_request.form)
+            sq, = web.get_search_query_from_webapp(None, form)
         except ValueError:
             return {"error": "wrong engine"}, 400
-        return Processor()._search_basic(sq.query, {"engine_data": sq.engine_data.get("google", {})})
+        try:
+            rows = Processor()._search_basic(sq.query, {"engine_data": sq.engine_data.get("google", {})})
+        finally:
+            page = web.last = json.loads(web.webutils.get_json_response(sq, None))
+        return page if web.rows is not None else rows
+
+    def search():
+        return run(web.sxng_request.form)
 
     web.app = SimpleNamespace(add_url_rule=endpoint)
+    web.run = run
     web.search, web.get_search_query_from_webapp = search, prepare
     processors = {"google": Processor()}
     install_google(web, Processor, Network, processors)
@@ -243,16 +263,127 @@ def test_google_incomplete_or_redirected_http_never_supplies_results(google, sta
     with pytest.raises(ValueError, match="Incomplete Google response"):
         web.compare()
     assert calls == ["GET"]
+    assert web.last["google_trace"] == {
+        "http_status": status, "request_q": "SAME", "lr_present": False, "hl": "en",
+    }
 
 
 def test_google_one_checked_response_and_no_reconnect(google):
     web, _, calls = google
     assert web.compare() == "checked"
+    expected = urlencode({"q": web.sxng_request.form["q"]}) + "&hl=en&adtest=on&adtest=preview&cr="
+    assert web.outbound == "https://www.google.com/search?" + expected
     assert calls == ["GET"]
     web.request_error = ConnectionError("disconnected")
     with pytest.raises(ConnectionError):
         web.compare()
     assert calls == ["GET", "GET"]
+    assert "google_trace" not in web.last
+
+
+def test_google_trace_distinguishes_anchors_cards_results_and_suggestions(google):
+    web, _, calls = google
+    web.page = (
+        '<html><textarea name="q">PHRASE</textarea>'
+        '<div class="zMzFAb extra"><a class="fuLhoc" href="/url?q=https%3A%2F%2Ft.me%2Fbooks">'
+        'REDACT_ME</a><a class="fuLhoc" href="https://t.me/other"/></div>'
+        '<div class="zMzFAb"><a class="fuLhoc" href="https://www.google.com/url?q=https://t.me/s/test"/>'
+        '</div><a href="https://t.me/footer"/>'
+        '<a href="https://foreign.example/?q=https://t.me/unrelated"/>'
+        '<a href="/url?q=https://t.me/not_unique&amp;q=https://external.example"/>'
+        '<a href="https://t.me.example/unrelated"/><a href="https://[bad.host"/></html>'
+    )
+    web.rows = [SimpleNamespace(url="https://t.me/books"), {"url": "https://other.example"},
+                {"suggestion": "REDACT_ME"}]
+    assert web.compare()["google_trace"] == {
+        "http_status": 200, "request_q": "SAME", "lr_present": False, "hl": "en",
+        "page_q": "SAME", "html_tme": 4, "html_card_tme": 2, "parsed_count": 2, "parsed_tme": 1,
+    }
+    assert calls == ["GET"]
+
+
+def test_google_observes_actual_url_and_omits_missing_evidence(google):
+    web, _, _ = google
+    web.effective_url = "https://www.google.com/search?q=different&hl=ru&lr="
+    web.page = "<malformed>"
+    web.rows = []
+    assert web.compare()["google_trace"] == {
+        "http_status": 200, "request_q": "DIFFERENT", "lr_present": True, "hl": "ru",
+        "parsed_count": 0, "parsed_tme": 0,
+    }
+    web.page = "x" * 2_100_000
+    web.effective_url = "https://foreign.example/search?q=different"
+    assert web.compare()["google_trace"] == {"http_status": 200, "parsed_tme": 0, "parsed_count": 0}
+
+
+def test_google_card_origins_follow_exact_serialized_results_after_sorting_and_merging(google):
+    web, _, calls = google
+
+    def card(href, title="Books"):
+        return (
+            f'<div class="zMzFAb"><a class="fuLhoc" href="{href}"/>'
+            f'<span class="CVA68e"><b>{title}</b></span></div>'
+        )
+
+    web.page = (
+        "<html>" + card("https://t.me/direct") + card("/url?q=https%3A%2F%2Ft.me%2Fwrapped")
+        + card("https://foreign.example/REDACT_ME?q=https://t.me/indirect")
+        + card("https://t.me/merged") + card("https://www.google.com/url?q=https://t.me/merged")
+        + card("https://foreign.example/?q=https://t.me/direct", title=" ")
+        + card("/url?q=https://t.me/ambiguous&amp;q=https://example.org")
+        + card("https://t.me/other?q=https://t.me/nested") + '<a href="https://t.me/footer"/></html>'
+    )
+    web.rows = [SimpleNamespace(url="https://t.me/" + path) for path in (
+        "direct", "wrapped", "indirect", "merged", "merged", "ambiguous", "nested"
+    )]
+    web.ordered = [{"url": "https://t.me/" + path} for path in (
+        "indirect", "merged", "wrapped", "direct", "footer", "direct/2", "ambiguous", "nested"
+    )]
+    page = web.compare()
+    assert page["results"] == web.ordered
+    assert page["google_trace"]["origins"] == [
+        "QUERY", "MIXED", "GOOGLE", "DIRECT", None, None, "QUERY", "QUERY",
+    ]
+    assert page["google_trace"]["html_card_tme"] == 5
+    assert page["google_trace"]["parsed_tme"] == 7
+    assert "REDACT_ME" not in json.dumps(page) and "https://" not in json.dumps(page["google_trace"])
+    assert calls == ["GET"]
+
+
+def test_google_card_origins_bounded_and_absent_without_a_match(google):
+    web, _, _ = google
+    web.page = (
+        '<div class="zMzFAb"><a class="fuLhoc" href="https://t.me/direct"/>'
+        '<a class="fuLhoc" href="https://t.me/second"/><span class="CVA68e">Book</span></div>'
+    )
+    web.rows = [{"url": "https://t.me/direct"}]
+    web.ordered = [{"url": "https://t.me/second"}] * 100 + web.rows
+    assert "origins" not in web.compare()["google_trace"]
+    web.ordered.insert(0, web.rows[0])
+    assert web.compare()["google_trace"]["origins"] == ["DIRECT"] + [None] * 99
+
+
+def test_google_single_ticket_rejects_duplicate_requests_and_ambiguous_query(google):
+    web, _, calls = google
+    web.extra = "&q=alternate"
+    with pytest.raises(ValueError, match="Unexpected comparison request"):
+        web.compare()
+    assert not calls
+    web.extra, web.repeat = "&hl=en", True
+    with pytest.raises(ValueError, match="Unexpected comparison request"):
+        web.compare()
+    assert calls == ["GET"]
+
+
+def test_google_concurrent_traces_are_scoped_to_their_queries(google):
+    web, _, calls = google
+    web.page, web.rows = '<html><textarea name="q">PHRASE</textarea></html>', []
+    forms = [{**web.sxng_request.form, "q": f'site:t.me/s/ "Book {i}"'} for i in range(12)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for form, page in zip(forms, pool.map(web.run, forms), strict=True):
+            assert page["query"] == form["q"]
+            assert page["google_trace"]["request_q"] == page["google_trace"]["page_q"] == "SAME"
+    assert len(calls) == len(forms)
 
 
 @pytest.mark.parametrize("updates", [

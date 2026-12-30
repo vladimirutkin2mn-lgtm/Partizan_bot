@@ -89,7 +89,7 @@ def _comparison(data, execute):
     blocked = {"SETUP_REQUIRED", "SEARCH_IN_PROGRESS", "DISABLED", "STALE_SCOPE", "EXPERIMENT_ACTIVE",
                "PAUSED", "INACTIVE", "NO_BASELINE", "ALREADY_CLAIMED", "RESERVE_FULL", "COOLDOWN"}
     failed = {"NO_PARSED_RESULTS", "CAPTCHA", "BLOCKED", "RATE_LIMITED", "UNKNOWN", "TRUNCATED",
-              "ENGINE_BLOCKED",
+              "ENGINE_BLOCKED", "UNVERIFIED",
               "ENGINE_RATE_LIMITED", "ENGINE_UNAVAILABLE", "INVALID_RESPONSE", "RESPONSE_TOO_LARGE"}
     if not isinstance(data, dict):
         raise ValueError

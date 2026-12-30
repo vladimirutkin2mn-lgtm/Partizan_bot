@@ -15,4 +15,5 @@ install_google(webapp, OnlineProcessor, Network, PROCESSORS)
 def trace_capability(response):
     if webapp.sxng_request.path == "/config":
         response.headers["X-Partizan-Bing-Trace"] = "1"
+        response.headers["X-Partizan-Google-Trace"] = "1"
     return response

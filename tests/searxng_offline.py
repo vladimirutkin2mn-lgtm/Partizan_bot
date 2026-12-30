@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import curl_cffi
 
 calls = []
+google_params = []
 disconnect = False
 status = 200
 
@@ -36,10 +37,22 @@ async def simulated(self, method, url, **kwargs):
         )
     else:
         assert parts.hostname == "www.google.com"
+        google_params.append(parse_qs(parts.query, keep_blank_values=True))
         page = (
+            f'<textarea name="q">{html.escape(query)}</textarea>'
             '<div class="zMzFAb"><a href="https://t.me/s/sample_books/2" class="fuLhoc">'
             '<span class="CVA68e">Books</span></a></div>'
+            '<div class="zMzFAb"><a href="/url?q=https%3A%2F%2Ft.me%2Fmore_books" class="fuLhoc">'
+            '<span class="CVA68e">More books</span></a></div>'
+            '<div class="zMzFAb"><a href="https://t.me/notitle" class="fuLhoc">No title</a></div>'
+            '<a href="https://t.me/outside">Outside</a>'
+            '<table class="HExoMb"><tr><td><a class="ZWRArf">Suggestion</a></td></tr></table>'
         )
+        if query == 'site:t.me/s/ "Nested"':
+            page = (
+                '<div class="zMzFAb"><a href="https://example.org/?q=https%3A%2F%2Ft.me%2Fnestedbooks" '
+                'class="fuLhoc"><span class="CVA68e">Nested books</span></a></div>'
+            )
     response.content = f"<html><body>{page}</body></html>".encode()
     return response
 
@@ -61,16 +74,30 @@ def check():
 
     client = service.app.test_client()
     phrase = 'site:t.me/s/ "Books and Reading"'
-    path = "/partizan/google-compare"
+    path = "/partizan/google-compare-no-lr"
     form = {"q": phrase, "language": "en", "pageno": "1", "engines": "google", "format": "json"}
+    assert client.get("/config").headers["X-Partizan-Google-Trace"] == "1"
     assert client.post("/search", data=form).status_code == 400
+    assert client.post("/partizan/google-compare", data=form).status_code == 404
     processor = service.PROCESSORS.pop("google")
     assert client.post(path, data=form).status_code == 503
     service.PROCESSORS["google"] = processor
     assert not calls
-    page = client.post(path, data=form).get_json()
-    assert page["query"] == phrase and page["results"][0]["engine"] == "google"
-    assert calls == [("www.google.com", phrase)]
+    russian = 'site:t.me/s/ "Книги"'
+    for language, text in (("en", phrase), ("ru", russian)):
+        page = client.post(path, data={**form, "language": language, "q": text}).get_json()
+        assert page["query"] == text and page["results"][0]["engine"] == "google"
+        assert {r["url"] for r in page["results"]} == {"https://t.me/s/sample_books/2", "https://t.me/more_books"}
+        params = google_params[-1]
+        assert params["q"] == [text] and params["hl"] == [language] and "lr" not in params
+        assert params["adtest"] == ["on", "preview"] and "start" not in params
+        assert page["google_trace"] == {
+            "request_q": "SAME", "page_q": "SAME", "http_status": 200, "lr_present": False, "hl": language,
+            "html_tme": 4, "html_card_tme": 3, "parsed_count": 2, "parsed_tme": 2,
+            "origins": ["DIRECT" if row["url"].endswith("/2") else "GOOGLE" for row in page["results"]],
+        }
+        assert "bing_trace" not in page
+    assert calls == [("www.google.com", phrase), ("www.google.com", russian)]
     bing = {**form, "engines": "bing"}
     traced = client.post("/search", data={**bing, "engine_data-bing-trace": "1"}).get_json()
     assert traced["bing_trace"] == {
@@ -78,17 +105,26 @@ def check():
         "correction": False, "html_tme": 2, "parsed_tme": 1,
     }
     assert "bing_trace" not in client.post("/search", data=bing).get_json()
-    assert calls[1:] == [("www.bing.com", phrase)] * 2
+    assert "google_trace" not in traced and calls[2:] == [("www.bing.com", phrase)] * 2
+    # The pinned parser unwraps q even on unrelated domains.
+    nested = 'site:t.me/s/ "Nested"'
+    page = client.post(path, data={**form, "q": nested}).get_json()
+    assert calls[4:] == [("www.google.com", nested)]
+    assert page["results"][0]["url"] == "https://t.me/nestedbooks"
+    trace = page["google_trace"]
+    assert trace["html_tme"] == trace["html_card_tme"] == 0 and trace["parsed_tme"] == 1
+    assert trace["origins"] == ["QUERY"]
     # A partial page or redirect is not an empty search. Never follow it.
     status = 307
     partial = client.post(path, data=form).get_json()
     assert partial["unresponsive_engines"] and not partial["results"]
-    assert calls[3:] == [("www.google.com", phrase)]
+    assert partial["google_trace"]["http_status"] == 307 and "html_tme" not in partial["google_trace"]
+    assert calls[5:] == [("www.google.com", phrase)]
     status = 200
     disconnect = True
     failed = client.post(path, data=form).get_json()
     assert failed["unresponsive_engines"] and not failed["results"]
-    assert calls[4:] == [("www.google.com", phrase)]
+    assert "google_trace" not in failed and calls[6:] == [("www.google.com", phrase)]
     print("Offline transport and selection checks passed")
 
 

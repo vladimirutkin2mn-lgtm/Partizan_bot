@@ -16,7 +16,7 @@ import httpx
 from app.telegram_public_post_links import excluded_link_reason, is_community_candidate
 
 _SEARCH = "http://searxng:8080/search"
-_COMPARE = "http://searxng:8080/partizan/google-compare"
+_COMPARE = "http://searxng:8080/partizan/google-compare-no-lr"
 _TIMEOUT = 8.0
 _MAX_BYTES = 256 * 1024
 _MAX_HANDLES = 20
@@ -49,6 +49,7 @@ class SearxngEvidence:
     # Never mix the original search hits with the public Telegram link decisions.
     previews: list[dict] = field(default_factory=list, repr=False)
     bing_trace: dict = field(default_factory=dict, repr=False)
+    google_trace: dict = field(default_factory=dict, repr=False)
 
 
 def clean_trace(raw) -> dict:
@@ -67,12 +68,32 @@ def clean_trace(raw) -> dict:
     return out
 
 
+def clean_google_trace(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    out = clean_trace(raw)
+    out.pop("correction", None)
+    if type(raw.get("lr_present")) is bool:
+        out["lr_present"] = raw["lr_present"]
+    if raw.get("hl") in ("en", "ru"):
+        out["hl"] = raw["hl"]
+    origins = raw.get("origins")
+    if (isinstance(origins, list) and 0 < len(origins) <= _MAX_ROWS
+            and all(v in (None, "DIRECT", "GOOGLE", "QUERY", "MIXED") for v in origins)):
+        out["origins"] = origins
+    for key in ("html_card_tme", "parsed_count"):
+        if type(raw.get(key)) is int and 0 <= raw[key] <= 10000:
+            out[key] = raw[key]
+    return out
+
+
 class SearxngError(RuntimeError):
     """A public error code, without the query, response, URL or upstream error text."""
 
     def __init__(self, status: str, retry_after_seconds: int | None = None, *,
                  http_status: int | None = None, detail: str | None = None):
         self.bing_trace = {}
+        self.google_trace = {}
         self.status = status
         self.retry_after_seconds = retry_after_seconds
         self.http_status = http_status
@@ -147,7 +168,10 @@ async def _read(response: httpx.Response, engine: str, trace=None, *, expected=N
     if not isinstance(data.get("unresponsive_engines"), list):
         raise SearxngError("INVALID_RESPONSE")
     if trace is not None:
-        trace.update(clean_trace(data.get("bing_trace")))
+        if engine == "google":
+            trace.update(clean_google_trace(data.get("google_trace")))
+        else:
+            trace.update(clean_trace(data.get("bing_trace")))
         echo = data.get("query")
         trace["input_q"] = ("SAME" if echo == expected else
                             "DIFFERENT" if isinstance(echo, str) and echo else "UNKNOWN")
@@ -316,12 +340,12 @@ class SearxngClient:
         """Not part of the normal engine allowlist. Only compare a saved, revalidated site search."""
         if not isinstance(query, str) or not _SITE.fullmatch(query) or language not in ("ru", "en"):
             raise ValueError("Invalid comparison")
-        return await self._fetch(query, language, "google", web=False, capture=False)
+        return await self._fetch(query, language, "google", web=False, capture=True)
 
     async def _fetch(self, query, language, engine, *, web, capture):
         # Adding categories=general here would also invoke the other engines in that category.
         data = {"q": query, "language": language, "engines": engine, "pageno": "1", "format": "json"}
-        trace = None
+        trace = {} if engine == "google" else None
         if capture and engine == "bing":
             data["engine_data-bing-trace"] = "1"
             trace = {}
@@ -341,9 +365,14 @@ class SearxngClient:
                 )):
                     raise SearxngError("INVALID_RESPONSE")
                 evidence = _extract(payload, web=web, capture=capture)
+                if engine == "google":
+                    return replace(evidence, google_trace=clean_google_trace(trace))
                 return replace(evidence, bing_trace=clean_trace(trace)) if trace else evidence
         except SearxngError as exc:
-            exc.bing_trace = clean_trace(trace)
+            if engine == "google":
+                exc.google_trace = clean_google_trace(trace)
+            else:
+                exc.bing_trace = clean_trace(trace)
             exc.http_status = http_status
             raise
         except (TimeoutError, httpx.TimeoutException):

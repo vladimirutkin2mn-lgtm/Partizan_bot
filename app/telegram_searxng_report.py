@@ -30,12 +30,19 @@ _HEADERS = {
     "Vary": "Cookie",
 }
 _REASONS = {
+    "CANDIDATE": "Публичная ссылка Telegram",
     "RESERVED": "Добавлено в резерв", "KNOWN": "Уже в базе", "IN_RESERVE": "Уже в резерве",
     "RESTRICTED": "Действует ограничение", "RESERVE_FULL": "Резерв заполнен",
     "DUPLICATE": "Повтор адреса", "LIMIT": "Достигнут лимит отбора",
     "PRIVATE": "Закрытая ссылка или приглашение", "BOT": "Ссылка на бота", "SERVICE": "Служебная страница",
     "INVALID": "Неподдерживаемый адрес", "NOT_TELEGRAM": "Ссылка вне Telegram",
     "NO_PUBLIC_LINK": "Публичная ссылка Telegram не извлечена",
+}
+_GOOGLE_ORIGINS = {
+    "DIRECT": "Прямая ссылка t.me в карточке.",
+    "GOOGLE": "Переход Google на t.me через /url.",
+    "QUERY": "Парсер извлёк адрес из параметра q другой ссылки. Прямой переход не подтверждён.",
+    "MIXED": "Адрес найден в ссылках нескольких типов. Однозначного источника нет.",
 }
 _SNIPPET_CHECK = {
     "PUBLIC_LINK": "распознана",
@@ -66,6 +73,38 @@ def _trace_lines(trace):
     ]
 
 
+def _google_trace_lines(result):
+    if "control" not in result:
+        return ["Диагностика запроса и исходной страницы Google не сохранилась."]
+    trace = result["trace"]
+    match = {"SAME": "совпадает", "DIFFERENT": "отличается"}
+    lr = {True: "присутствует", False: "отсутствует"}.get(trace.get("lr_present"), "нет данных")
+    return [
+        f"HTTP SearXNG · {result.get('http_status', 'нет данных')}   "
+        f"HTTP Google · {trace.get('http_status', 'нет данных')}",
+        f"Фраза в ответе SearXNG и план Partizan · {match.get(trace.get('input_q'), 'нет данных')}",
+        f"Запрос к Google и план Partizan · {match.get(trace.get('request_q'), 'нет данных')}",
+        f"Фраза в форме Google и план Partizan · {match.get(trace.get('page_q'), 'нет данных')}",
+        f"Язык интерфейса hl · {trace.get('hl', 'нет данных')}   Языковой фильтр lr · {lr}",
+        f"Ссылки t.me в HTML · {trace.get('html_tme', 'нет данных')}   "
+        f"Основные ссылки t.me в карточках · {trace.get('html_card_tme', 'нет данных')}",
+        f"После разбора Google · {trace.get('parsed_count', '—')} позиций, "
+        f"из них t.me · {trace.get('parsed_tme', 'нет данных')}",
+    ]
+
+
+def _excerpt(item, *, external):
+    lines = [f'   URL · {item.get("url", "—")}', f'   Описание · {item.get("snippet", "—")}']
+    if "snippet_check" in item or external:
+        check = _SNIPPET_CHECK.get(item.get("snippet_check"), "нет данных")
+        lines.append(f"   Публичная ссылка в описании по правилам WEB · {check}")
+    if item.get("redirect_hint"):
+        lines.append("   Возможна переадресация. Конечный адрес не проверялся.")
+    if item.get("shortened"):
+        lines.append("   Текст сокращён.")
+    return lines
+
+
 def _google_lines(entry):
     key = entry.get("baseline")
     if not key:
@@ -75,23 +114,47 @@ def _google_lines(entry):
     if not result:
         return lines
     stamp = _msk(result["at"]) if result.get("at") else "время неизвестно"
-    lines.append(f"Google · {stamp} · {result['status']}")
-    if result["status"] == "NO_PARSED_RESULTS":
-        lines.append("SearXNG не распознал ни одной позиции. Число адресов неизвестно.")
-    if result["status"] != "COMPLETED":
-        return [*lines, "Сравнение недоступно. Повтор для этой попытки отключён."]
-    links = result["links"]
+    status = result["status"]
+    lines.extend(["", f"Google · {stamp} · {status}", *_google_trace_lines(result)])
+    links = result.get("links", [])
     bing = {public_handle(row.get("url")) for row in entry["rows"]} - {None}
-    google = {public_handle(url) for url in links} - {None}
-    lines.extend([
-        f"Google · результатов {len(links)}, позиций с публичной ссылкой {sum(bool(u) for u in links)}",
-        f"Уникальные адреса · Bing {len(bing)}, Google {len(google)}, только в Google {len(google - bing)}",
-        "Пригодность не проверялась. Адреса Google не добавлены в резерв.",
-    ])
+    if status == "COMPLETED":
+        google = {public_handle(url) for url in links} - {None}
+        lines.extend([
+            f"Google · результатов {len(links)}, позиций с публичной ссылкой {sum(bool(u) for u in links)}",
+            f"Уникальные адреса · Bing {len(bing)}, Google {len(google)}, "
+            f"только в Google {len(google - bing)}",
+            "Пригодность не проверялась. Адреса Google не добавлены в резерв.",
+        ])
+    else:
+        if status == "NO_PARSED_RESULTS":
+            lines.append("SearXNG не распознал ни одной позиции. Число адресов неизвестно.")
+        if status == "UNVERIFIED":
+            lines.append("Точный запрос без языкового фильтра не подтверждён.")
+        if status == "TRUNCATED":
+            lines.append("Показана только доступная часть выдачи.")
+        lines.append("Сравнение недоступно. Повтор для этой попытки отключён.")
+    positions = result.get("positions")
+    origins = result.get("trace", {}).get("origins")
+    if positions:
+        lines.append("Проверяется адрес страницы. Параметры, контакты и закрытые ссылки скрыты.")
+    elif links:
+        lines.append("Подробности позиций Google недоступны. Сохранены только публичные ссылки.")
     for rank, url in enumerate(links, 1):
-        if url:
+        prefix = f"Google #{rank} · "
+        if positions:
+            item = positions[rank - 1]
+            reason = item["reason"]
+            lines.append("")
+            lines.append(prefix + item.get("title", "—"))
+            lines.extend(_excerpt(item, external=reason == "NOT_TELEGRAM"))
+            if url:
+                source = origins[rank - 1] if origins else None
+                lines.append("   Источник адреса · " + _GOOGLE_ORIGINS.get(source, "нет данных"))
+            lines.append(f"   {_REASONS[reason]} ({reason})")
+        if url and status == "COMPLETED":
             label = "есть у Bing" if public_handle(url) in bing else "только у Google"
-            lines.append(f"Google #{rank} · {url} · {label}")
+            lines.append(f"   {label}" if positions else f"{prefix}{url} · {label}")
     return lines
 
 
@@ -108,7 +171,6 @@ def _render(entry):
     ]
     if entry["engine"] == "bing":
         lines.extend(_trace_lines(entry.get("bing_trace")))
-        lines.extend(_google_lines(entry))
     if entry.get("detail"):
         lines.append(f'Причина · {entry["detail"]}')
     for field, label in (
@@ -141,21 +203,16 @@ def _render(entry):
     if "results" not in entry:
         lines.append("Подробности выдачи недоступны.")
     for item in entry.get("results", []):
-        lines.extend(["", f'{item["rank"]}. {item.get("title", "—")}', f'   URL · {item.get("url", "—")}'])
-        lines.append(f'   Описание · {item.get("snippet", "—")}')
-        if "snippet_check" in item or any(d["reason"] == "NOT_TELEGRAM" for d in item["decisions"]):
-            check = _SNIPPET_CHECK.get(item.get("snippet_check"), "нет данных")
-            lines.append(f"   Публичная ссылка в описании по правилам WEB · {check}")
-        if item.get("redirect_hint"):
-            lines.append("   Возможна переадресация. Конечный адрес не проверялся.")
-        if item.get("shortened"):
-            lines.append("   Текст сокращён.")
+        lines.extend(["", f'{item["rank"]}. {item.get("title", "—")}'])
+        lines.extend(_excerpt(item, external=any(d["reason"] == "NOT_TELEGRAM" for d in item["decisions"])))
         if not item["decisions"]:
             lines.append("   Причина отбора не сохранилась.")
         for decision in item["decisions"]:
             reason, url = decision["reason"], decision.get("url")
             label = f'   {_REASONS[reason]} ({reason})'
             lines.append(f"{label} · {url}" if url and url != item.get("url") else label)
+    if entry["engine"] == "bing":
+        lines.extend(_google_lines(entry))
     return "\n".join(lines) + "\n"
 
 
