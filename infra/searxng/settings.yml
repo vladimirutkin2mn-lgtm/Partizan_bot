@@ -1,13 +1,16 @@
 # Private JSON endpoint for scheduled Telegram discovery.
 use_default_settings:
   engines:
-    keep_only: [duckduckgo, bing]
+    keep_only: [duckduckgo, bing, google]
 
 engines:
   - name: duckduckgo
     disabled: false
   - name: bing
     disabled: false
+  # Loaded only for an explicit engines=google comparison, never selected by default.
+  - name: google
+    disabled: true
 
 general:
   debug: false

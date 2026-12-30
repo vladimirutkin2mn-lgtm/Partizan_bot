@@ -16,8 +16,14 @@ on:
           - TGSTAT
           - SEARXNG
           - ALL
+          - GOOGLE_COMPARE
+      bing_attempt:
+        description: For GOOGLE_COMPARE only, enter the 24-character Bing code from the private report
+        type: string
+        required: false
+        default: ''
       execute:
-        description: Run a new check and save leads. Leave off to read the last report only.
+        description: Spend a search slot. GOOGLE_COMPARE never saves leads. Leave off to read only.
         type: boolean
         required: true
         default: false
@@ -58,6 +64,7 @@ jobs:
         env:
           SOURCE: ${{ inputs.source }}
           EXECUTE: ${{ inputs.execute }}
+          BING_ATTEMPT: ${{ inputs.bing_attempt }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -66,7 +73,8 @@ jobs:
         run: |
           set -euo pipefail
           case "$SOURCE" in
-            POSTS|LINKS|NATIVE|SIMILAR|TGSTAT|SEARXNG|ALL) ;;
+            GOOGLE_COMPARE) [[ "${BING_ATTEMPT:-}" =~ ^[0-9a-f]{24}$ ]] || exit 2 ;;
+            POSTS|LINKS|NATIVE|SIMILAR|TGSTAT|SEARXNG|ALL) [[ -z "${BING_ATTEMPT:-}" ]] || exit 2 ;;
             *) exit 2 ;;
           esac
           case "$EXECUTE" in
@@ -74,6 +82,9 @@ jobs:
             true) flag=' --execute' ;;
             *) exit 2 ;;
           esac
+          if [[ "$SOURCE" == GOOGLE_COMPARE ]]; then
+            flag="$flag --bing-attempt $BING_ATTEMPT"
+          fi
           [[ -n "$DEPLOY_HOST" && "$DEPLOY_PATH" == /* && -n "$DEPLOY_SSH_KEY" && -n "$DEPLOY_SSH_KNOWN_HOSTS" ]] || exit 2
 
           umask 077

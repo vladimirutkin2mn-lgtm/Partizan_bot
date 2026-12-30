@@ -22,6 +22,8 @@ jobs:
           from urllib.request import urlopen
           with urlopen("http://127.0.0.1:8080/healthz", timeout=3) as response:
               assert response.status == 200'
+          # Run the real adapters with a simulated HTTP transport in a separate process.
+          "${compose[@]}" exec -T searxng /usr/local/searxng/.venv/bin/python - < tests/searxng_offline.py
 
   project-growth-planner:
     runs-on: ubuntu-latest

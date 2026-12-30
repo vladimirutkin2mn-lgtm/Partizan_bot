@@ -24,7 +24,8 @@ ROW = {
 def test_only_owner_manual_dispatch_on_current_main_with_read_only_default():
     triggers = WORKFLOW.split("\non:\n")[1].split("\npermissions:")[0]
     assert re.findall(r"^  (\w+):", triggers, re.MULTILINE) == ["workflow_dispatch"]
-    assert set(re.findall(r"^          - (.+)$", triggers, re.MULTILINE)) == SOURCES | {"ALL"}
+    choices = set(re.findall(r"^          - (.+)$", triggers, re.MULTILINE))
+    assert choices == SOURCES | {"ALL", "GOOGLE_COMPARE"}
     assert "execute:" in triggers and "type: boolean" in triggers and "default: false" in triggers
     assert "github.ref == 'refs/heads/main'" in WORKFLOW
     assert "github.actor == github.repository_owner" in WORKFLOW
@@ -151,3 +152,24 @@ def test_worker_public_projection_and_runner_allowlists_agree():
     rendered = summary(json.dumps(payload).encode(), "SEARXNG", "true")
     assert "private" not in rendered and "tech" not in rendered
     assert "KNOWN 2" in rendered
+
+
+@pytest.mark.parametrize("execute", ["true", "false"])
+def test_comparison_dispatch_and_no_private_output(tmp_path, execute):
+    key = "b" * 24
+    run = _run(tmp_path, SOURCE="GOOGLE_COMPARE", EXECUTE=execute, BING_ATTEMPT=key, RESULT=json.dumps(
+        {"state": "COMPLETED", "reason": None, "checked": 5, "found": 3, "extra": 2},
+    ))
+    assert run.returncode == 0 and "только у Google 2" in run.stdout
+    assert key not in run.stdout
+    cmd = shlex.split((tmp_path / "invocation").read_text().splitlines()[-1])
+    assert cmd[-3:] == ["--bing-attempt", key, "--public"]
+    assert ("--execute" in cmd) == (execute == "true")
+
+
+@pytest.mark.parametrize(("source", "key"), [
+    ("ALL", "a" * 24), ("SEARXNG", "a" * 24), ("GOOGLE_COMPARE", ""), ("GOOGLE_COMPARE", "a" * 24 + "; id")
+])
+def test_no_ambiguous_engine_or_arbitrary_query(tmp_path, source, key):
+    assert _run(tmp_path, SOURCE=source, BING_ATTEMPT=key).returncode
+    assert not (tmp_path / "invocation").exists()

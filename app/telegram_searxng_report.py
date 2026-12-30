@@ -16,6 +16,7 @@ from app.customer_account import (
 )
 from app.customer_funnel import CustomerProjectAccessError, CustomerProjectNotFoundError
 from app.runtime_store import get_runtime_store
+from app.telegram_searxng_client import public_handle
 from app.telegram_searxng_history import ATTEMPTS
 from app.telegram_searxng_operator import RUN_ID, read_attempts
 
@@ -49,6 +50,49 @@ def _msk(stamp):
     return moscow.strftime("%d.%m.%Y %H:%M:%S МСК")
 
 
+def _trace_lines(trace):
+    match = {"SAME": "совпадает", "DIFFERENT": "отличается"}
+    if not trace:
+        return ["Диагностика Bing · нет данных"]
+    correction = {True: "найдены признаки", False: "признаков не найдено"}
+    return [
+        f"Фраза в ответе SearXNG и план Partizan · {match.get(trace.get('input_q'), 'нет данных')}",
+        f"Запрос к Bing и план Partizan · {match.get(trace.get('request_q'), 'нет данных')}",
+        f"HTTP Bing · {trace.get('http_status', 'нет данных')}",
+        f"Фраза в форме Bing и план Partizan · {match.get(trace.get('page_q'), 'нет данных')}",
+        f"Замена запроса · {correction.get(trace.get('correction'), 'нет данных')}",
+        f"Ссылки t.me в HTML · {trace.get('html_tme', 'нет данных')}"
+        f"   В результатах после разбора · {trace.get('parsed_tme', 'нет данных')}",
+    ]
+
+
+def _google_lines(entry):
+    key = entry.get("baseline")
+    if not key:
+        return []
+    lines = [f"Код попытки для сравнения с Google · {key}"]
+    result = entry.get("google")
+    if not result:
+        return lines
+    stamp = _msk(result["at"]) if result.get("at") else "время неизвестно"
+    lines.append(f"Google · {stamp} · {result['status']}")
+    if result["status"] != "COMPLETED":
+        return [*lines, "Сравнение недоступно. Повтор для этой попытки отключён."]
+    links = result["links"]
+    bing = {public_handle(row.get("url")) for row in entry["rows"]} - {None}
+    google = {public_handle(url) for url in links} - {None}
+    lines.extend([
+        f"Google · результатов {len(links)}, позиций с публичной ссылкой {sum(bool(u) for u in links)}",
+        f"Уникальные адреса · Bing {len(bing)}, Google {len(google)}, только в Google {len(google - bing)}",
+        "Пригодность не проверялась. Адреса Google не добавлены в резерв.",
+    ])
+    for rank, url in enumerate(links, 1):
+        if url:
+            label = "есть у Bing" if public_handle(url) in bing else "только у Google"
+            lines.append(f"Google #{rank} · {url} · {label}")
+    return lines
+
+
 def _render(entry):
     mode = "Плановый запрос" if entry["mode"] == "scheduled" else "Ручной запрос"
     if entry.get("run_id"):
@@ -57,8 +101,12 @@ def _render(entry):
         f'SearXNG · {mode} · {_msk(entry["started_at"])}',
         f'{entry["engine"]} · {entry["language"]} · {entry["surface"]} · {entry["query_kind"]}',
         f'Фраза · {entry.get("query", "нет данных")}',
-        f'Итог · {entry["status"]} · HTTP {entry.get("http_status", "—")} · {_msk(entry["recorded_at"])}',
+        f'Итог SearXNG · {entry["status"]} · HTTP {entry.get("http_status", "—")} '
+        f'· {_msk(entry["recorded_at"])}',
     ]
+    if entry["engine"] == "bing":
+        lines.extend(_trace_lines(entry.get("bing_trace")))
+        lines.extend(_google_lines(entry))
     if entry.get("detail"):
         lines.append(f'Причина · {entry["detail"]}')
     for field, label in (
@@ -130,8 +178,10 @@ def report(request: Request) -> PlainTextResponse:
 
     params = request.query_params
     run_id, mode, offset = params.get("run_id"), params.get("mode"), params.get("offset", "0")
+    baseline = params.get("baseline")
     if (
-        set(params) - {"run_id", "mode", "offset"} or len(params.multi_items()) != len(params)
+        (baseline is not None and (len(params) != 1 or not re.fullmatch("[0-9a-f]{24}", baseline)))
+        or set(params) - {"run_id", "mode", "offset", "baseline"} or len(params.multi_items()) != len(params)
         or mode not in (None, "manual", "scheduled")
         or (run_id is not None and (mode == "scheduled" or not RUN_ID.fullmatch(run_id)))
         or not re.fullmatch("0|[1-9][0-9]?", offset) or int(offset) >= ATTEMPTS
@@ -140,6 +190,7 @@ def report(request: Request) -> PlainTextResponse:
     attempts = [
         entry for entry in read_attempts(store, owner=owner)
         if (not run_id or entry.get("run_id") == run_id) and (not mode or entry["mode"] == mode)
+        and (not baseline or entry.get("baseline") == baseline)
     ]
     if int(offset) >= len(attempts):
         return unavailable

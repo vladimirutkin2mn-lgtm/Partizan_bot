@@ -35,9 +35,12 @@ services:
         - |
           import json, urllib.request
           with urllib.request.urlopen("http://127.0.0.1:8080/config", timeout=3) as response:
-              config = json.load(response)
+            if response.headers.get("X-Partizan-Bing-Trace") != "1":
+              raise SystemExit(1)
+            config = json.load(response)
           engines = {item["name"]: item["enabled"] for item in config["engines"]}
-          raise SystemExit(engines != {"bing": True, "duckduckgo": True} or bool(config["autocomplete"]))
+          expected = {"bing": True, "duckduckgo": True, "google": False}
+          raise SystemExit(engines != expected or bool(config["autocomplete"]))
       interval: 20s
       timeout: 5s
       retries: 3

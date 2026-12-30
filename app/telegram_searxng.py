@@ -25,6 +25,7 @@ from app.telegram_searxng_client import SearxngClient, SearxngError
 from app.telegram_searxng_demand import VERIFICATION_BATCH, Demand, demand_for
 from app.telegram_searxng_history import HISTORY, attempt_evidence, history_change, public_history
 from app.telegram_searxng_limits import (
+    ENGINES,
     PROJECT_GAP,
     SLOT,
     apply_refusal,
@@ -228,11 +229,11 @@ def _for_scope(candidate, prior, now):
     }
 
 
-def collection_limit(ctx, prior, service, now):
+def collection_limit(ctx, prior, service, now, *, engines=ENGINES):
     state = _for_scope(ctx, prior, now)
     if state["reserve_size"] >= CAPACITY:
         return {"reason": "RESERVE_FULL"}
-    due = max(project_due(prior or {}), service_due(service or {}, now))
+    due = max(project_due(prior or {}), service_due(service or {}, now, engines=engines))
     if now < due:
         return {"reason": "COOLDOWN", "retry_at": due.isoformat()}
     return {}
@@ -466,7 +467,7 @@ class SearxngExpansion:
         from app.telegram_searxng_operator import capture_allowed, operator_change
 
         capture = capture_allowed(self._store, candidate)
-        previews = []
+        previews, bing_trace = [], {}
         if current():
             result["attempted"] = True
             page = None
@@ -482,6 +483,7 @@ class SearxngExpansion:
                     # Handle-only transports do not establish the number of results before filtering.
                     handles = await self._client.search(**params)
             except SearxngError as exc:
+                bing_trace = exc.bing_trace
                 known = exc.http_status is not None or exc.status not in {"TIMEOUT", "UNAVAILABLE"}
                 result["status"] = exc.status
                 extra.update(http_status=exc.http_status, detail=exc.detail)
@@ -500,6 +502,7 @@ class SearxngExpansion:
                     if page is not None:
                         extra.update(result_count=page.result_count, rows=page.rows, truncated=page.truncated)
                         previews = getattr(page, "previews", [])
+                        bing_trace = getattr(page, "bing_trace", {})
                     status = "RESERVED" if count else "NO_NEW_COMMUNITIES"
                     result.update(status=status if handles else "NO_PUBLIC_LINKS", found_count=len(handles),
                                   reserved_count=count, reserve_size=updated["reserve_size"])
@@ -525,7 +528,7 @@ class SearxngExpansion:
                 try:
                     history.append(operator_change(
                         self._store, candidate, entry, previews, started=now, completed=completed,
-                        scheduled=scheduled, run_id=run_id,
+                        scheduled=scheduled, run_id=run_id, bing_trace=bing_trace,
                     ))
                 except Exception:
                     # Only preparation is optional. Never retry a failed or ambiguous transaction.

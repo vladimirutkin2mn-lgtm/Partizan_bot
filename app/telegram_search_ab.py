@@ -231,6 +231,18 @@ def _active(store, trial, now):
     return None
 
 
+def separate_probe_allowed(store, project: str, now) -> bool:
+    """Keep standalone diagnostics out of scheduled and active trials, even on a stale binding."""
+    try:
+        raw = store.get(CONTROL, project)
+        if raw is None:
+            return True
+        trial = _read(raw)
+        return trial.stopped or now >= schedule(trial.plan)[-1].end
+    except Exception:
+        return False
+
+
 def current(store, product: str, project: str, now) -> Window | None:
     from app import workspace_llm_cost_pilot as scope
 
