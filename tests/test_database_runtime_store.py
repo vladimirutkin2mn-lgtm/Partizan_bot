@@ -104,3 +104,19 @@ def test_database_snapshot_pair_rolls_back_after_second_row_changes():
         assert store.get(namespace, "plan") == {"v": 3}
     finally:
         store.clear_namespace(namespace)
+
+
+def test_database_batch_reads_only_requested_keys_and_namespace():
+    store = DatabaseRuntimeStateStore()
+    namespace = f"ci-stock-{uuid4()}"
+    other = f"ci-other-{uuid4()}"
+    keys = [str(i) for i in range(501)]
+    try:
+        assert store.insert_snapshots([(namespace, key, {"key": key}) for key in keys])
+        store.put(namespace, "extra", {"not_requested": True})
+        store.put(other, "1", {"other": True})
+        assert store.get_many(namespace, []) == {}
+        assert store.get_many(namespace, [*keys, "missing", "1"]) == {k: {"key": k} for k in keys}
+    finally:
+        store.clear_namespace(namespace)
+        store.clear_namespace(other)

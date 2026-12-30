@@ -42,6 +42,11 @@ async def test_full_group_queue_collects_channels_without_releasing_then_checks_
     assert initial.searxng_plan == {
         "collection": "QUEUED", "verification": "ENOUGH_TARGETS",
         "formats": ["CHANNEL"], "channels": 0, "groups": groups, "daily": 2, "reserve_size": 0,
+        "stock": {
+            "ready": 0, "available": groups, "excluded": 0, "partial": False,
+            "targets": [{"handle": f"group_{i}", "surface": "GROUP", "reason": "AVAILABLE"}
+                        for i in range(groups)],
+        },
     }
     assert store.get(SEARXNG_RUN, key) is None and store.get(SEARXNG_SERVICE, "instance") is None
     search.assert_not_awaited()
@@ -159,6 +164,8 @@ def test_partial_trace_and_inconsistent_reserve_do_not_report_false_zeroes(store
     _measure(store, product, project, NOW, ready=53, pending_groups=1)
     plan = _view(store, project, NOW).searxng_plan
     assert "channels" not in plan and "groups" not in plan
+    assert plan["collection"] == plan["verification"] == "UNAVAILABLE"
+    assert plan["stock"]["partial"] and len(plan["stock"]["targets"]) == 50
     key = str(product.id)
     store.put(SEARXNG_RUN, key, {
         "project_id": str(project), "scope": store.get(REFRESH_NAMESPACE, key)["telegram_searxng_scope"],

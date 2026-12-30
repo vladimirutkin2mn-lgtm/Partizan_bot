@@ -1415,6 +1415,7 @@
           edited_text: skip ? null : editor.value.trim(), ...(closeApproval ? {close_without_sending:true} : {})}),
       });
       if (projectId !== currentProjectId() || selectedCommunityAction !== action) return;
+      window.dispatchEvent(new CustomEvent('partizan:telegram-draft-updated', {detail:{projectId}}));
       await refreshCommunityActions();
       if (projectId !== currentProjectId() || selectedCommunityAction !== action) return;
       communityPublishInFlight = false;

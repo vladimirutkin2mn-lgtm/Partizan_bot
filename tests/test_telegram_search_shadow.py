@@ -183,8 +183,11 @@ async def test_bad_evidence_is_never_an_invented_zero(monkeypatch, pilot, block)
         _measure(store, product, project, at)
     elif block == "missing_mode":
         _configure(monkeypatch, product.id, project, days=[{"tasks": ["STANDALONE_POST"], "slots": 1}] * 7)
-    service, _ = _service(store, return_value=())
+    service, search = _service(store, return_value=())
     await service.run_once(now=at)
+    if block == "partial":
+        search.assert_not_awaited()
+        assert store.get(SEARXNG_RUN, key) is None
     if block in ("partial", "missing_mode"):
         row, = _rows(store, at)
         assert row["b"] == "UNKNOWN" and row["covered"] is None

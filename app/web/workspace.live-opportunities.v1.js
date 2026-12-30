@@ -48,6 +48,12 @@
       .tg-discovery-list{display:grid;gap:7px}.tg-discovery-row{padding:10px 12px;border:1px solid var(--line);border-radius:11px;background:rgba(0,0,0,.08)}
       .tg-discovery-row-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.tg-discovery-row-head b{font-size:11px;font-weight:650}.tg-discovery-row-head span{font-size:9px;color:var(--muted);font-weight:600}
       .tg-discovery-row p{margin:5px 0 0;color:var(--soft);font-size:10px;line-height:1.5}.tg-discovery-row small{display:block;margin-top:5px;color:var(--muted);font-size:9px;overflow-wrap:anywhere}
+      [data-searxng-plan]{min-width:0;overflow-wrap:anywhere}
+      [data-searxng-stock]{margin-top:8px;padding-top:8px;border-top:1px solid var(--rd-line,var(--line));font-size:13px;line-height:1.5}
+      [data-searxng-stock] summary{cursor:pointer;padding:6px 0;color:var(--rd-green,var(--accent));font-weight:600}
+      [data-searxng-stock] ul{margin:0;padding:0;list-style:none}
+      [data-searxng-stock] li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 10px;padding:6px 0;border-top:1px solid var(--rd-line,var(--line))}
+      [data-searxng-stock] li span{color:var(--muted);min-width:0}
       [data-searxng-plan] .tg-discovery-row-head{flex-wrap:wrap;gap:4px 12px}
       [data-searxng-summary] .results-performance-table thead th{overflow-wrap:anywhere;padding:6px 2px}
       [data-searxng-summary] .results-performance-table tbody :is(td,th){padding:7px 2px}
@@ -869,8 +875,47 @@
 
   const validReserve = size => isCount(size) && size <= 50;
 
+  const stockReasons = {
+    READY: ['Draft ready', 'Черновик готов'],
+    AVAILABLE: ['Can prepare a draft', 'Можно подготовить черновик'],
+    COOLDOWN: ['Waiting period after publication', 'Пауза после публикации'],
+    OLD_PLAN: ['Previous plan', 'Предыдущий план'],
+    SKIPPED: ['Skipped', 'Пропущено'],
+    HANDLED: ['Already handled', 'Уже обработано'],
+    PAID: ['Payment required', 'Требуется оплата'],
+    BLOCKED: ['Blocked', 'Действует ограничение'],
+    NO_CONTEXT: ['No fresh context', 'Нет свежего контекста'],
+    UNKNOWN: ['Not verified', 'Не удалось проверить'],
+  };
+
+  const webStock = (stock, opened) => {
+    if (!stock || ![stock.ready, stock.available, stock.excluded].every(isCount)
+        || typeof stock.partial !== 'boolean' || !Array.isArray(stock.targets) || stock.targets.length > 50
+        || stock.targets.length !== stock.ready + stock.available + stock.excluded) return '';
+    const rows = [];
+    const surfaces = {CHANNEL:tr('Channel', 'Канал'), GROUP:tr('Group', 'Группа')};
+    for (const row of stock.targets) {
+      const handle = row?.handle;
+      const reason = targetLabel(stockReasons, row?.reason, '');
+      if (!reason || typeof handle !== 'string' || !/^[a-z][a-z0-9_]{4,31}$/.test(handle)
+          || reservedTelegramNames.has(handle) || typeof row.surface !== 'string'
+          || !Object.hasOwn(surfaces, row.surface)) return '';
+      rows.push(`<li><b>@${escapeHtml(handle)}</b><span>${surfaces[row.surface]} · ${escapeHtml(reason)}</span></li>`);
+    }
+    const totals = [
+      tr('Ready drafts', 'Готовые черновики') + ' · ' + stock.ready,
+      tr('Can prepare', 'Можно подготовить') + ' · ' + stock.available,
+      tr('Excluded', 'Не учтено') + ' · ' + stock.excluded,
+    ].join(' · ');
+    const warning = stock.partial
+      ? `<div class="tg-discovery-warn">${tr('Partial data. Counts cover only the verified part of the list.', 'Данные неполные. Итоги относятся только к проверенной части списка.')}</div>` : '';
+    const details = rows.length
+      ? `<details${opened ? ' open' : ''}><summary>${tr('Breakdown by community', 'Разбор по площадкам')}</summary><ul>${rows.join('')}</ul></details>` : '';
+    return `<div data-searxng-stock>${warning}<div>${totals}</div>${details}</div>`;
+  };
+
   // The current plan describes eligibility, even if no worker has made a request yet.
-  const webPlan = (plan, now) => {
+  const webPlan = (plan, now, opened) => {
     if (typeof plan?.collection !== 'string' || typeof plan.verification !== 'string') return '';
     const gates = {
       DISABLED: tr('Web search is off', 'Веб-поиск выключен'),
@@ -904,14 +949,19 @@
     const formats = ['CHANNEL', 'GROUP'].filter(kind => Array.isArray(plan.formats) && plan.formats.includes(kind));
     const kinds = webKinds();
     const focus = formats.length ? ' · ' + formats.map(kind => kinds[kind]).join(', ') : '';
+    const blocked = Object.hasOwn(gates, plan.collection) || Object.hasOwn(gates, plan.verification);
+    const partial = plan.collection === 'UNAVAILABLE' && plan.verification === 'UNAVAILABLE' && plan.stock?.partial;
+    const breakdown = !blocked || partial ? webStock(plan.stock, opened) : '';
     const stock = [];
     if (isCount(plan.channels)) stock.push(kinds.CHANNEL + ' ' + plan.channels);
     if (isCount(plan.groups)) stock.push(kinds.GROUP + ' ' + plan.groups);
     const facts = [];
-    if (stock.length) facts.push(tr('Targets including drafts awaiting approval', 'Запас с учётом черновиков на согласовании') + ' · ' + stock.join(' · '));
+    const label = breakdown ? tr('Target stock', 'Запас площадок')
+      : tr('Targets including drafts awaiting approval', 'Запас с учётом черновиков на согласовании');
+    if (stock.length) facts.push(label + ' · ' + stock.join(' · '));
     if (isCount(plan.daily) && plan.daily > 0) facts.push(tr('Daily publication limit', 'Лимит публикаций в день') + ' ' + plan.daily);
-    const balance = validReserve(plan.reserve_size)
-      ? tr('In reserve now', 'Сейчас в резерве') + ' · ' + plan.reserve_size + ' / 50' : '';
+    const reserve = breakdown ? tr('Addresses in reserve', 'Адресов в резерве') : tr('In reserve now', 'Сейчас в резерве');
+    const balance = validReserve(plan.reserve_size) ? reserve + ' · ' + plan.reserve_size + ' / 50' : '';
     const line = (title, reason) => `<p><b>${title}</b> · ${escapeHtml(reason)}</p>`;
     const steps = plan.collection === plan.verification && Object.hasOwn(gates, plan.collection)
       ? line(tr('Collection and verification', 'Сбор и передача на проверку'), gates[plan.collection])
@@ -919,7 +969,7 @@
         + line(tr('Transfer for Telegram checks', 'Передача на проверку в Telegram'), verification[plan.verification]);
     return `<div data-searxng-plan data-i18n-ignore class="tg-discovery-row">
       <div class="tg-discovery-row-head"><b>SearXNG · ${tr('Current plan', 'Текущий план')}</b><span>${balance}</span></div>
-      ${steps}${facts.length ? `<small>${escapeHtml(facts.join(' · '))}</small>` : ''}</div>`;
+      ${steps}${facts.length ? `<small>${escapeHtml(facts.join(' · '))}</small>` : ''}${breakdown}</div>`;
   };
 
   const webSummary = (summary, plan) => {
@@ -1145,7 +1195,7 @@
     const latest = Array.isArray(data?.stages) ? data.stages : [];
     const server = Date.parse(data?.activity?.as_of);
     const now = Number.isFinite(server) ? server + Date.now() - activitySnapshot.receivedAt : Date.now();
-    const plan = webPlan(data?.searxng_plan, now);
+    const plan = webPlan(data?.searxng_plan, now, list.querySelector('[data-searxng-stock] details')?.open);
     const history = webHistory(list, data?.searxng_history, now);
     const shownWeb = new Set();
     const webRow = stages => webCheck(stages?.find(stage => stage.stage === 'registry')?.searxng, now, shownWeb);
@@ -1651,6 +1701,7 @@
 
   const clearDiscovery = projectId => {
     document.querySelector('[data-searxng-history]')?.remove();
+    document.querySelector('[data-searxng-stock]')?.remove();
     discoveryReadState = {projectId, status:'FAILED'};
     manualAttempt = null;
     window.clearTimeout(manualTimer);
@@ -1779,6 +1830,7 @@
     if (!projectId) return;
     if (projectId !== lastProjectId) {
       document.querySelector('[data-searxng-history]')?.remove();
+      document.querySelector('[data-searxng-stock]')?.remove();
       manualAttempt = null;
       window.clearTimeout(manualTimer);
       communitiesTab = 'saved';
@@ -1815,6 +1867,11 @@
       if (!document.hidden && currentProjectId()) { renderActivityStatus(); load().catch(() => {}); }
     }, 60000);
   };
+
+  window.addEventListener('partizan:telegram-draft-updated', event => {
+    const projectId = currentProjectId();
+    if (projectId && event.detail?.projectId === projectId) loadDiscovery(projectId).catch(() => {});
+  });
 
   window.addEventListener('partizan:workspace-ready', event => {
     const projectId = currentProjectId();
