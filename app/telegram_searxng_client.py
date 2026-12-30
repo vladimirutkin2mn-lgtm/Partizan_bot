@@ -77,6 +77,10 @@ def clean_google_trace(raw) -> dict:
         out["lr_present"] = raw["lr_present"]
     if raw.get("hl") in ("en", "ru"):
         out["hl"] = raw["hl"]
+    origins = raw.get("origins")
+    if (isinstance(origins, list) and 0 < len(origins) <= _MAX_ROWS
+            and all(v in (None, "DIRECT", "GOOGLE", "QUERY", "MIXED") for v in origins)):
+        out["origins"] = origins
     for key in ("html_card_tme", "parsed_count"):
         if type(raw.get(key)) is int and 0 <= raw[key] <= 10000:
             out[key] = raw[key]

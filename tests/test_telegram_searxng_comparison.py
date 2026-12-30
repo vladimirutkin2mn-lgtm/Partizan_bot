@@ -58,6 +58,12 @@ def _transport(c, monkeypatch, outcome):
             "request_q": "SAME", "page_q": "UNKNOWN", "http_status": 200, "lr_present": False,
             "hl": "en", "html_tme": 3, "html_card_tme": 1, "parsed_tme": 0, "headers": "secret",
         }
+        if outcome == "origins":
+            data["google_trace"].update(origins=["DIRECT", "GOOGLE", "QUERY", "MIXED", None], parsed_tme=4)
+            data["results"] = [{"engine": "google", "url": url} for url in (
+                "https://t.me/firstbooks", "https://t.me/bookshelf", "https://t.me/nestedbooks",
+                "https://t.me/mixedbooks", "https://example.org",
+            )]
         if outcome == "mixed":
             data["results"] = [
                 {"url": url, "engine": "google", "title": "Private secret" if i > 1 else "Books"}
@@ -362,3 +368,22 @@ async def test_legacy_google_pair_cannot_be_relabelled_or_resubmitted(work, base
     assert (await probe.compare(work.store, baseline))["checked"] == 2
     assert (await probe.compare(work.store, baseline, execute=True, run_id="616"))["state"] == "REPLAYED"
     assert len(work.web) == 1
+
+
+async def test_google_card_origins_are_private_and_checked(work, baseline, pilot_client, monkeypatch):
+    _elapsed(work)
+    _transport(work, monkeypatch, "origins")
+    result = await probe.compare(work.store, baseline, execute=True, run_id="617")
+    assert result == {"state": "COMPLETED", "reason": None, "checked": 5, "found": 4, "extra": 4}
+    report = pilot_client.get(PATH + "?baseline=" + baseline).text
+    hits = report.split("Google #")[1:]
+    assert "Прямая ссылка t.me" in hits[0] and "Переход Google" in hits[1]
+    assert "параметра q" in hits[2] and "Прямая ссылка t.me" not in hits[2]
+    assert "нескольких типов" in hits[3] and "Источник адреса" not in hits[4]
+    for invalid in (["DIRECT"], ["secret"] * 5, ["QUERY", None, True, 1, {}]):
+        saved = work.store.get(PAGES, work.key)
+        saved["attempts"][0]["google"]["trace"]["origins"] = invalid
+        work.store.put(PAGES, work.key, saved)
+        assert "origins" not in read_attempts(work.store)[0]["google"]["trace"]
+        assert "secret" not in pilot_client.get(PATH + "?baseline=" + baseline).text
+    assert len(work.web) == 2

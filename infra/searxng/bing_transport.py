@@ -21,6 +21,7 @@ _MAX_BODY = 2 * 1024 * 1024
 _MAX_LINKS = 10_000
 _CORRECTIONS = {"b_spelling", "b_spell", "b_misspell", "b_didyoumean"}
 _GOOGLE_SEARCH = ("https", "www.google.com", "/search")
+_GOOGLE_REDIRECTS = ("/url?", "https://www.google.com/url?")
 
 
 def _same(values, phrase):
@@ -95,11 +96,16 @@ class _Capture:
         self.phrase = phrase
         self.summary = {}
 
+    def trace(self, results):
+        return self.summary
+
 
 def _with_trace(original, key, capture):
     if isinstance(capture, _Capture) and capture.summary:
         try:
-            return json.dumps({**json.loads(original), key: capture.summary})
+            data = json.loads(original)
+            data[key] = capture.trace(data.get("results"))
+            return json.dumps(data)
         except Exception:
             pass
     return original
@@ -166,7 +172,7 @@ def _google_telegram(href):
     """Count Google referrals, not arbitrary third-party links containing a q parameter."""
     if not isinstance(href, str) or len(href) > 8192:
         return False
-    if href.startswith(("/url?", "https://www.google.com/url?")):
+    if href.startswith(_GOOGLE_REDIRECTS):
         try:
             values = parse_qs(urlsplit(href).query, keep_blank_values=True, max_num_fields=64).get("q", [])
         except ValueError:
@@ -175,11 +181,33 @@ def _google_telegram(href):
     return _telegram(href)
 
 
-def _google_page(phrase, response):
+def _record_origin(origins, card, href):
+    """Mirror the pinned engine's first title and unwrap_google_url for matched cards only."""
+    if len(href) > 8192:
+        return
+    title = next((s for s in card.iter("span") if "CVA68e" in (s.get("class") or "")), None)
+    if title is None or not any(text.strip() for text in title.itertext()):
+        return
+    try:
+        # The engine follows the first nonempty q on *any* host. Only an
+        # unambiguous Google wrapper counts as a Google referral.
+        target = parse_qs(urlsplit(href).query, max_num_fields=64).get("q", [""])[0]
+    except ValueError:
+        return
+    if target.startswith("http"):
+        kind = "GOOGLE" if href.startswith(_GOOGLE_REDIRECTS) and _google_telegram(href) else "QUERY"
+    else:
+        target, kind = href, "DIRECT"
+    if _telegram(target):
+        origins[target] = kind if origins.get(target, kind) == kind else "MIXED"
+
+
+def _google_page(capture, response):
     # A fresh tree from the original body. Count card destinations before the
     # pinned engine discards cards without titles. Other anchors are separate.
     dom = response.html()
     values = []
+    origins = {}
     links = cards = 0
     for node in dom.iter():
         if node.get("name") == "q":
@@ -194,14 +222,17 @@ def _google_page(phrase, response):
                 href = anchor.get("href")
                 if href is not None and "fuLhoc" in (anchor.get("class") or ""):
                     cards += _google_telegram(href)
+                    _record_origin(origins, node, href)
                     break
-    result = {"page_q": _same(values, phrase)}
+    result = {"page_q": _same(values, capture.phrase)}
     if max(links, cards) <= _MAX_LINKS:
         result.update(html_tme=links, html_card_tme=cards)
+        if len(origins) <= _MAX_LINKS:
+            capture.origins = origins
     return result
 
 
-def _observe_google(phrase, response, rows):
+def _observe_google(capture, response, rows):
     status = response.status_code
     if type(status) is not int or not 100 <= status <= 599:
         return {}
@@ -211,7 +242,7 @@ def _observe_google(phrase, response, rows):
         url = urlsplit(response.url)
         if (url.scheme, url.netloc, url.path) == _GOOGLE_SEARCH:
             args = parse_qs(url.query, keep_blank_values=True, max_num_fields=64)
-            result.update(request_q=_same(args.get("q", []), phrase), lr_present="lr" in args)
+            result.update(request_q=_same(args.get("q", []), capture.phrase), lr_present="lr" in args)
             if args.get("hl") in (["en"], ["ru"]):
                 result["hl"] = args["hl"][0]
     except (TypeError, ValueError):
@@ -224,7 +255,7 @@ def _observe_google(phrase, response, rows):
         result.update(parsed_count=sum(bool(url) for url in urls), parsed_tme=sum(map(_telegram, urls)))
     try:
         if len(response.content) <= _MAX_BODY:
-            result.update(_google_page(phrase, response))
+            result.update(_google_page(capture, response))
     except Exception:
         # A broken or missing DOM must not turn into a zero or erase transport evidence.
         pass
@@ -235,6 +266,20 @@ class _Comparison(_Capture):
     def __init__(self, phrase):
         super().__init__(phrase)
         self.ticket = Lock()  # One acquisition for this query, even if dispatched twice.
+        self.origins = {}
+
+    def trace(self, results):
+        # SearXNG can reorder and merge results. Join on exact output URL,
+        # leaving all source addresses inside this request's private lookup.
+        if self.origins and isinstance(results, list):
+            labels = [
+                self.origins.get(row["url"]) if isinstance(row, dict)
+                and isinstance(row.get("url"), str) else None
+                for row in results[:100]
+            ]
+            if any(labels):
+                return {**self.summary, "origins": labels}
+        return self.summary
 
 
 def install_google(webapp, processor, network, processors):
@@ -291,7 +336,7 @@ def install_google(webapp, processor, network, processors):
             response = slot.pop("reply")
             if response is not None:
                 try:
-                    capture.summary = _observe_google(capture.phrase, response, rows)
+                    capture.summary = _observe_google(capture, response, rows)
                 except Exception:
                     pass
 

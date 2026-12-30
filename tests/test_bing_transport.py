@@ -152,7 +152,10 @@ def google():
     calls = []
     web = SimpleNamespace(
         engines={"google": object()}, refs=["google"], request_error=None, status=200,
-        webutils=SimpleNamespace(get_json_response=lambda sq, rc: json.dumps({"query": sq.query})),
+        webutils=SimpleNamespace(
+            get_json_response=lambda sq, rc: json.dumps({"query": sq.query, "results": web.ordered})
+        ),
+        ordered=[],
         page="<html/>", rows=None, repeat=False,
         extra="&lr=lang_en&hl=en&adtest=on&lr=&adtest=preview&%6Cr=lang_ru&cr=",
         SearxParameterException=ValueError,
@@ -311,6 +314,53 @@ def test_google_observes_actual_url_and_omits_missing_evidence(google):
     web.page = "x" * 2_100_000
     web.effective_url = "https://foreign.example/search?q=different"
     assert web.compare()["google_trace"] == {"http_status": 200, "parsed_tme": 0, "parsed_count": 0}
+
+
+def test_google_card_origins_follow_exact_serialized_results_after_sorting_and_merging(google):
+    web, _, calls = google
+
+    def card(href, title="Books"):
+        return (
+            f'<div class="zMzFAb"><a class="fuLhoc" href="{href}"/>'
+            f'<span class="CVA68e"><b>{title}</b></span></div>'
+        )
+
+    web.page = (
+        "<html>" + card("https://t.me/direct") + card("/url?q=https%3A%2F%2Ft.me%2Fwrapped")
+        + card("https://foreign.example/REDACT_ME?q=https://t.me/indirect")
+        + card("https://t.me/merged") + card("https://www.google.com/url?q=https://t.me/merged")
+        + card("https://foreign.example/?q=https://t.me/direct", title=" ")
+        + card("/url?q=https://t.me/ambiguous&amp;q=https://example.org")
+        + card("https://t.me/other?q=https://t.me/nested") + '<a href="https://t.me/footer"/></html>'
+    )
+    web.rows = [SimpleNamespace(url="https://t.me/" + path) for path in (
+        "direct", "wrapped", "indirect", "merged", "merged", "ambiguous", "nested"
+    )]
+    web.ordered = [{"url": "https://t.me/" + path} for path in (
+        "indirect", "merged", "wrapped", "direct", "footer", "direct/2", "ambiguous", "nested"
+    )]
+    page = web.compare()
+    assert page["results"] == web.ordered
+    assert page["google_trace"]["origins"] == [
+        "QUERY", "MIXED", "GOOGLE", "DIRECT", None, None, "QUERY", "QUERY",
+    ]
+    assert page["google_trace"]["html_card_tme"] == 5
+    assert page["google_trace"]["parsed_tme"] == 7
+    assert "REDACT_ME" not in json.dumps(page) and "https://" not in json.dumps(page["google_trace"])
+    assert calls == ["GET"]
+
+
+def test_google_card_origins_bounded_and_absent_without_a_match(google):
+    web, _, _ = google
+    web.page = (
+        '<div class="zMzFAb"><a class="fuLhoc" href="https://t.me/direct"/>'
+        '<a class="fuLhoc" href="https://t.me/second"/><span class="CVA68e">Book</span></div>'
+    )
+    web.rows = [{"url": "https://t.me/direct"}]
+    web.ordered = [{"url": "https://t.me/second"}] * 100 + web.rows
+    assert "origins" not in web.compare()["google_trace"]
+    web.ordered.insert(0, web.rows[0])
+    assert web.compare()["google_trace"]["origins"] == ["DIRECT"] + [None] * 99
 
 
 def test_google_single_ticket_rejects_duplicate_requests_and_ambiguous_query(google):

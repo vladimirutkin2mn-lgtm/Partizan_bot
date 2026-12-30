@@ -164,6 +164,8 @@ def validated_comparison(raw, started, now):
     control = raw.get("control") == "NO_LR"
     if control:
         trace = clean_google_trace(raw.get("trace"))
+        if not isinstance(raw.get("links"), list) or len(trace.get("origins", [])) != len(raw["links"]):
+            trace.pop("origins", None)
         result.update(control="NO_LR", trace=trace)
         if type(raw.get("http_status")) is int and 100 <= raw["http_status"] <= 599:
             result["http_status"] = raw["http_status"]

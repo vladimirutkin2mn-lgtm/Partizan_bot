@@ -38,6 +38,12 @@ _REASONS = {
     "INVALID": "Неподдерживаемый адрес", "NOT_TELEGRAM": "Ссылка вне Telegram",
     "NO_PUBLIC_LINK": "Публичная ссылка Telegram не извлечена",
 }
+_GOOGLE_ORIGINS = {
+    "DIRECT": "Прямая ссылка t.me в карточке.",
+    "GOOGLE": "Переход Google на t.me через /url.",
+    "QUERY": "Парсер извлёк адрес из параметра q другой ссылки. Прямой переход не подтверждён.",
+    "MIXED": "Адрес найден в ссылках нескольких типов. Однозначного источника нет.",
+}
 _SNIPPET_CHECK = {
     "PUBLIC_LINK": "распознана",
     "NONE": "не распознана",
@@ -129,6 +135,7 @@ def _google_lines(entry):
             lines.append("Показана только доступная часть выдачи.")
         lines.append("Сравнение недоступно. Повтор для этой попытки отключён.")
     positions = result.get("positions")
+    origins = result.get("trace", {}).get("origins")
     if positions:
         lines.append("Проверяется адрес страницы. Параметры, контакты и закрытые ссылки скрыты.")
     elif links:
@@ -141,6 +148,9 @@ def _google_lines(entry):
             lines.append("")
             lines.append(prefix + item.get("title", "—"))
             lines.extend(_excerpt(item, external=reason == "NOT_TELEGRAM"))
+            if url:
+                source = origins[rank - 1] if origins else None
+                lines.append("   Источник адреса · " + _GOOGLE_ORIGINS.get(source, "нет данных"))
             lines.append(f"   {_REASONS[reason]} ({reason})")
         if url and status == "COMPLETED":
             label = "есть у Bing" if public_handle(url) in bing else "только у Google"
