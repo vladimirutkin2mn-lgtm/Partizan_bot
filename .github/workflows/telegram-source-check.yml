@@ -17,13 +17,19 @@ on:
           - SEARXNG
           - ALL
           - GOOGLE_COMPARE
+          - GOOGLE_SEARCH
       bing_attempt:
         description: For GOOGLE_COMPARE only, enter the 24-character Bing code from the private report
         type: string
         required: false
         default: ''
+      google_query:
+        description: For GOOGLE_SEARCH only, enter the 24-character code from /operator/diagnostics/searxng?google=queries. Never enter search text.
+        type: string
+        required: false
+        default: ''
       execute:
-        description: Spend a search slot. GOOGLE_COMPARE never saves leads. Leave off to read only.
+        description: Spend a search slot. Both Google modes are diagnostic only. Leave off to read only.
         type: boolean
         required: true
         default: false
@@ -64,7 +70,6 @@ jobs:
         env:
           SOURCE: ${{ inputs.source }}
           EXECUTE: ${{ inputs.execute }}
-          BING_ATTEMPT: ${{ inputs.bing_attempt }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -72,19 +77,33 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          case "$SOURCE" in
-            GOOGLE_COMPARE) [[ "${BING_ATTEMPT:-}" =~ ^[0-9a-f]{24}$ ]] || exit 2 ;;
-            POSTS|LINKS|NATIVE|SIMILAR|TGSTAT|SEARXNG|ALL) [[ -z "${BING_ATTEMPT:-}" ]] || exit 2 ;;
-            *) exit 2 ;;
-          esac
+          # Validate before shell substitution can strip a trailing newline.
+          # Read the dispatch file to keep even malformed input out of the step's env log.
+          selection_code() {
+            jq -er --arg name "$1" '
+              .inputs | if has($name) then .[$name] else "" end
+              | select(type == "string")
+              | select(. == "" or (length == 24 and test("^[0-9a-f]{24}$")))
+            ' "$GITHUB_EVENT_PATH" 2>/dev/null
+          }
+          BING_ATTEMPT="$(selection_code bing_attempt)"
+          GOOGLE_QUERY="$(selection_code google_query)"
           case "$EXECUTE" in
             false) flag='' ;;
             true) flag=' --execute' ;;
             *) exit 2 ;;
           esac
-          if [[ "$SOURCE" == GOOGLE_COMPARE ]]; then
-            flag="$flag --bing-attempt $BING_ATTEMPT"
-          fi
+          case "$SOURCE" in
+            GOOGLE_COMPARE)
+              [[ -n "$BING_ATTEMPT" && -z "$GOOGLE_QUERY" ]] || exit 2
+              flag="$flag --bing-attempt $BING_ATTEMPT" ;;
+            GOOGLE_SEARCH)
+              [[ -n "$GOOGLE_QUERY" && -z "$BING_ATTEMPT" ]] || exit 2
+              flag="$flag --google-query $GOOGLE_QUERY" ;;
+            POSTS|LINKS|NATIVE|SIMILAR|TGSTAT|SEARXNG|ALL)
+              [[ -z "$BING_ATTEMPT" && -z "$GOOGLE_QUERY" ]] || exit 2 ;;
+            *) exit 2 ;;
+          esac
           [[ -n "$DEPLOY_HOST" && "$DEPLOY_PATH" == /* && -n "$DEPLOY_SSH_KEY" && -n "$DEPLOY_SSH_KNOWN_HOSTS" ]] || exit 2
 
           umask 077

@@ -113,18 +113,25 @@ def _google_lines(entry):
     result = entry.get("google")
     if not result:
         return lines
+    bing = {public_handle(row.get("url")) for row in entry["rows"]} - {None}
+    return [*lines, *_google_result_lines(result, bing)]
+
+
+def _google_result_lines(result, bing=None):
+    lines = []
     stamp = _msk(result["at"]) if result.get("at") else "время неизвестно"
     status = result["status"]
     lines.extend(["", f"Google · {stamp} · {status}", *_google_trace_lines(result)])
     links = result.get("links", [])
-    bing = {public_handle(row.get("url")) for row in entry["rows"]} - {None}
     if status == "COMPLETED":
         google = {public_handle(url) for url in links} - {None}
+        unique = f"Уникальные адреса · Google {len(google)}"
+        if bing is not None:
+            unique = (f"Уникальные адреса · Bing {len(bing)}, Google {len(google)}, "
+                      f"только в Google {len(google - bing)}")
         lines.extend([
             f"Google · результатов {len(links)}, позиций с публичной ссылкой {sum(bool(u) for u in links)}",
-            f"Уникальные адреса · Bing {len(bing)}, Google {len(google)}, "
-            f"только в Google {len(google - bing)}",
-            "Пригодность не проверялась. Адреса Google не добавлены в резерв.",
+            unique, "Пригодность не проверялась. Адреса Google не добавлены в резерв.",
         ])
     else:
         if status == "NO_PARSED_RESULTS":
@@ -133,7 +140,10 @@ def _google_lines(entry):
             lines.append("Точный запрос без языкового фильтра не подтверждён.")
         if status == "TRUNCATED":
             lines.append("Показана только доступная часть выдачи.")
-        lines.append("Сравнение недоступно. Повтор для этой попытки отключён.")
+        if bing is not None:
+            lines.append("Сравнение недоступно. Повтор для этой попытки отключён.")
+        elif status == "UNKNOWN":
+            lines.append("Исход неизвестен. Повтор заблокирован.")
     positions = result.get("positions")
     origins = result.get("trace", {}).get("origins")
     if positions:
@@ -152,10 +162,39 @@ def _google_lines(entry):
                 source = origins[rank - 1] if origins else None
                 lines.append("   Источник адреса · " + _GOOGLE_ORIGINS.get(source, "нет данных"))
             lines.append(f"   {_REASONS[reason]} ({reason})")
-        if url and status == "COMPLETED":
+        if url and bing is None and not positions:
+            lines.append(prefix + url)
+        if url and status == "COMPLETED" and bing is not None:
             label = "есть у Bing" if public_handle(url) in bing else "только у Google"
             lines.append(f"   {label}" if positions else f"{prefix}{url} · {label}")
     return lines
+
+
+def _standalone(store, selection):
+    from app.telegram_searxng_google import private_report
+
+    report = private_report(store)
+    if not report:
+        return None
+    catalog, entries = report
+    lines = [
+        "Google · выберите одну фразу для GOOGLE_SEARCH",
+        "Язык · точный запрос · одноразовый код для google_query",
+        "Просмотр не отправляет запрос. Новый запуск требует отдельного разрешения.",
+        "",
+    ]
+    if selection == "queries":
+        for row in catalog.values():
+            code = row["code"] or "UNKNOWN · повтор заблокирован"
+            lines.append(f'{row["language"]} · {row["query"]} · {code}')
+        lines.extend(["", "Последние запуски · откройте ?google=номер"])
+    for row in entries:
+        result = row["google"]
+        label = f'{row["language"]} · {row["query"]}'
+        if selection == result["run_id"]:
+            return "\n".join([f"Ручной поиск Google №{selection}", label, *_google_result_lines(result)])
+        lines.append(f'{result["run_id"]} · {_msk(result["at"])} · {result["status"]} · {label}')
+    return "\n".join(lines) if selection == "queries" else None
 
 
 def _render(entry):
@@ -236,6 +275,13 @@ def report(request: Request) -> PlainTextResponse:
         return unavailable
 
     params = request.query_params
+    if "google" in params:
+        selection = params["google"]
+        if len(params.multi_items()) != 1 or (selection != "queries" and not RUN_ID.fullmatch(selection)):
+            return PlainTextResponse("Проверьте параметры отчёта.", 400, headers=_HEADERS)
+        content = _standalone(store, selection)
+        return PlainTextResponse(content, headers=_HEADERS) if content else unavailable
+
     run_id, mode, offset = params.get("run_id"), params.get("mode"), params.get("offset", "0")
     baseline = params.get("baseline")
     if (

@@ -1,8 +1,11 @@
-"""A single owner-dispatched Google observation paired to an existing private Bing page."""
+"""Pilot Google comparison and the shared one-page execution path."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
 from app import telegram_search_ab as ab
@@ -12,6 +15,7 @@ from app.database_advisory_lock import runtime_advisory_lock
 from app.telegram_search_requests import SEARCH_LOCK
 from app.telegram_searxng import SEARXNG_RUN, SEARXNG_SERVICE, collection_limit
 from app.telegram_searxng_client import SearxngClient, SearxngError, public_handle
+from app.telegram_searxng_history import history_binding
 from app.telegram_searxng_limits import PROJECT_GAP, apply_refusal, reserve_slot
 from app.telegram_searxng_operator import (
     PAGES,
@@ -36,9 +40,12 @@ def _numbers(entry):
     result = entry["google"]
     if result["status"] != "COMPLETED":
         return _public("FAILED", result["status"])
-    bing = {public_handle(row.get("url")) for row in entry["rows"]} - {None}
     google = {public_handle(url) for url in result["links"]} - {None}
-    return _public("COMPLETED", checked=len(result["links"]), found=len(google), extra=len(google - bing))
+    counts = {"checked": len(result["links"]), "found": len(google)}
+    if "rows" in entry:
+        bing = {public_handle(row.get("url")) for row in entry["rows"]} - {None}
+        counts["extra"] = len(google - bing)
+    return _public("COMPLETED", **counts)
 
 
 def _select(snapshot, ctx, now, baseline):
@@ -71,13 +78,20 @@ async def compare(store, baseline, *, execute=False, run_id=None):
             return _public("FAILED", "UNKNOWN")
         return _public("NO_DATA")
 
+    with _locks(store, ctx) as acquired:
+        if not acquired:
+            return _public("BLOCKED", "SEARCH_IN_PROGRESS")
+        return await _locked(store, ctx, baseline, run_id)
+
+
+@contextmanager
+def _locks(store, ctx):
     with runtime_advisory_lock(store, SEARCH_LOCK, ctx.key) as held:
         if not held:
-            return _public("BLOCKED", "SEARCH_IN_PROGRESS")
+            yield False
+            return
         with runtime_advisory_lock(store, "searxng_worker_lock", "instance") as shared:
-            if not shared:
-                return _public("BLOCKED", "SEARCH_IN_PROGRESS")
-            return await _locked(store, ctx, baseline, run_id)
+            yield shared
 
 
 async def _locked(store, ctx, baseline, run_id):
@@ -95,6 +109,56 @@ async def _locked(store, ctx, baseline, run_id):
     service = store.get(SEARXNG_SERVICE, "instance")
     if not prior or prior.get("scope") != ctx.scope:
         return _public("BLOCKED", "STALE_SCOPE")
+    if limit := _limit(store, ctx, prior, service, now):
+        return limit
+    previous = store.get(RECEIPTS, _phrase_key(ctx, row["language"], row["query"]))
+    return await _observe(store, ctx, now, prior, service, run_id, key, previous,
+                          PAGES, snapshot, entries, row)
+
+
+def _digest(*parts):
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:24]
+
+
+def _phrase_key(ctx, language, query):
+    # Keep this guard across new releases, scope edits, rolling histories and both Google modes.
+    return "g-last:" + _digest(ctx.project, ctx.key, language, query)
+
+
+def _confirmed(marker):
+    return (isinstance(marker, dict) and marker.get("status") == "DONE"
+            and isinstance(marker.get("run_id"), str) and RUN_ID.fullmatch(marker["run_id"]))
+
+
+async def _observe(store, ctx, now, prior, service, run_id, receipt, previous,
+                   namespace, snapshot, entries, row):
+    if previous is not None and not _confirmed(previous):
+        return _public("REPLAYED", "ALREADY_CLAIMED")
+    key = _phrase_key(ctx, row["language"], row["query"])
+    started = {"status": "UNKNOWN", "at": now.isoformat(), "run_id": run_id, "control": "NO_LR"}
+    row["google"] = started
+    pending = {**history_binding(ctx), "attempts": entries}
+    claimed = _claim(store, ctx, prior, service, now, run_id, receipt, [
+        (namespace, ctx.key, snapshot, pending), (RECEIPTS, key, previous, started),
+    ])
+    if not claimed:
+        return _public("BLOCKED", "ALREADY_CLAIMED")
+    result = await _request(store, ctx, row["query"], row["language"], started, claimed)
+    if not result:
+        return _public("FAILED", "UNKNOWN")
+    google = validated_comparison(result, row.get("started_at", started["at"]), datetime.now(UTC))
+    finished = {**row, "google": google}
+    saved = {**pending, "attempts": [finished if item is row else item for item in entries]}
+    # Renew only together with a known result. A crash or lost write keeps the durable UNKNOWN.
+    marker = started if google["status"] == "UNKNOWN" else {**started, "status": "DONE"}
+    if not store.replace_snapshots([
+        (namespace, ctx.key, pending, saved), (RECEIPTS, key, started, marker),
+    ]):
+        return _public("FAILED", "UNKNOWN")
+    return _numbers(finished)
+
+
+def _limit(store, ctx, prior, service, now):
     # A manual check can take its 15-minute hold and stop before it books the service.
     manual = (store.get(JOURNAL, ctx.key) or {}).get("limits", {}).get("SEARXNG")
     until = timestamp(manual)
@@ -105,27 +169,30 @@ async def _locked(store, ctx, baseline, run_id):
 
     if until and now < until:
         return _public("SKIPPED", "COOLDOWN", retry_at=until.isoformat())
+    return None
 
+
+def _claim(store, ctx, prior, service, now, run_id, key, changes):
     # Claim once, including on transport loss or process death. Keep the normal plan,
     # rotation, results, reservation and verification budgets intact.
-    _, claimed = reserve_slot(service or {}, prior, now, engines=("google",))
-    cooldown = {**prior, "next_attempt_at": (now + PROJECT_GAP).isoformat()}
-    started = {"status": "UNKNOWN", "at": now.isoformat(), "run_id": run_id, "control": "NO_LR"}
-    row["google"] = started
-    pending = {**snapshot, "attempts": entries}
-    if not store.replace_snapshots([
-        (PAGES, ctx.key, snapshot, pending), (RECEIPTS, run_id, None, {"at": now.isoformat()}),
+    _, claimed = reserve_slot(service or {}, prior or {}, now, engines=("google",))
+    cooldown = {**(prior or {}), "next_attempt_at": (now + PROJECT_GAP).isoformat()}
+    if store.replace_snapshots([
+        *changes, (RECEIPTS, run_id, None, {"at": now.isoformat()}),
         (RECEIPTS, key, None, {"at": now.isoformat(), "run_id": run_id,
                                "release": get_settings().partizan_release_sha}),
         (SEARXNG_RUN, ctx.key, prior, cooldown), (SEARXNG_SERVICE, "instance", service, claimed),
     ]):
-        return _public("BLOCKED", "ALREADY_CLAIMED")
+        return claimed
+    return None
 
+
+async def _request(store, ctx, query, language, started, claimed):
     if _live(store, ctx, datetime.now(UTC)):
-        return _public("FAILED", "UNKNOWN")
+        return None
     result = dict(started)
     try:
-        page = await SearxngClient().google_comparison(row["query"], row["language"])
+        page = await SearxngClient().google_comparison(query, language)
         result.update(http_status=200, trace=page.google_trace)
         if page.rows:
             # Site queries have one decision per position. Previews are optional and private.
@@ -143,19 +210,16 @@ async def _locked(store, ctx, baseline, run_id):
             result.update(status="COMPLETED")
     except SearxngError as exc:
         result.update(http_status=exc.http_status, trace=exc.google_trace)
-        result["status"] = "UNKNOWN" if exc.status in ("TIMEOUT", "UNAVAILABLE") else exc.status
+        uncertain = exc.status in ("TIMEOUT", "UNAVAILABLE", "ENGINE_UNAVAILABLE")
+        result["status"] = "UNKNOWN" if uncertain else exc.status
         if exc.detail == "CAPTCHA":
             result["status"] = "CAPTCHA"
         updated, _ = apply_refusal(claimed, "google", exc, datetime.now(UTC))
         if updated != claimed and not store.compare_and_swap(SEARXNG_SERVICE, "instance", claimed, updated):
-            return _public("FAILED", "UNKNOWN")
+            return None
     except Exception:
-        return _public("FAILED", "UNKNOWN")
+        return None
 
     if _live(store, ctx, datetime.now(UTC)):
-        return _public("FAILED", "UNKNOWN")
-    finished = {**row, "google": validated_comparison(result, row["started_at"], datetime.now(UTC))}
-    saved = {**pending, "attempts": [finished if item is row else item for item in entries]}
-    if not store.compare_and_swap(PAGES, ctx.key, pending, saved):
-        return _public("FAILED", "UNKNOWN")
-    return _numbers(finished)
+        return None
+    return result
