@@ -12,7 +12,7 @@ from uuid import UUID
 from app import workspace_llm_cost_pilot as pilot
 from app.config import get_settings
 from app.runtime_store import RuntimeStateStore
-from app.telegram_searxng_client import clean_trace, public_handle
+from app.telegram_searxng_client import clean_google_trace, clean_trace, public_handle
 from app.telegram_searxng_history import (
     ATTEMPTS,
     history_binding,
@@ -111,7 +111,38 @@ def comparison_key(baseline):
     return "google:" + baseline
 
 
-def _comparison(raw, started, now):
+def _google_positions(raw, links):
+    """One decision per rank. Never associate a rejected URL with another hit's text."""
+    positions = raw.get("positions")
+    if not isinstance(positions, list) or len(positions) != len(links):
+        return None
+    clean = []
+    seen = set()
+    for rank, (item, url) in enumerate(zip(positions, links, strict=True), 1):
+        if not isinstance(item, dict) or type(item.get("rank")) is not int or item["rank"] != rank:
+            return None
+        reason = item.get("reason")
+        if reason == "LIMIT" and raw["status"] == "TRUNCATED":
+            clean.append({"rank": rank, "reason": reason})
+            continue
+        if url:
+            handle = public_handle(url)
+            if reason != ("DUPLICATE" if handle in seen else "CANDIDATE"):
+                return None
+            seen.add(handle)
+        elif reason not in ("PRIVATE", "BOT", "SERVICE", "INVALID", "NOT_TELEGRAM"):
+            return None
+        hit = {"rank": rank, "reason": reason}
+        preview = saved_preview(item, rank)
+        if (url and preview.get("url") == url) or (
+            reason == "NOT_TELEGRAM" and not public_handle(preview.get("url"))
+        ):
+            hit.update(preview)
+        clean.append(hit)
+    return clean
+
+
+def validated_comparison(raw, started, now):
     """Corrupt or partial receipts stay spent and can never disclose arbitrary text."""
     if not isinstance(raw, dict):
         return {"status": "UNKNOWN"}
@@ -130,10 +161,28 @@ def _comparison(raw, started, now):
         "RATE_LIMITED", "INVALID_RESPONSE", "RESPONSE_TOO_LARGE", "TRUNCATED", "NO_PARSED_RESULTS",
     ):
         result["status"] = raw["status"]
+    control = raw.get("control") == "NO_LR"
+    if control:
+        trace = clean_google_trace(raw.get("trace"))
+        result.update(control="NO_LR", trace=trace)
+        if type(raw.get("http_status")) is int and 100 <= raw["http_status"] <= 599:
+            result["http_status"] = raw["http_status"]
     links = raw.get("links")
-    if (raw.get("status") == "COMPLETED" and isinstance(links, list) and 0 < len(links) <= 100
+    if not (isinstance(links, list) and 0 < len(links) <= 100
             and all(url is None or public_handle(url) for url in links)):
-        result.update(status="COMPLETED", links=links)
+        return result
+    if control and raw.get("status") in ("COMPLETED", "UNVERIFIED", "TRUNCATED"):
+        result.update(status=raw["status"], links=links)
+        if (result["status"] == "COMPLETED" and not (
+            result.get("http_status") == trace.get("http_status") == 200
+            and trace.get("input_q") == trace.get("request_q") == "SAME"
+            and trace.get("lr_present") is False
+        )):
+            result["status"] = "UNVERIFIED"
+        if positions := _google_positions(raw, links):
+            result["positions"] = positions
+    elif raw.get("status") == "COMPLETED" and "control" not in raw:
+        result.update(status="COMPLETED", links=links)  # Legacy pairs only kept public URLs by rank.
     return result
 
 
@@ -148,7 +197,7 @@ def private_attempts(snapshot, ctx, now):
         if entry["engine"] == "bing" and (trace := clean_trace(raw.get("bing_trace"))):
             entry["bing_trace"] = trace
         if entry["engine"] == "bing" and "google" in raw:
-            entry["google"] = _comparison(raw["google"], entry["started_at"], now)
+            entry["google"] = validated_comparison(raw["google"], entry["started_at"], now)
         if raw["mode"] == "manual":
             run_id = raw.get("run_id")
             if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):

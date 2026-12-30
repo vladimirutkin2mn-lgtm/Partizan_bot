@@ -35,7 +35,8 @@ services:
         - |
           import json, urllib.request
           with urllib.request.urlopen("http://127.0.0.1:8080/config", timeout=3) as response:
-            if response.headers.get("X-Partizan-Bing-Trace") != "1":
+            if (response.headers.get("X-Partizan-Bing-Trace") != "1" or
+                response.headers.get("X-Partizan-Google-Trace") != "1"):
               raise SystemExit(1)
             config = json.load(response)
           engines = {item["name"]: item["enabled"] for item in config["engines"]}

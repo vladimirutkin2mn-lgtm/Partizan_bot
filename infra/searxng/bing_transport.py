@@ -8,7 +8,8 @@ import base64
 import json
 import re
 from contextvars import ContextVar
-from urllib.parse import parse_qs, urlsplit
+from threading import Lock
+from urllib.parse import parse_qs, unquote_plus, urlsplit
 
 # Mirror Partizan's narrow site-query allowlist inside the isolated container.
 _TOPIC = r'"[a-zA-Zа-яА-ЯёЁ0-9][a-zA-Zа-яА-ЯёЁ0-9 ]{0,99}"'
@@ -19,6 +20,7 @@ _SITE = re.compile(
 _MAX_BODY = 2 * 1024 * 1024
 _MAX_LINKS = 10_000
 _CORRECTIONS = {"b_spelling", "b_spell", "b_misspell", "b_didyoumean"}
+_GOOGLE_SEARCH = ("https", "www.google.com", "/search")
 
 
 def _same(values, phrase):
@@ -94,6 +96,15 @@ class _Capture:
         self.summary = {}
 
 
+def _with_trace(original, key, capture):
+    if isinstance(capture, _Capture) and capture.summary:
+        try:
+            return json.dumps({**json.loads(original), key: capture.summary})
+        except Exception:
+            pass
+    return original
+
+
 def install(webapp, processor, network):
     """Install once per Granian worker, after SearXNG initialization."""
     make_query = webapp.get_search_query_from_webapp
@@ -143,12 +154,7 @@ def install(webapp, processor, network):
     def serialize(sq, rc):
         original = render(sq, rc)
         capture = sq.engine_data.get("bing", {}).get("trace")
-        if isinstance(capture, _Capture) and capture.summary:
-            try:
-                return json.dumps({**json.loads(original), "bing_trace": capture.summary})
-            except Exception:
-                pass
-        return original
+        return _with_trace(original, "bing_trace", capture)
 
     webapp.get_search_query_from_webapp = prepare
     processor._search_basic = collect
@@ -156,13 +162,88 @@ def install(webapp, processor, network):
     webapp.webutils.get_json_response = serialize
 
 
+def _google_telegram(href):
+    """Count Google referrals, not arbitrary third-party links containing a q parameter."""
+    if not isinstance(href, str) or len(href) > 8192:
+        return False
+    if href.startswith(("/url?", "https://www.google.com/url?")):
+        try:
+            values = parse_qs(urlsplit(href).query, keep_blank_values=True, max_num_fields=64).get("q", [])
+        except ValueError:
+            return False
+        return len(values) == 1 and _telegram(values[0])
+    return _telegram(href)
+
+
+def _google_page(phrase, response):
+    # A fresh tree from the original body. Count card destinations before the
+    # pinned engine discards cards without titles. Other anchors are separate.
+    dom = response.html()
+    values = []
+    links = cards = 0
+    for node in dom.iter():
+        if node.get("name") == "q":
+            if node.tag == "input" and node.get("value") is not None:
+                values.append(node.get("value"))
+            elif node.tag == "textarea" and node.text is not None:
+                values.append(node.text)
+        if node.tag == "a":
+            links += _google_telegram(node.get("href"))
+        if node.tag == "div" and "zMzFAb" in (node.get("class") or ""):
+            for anchor in node.iter("a"):
+                href = anchor.get("href")
+                if href is not None and "fuLhoc" in (anchor.get("class") or ""):
+                    cards += _google_telegram(href)
+                    break
+    result = {"page_q": _same(values, phrase)}
+    if max(links, cards) <= _MAX_LINKS:
+        result.update(html_tme=links, html_card_tme=cards)
+    return result
+
+
+def _observe_google(phrase, response, rows):
+    status = response.status_code
+    if type(status) is not int or not 100 <= status <= 599:
+        return {}
+    result = {"http_status": status}
+    try:
+        # EFFECTIVE_URL, not the request we intended to send.
+        url = urlsplit(response.url)
+        if (url.scheme, url.netloc, url.path) == _GOOGLE_SEARCH:
+            args = parse_qs(url.query, keep_blank_values=True, max_num_fields=64)
+            result.update(request_q=_same(args.get("q", []), phrase), lr_present="lr" in args)
+            if args.get("hl") in (["en"], ["ru"]):
+                result["hl"] = args["hl"][0]
+    except (TypeError, ValueError):
+        pass
+    if status != 200:
+        return result
+    if isinstance(rows, list) and len(rows) <= _MAX_LINKS:
+        # EngineResults contains typed MainResults plus legacy suggestion dictionaries.
+        urls = [row.get("url") if isinstance(row, dict) else getattr(row, "url", None) for row in rows]
+        result.update(parsed_count=sum(bool(url) for url in urls), parsed_tme=sum(map(_telegram, urls)))
+    try:
+        if len(response.content) <= _MAX_BODY:
+            result.update(_google_page(phrase, response))
+    except Exception:
+        # A broken or missing DOM must not turn into a zero or erase transport evidence.
+        pass
+    return result
+
+
+class _Comparison(_Capture):
+    def __init__(self, phrase):
+        super().__init__(phrase)
+        self.ticket = Lock()  # One acquisition for this query, even if dispatched twice.
+
+
 def install_google(webapp, processor, network, processors):
     """A dedicated, one-call path. A stale image has no such route and cannot fall back."""
-    path = "/partizan/google-compare"
+    path = "/partizan/google-compare-no-lr"
     make_query = webapp.get_search_query_from_webapp
     search = processor._search_basic
     call_client = network.call_client
-    ticket = object()
+    render = webapp.webutils.get_json_response
     pending = ContextVar("google_comparison", default=None)
 
     def ready():
@@ -187,7 +268,7 @@ def install_google(webapp, processor, network, processors):
         if webapp.sxng_request.path == path:
             if names != ["google"] or sq.query != form.get("q") or not ready():
                 raise webapp.SearxParameterException("engines", "unavailable")
-            sq.engine_data.setdefault("google", {})["comparison"] = ticket
+            sq.engine_data.setdefault("google", {})["comparison"] = _Comparison(form["q"])
         elif "google" in names or "google" in map(str.strip, form.get("engines", "").split(",")):
             raise webapp.SearxParameterException("engines", "disabled")
         return prepared
@@ -195,13 +276,29 @@ def install_google(webapp, processor, network, processors):
     def collect(self, query, params):
         if self.engine.name != "google":
             return search(self, query, params)
-        if params["engine_data"].get("comparison") is not ticket:
+        capture = params["engine_data"].get("comparison")
+        if (not isinstance(capture, _Comparison) or query != capture.phrase
+                or not capture.ticket.acquire(blocking=False)):
             raise ValueError("Missing comparison authorization")
-        token = pending.set({"query": query})
+        slot = {"query": query, "reply": None}
+        token = pending.set(slot)
+        rows = None
         try:
-            return search(self, query, params)
+            rows = search(self, query, params)
+            return rows
         finally:
             pending.reset(token)
+            response = slot.pop("reply")
+            if response is not None:
+                try:
+                    capture.summary = _observe_google(capture.phrase, response, rows)
+                except Exception:
+                    pass
+
+    def serialize(sq, rc):
+        original = render(sq, rc)
+        capture = sq.engine_data.get("google", {}).get("comparison")
+        return _with_trace(original, "google_trace", capture)
 
     async def once(self, stream, method, url, **kwargs):
         current = pending.get()
@@ -211,14 +308,22 @@ def install_google(webapp, processor, network, processors):
         # Use its own client and error policy, but spend the ticket before sending.
         query = current.pop("query", None)
         parts = urlsplit(url)
-        if (not query or method.upper() != "GET" or stream
-                or (parts.scheme, parts.netloc, parts.path) != ("https", "www.google.com", "/search")
-                or parse_qs(parts.query, keep_blank_values=True).get("q") != [query]):
+        if (not query or method.upper() != "GET" or stream or kwargs.get("params")
+                or (parts.scheme, parts.netloc, parts.path) != _GOOGLE_SEARCH
+                or parse_qs(parts.query, keep_blank_values=True, max_num_fields=64).get("q") != [query]):
             raise ValueError("Unexpected comparison request")
+        # Remove only the language restriction. Preserve the exact q encoding,
+        # interface language, blank values, and both adtest entries in order.
+        filtered = "&".join(
+            part for part in parts.query.split("&") if unquote_plus(part.partition("=")[0]) != "lr"
+        )
+        url = parts._replace(query=filtered).geturl()
         check = self.extract_do_raise_for_httperror(kwargs)
         client = await self.get_client(**self.extract_kwargs_clients(kwargs))
         kwargs["allow_redirects"] = False
         response = await client.request("GET", url, **kwargs)
+        if "reply" in current:
+            current["reply"] = response
         checked = self.patch_response(response, check)
         # Google handles 302 as CAPTCHA. Other redirects and partial pages
         # must not become a successful comparison, even with parsable HTML.
@@ -230,3 +335,4 @@ def install_google(webapp, processor, network, processors):
     webapp.get_search_query_from_webapp = prepare
     processor._search_basic = collect
     network.call_client = once
+    webapp.webutils.get_json_response = serialize
