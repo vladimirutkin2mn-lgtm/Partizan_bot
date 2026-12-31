@@ -363,10 +363,12 @@ async def test_google_invalid_addresses_explained_in_private_report(work, pilot_
     forged.update(url_issue=["hiddenlink"], title="hiddenlink")
     injected.update(url="https://t.me/hiddenlink", title="hiddenlink")
     google["positions"][3].update(snippet="https://t.me/+hiddenlink", content="hiddenlink")
+    google["positions"][4].update(title="Клуб 8–999–111–22–33", snippet="Код доступа 4321")
     google["trace"].update(html_status="PARSE_ERROR", origins=["DIRECT"] * 10)
     work.store.put(GOOGLE_PAGES, work.key, saved)
     report = pilot_client.get(PATH + "?google=810").text
     assert "hiddenlink" not in report and "Детали адреса · нет данных" in report
+    assert "999" not in report and "4321" not in report
     assert "Разбор HTML · ошибка" in report and "в HTML · нет данных" in report
     assert "Книги 10" in report and "Книги 1\n" not in report
     assert (await search(work.store, code, execute=True, run_id="810"))["state"] == "REPLAYED"

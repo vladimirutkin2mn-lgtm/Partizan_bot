@@ -6,7 +6,7 @@ from unicodedata import normalize
 from urllib.parse import unquote, urlsplit
 
 from app.telegram_production_diagnostics import redact
-from app.telegram_searxng_client import SNIPPET_LIMIT, _address, _external, snippet_links
+from app.telegram_searxng_client import _BOT_ACTION, SNIPPET_LIMIT, _address, _external, snippet_links
 
 _PHONE = re.compile(r"(?<!\d)\d(?:[ .-]?\d){9,11}(?!\d)")
 _REDIRECT_PATH = re.compile(r"/(?:ck/a|l|url|redirect|out|go)/?$", re.I)
@@ -27,11 +27,17 @@ _CONTACT = re.compile(
 # Invalid URLs cannot establish a safe origin. Omit ambiguous fields, including
 # split contacts and unlabelled opaque codes that normal redaction cannot locate.
 _UNSAFE_EXCERPT = re.compile(
-    r"[@/\\%=<>。+]|\w\.\w|\s\.\s*\w|&#|\b(?:https?|javascript|data|tg|mailto|tel):|"
-    r"private|secret|cookie|session|token|password|authorization|bearer|"
-    r"api[ _-]?key|invite|joinchat|[a-z0-9_-]{16,}",
+    r"[@/\\%=<>。+]|\w\.\w|\s\.\s*\w|&#|\bt\s*\.\s*me\b|\b(?:https?|javascript|data|tg|mailto|tel)\s*:|"
+    r"\b(?:pwd|otp|pin|пин)\b|[a-z0-9_-]{16,}",
     re.I,
 )
+# Check the remaining text without punctuation, including Unicode dash variants.
+_PRIVATE_SEQUENCE = re.compile(
+    r"\d{7}|private|secret|cookie|session|token|password|passwd|passcode|authorization|bearer|"
+    r"apikey|invite|joinchat|accesscode|verificationcode|парол|токен|секрет|инвайт|пинкод|"
+    r"ключдоступа|ключapi|apiключ|коддоступа|доступпокоду|кодподтверждения|кодвхода|коддлявхода|смскод",
+)
+_TELEGRAM_REFERENCE = re.compile(r"(?:t\.me|telegram\.me)(?::\d+)?/+((?:s/)?[^/?&#\s]*)")
 
 
 def _url(value: object) -> str | None:
@@ -73,10 +79,26 @@ def _mask(text: str) -> str:
     return redact(_CONTACT.sub("[REDACTED]", text))
 
 
+def _restricted_reference(url: str) -> bool:
+    """Withhold text for recognizable invites, bots and services even behind an invalid wrapper."""
+    if len(url) > 4096:
+        return True
+    # Decode only to suppress excerpts. Never use this input to select or visit a destination.
+    text = normalize("NFKC", unquote(unquote(url))).casefold().replace("\\", "/")
+    if re.search(r"%[0-9a-f]{2}|tg://join|[?&]domain=\w+bot\b", text) or _BOT_ACTION.search(text):
+        return True
+    return any(
+        _address("https://t.me/" + match[1])[0] in ("PRIVATE", "BOT", "SERVICE")
+        for match in _TELEGRAM_REFERENCE.finditer(text)
+    )
+
+
 def rejected_preview(row: object, rank: int) -> dict:
     """Recheck Google INVALID excerpts on capture and on read. Never copy the URL."""
     out = {"rank": rank}
-    if not isinstance(row, dict):
+    if not isinstance(row, dict) or (
+        isinstance(row.get("url"), str) and _restricted_reference(row["url"])
+    ):
         return out
     for key, value, limit in (
         ("title", row.get("title"), 200),
@@ -89,6 +111,8 @@ def rejected_preview(row: object, rank: int) -> dict:
             continue
         text = _mask(plain)
         if not text or text == "[REDACTED]" or _UNSAFE_EXCERPT.search(text):
+            continue
+        if _PRIVATE_SEQUENCE.search(re.sub(r"[\W_]+", "", text.casefold())):
             continue
         out[key] = text[:limit].rstrip()
         if len(text) > limit or row.get("shortened") is True:

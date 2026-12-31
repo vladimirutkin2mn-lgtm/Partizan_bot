@@ -2,6 +2,7 @@
 
 import pytest
 
+from app.telegram_searxng_client import _extract
 from app.telegram_searxng_preview import preview, rejected_preview
 
 
@@ -24,6 +25,19 @@ def test_keep_sentences_and_useful_text_around_an_invite():
         assert rejected_preview({"content": text}, 2) == {"rank": 2, "snippet": text}
 
 
+@pytest.mark.parametrize("url", [
+    "http://t.me/+hidden", "http://t.me/joinchat/hidden", "http://t.me/c/123/456",
+    "//t.me/samplebot", "http://t.me/share/url", "http://t.me/sample?start=hidden",
+    "http:///url?url=https%3A%2F%2Ft.me%2F%2Bhidden", "tg://join?invite=hidden",
+    "/url?url=https%253A%252F%252Ftelegram.me%252Fjoinchat%252Fhidden", "tg://resolve?domain=samplebot",
+])
+def test_rejected_invites_services_and_bots_retain_only_the_reason(url):
+    row = {"url": url, "title": "Книжный клуб", "content": "Review"}
+    page = _extract({"results": [row]}, web=False, capture=True, google=True)
+    assert page.rows[0]["reason"] == "INVALID" and page.rows[0]["url_issue"]
+    assert page.previews == [{"rank": 1}] and not page.handles
+
+
 @pytest.mark.parametrize("field", ["content", "snippet"])
 def test_rejected_excerpt_masks_contacts_before_storage_and_on_read(field):
     row = {
@@ -43,6 +57,10 @@ def test_rejected_excerpt_masks_contacts_before_storage_and_on_read(field):
     "&#64; hidden", "＠hidden", "t。me/＋hidden", "t. me/+ hidden", "t.me/+<b> hidden</b>",
     "a%2540hidden", "joinchat hidden", "+hidden", "javascript:hidden", "tg:resolve?domain=hidden",
     "hidden . com", "https: //t.me/hidden", "my_secret_code", "hidden" * 1000,
+    "Клуб 8–999–111–22–33", "Клуб 8‑999‑111‑22‑33", "Связь 8 · 999 · 111 · 22 · 33",
+    "пароль: hidden", "Код доступа 1234", "pwd: hidden", "ключ API hidden", "токен: hidden",
+    "Пин-код 4321", "доступ по коду 4321", "код подтверждения 1234", "парол&#1100;: hidden",
+    "access code 1234", "passcode 4321", "otp: 1234", "t. me hidden", "tg : hidden",
     "//hidden", "/url?url=hidden", "https:\\\\hidden", "127.0.0.1", "&amp;lt;script&amp;gt;hidden",
     "\u202e\u001bhidden\x00@example.com", "invite: hidden",
 ])
