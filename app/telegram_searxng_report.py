@@ -183,21 +183,36 @@ def _google_result_lines(result, bing=None):
 
 def _standalone(store, selection):
     from app.telegram_searxng_google import private_report
+    from app.telegram_searxng_operator import RECEIPTS
+    from app.telegram_searxng_priority import pending_jobs
 
     report = private_report(store)
     if not report:
         return None
-    catalog, entries = report
+    ctx, catalog, entries = report
     lines = [
         "Google · выберите одну фразу для GOOGLE_SEARCH",
         "Язык · точный запрос · одноразовый код для google_query",
         "Просмотр не отправляет запрос. Новый запуск требует отдельного разрешения.",
         "",
     ]
+    pending = {job["code"]: job for job in pending_jobs(store)
+               if job["source"] == "GOOGLE_SEARCH" and job["scope"] == ctx.scope}
     if selection == "queries":
         for row in catalog.values():
             code = row["code"] or "UNKNOWN · повтор заблокирован"
+            if code in pending:
+                code = f'QUEUED · №{pending[code]["id"]}'
             lines.append(f'{row["language"]} · {row["query"]} · {code}')
+    else:
+        for code, job in pending.items():
+            if job["id"] == selection and any(item["code"] == code for item in catalog.values()):
+                return (f"Ручной поиск Google №{selection} · QUEUED\n"
+                        f"В очереди. Не раньше {_msk(job['retry_at'])}. Повторный запуск не нужен.")
+        receipt = store.get(RECEIPTS, selection) or {}
+        if receipt.get("cancelled") == "GOOGLE_SEARCH" and receipt.get("scope") == ctx.scope:
+            return f"Ручной поиск Google №{selection} · CANCELLED\nЗапрос не отправлен."
+    if selection == "queries":
         lines.extend(["", "Последние запуски · откройте ?google=номер"])
     for row in entries:
         result = row["google"]
@@ -310,4 +325,16 @@ def report(request: Request) -> PlainTextResponse:
     ]
     if int(offset) >= len(attempts):
         return unavailable
-    return PlainTextResponse(_render(attempts[int(offset)]), headers=_HEADERS)
+    entry = attempts[int(offset)]
+    content = _render(entry)
+    if (code := entry.get("baseline")) and "google" not in entry:
+        from app.telegram_searxng import saved_context
+        from app.telegram_searxng_priority import waiting
+
+        ctx = saved_context(store, pilot._PRODUCT_ID, pilot._PROJECT_ID)
+        if ctx and (intent := waiting(store, ctx, "GOOGLE_COMPARE", code)):
+            if intent["state"] == "QUEUED":
+                content += f'Google · QUEUED · не раньше {_msk(intent["retry_at"])}\n'
+            else:
+                content += "Google · CANCELLED · запрос не отправлен\n"
+    return PlainTextResponse(content, headers=_HEADERS)

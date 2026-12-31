@@ -11,19 +11,19 @@ from contextlib import redirect_stdout
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from app import telegram_searxng_priority as priority
 from app import workspace_llm_cost_pilot as pilot
 from app.config import get_settings
 from app.customer_telegram_activity import timestamp
-from app.database_advisory_lock import runtime_advisory_lock
 from app.runtime_store import get_runtime_store
-from app.telegram_manual_sources import check_limit, check_source, source_context
+from app.telegram_manual_sources import check_limit, check_source, source_context, web_fields
 from app.telegram_search_requests import (
     REQUEST_INTERVAL,
     REQUEST_LIFETIME,
-    SEARCH_LOCK,
     TelegramSearchRequests,
 )
 from app.telegram_search_sources import SOURCES, Selection, SourceReport
+from app.telegram_searxng import SEARXNG_RUN, SEARXNG_SERVICE, _for_scope, _query
 from app.telegram_searxng_operator import RECEIPTS, RUN_ID, read_attempts
 
 JOURNAL = "telegram_operator_source_checks"
@@ -129,13 +129,90 @@ def read_check(store, source: Selection, *, public=True, report_id=None):
     return _result(source, "NO_DATA")
 
 
+def queued_report_change(store, job, now, *, reason=None, report=None):
+    """Change only the web row in the original run. Never rerun the other five sources."""
+    key = pilot._PRODUCT_ID
+    saved = store.get(JOURNAL, key)
+    if not saved or saved.get("scope") != job["scope"]:
+        return None
+    runs = list(saved["runs"])
+    for i, run in enumerate(runs):
+        if run["request_id"] != job["id"]:
+            continue
+        rows = list(run["reports"])
+        if not rows or rows[-1]["source"] != "SEARXNG":
+            return None
+        if report is not None:
+            if rows[-1]["reason"] != "UNKNOWN":
+                return None
+            rows[-1] = report
+        else:
+            if rows[-1]["status"] != "QUEUED":
+                return None
+            rows[-1] = {"source": "SEARXNG", "status": "FAILED", "recorded_at": now.isoformat(),
+                        "attempted": False if reason else None, "reason": reason or "UNKNOWN"}
+        runs[i] = {**run, "reports": rows}
+        updated = {**saved, "runs": runs}
+        if not reason and report is None:
+            updated["limits"] = {**saved["limits"], "SEARXNG": (now + REQUEST_INTERVAL).isoformat()}
+        return JOURNAL, key, saved, updated
+    return None
+
+
+async def resume_web(worker, ctx, job, now, *, fixed):
+    store = worker._store
+    limits = (store.get(JOURNAL, ctx.key) or {}).get("limits", {})
+    if block := check_limit(store, ctx, "SEARXNG", limits, now):
+        return {"state": "SKIPPED", **block}
+    prior = store.get(SEARXNG_RUN, ctx.key)
+    service = store.get(SEARXNG_SERVICE, "instance")
+    state = _for_scope(ctx, prior, now)
+    plan = _query(ctx, state)
+    change = queued_report_change(store, job, now)
+    if not change or not plan:
+        return {"state": "BLOCKED", "reason": "NO_QUERY" if not plan else "STALE_SCOPE"}
+
+    def guard(at):
+        from app.telegram_searxng_comparison import _live
+
+        return priority.authorized(store, ctx, job, at) and not _live(store, ctx, at)
+
+    result = await worker._request(ctx, plan, prior, state, service, now if fixed else None, guard=guard,
+                                   run_id=job["id"], changes=[change, *priority.consume(job, now)])
+    if not result["attempted"]:
+        return {"state": "BLOCKED", "reason": result["status"]}
+    fields = web_fields(result)
+    report = SourceReport.model_validate({"source": "SEARXNG", **fields}).export(ctx, public=False)
+    change = queued_report_change(store, job, now, report=report)
+    if not change or not store.replace_snapshots([change]):
+        return {"state": "FAILED", "reason": "UNKNOWN"}
+    return {"state": report["status"], "reason": report["reason"]}
+
+
+def _web_block(store, ctx, now, block):
+    from app.telegram_search_ab import separate_probe_allowed
+
+    if not separate_probe_allowed(store, ctx.project, now):
+        return {"reason": "EXPERIMENT_ACTIVE"}
+    if store.get(priority.QUEUE, priority.WEB):
+        return {"reason": "ALREADY_CLAIMED"}
+    if block:
+        return block
+    shared = store.get(SEARXNG_SERVICE, "instance") or {}
+    windows = priority.protected(store, now, shared)
+    if priority.would_delay(store, windows, now, shared, ctx.key,
+                            store.get(SEARXNG_RUN, ctx.key) or {}):
+        return {"reason": "COOLDOWN", "retry_at": min(at for at, _ in windows)}
+    return {}
+
+
 async def execute_check(store, source: Selection, request_id: str, *, public=True):
     """Explicit dispatch only. Share source limits, never use the workspace request queue."""
     if source not in (*SOURCES, "ALL") or not RUN_ID.fullmatch(request_id):
         raise ValueError("Invalid source check")
     key = pilot._PRODUCT_ID
-    with runtime_advisory_lock(store, SEARCH_LOCK, key) as acquired:
-        if not acquired:
+    with priority.operator_lock(store, key) as acquired:
+        if acquired is None or (not acquired and source != "SEARXNG"):
             return _result(source, "BLOCKED", "SEARCH_IN_PROGRESS")
         ctx = _context(store)
         if not ctx:
@@ -145,10 +222,15 @@ async def execute_check(store, source: Selection, request_id: str, *, public=Tru
             return _result(source, "BLOCKED", reason)
         # Claim the Actions run ID before any I/O. Reruns, including a retry of
         # an interrupted SSH command, cannot spend another slot.
-        if not store.put_if_absent(RECEIPTS, request_id, {"at": at.isoformat()}):
+        receipt = {"at": at.isoformat()}
+        if not store.put_if_absent(RECEIPTS, request_id, receipt):
             return _result(source, "REPLAYED", "ALREADY_CLAIMED")
         previous = store.get(JOURNAL, key) or {}
-        runs = _history(previous, ctx, at)[:HISTORY_SIZE - 1]
+        runs = _history(previous, ctx, at)
+        # Only one ordinary web step can be waiting. Keep its original batch until dispatch.
+        if len(runs) == HISTORY_SIZE:
+            pending = store.get(priority.QUEUE, priority.WEB) or {}
+            runs.pop(-2 if runs[-1]["request_id"] == pending.get("id") else -1)
         limits = dict(previous.get("limits", {}))
         run = {
             "source": source, "request_id": request_id, "release": get_settings().partizan_release_sha,
@@ -173,12 +255,35 @@ async def execute_check(store, source: Selection, request_id: str, *, public=Tru
             if reason := _block(store, ctx, now):
                 return stop(reason)
             block = check_limit(store, ctx, item, limits, now)
+            if item == "SEARXNG":
+                block = _web_block(store, ctx, now, block)
+                if not acquired and not block:
+                    block = {"reason": "COOLDOWN", "retry_at": now}
             if not block:
                 limits[item] = (now + REQUEST_INTERVAL).isoformat()
                 save()
             report = await check_source(store, ctx, item, now, block, run_id=request_id)
             if _context(store) != ctx:
                 return stop("STALE_SCOPE")
+            if item == "SEARXNG" and report.attempted is False and (
+                report.reason == "COOLDOWN" or (not block and report.reason == "ALREADY_CLAIMED")
+            ):
+                # The web step is last. Save the complete batch with the intent. If the worker
+                # already held the lock, undo only this run's unused 15-minute manual hold.
+                limits.pop(item, None)
+                if old := previous.get("limits", {}).get(item):
+                    limits[item] = old
+                due = (report.retry_at or now).isoformat()
+                row = {"source": item, "status": "QUEUED", "reason": "COOLDOWN", "retry_at": due,
+                       "attempted": False, "recorded_at": now.isoformat()}
+                queued = {**run, "reports": [*run["reports"], row]}
+                del queued["unfinished"]
+                journal = {"scope": ctx.scope, "limits": limits, "runs": [queued, *runs]}
+                change = (JOURNAL, key, store.get(JOURNAL, key), journal)
+                if priority.enqueue(store, ctx, now, request_id, item, due,
+                                    receipt=receipt, changes=[change]):
+                    return _export(store, queued, source, ctx, public=public)
+                return stop("SEARCH_IN_PROGRESS")
             run["reports"] = [*run["reports"], report.export(ctx, public=False)]
             save()
         del run["unfinished"]

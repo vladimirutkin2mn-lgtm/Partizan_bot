@@ -20,7 +20,7 @@ from app import telegram_searxng_comparison as probe
 from app import telegram_source_check as command
 from app.config import get_settings
 from app.database_advisory_lock import runtime_advisory_lock
-from app.telegram_searxng import SEARXNG_RUN, SEARXNG_SERVICE
+from app.telegram_searxng import SEARXNG_RUN, SEARXNG_SERVICE, scheduled_searxng
 from app.telegram_searxng_client import SearxngClient, _extract, clean_google_trace
 from app.telegram_searxng_google import GOOGLE_PAGES, search
 from app.telegram_searxng_operator import PAGES, RECEIPTS, read_attempts
@@ -139,7 +139,9 @@ async def test_genuine_new_run_only_after_completion_and_quota(work, pilot_clien
     for old, run in ((code, "112"), (new, "111")):
         assert (await search(c.store, old, execute=True, run_id=run))["state"] == "REPLAYED"
     assert len(c.web) == 1
-    assert (await search(c.store, new, execute=True, run_id="112"))["state"] == "COMPLETED"
+    assert (await search(c.store, new, execute=True, run_id="112"))["state"] == "REPLAYED"
+    await scheduled_searxng(c.store)
+    assert (await search(c.store, new))["state"] == "COMPLETED"
     assert len(c.web) == 2
     assert "Google #1" in pilot_client.get(PATH + "?google=111").text
 
@@ -187,7 +189,9 @@ async def test_refusals_preserve_state(work, pilot_client, monkeypatch, block):
     if block == "busy":
         with runtime_advisory_lock(c.store, "searxng_worker_lock", "instance"):
             result = await search(c.store, code, execute=True, run_id="120")
-        assert result["reason"] == "SEARCH_IN_PROGRESS" and not c.web
+        assert result["state"] == "QUEUED" and not c.web
+        await scheduled_searxng(c.store)
+        assert len(c.web) == 1
         return
     if block == "disabled":
         monkeypatch.setattr(get_settings(), "telegram_searxng_enabled", False)
@@ -210,7 +214,12 @@ async def test_refusals_preserve_state(work, pilot_client, monkeypatch, block):
     before = deepcopy(c.store._payloads)
     for execute in (False, True):
         result = await search(c.store, code, execute=execute, run_id="120")
+        if block == "manual" and execute:
+            assert result["state"] == "QUEUED" and result["retry_at"] == until
+            assert not c.web and c.store.get(SEARXNG_SERVICE, "instance") is None
+            return
         assert result["state"] in ("BLOCKED", "SKIPPED")
+        assert before == c.store._payloads
     assert not c.web and before == c.store._payloads
 
 

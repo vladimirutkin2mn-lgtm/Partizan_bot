@@ -339,8 +339,6 @@ class SearxngExpansion:
         return {"status": "NOT_DUE", "attempted": False}
 
     async def run_once(self, *, now=None):
-        if not self.enabled:
-            return None
         at = now or datetime.now(UTC)
         at = at.astimezone(UTC) if at.tzinfo else at.replace(tzinfo=UTC)
         # The database lock is nonblocking and also covers processes with separate event loops.
@@ -348,16 +346,29 @@ class SearxngExpansion:
             if not held:
                 return {"status": "ALREADY_CLAIMED", "attempted": False}
             from app.telegram_search_shadow import finish_web, observe_web
+            from app.telegram_searxng_priority import dispatch, scheduled_guard
 
+            fixed = now is not None
+            guard = scheduled_guard(self._store)
+            if not self.enabled:
+                await dispatch(self, at, fixed=fixed)  # Cancel pending intents without doing discovery.
+                return None
             observation = observe_web(self._store, at)
-            result = await self._tick(at, fixed=now is not None)
+            service = self._store.get(SEARXNG_SERVICE, "instance")
+            due = service_due(service or {}, at)
+            # Local verification may free the last reserve place. Decide HTTP priority
+            # after that transfer and before any scheduled claim, across all projects.
+            candidates = self._candidates(at, fixed=fixed, due=due)
+            manual, windows = await dispatch(self, at if fixed else datetime.now(UTC), fixed=fixed)
+            if manual:
+                return manual
+            result = await self._collect(candidates, service, due, at, fixed=fixed,
+                                         windows=windows, guard=guard)
             if observation is not None:
-                finish_web(self._store, observation, at if now is not None else datetime.now(UTC))
+                finish_web(self._store, observation, at if fixed else datetime.now(UTC))
             return result
 
-    async def _tick(self, now, *, fixed):
-        service = self._store.get(SEARXNG_SERVICE, "instance")
-        due = service_due(service or {}, now)
+    def _candidates(self, now, *, fixed, due):
         candidates = []
         for mandate in self._store.list_namespace("growth_mandate", match={"status": "ACTIVE"}):
             if "TELEGRAM" not in (mandate.get("allowed_platforms") or []):
@@ -393,6 +404,11 @@ class SearxngExpansion:
             except (ValueError, TypeError, KeyError, AttributeError):
                 # A corrupt snapshot cannot silently authorize discovery for that project.
                 _LOG.warning("Skipped invalid SearXNG project snapshot")
+        return candidates
+
+    async def _collect(self, candidates, service, due, now, *, fixed, windows, guard):
+        from app.telegram_searxng_priority import would_delay
+
         if now < due:
             return {"status": "NOT_DUE", "attempted": False, "next_attempt_at": due.isoformat()}
         status = "NO_QUERY"
@@ -400,7 +416,12 @@ class SearxngExpansion:
             state = _for_scope(candidate, prior, now)
             plan = _query(candidate, state)
             if plan:
-                result = await self._request(candidate, plan, prior, state, service, now if fixed else None)
+                at = now if fixed else datetime.now(UTC)
+                if would_delay(self._store, windows, at, service or {}, candidate.key, state):
+                    status = "NOT_DUE"
+                    continue
+                result = await self._request(candidate, plan, prior, state, service, now if fixed else None,
+                                             changes=[guard])
                 if result is not None:
                     return result
                 status = "NOT_DUE"
@@ -427,7 +448,8 @@ class SearxngExpansion:
                 return {"status": "NO_QUERY", "attempted": False}
             return await self._request(context, plan, prior, state, service, now, run_id=run_id)
 
-    async def _request(self, candidate, plan, prior, state, service, fixed, *, run_id=None):
+    async def _request(self, candidate, plan, prior, state, service, fixed, *,
+                       run_id=None, changes=(), guard=None):
         now = fixed or datetime.now(UTC)
         key = candidate.key
         from app import telegram_search_ab as ab
@@ -444,7 +466,8 @@ class SearxngExpansion:
             "rotation": plan.progress, "measured_at": candidate.measured_at if scheduled else None,
             "collection_only": not scheduled or candidate.stock is not None or not candidate.demand.needed,
         }
-        changes = [(SEARXNG_RUN, key, prior, started), (SEARXNG_SERVICE, "instance", service, claimed)]
+        changes = [*changes, (SEARXNG_RUN, key, prior, started),
+                   (SEARXNG_SERVICE, "instance", service, claimed)]
         if window:
             if (_scheduled(self._store, key, prior or {}, now, action="COLLECT") != candidate
                     or not ab.reserve_request(self._store, window, "web", now, changes=changes)):
@@ -457,7 +480,8 @@ class SearxngExpansion:
             at = fixed or datetime.now(UTC)
             live = (_scheduled(self._store, key, prior or {}, at, action="COLLECT") if scheduled
                     else _context(self._store, key, candidate.project, at))
-            return live == candidate and self._store.get(SEARXNG_RUN, key) == started
+            return (live == candidate and self._store.get(SEARXNG_RUN, key) == started
+                    and (guard is None or guard(at)))
 
         result = {**attempt, "attempted": False, "status": "STALE_SCOPE"}
         updated, shared = started, claimed
