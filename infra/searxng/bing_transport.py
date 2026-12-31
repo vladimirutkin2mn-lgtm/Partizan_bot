@@ -202,10 +202,9 @@ def _record_origin(origins, card, href):
         origins[target] = kind if origins.get(target, kind) == kind else "MIXED"
 
 
-def _google_page(capture, response):
+def _google_page(capture, dom):
     # A fresh tree from the original body. Count card destinations before the
     # pinned engine discards cards without titles. Other anchors are separate.
-    dom = response.html()
     values = []
     origins = {}
     links = cards = 0
@@ -217,22 +216,25 @@ def _google_page(capture, response):
                 values.append(node.text)
         if node.tag == "a":
             links += _google_telegram(node.get("href"))
+            if links > _MAX_LINKS:
+                return {"html_status": "LINK_LIMIT"}
         if node.tag == "div" and "zMzFAb" in (node.get("class") or ""):
             for anchor in node.iter("a"):
                 href = anchor.get("href")
                 if href is not None and "fuLhoc" in (anchor.get("class") or ""):
                     cards += _google_telegram(href)
                     _record_origin(origins, node, href)
+                    if cards > _MAX_LINKS or len(origins) > _MAX_LINKS:
+                        return {"html_status": "LINK_LIMIT"}
                     break
-    result = {"page_q": _same(values, capture.phrase)}
-    if max(links, cards) <= _MAX_LINKS:
-        result.update(html_tme=links, html_card_tme=cards)
-        if len(origins) <= _MAX_LINKS:
-            capture.origins = origins
-    return result
+    capture.origins = origins
+    return {
+        "html_status": "OK", "page_q": _same(values, capture.phrase),
+        "html_tme": links, "html_card_tme": cards,
+    }
 
 
-def _observe_google(capture, response, rows):
+def _observe_google(capture, response, rows, engine):
     status = response.status_code
     if type(status) is not int or not 100 <= status <= 599:
         return {}
@@ -254,11 +256,14 @@ def _observe_google(capture, response, rows):
         urls = [row.get("url") if isinstance(row, dict) else getattr(row, "url", None) for row in rows]
         result.update(parsed_count=sum(bool(url) for url in urls), parsed_tme=sum(map(_telegram, urls)))
     try:
-        if len(response.content) <= _MAX_BODY:
-            result.update(_google_page(capture, response))
+        if len(response.content) > _MAX_BODY:
+            result["html_status"] = "TOO_LARGE"
+        else:
+            # Use the pinned Google parser's XML declaration handling on a separate tree.
+            result.update(_google_page(capture, engine.response_dom(response)))
     except Exception:
         # A broken or missing DOM must not turn into a zero or erase transport evidence.
-        pass
+        result["html_status"] = "PARSE_ERROR"
     return result
 
 
@@ -336,7 +341,7 @@ def install_google(webapp, processor, network, processors):
             response = slot.pop("reply")
             if response is not None:
                 try:
-                    capture.summary = _observe_google(capture, response, rows)
+                    capture.summary = _observe_google(capture, response, rows, self.engine)
                 except Exception:
                     pass
 

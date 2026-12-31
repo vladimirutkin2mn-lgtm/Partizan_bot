@@ -72,6 +72,8 @@ def _transport(c, monkeypatch, outcome):
                     "https://t.me/secretbot", "https://t.me/a", "https://t.me/share/url",
                 ))
             ]
+            data["results"][4]["content"] = "Book club"
+            data["google_trace"]["html_status"] = "TOO_LARGE"
         if outcome == "truncated":
             data["results"] = [{"engine": "google", "url": f"https://t.me/books{n}"} for n in range(21)]
         if outcome == "ten":
@@ -336,6 +338,10 @@ async def test_google_rejection_details_survive_next_page_and_are_rechecked(
     assert len(work.web) == 3
     private = pilot_client.get(PATH + "?baseline=" + baseline).text
     assert "Google #1 · Books" in private and "есть у Bing" in private
+    assert "страница больше 2 МиБ" in private and "в HTML · нет данных" in private
+    invalid = private.split("Google #5 · ")[1].split("Google #6 · ")[0]
+    assert "Описание · Book club" in invalid and "(HANDLE)" in invalid
+    assert "secret" not in private
     for reason in ("CANDIDATE", "DUPLICATE", "PRIVATE", "BOT", "INVALID", "SERVICE"):
         assert f"({reason})" in private.split("Google #1 · ")[1]
     saved = work.store.get(PAGES, work.key)

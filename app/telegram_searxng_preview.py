@@ -2,6 +2,7 @@
 
 import re
 from html import unescape
+from unicodedata import normalize
 from urllib.parse import unquote, urlsplit
 
 from app.telegram_production_diagnostics import redact
@@ -21,6 +22,14 @@ _CONTACT = re.compile(
     r"(?<!\S)\S*(?:@|://|www\.|\.[a-zа-я]{2,24}\b|joinchat/|\+[a-z0-9_-]{6,}|%2[fb]|%40)\S*"
     r"|\b\d{6,12}:[\w-]{24,}|\+?\d(?:[ ().-]*\d){6,}"
     r"|(?:password|api[_-]?key|session|token|secret|cookie|authorization)[\"']?\s*[:=]\s*(?:bearer\s+)?\S+",
+    re.I,
+)
+# Invalid URLs cannot establish a safe origin. Omit ambiguous fields, including
+# split contacts and unlabelled opaque codes that normal redaction cannot locate.
+_UNSAFE_EXCERPT = re.compile(
+    r"[@/\\%=<>。+]|\w\.\w|\s\.\s*\w|&#|\b(?:https?|javascript|data|tg|mailto|tel):|"
+    r"private|secret|cookie|session|token|password|authorization|bearer|"
+    r"api[ _-]?key|invite|joinchat|[a-z0-9_-]{16,}",
     re.I,
 )
 
@@ -46,7 +55,7 @@ def _url(value: object) -> str | None:
     return "https://" + parts.netloc.lower() + path.replace(" ", "%20")
 
 
-def _text(value: str) -> str:
+def _plain(value: str) -> str:
     # Do not keep markup, contact links or escape sequences in a terminal report.
     for _ in range(3):
         text = "".join(ch for ch in unescape(value) if ch.isprintable() or ch.isspace())
@@ -57,8 +66,34 @@ def _text(value: str) -> str:
         return ""
     # Engines highlight parts of a link, even between an invite prefix and its code.
     text = _MARKUP.sub("", text)
-    text = " ".join(text.split())
+    return " ".join(text.split())
+
+
+def _mask(text: str) -> str:
     return redact(_CONTACT.sub("[REDACTED]", text))
+
+
+def rejected_preview(row: object, rank: int) -> dict:
+    """Recheck Google INVALID excerpts on capture and on read. Never copy the URL."""
+    out = {"rank": rank}
+    if not isinstance(row, dict):
+        return out
+    for key, value, limit in (
+        ("title", row.get("title"), 200),
+        ("snippet", row.get("content", row.get("snippet")), 500),
+    ):
+        if not isinstance(value, str) or len(value) > 4096:
+            continue
+        plain = normalize("NFKC", _plain(value))
+        if re.search(r"[@/\\+]\s", plain):
+            continue
+        text = _mask(plain)
+        if not text or text == "[REDACTED]" or _UNSAFE_EXCERPT.search(text):
+            continue
+        out[key] = text[:limit].rstrip()
+        if len(text) > limit or row.get("shortened") is True:
+            out["shortened"] = True
+    return out
 
 
 def preview(row: object, rank: int) -> dict:
@@ -75,7 +110,7 @@ def preview(row: object, rank: int) -> dict:
     ):
         if not isinstance(value, str):
             continue
-        text = _text(value[:4096])
+        text = _mask(_plain(value[:4096]))
         if len(text) > limit or len(value) > 4096:
             out["shortened"] = True
         if text:

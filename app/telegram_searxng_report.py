@@ -18,7 +18,7 @@ from app.customer_funnel import CustomerProjectAccessError, CustomerProjectNotFo
 from app.runtime_store import get_runtime_store
 from app.telegram_searxng_client import public_handle
 from app.telegram_searxng_history import ATTEMPTS
-from app.telegram_searxng_operator import RUN_ID, read_attempts
+from app.telegram_searxng_operator import GOOGLE_URL_ISSUES, RUN_ID, read_attempts
 
 router = APIRouter(include_in_schema=False)
 _HEADERS = {
@@ -43,6 +43,12 @@ _GOOGLE_ORIGINS = {
     "GOOGLE": "Переход Google на t.me через /url.",
     "QUERY": "Парсер извлёк адрес из параметра q другой ссылки. Прямой переход не подтверждён.",
     "MIXED": "Адрес найден в ссылках нескольких типов. Однозначного источника нет.",
+}
+_GOOGLE_HTML = {
+    "OK": "выполнен",
+    "TOO_LARGE": "пропущен, страница больше 2 МиБ",
+    "LINK_LIMIT": "превышен лимит подсчёта ссылок",
+    "PARSE_ERROR": "ошибка чтения страницы",
 }
 _SNIPPET_CHECK = {
     "PUBLIC_LINK": "распознана",
@@ -86,6 +92,7 @@ def _google_trace_lines(result):
         f"Запрос к Google и план Partizan · {match.get(trace.get('request_q'), 'нет данных')}",
         f"Фраза в форме Google и план Partizan · {match.get(trace.get('page_q'), 'нет данных')}",
         f"Язык интерфейса hl · {trace.get('hl', 'нет данных')}   Языковой фильтр lr · {lr}",
+        f"Разбор HTML · {_GOOGLE_HTML.get(trace.get('html_status'), 'нет данных о статусе')}",
         f"Ссылки t.me в HTML · {trace.get('html_tme', 'нет данных')}   "
         f"Основные ссылки t.me в карточках · {trace.get('html_card_tme', 'нет данных')}",
         f"После разбора Google · {trace.get('parsed_count', '—')} позиций, "
@@ -158,6 +165,10 @@ def _google_result_lines(result, bing=None):
             lines.append("")
             lines.append(prefix + item.get("title", "—"))
             lines.extend(_excerpt(item, external=reason == "NOT_TELEGRAM"))
+            if reason == "INVALID":
+                issue = item.get("url_issue")
+                detail = f"{GOOGLE_URL_ISSUES[issue]} ({issue})" if issue else "нет данных"
+                lines.append(f"   Детали адреса · {detail}")
             if url:
                 source = origins[rank - 1] if origins else None
                 lines.append("   Источник адреса · " + _GOOGLE_ORIGINS.get(source, "нет данных"))

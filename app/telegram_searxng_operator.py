@@ -19,11 +19,27 @@ from app.telegram_searxng_history import (
     scoped_attempts,
     validated_attempt,
 )
-from app.telegram_searxng_preview import saved_preview
+from app.telegram_searxng_preview import rejected_preview, saved_preview
 
 PAGES = "telegram_searxng_operator_pages"
 RECEIPTS = "telegram_operator_source_receipts"
 RUN_ID = re.compile("[1-9][0-9]{0,19}")
+GOOGLE_URL_ISSUES = {
+    "WRAPPER_URL": "Путь /url без домена с параметром url",
+    "WRAPPER_Q": "Путь /url без домена с параметром q",
+    "WRAPPER": "Путь /url без домена и однозначного параметра перехода",
+    "HTTP_TELEGRAM": "Адрес Telegram использует HTTP вместо HTTPS",
+    "HTTP": "Ссылка использует HTTP вместо HTTPS",
+    "NO_SCHEME": "У адреса отсутствует схема",
+    "SCHEME": "Схема адреса не поддерживается",
+    "NO_HOST": "В адресе отсутствует домен",
+    "AUTHORITY": "Недопустимый домен или формат сетевого адреса",
+    "HANDLE": "Имя сообщества отсутствует или не соответствует формату Telegram",
+    "PATH": "Неподдерживаемый путь Telegram или номер сообщения",
+    "TOO_LONG": "Адрес длиннее 2048 символов",
+    "CONTROL": "В адресе есть непечатаемые символы",
+    "SEPARATOR": "В адресе есть пробел или обратная косая черта",
+}
 
 
 def _authorized(store, owner):
@@ -133,6 +149,14 @@ def _google_positions(raw, links):
         elif reason not in ("PRIVATE", "BOT", "SERVICE", "INVALID", "NOT_TELEGRAM"):
             return None
         hit = {"rank": rank, "reason": reason}
+        if reason == "INVALID":
+            issue = item.get("url_issue")
+            if isinstance(issue, str) and issue in GOOGLE_URL_ISSUES and "url" not in item:
+                hit["url_issue"] = issue
+                fields = {k: item.get(k) for k in ("title", "snippet", "shortened")}
+                hit.update(rejected_preview(fields, rank))
+            clean.append(hit)
+            continue
         preview = saved_preview(item, rank)
         if (url and preview.get("url") == url) or (
             reason == "NOT_TELEGRAM" and not public_handle(preview.get("url"))
