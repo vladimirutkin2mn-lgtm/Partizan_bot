@@ -1,6 +1,6 @@
 from uuid import uuid4
 
-from sqlalchemy import inspect
+from sqlalchemy import event, inspect
 
 from app.db import get_sync_engine
 from app.runtime_store import DatabaseRuntimeStateStore
@@ -83,6 +83,61 @@ def test_database_snapshot_batch_rolls_back_even_when_only_one_key_already_exist
         assert store.get(namespace, "a") == {"text": "reviewed"}
         assert store.get(namespace, "c") is None
     finally:
+        store.clear_namespace(namespace)
+
+
+def test_database_snapshot_insert_checks_all_expectations_without_writing_them() -> None:
+    store = DatabaseRuntimeStateStore()
+    guards = f"ci-guards-{uuid4()}"
+    targets = f"ci-targets-{uuid4()}"
+    rows = [(targets, "a", {"lead": 1}), (targets, "b", {"lead": 2})]
+    expected = {(guards, "approval"): {"revision": 1}, (guards, "restriction"): None}
+    try:
+        # Each attempt uses the same earlier observation, even if another writer changed it.
+        for approval, restriction in (({"revision": 2}, None), (None, None), ({"revision": 1}, {})):
+            for key, value in (("approval", approval), ("restriction", restriction)):
+                if value is None:
+                    store.delete(guards, key)
+                else:
+                    store.put(guards, key, value)
+            assert store.insert_snapshots(rows, expected=expected) is False
+            assert store.list_namespace(targets) == []
+            assert store.get(guards, "approval") == approval
+            assert store.get(guards, "restriction") == restriction
+
+        store.put(guards, "approval", {"revision": 1})
+        store.delete(guards, "restriction")
+        assert store.insert_snapshots(rows, expected=expected) is True
+        assert store.insert_snapshots(rows, expected=expected) is False
+        conflict = [(targets, "c", {"lead": 3}), (targets, "a", {"lead": 4})]
+        assert store.insert_snapshots(conflict, expected=expected) is False
+        assert store.get_many(targets, ["a", "b", "c"]) == {"a": {"lead": 1}, "b": {"lead": 2}}
+        assert store.get(guards, "approval") == {"revision": 1}
+        assert store.get(guards, "restriction") is None
+    finally:
+        store.clear_namespace(guards)
+        store.clear_namespace(targets)
+
+
+def test_absent_guard_added_by_another_writer_after_select_blocks_the_batch() -> None:
+    store = DatabaseRuntimeStateStore()
+    engine = get_sync_engine()
+    namespace = f"ci-absence-{uuid4()}"
+
+    def another_writer(conn, cursor, statement, parameters, context, executemany):
+        if "FOR UPDATE" in statement:
+            # Independent transaction between the guard read and the attempted insert.
+            store.put(namespace, "restriction", {"blocked": True})
+
+    event.listen(engine, "after_cursor_execute", another_writer)
+    try:
+        assert not store.insert_snapshots(
+            [(namespace, "lead", {}), (namespace, "receipt", {})],
+            expected={(namespace, "restriction"): None},
+        )
+        assert store.list_namespace(namespace) == [{"blocked": True}]
+    finally:
+        event.remove(engine, "after_cursor_execute", another_writer)
         store.clear_namespace(namespace)
 
 

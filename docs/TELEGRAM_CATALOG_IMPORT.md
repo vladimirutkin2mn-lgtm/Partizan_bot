@@ -41,6 +41,29 @@ existing handles and only inserts research leads. Repeat imports do not
 replace earlier decisions. [Tests](../tests/test_telegram_approved_links.py)
 cover the preview, duplicate, access restriction and native check.
 
+## Private pilot review
+
+The candidate adds a private owner page at `/operator/telegram-candidates`.
+It has no menu entry. Use only with an explicit instruction for the pilot,
+after checking the deployed release and that no search experiment is running.
+Use the pilot owner's existing session on the configured HTTPS origin.
+
+1. Paste the five agreed public channel URLs, one per line. Only the fingerprint
+   of the complete normalized batch is in the code. Keep the list private.
+2. Review the server's decisions against current and historical names and sender
+   restrictions. This step makes no registry changes. If all are skipped, stop.
+3. Verify the version and scope. Check the confirmation box and submit once within
+   ten minutes. A scheduled search lock or changed access can invalidate the review.
+   The transaction stores only new research records, aliases and a count receipt.
+4. After an uncertain response, use a fresh GET on the original path to check the
+   receipt. Do not resubmit. Resolve an inconclusive outcome before doing more work.
+   A code rollback leaves committed data in place. Preserve the receipt.
+
+The route makes no Telegram or model calls. It does not trigger a search, join,
+draft or send. Later ordinary checks may consume existing evaluation budgets.
+Count new eligible Telegram IDs and accessible targets separately from staged rows.
+The route does not accept subsequent batches or authorize external collection.
+
 ## Operator workflow
 
 Start in preview mode (the default):

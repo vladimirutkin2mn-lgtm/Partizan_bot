@@ -145,6 +145,21 @@ def parse_public_catalog(payload: object, *, source: str) -> list[dict]:
     return list(communities.values())
 
 
+def catalog_metadata(item: dict, source: str, timestamp: str) -> dict:
+    return {
+        "handle": item["handle"],
+        "source_type": "CATALOG_UNVERIFIED",
+        "catalog_source": source,
+        "catalog_observed_at": timestamp,
+        "catalog_description": str(item.get("description") or "")[:600],
+        "catalog_evidence_url": str(item.get("source_url") or "")[:320],
+        "native_research_status": "NOT_CHECKED",
+        "community_fit_pass": False,
+        "actionability": "RESEARCH_ONLY",
+        "access_state": "CATALOG_UNVERIFIED",
+    }
+
+
 def import_public_catalog(
     *,
     store: RuntimeStateStore,
@@ -202,18 +217,7 @@ def import_public_catalog(
             if decisions is not None:
                 decisions[handle] = "RESTRICTED"
             continue
-        metadata = {
-            "handle": handle,
-            "source_type": "CATALOG_UNVERIFIED",
-            "catalog_source": source,
-            "catalog_observed_at": timestamp,
-            "catalog_description": str(item.get("description") or "")[:600],
-            "catalog_evidence_url": str(item.get("source_url") or "")[:320],
-            "native_research_status": "NOT_CHECKED",
-            "community_fit_pass": False,
-            "actionability": "RESEARCH_ONLY",
-            "access_state": "CATALOG_UNVERIFIED",
-        }
+        metadata = catalog_metadata({**item, "handle": handle}, source, timestamp)
         title = str(item.get("title") or handle)[:160]
         kind = str(item.get("kind") or "CHANNEL")
         if source in {"approved-links", "tgstat-public"}:

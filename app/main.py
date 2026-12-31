@@ -49,6 +49,7 @@ from app.schemas import (
     ProductIntakeResponse,
     ProductProfileView,
 )
+from app.telegram_candidate_pilot import router as telegram_candidate_router
 from app.telegram_membership_routes import (
     customer_router as customer_telegram_membership_router,
 )
@@ -78,6 +79,7 @@ app.include_router(customer_router)
 app.include_router(customer_account_router)
 app.include_router(workspace_telegram_pool_router)
 app.include_router(searxng_report_router)
+app.include_router(telegram_candidate_router)
 app.include_router(telegram_visual_story_router)
 app.include_router(customer_results_router)
 app.include_router(results_telegram_membership_router)
