@@ -104,6 +104,19 @@
 .channel-manage-meta-preview .meta-preview-link:first-child { border: 1px solid var(--line-strong); border-radius: 7px; padding: 6px 12px; text-decoration: none; }
 .channel-manage-meta-advanced { padding: 16px 0; }
 .channel-manage-meta-advanced summary { color: var(--accent); cursor: pointer; margin-bottom: 10px; }
+/* Reserve the creative's space before it loads so feedback stays in view. */
+#meta-ad-preview article img { aspect-ratio: 1; }
+#meta-ad-preview { padding-top: 0; scroll-padding-top: 6rem; }
+#meta-ad-preview .design-dialog-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin-bottom: 12px;
+  padding: 12px 0;
+  background: white;
+  border-bottom: 1px solid var(--rd-line);
+}
+#meta-ad-preview .design-dialog-head h2 { font-size: clamp(18px, 5vw, 24px); }
 @media (max-width: 600px) {
   .channel-manage-meta select { font-size: 16px; }
   .channel-manage-meta .channel-manage-back, .channel-manage-meta-preview .meta-preview-link { min-height: 44px; }

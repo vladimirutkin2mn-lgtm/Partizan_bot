@@ -184,6 +184,17 @@ def route(req):
             "attempt_id": "22222222-2222-4222-8222-222222222222",
             "expires_at": "2099-01-01T00:00:00Z",
         }]}
+    elif path == "/fixture-meta.svg":
+        req.fulfill(body=mock_story_image("images/a"), content_type="image/svg+xml")
+        return
+    elif path.endswith("/meta/ad-preview"):
+        assert req.request.method == "GET"
+        payload = dict(
+            project_id=project["project_id"], version="synthetic-v1", headline="English conversation",
+            primary_text="A weekly conversation group for new learners. Join us for a practice session.",
+            destination_url="https://example.test", image_url="/fixture-meta.svg",
+            cta_type="LEARN_MORE", placement="BOTH",
+        )
     elif path.endswith("/channels"):
         payload = channels
     elif path.endswith("/product"):
@@ -643,6 +654,8 @@ with sync_playwright() as p:
     for period in data["performance"]["periods"].values():
         period.update(spent_usd=.001, spend_state="OBSERVED")
         period["channels"][0].update(spent_usd=.001)
+        period["daily"][-1].update(spent_usd=.001)
+        assert sum(row["spent_usd"] for row in period["daily"]) == period["spent_usd"]
         period["publications"][0]["preparation_basis"] = dict(
             prepared_at=clock.isoformat(), product_revision_id="synthetic-revision",
             product_facts=dict(description="Saved product facts"),
@@ -932,6 +945,13 @@ with sync_playwright() as p:
     results_period = mobile.locator("#results-period")
     day_detail = mobile.locator("#results-day-readout")
 
+    def assert_chart_on_first_screen():
+        mobile.evaluate("scrollTo(0, 0)")
+        mobile.wait_for_function("scrollY === 0")
+        ticks = chart.locator(".results-chart-tick")
+        bottom = ticks.evaluate_all("els => Math.max(...els.map(el => el.getBoundingClientRect().bottom))")
+        assert ticks.count() and bottom <= nav.bounding_box()["y"], "Chart dates fall below navigation"
+
     def assert_chart_selection_above_ticks():
         selected = chart.locator('[role="radio"][aria-checked="true"]')
         assert selected.count() == 1
@@ -959,6 +979,7 @@ with sync_playwright() as p:
     )
     mobile.get_by_role("heading", name="Publications over time").wait_for()
     assert days.count() == 7
+    assert_chart_on_first_screen()
     days.first.tap()
     assert days.first.get_attribute("aria-checked") == "true"
     assert "publication" in day_detail.inner_text()
@@ -971,6 +992,7 @@ with sync_playwright() as p:
     mobile.locator('.v5-report-period [data-report-period="30"]').tap()
     assert results_period.input_value() == "30"
     assert days.count() == 30
+    assert_chart_on_first_screen()
     for day in (days.first, days.last):
         day.tap()
         assert day.get_attribute("aria-checked") == "true"
@@ -1053,6 +1075,9 @@ with sync_playwright() as p:
     mobile.get_by_role("heading", name="Обзор", exact=True).wait_for()
     trend = mobile.locator("[data-v3-publications-trend]")
     trend.wait_for()
+    assert mobile.locator("#growth-measurement-summary strong").inner_text() == "Нет данных"
+    assert mobile.locator("#growth-daily .v5-plot").count() == 1
+    assert mobile.locator(".workspace-mini-bars").count() == 0
     mobile.screenshot(path=str(OUT / "68-overview-ru.png"))
     trend.tap()
     mobile.get_by_role("heading", name="Результаты", exact=True).wait_for()
@@ -1115,7 +1140,7 @@ with sync_playwright() as p:
         }""")
         labels.sort(key=lambda label: label['buttonLeft'])
         assert len(labels) == 4, labels
-        assert any('На согласование' in label['text'] for label in labels), labels
+        assert any('Согласование' in label['text'] for label in labels), labels
         assert all(label['inside'] and label['height'] >= 44 for label in labels), (width, labels)
         adjacent = zip(labels[:-1], labels[1:], strict=True)
         assert all(right['left'] - left['right'] >= 4 for left, right in adjacent), (width, labels)
@@ -1194,6 +1219,7 @@ with sync_playwright() as p:
     assert_mobile_section('activity', '#workspace-history-filters')
     results_tab.tap()
     assert_mobile_section('results', '#results-chart-bars')
+    assert_chart_on_first_screen()
     assert_chart_selection_above_ticks()
     chart.scroll_into_view_if_needed()
     mobile.screenshot(path=str(OUT / "82-mobile-results-ru-430.png"))
@@ -1257,6 +1283,29 @@ with sync_playwright() as p:
     }""")
     page.screenshot(path=str(OUT / "77-settings-llm-anchor.png"))
 
+    # A connection response arriving after navigation expands the form above the
+    # desktop chart. Scroll anchoring must not push the requested goal off screen.
+    goal_page = browser.new_page(viewport={"width": 1365, "height": 740})
+    goal_page.route("**/*", route)
+    goal_reads = []
+    goal_page.route("**/project-1/results-connection", lambda req: goal_reads.append(req))
+    goal_page.goto("https://partizan.test/workspace?project=project-1#/results/connect?period=30")
+    goal_page.wait_for_function("""() => {
+        const card = document.getElementById('results-connection');
+        return card.open && scrollY > 0 && card.getBoundingClientRect().top >= 0;
+    }""")
+    assert len(goal_reads) == 1 and goal_reads[0].request.method == "GET"
+    goal_reads[0].fulfill(json={
+        "product_id": "demo-product", "asset_type": "website", "event_type": "SIGNUP",
+        "status": "awaiting_test", "product_destination": {"kind": "bot", "address": "t.me/demo_bot"},
+    })
+    goal_page.locator("#rc-product-link").wait_for()
+    goal_page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+    assert goal_page.locator("#results-connection > summary").bounding_box()["y"] >= 0
+    assert goal_page.locator("#rc-asset").bounding_box()["y"] >= 0
+    assert goal_page.locator("#results-period").input_value() == "30"
+    goal_page.close()
+
     # Meta is preparation-only in this fixture. Entering or leaving its
     # focused settings must not prepare an ad, mutate placements or launch.
     channels.append(dict(
@@ -1288,6 +1337,23 @@ with sync_playwright() as p:
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), width
     page.set_viewport_size({"width": 390, "height": 844})
     page.screenshot(path=str(OUT / "79-meta-focused-mobile-ru.png"), full_page=True)
+    # A focused off-screen field is insufficient. Keep Save and Close visible as well.
+    for width in (320, 390):
+        page.set_viewport_size({"width": width, "height": 620})
+        opener = meta_settings.locator("[data-preview-feedback]").first
+        opener.click()
+        page.wait_for_function("""() => {
+            const modal = document.getElementById('meta-ad-preview');
+            const input = modal.querySelector('textarea');
+            const close = modal.querySelector('[data-preview-close]').getBoundingClientRect();
+            const save = modal.querySelector('form button').getBoundingClientRect();
+            const bounds = modal.getBoundingClientRect();
+            return document.activeElement === input && close.top >= bounds.top &&
+                input.getBoundingClientRect().top >= close.bottom && save.bottom <= bounds.bottom;
+        }""")
+        page.screenshot(path=str(OUT / f"89-feedback-ru-{width}.png"))
+        page.keyboard.press("Escape")
+        assert opener.evaluate("button => document.activeElement === button")
     meta_settings.locator("[data-meta-manage-back]").click()
     assert not meta_settings.is_visible()
     assert meta_card.is_visible()

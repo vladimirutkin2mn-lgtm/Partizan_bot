@@ -60,6 +60,41 @@ test('Meta preview opens an existing creative and saves optional feedback agains
   assert.match(ui.dialog.textContent, /Feedback saved/);
 });
 
+for (const direct of [true, false]) {
+  test(`Meta feedback focuses and reveals the form once via ${direct ? 'direct link' : 'preview disclosure'}`, async t => {
+    const ui = setup(t, () => draft);
+    const details = ui.dialog.querySelector('details');
+    const form = details.querySelector('form');
+    const note = form.elements.feedback;
+    let reveals = 0;
+    form.scrollIntoView = () => { reveals++; };
+    const toggled = new Promise(resolve => details.addEventListener('toggle', resolve, {once: true}));
+    ui.trigger.dataset.metaAdPreview = 'view';
+    if (direct) ui.trigger.dataset.previewFeedback = '';
+    ui.trigger.click();
+    if (!direct) {
+      await settle();
+      assert.equal(details.open, false);
+      assert.equal(reveals, 0);
+      details.querySelector('summary').click();
+    }
+    await toggled;
+    assert.equal(ui.d.activeElement, note);
+    assert.equal(reveals, 1);
+    assert.equal(form.querySelector('button').disabled, true);
+    const feed = ui.dialog.querySelector('[data-preview-feed=FACEBOOK]');
+    feed.focus();
+    feed.click();
+    ui.dialog.querySelector('img').dispatchEvent(new ui.w.Event('load'));
+    await settle();
+    assert.equal(ui.d.activeElement, feed);
+    assert.equal(reveals, 1);
+    ui.dialog.dispatchEvent(new ui.w.Event('cancel', {cancelable: true}));
+    assert.equal(ui.d.activeElement, ui.trigger);
+    assert.deepEqual(ui.calls, [{url: base, method: 'GET', body: undefined}]);
+  });
+}
+
 test('Viewing a missing draft only prepares when explicitly enabled and the returned project must match', async t => {
   const ui = setup(t, c => c.method === 'GET' ? null : {...draft, project_id: 'another-project'});
   ui.trigger.dataset.metaAdPreview = 'view';

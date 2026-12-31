@@ -660,7 +660,12 @@
       const state = canReviewNow(first) ? reviewText('Needs your review', 'На согласование') : reviewText(...queueState(first));
       homeReview.dataset.reviewReady = String(canReviewNow(first));
       homeReview.setAttribute('aria-label', state);
-      setText($('workspace-next-review-label'), state);
+      const counts = [
+        ready && reviewText(`Ready for review · ${ready}`, `На согласование · ${ready}`),
+        waiting && reviewText(`Waiting · ${waiting}`, `На проверке · ${waiting}`),
+        preview && reviewText(`Preview only · ${preview}`, `Для просмотра · ${preview}`),
+      ].filter(Boolean);
+      setText($('workspace-next-review-label'), canReviewNow(first) ? counts.join('   •   ') : state);
       setText($('workspace-next-review-title'), queueTitle(first));
       const group = window.PartizanChannels?.groupLabel?.(first, queueTitle(first));
       setText($('workspace-next-review-context'), [group, context(first)].filter(Boolean).join(' · '));

@@ -102,6 +102,16 @@
     return '';
   }
 
+  // Connection events include earlier periods and goals outside the report's
+  // metric set. Show the goal without treating those events as period results.
+  function overviewGoal(status, review = false) {
+    const label = $('overview-goal-status');
+    if (!label) return;
+    label.textContent = status;
+    label.nextElementSibling.textContent = review
+      ? tr('Review goal →', 'Проверить цель →') : tr('Tracking details →', 'Об отслеживании →');
+  }
+
   function presentScope() {
     const alert = $('workspace-goal-warning');
     alert.hidden = true;
@@ -126,7 +136,10 @@
     }
     openMeta.textContent = staleDraft ? tr('Open Meta settings', 'Открыть настройки Meta')
       : tr('Open Meta draft', 'Открыть черновик Meta');
-    if (scope.hidden) return;
+    if (scope.hidden) {
+      overviewGoal(!saved && attempted ? tr('Goal unavailable.', 'Цель недоступна.') : '');
+      return;
+    }
     const product = saved.product_destination || describeDestination(projectUrl(project));
     $('rc-product-link').textContent = destinationLabel(product);
     $('rc-meta-draft').hidden = !metaDraft && !staleDraft;
@@ -167,9 +180,14 @@
       const reason = productMismatch && saved.asset_type === 'website'
         ? tr('The product link opens Telegram.', 'Ссылка на продукт ведёт в Telegram.')
         : productMismatch || mismatch;
+      overviewGoal($('rc-saved-goal').textContent + '. ' + reason, true);
       alert.querySelector('p').textContent = $('rc-saved-goal').textContent + '. ' + reason
         + tr(' This affects result tracking. Draft readiness is shown separately in the review queue.',
           ' Это влияет на учёт результатов. Готовность каждого текста показана в очереди согласования.');
+    } else {
+      const goal = $('rc-saved-goal').textContent;
+      overviewGoal(saved.status === 'receiving'
+        ? goal + tr(' · Source sending events', ' · Источник передаёт события') : goal, !saved.asset_type);
     }
     const notice = $('rc-mismatch');
     notice.hidden = !mismatch;
@@ -371,7 +389,11 @@
         return;
       }
       notice(error.name === 'AbortError' ? 'The request timed out. Refresh the connection status to check the result.' : error.message);
-      if (!saved) { $('rc-retry').hidden = false; summary('Connection status could not be read.'); }
+      if (!saved) {
+        $('rc-retry').hidden = false;
+        summary('Connection status could not be read.');
+        presentScope();
+      }
     } finally { if (current(revision)) setBusy(false); }
   }
   const load = () => {
@@ -409,6 +431,8 @@
     if (card.open) {
       if (saved) installConnectors();
       else if (!loading) load();
+      // Opening from Overview or a deep link can put the form below the chart.
+      if (visible()) card.scrollIntoView?.({block:'start', behavior:'instant'});
     } else {
       connectorVersion++;
       $('rc-connectors').replaceChildren();
