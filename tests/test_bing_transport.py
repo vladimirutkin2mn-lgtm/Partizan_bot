@@ -207,7 +207,9 @@ def google():
             return "checked"
 
     class Processor:
-        engine = SimpleNamespace(name="google")
+        engine = SimpleNamespace(
+            name="google", response_dom=lambda reply: ElementTree.fromstring(reply.content.lstrip())
+        )
 
         def _search_basic(self, query, params):
             for _ in range(2 if web.repeat else 1):
@@ -297,6 +299,7 @@ def test_google_trace_distinguishes_anchors_cards_results_and_suggestions(google
                 {"suggestion": "REDACT_ME"}]
     assert web.compare()["google_trace"] == {
         "http_status": 200, "request_q": "SAME", "lr_present": False, "hl": "en",
+        "html_status": "OK",
         "page_q": "SAME", "html_tme": 4, "html_card_tme": 2, "parsed_count": 2, "parsed_tme": 1,
     }
     assert calls == ["GET"]
@@ -306,14 +309,59 @@ def test_google_observes_actual_url_and_omits_missing_evidence(google):
     web, _, _ = google
     web.effective_url = "https://www.google.com/search?q=different&hl=ru&lr="
     web.page = "<malformed>"
-    web.rows = []
+    web.rows = web.ordered = [{"url": "https://t.me/books"}]
     assert web.compare()["google_trace"] == {
         "http_status": 200, "request_q": "DIFFERENT", "lr_present": True, "hl": "ru",
-        "parsed_count": 0, "parsed_tme": 0,
+        "parsed_count": 1, "parsed_tme": 1, "html_status": "PARSE_ERROR",
     }
-    web.page = "x" * 2_100_000
+    web.page = "<html/>".ljust(2 * 1024 * 1024)
     web.effective_url = "https://foreign.example/search?q=different"
-    assert web.compare()["google_trace"] == {"http_status": 200, "parsed_tme": 0, "parsed_count": 0}
+    assert web.compare()["google_trace"] == {
+        "http_status": 200, "parsed_tme": 1, "parsed_count": 1, "html_status": "OK",
+        "page_q": "UNKNOWN", "html_tme": 0, "html_card_tme": 0,
+    }
+    web.page += " "
+    page = web.compare()
+    assert page["results"] == web.ordered
+    assert page["google_trace"] == {
+        "http_status": 200, "parsed_tme": 1, "parsed_count": 1, "html_status": "TOO_LARGE",
+    }
+
+
+def test_google_trace_uses_engine_dom_for_leading_xml(google):
+    web, _, calls = google
+    web.page = (
+        '  <?xml version="1.0" encoding="utf-8"?><html><textarea name="q">PHRASE</textarea>'
+        '<div class="zMzFAb"><a class="fuLhoc" href="https://t.me/books"/>'
+        '<span class="CVA68e">REDACT_ME</span></div></html>'
+    )
+    web.rows = web.ordered = [{"url": "https://t.me/books"}]
+    page = web.compare()
+    assert page["results"] == web.ordered
+    assert page["google_trace"] == {
+        "http_status": 200, "request_q": "SAME", "lr_present": False, "hl": "en",
+        "html_status": "OK", "page_q": "SAME", "html_tme": 1, "html_card_tme": 1,
+        "parsed_count": 1, "parsed_tme": 1, "origins": ["DIRECT"],
+    }
+    assert calls == ["GET"]
+
+
+def test_google_link_limit_keeps_parsed_results_without_partial_html_evidence(google, monkeypatch):
+    monkeypatch.setattr("infra.searxng.bing_transport._MAX_LINKS", 1)
+    web, _, calls = google
+    web.page = (
+        '<html><textarea name="q">PHRASE</textarea>'
+        '<div class="zMzFAb"><a class="fuLhoc" href="https://t.me/books"/>'
+        '<span class="CVA68e">REDACT_ME</span></div><a href="https://t.me/books"/></html>'
+    )
+    web.rows = web.ordered = [{"url": "https://t.me/books"}]
+    page = web.compare()
+    assert page["results"] == web.ordered
+    assert page["google_trace"] == {
+        "http_status": 200, "request_q": "SAME", "lr_present": False, "hl": "en",
+        "html_status": "LINK_LIMIT", "parsed_count": 1, "parsed_tme": 1,
+    }
+    assert calls == ["GET"]
 
 
 def test_google_card_origins_follow_exact_serialized_results_after_sorting_and_merging(google):

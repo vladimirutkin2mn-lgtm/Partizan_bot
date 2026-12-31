@@ -53,7 +53,17 @@ async def simulated(self, method, url, **kwargs):
                 '<div class="zMzFAb"><a href="https://example.org/?q=https%3A%2F%2Ft.me%2Fnestedbooks" '
                 'class="fuLhoc"><span class="CVA68e">Nested books</span></a></div>'
             )
+        if query == 'site:t.me/s/ "Wrapped"':
+            page = "".join(
+                f'<div class="zMzFAb"><a href="/url?url=https%3A%2F%2Ft.me%2Fbooks{i}" class="fuLhoc">'
+                f'<span class="CVA68e">Books {i}</span></a>'
+                f'<span class="FrIlee"><span class="fYyStc">Review {i}</span></span></div>'
+                for i in range(10)
+            )
     response.content = f"<html><body>{page}</body></html>".encode()
+    if parts.hostname == "www.google.com" and query == 'site:t.me/s/ "Книги"':
+        # The pinned Google parser accepts this declaration, SXNG_Response.html() does not.
+        response.content = b'<?xml version="1.0" encoding="utf-8"?>' + response.content
     return response
 
 
@@ -93,6 +103,7 @@ def check():
         assert params["adtest"] == ["on", "preview"] and "start" not in params
         assert page["google_trace"] == {
             "request_q": "SAME", "page_q": "SAME", "http_status": 200, "lr_present": False, "hl": language,
+            "html_status": "OK",
             "html_tme": 4, "html_card_tme": 3, "parsed_count": 2, "parsed_tme": 2,
             "origins": ["DIRECT" if row["url"].endswith("/2") else "GOOGLE" for row in page["results"]],
         }
@@ -112,19 +123,30 @@ def check():
     assert calls[4:] == [("www.google.com", nested)]
     assert page["results"][0]["url"] == "https://t.me/nestedbooks"
     trace = page["google_trace"]
+    assert trace["html_status"] == "OK"
     assert trace["html_tme"] == trace["html_card_tme"] == 0 and trace["parsed_tme"] == 1
     assert trace["origins"] == ["QUERY"]
+    # Unlike q, url survives in a relative path. SearXNG supplies a scheme, but no host.
+    wrapped = 'site:t.me/s/ "Wrapped"'
+    page = client.post(path, data={**form, "q": wrapped}).get_json()
+    assert calls[5:] == [("www.google.com", wrapped)]
+    assert [(r["url"], r["title"], r["content"]) for r in page["results"]] == [
+        (f"http:///url?url=https%3A%2F%2Ft.me%2Fbooks{i}", f"Books {i}", f"Review {i}") for i in range(10)
+    ]
+    trace = page["google_trace"]
+    assert trace["html_status"] == "OK" and trace["parsed_count"] == 10
+    assert trace["html_tme"] == trace["html_card_tme"] == trace["parsed_tme"] == 0
     # A partial page or redirect is not an empty search. Never follow it.
     status = 307
     partial = client.post(path, data=form).get_json()
     assert partial["unresponsive_engines"] and not partial["results"]
     assert partial["google_trace"]["http_status"] == 307 and "html_tme" not in partial["google_trace"]
-    assert calls[5:] == [("www.google.com", phrase)]
+    assert calls[6:] == [("www.google.com", phrase)]
     status = 200
     disconnect = True
     failed = client.post(path, data=form).get_json()
     assert failed["unresponsive_engines"] and not failed["results"]
-    assert "google_trace" not in failed and calls[6:] == [("www.google.com", phrase)]
+    assert "google_trace" not in failed and calls[7:] == [("www.google.com", phrase)]
     print("Offline transport and selection checks passed")
 
 

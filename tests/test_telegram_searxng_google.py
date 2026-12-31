@@ -21,7 +21,7 @@ from app import telegram_source_check as command
 from app.config import get_settings
 from app.database_advisory_lock import runtime_advisory_lock
 from app.telegram_searxng import SEARXNG_RUN, SEARXNG_SERVICE
-from app.telegram_searxng_client import SearxngClient
+from app.telegram_searxng_client import SearxngClient, _extract, clean_google_trace
 from app.telegram_searxng_google import GOOGLE_PAGES, search
 from app.telegram_searxng_operator import PAGES, RECEIPTS, read_attempts
 from tools.telegram_source_summary import summary
@@ -310,3 +310,95 @@ async def test_interrupted_worker_holds_the_only_slot(work, pilot_client, monkey
     _elapsed(c)
     assert (await search(c.store, code, execute=True, run_id="164"))["state"] == "REPLAYED"
     assert f"en · {QUERY} · UNKNOWN" in _list(pilot_client) and len(c.web) == 1
+
+
+async def test_google_invalid_addresses_explained_in_private_report(work, pilot_client, monkeypatch):
+    cases = (
+        ("http:///url?url=https%3A%2F%2Ft.me%2Fhiddenlink", "WRAPPER_URL"),
+        ("/url?q=hiddenlink", "WRAPPER_Q"),
+        ("http://t.me/s/hiddenlink", "HTTP_TELEGRAM"),
+        ("//other.example/hiddenlink", "NO_SCHEME"),
+        ("tg://resolve?domain=hiddenlink", "SCHEME"),
+        ("https://t.me:443/hiddenlink", "AUTHORITY"),
+        ("https://t.me/x?hiddenlink", "HANDLE"),
+        ("https://t.me/hiddenlink/wrong", "PATH"),
+        ("https://t.me/hiddenlink\n", "CONTROL"),
+        ("https://t.me/hiddenlink?" + "x" * 2048, "TOO_LONG"),
+    )
+
+    def reply(req):
+        work.web.append(req.url.path)
+        rows = [
+            {"engine": "google", "url": url, "title": f"Книги {i}",
+             "content": f"Глава {i} https://t.me/+hiddenlink"}
+            for i, (url, _) in enumerate(cases, 1)
+        ]
+        return httpx.Response(200, json={
+            "query": QUERY, "unresponsive_engines": [], "results": rows,
+            "google_trace": {"request_q": "SAME", "lr_present": False, "http_status": 200,
+                             "html_status": "OK", "html_tme": 0, "html_card_tme": 0, "page_q": "SAME"},
+        })
+
+    monkeypatch.setattr(probe, "SearxngClient", lambda: SearxngClient(httpx.MockTransport(reply)))
+    code = _code(pilot_client)
+    assert await search(work.store, code, execute=True, run_id="810") == {
+        "state": "COMPLETED", "reason": None, "checked": 10, "found": 0,
+    }
+    saved = work.store.get(GOOGLE_PAGES, work.key)
+    google = saved["attempts"][0]["google"]
+    assert google["links"] == [None] * 10
+    assert "hiddenlink" not in str(work.store._payloads)
+    assert [item.get("url_issue") for item in google["positions"]] == [issue for _, issue in cases]
+    report = pilot_client.get(PATH + "?google=810").text
+    assert "Разбор HTML · выполнен" in report and "в HTML · 0" in report
+    assert "hiddenlink" not in report and report.count("(INVALID)") == 10
+    for rank, (block, (_, issue)) in enumerate(zip(report.split("Google #")[1:], cases, strict=True), 1):
+        assert block.startswith(f"{rank} · Книги {rank}\n")
+        assert f"Описание · Глава {rank}" in block and f"({issue})" in block
+
+    # Recheck retained data, including old rows lacking any detail and a damaged receipt.
+    legacy, forged, injected = google["positions"][:3]
+    legacy.clear()
+    legacy.update(rank=1, reason="INVALID")
+    forged.update(url_issue=["hiddenlink"], title="hiddenlink")
+    injected.update(url="https://t.me/hiddenlink", title="hiddenlink")
+    google["positions"][3].update(snippet="https://t.me/+hiddenlink", content="hiddenlink")
+    google["positions"][4].update(title="Клуб 8–999–111–22–33", snippet="Код доступа 4321")
+    google["trace"].update(html_status="PARSE_ERROR", origins=["DIRECT"] * 10)
+    work.store.put(GOOGLE_PAGES, work.key, saved)
+    report = pilot_client.get(PATH + "?google=810").text
+    assert "hiddenlink" not in report and "Детали адреса · нет данных" in report
+    assert "999" not in report and "4321" not in report
+    assert "Разбор HTML · ошибка" in report and "в HTML · нет данных" in report
+    assert "Книги 10" in report and "Книги 1\n" not in report
+    assert (await search(work.store, code, execute=True, run_id="810"))["state"] == "REPLAYED"
+    assert work.web == ["/partizan/google-compare-no-lr"]
+    assert not work.provider.calls and not work.transport.calls and not work.catalog.called
+
+
+@pytest.mark.parametrize(("url", "issue"), [
+    ("https://[", "AUTHORITY"), ("https://bad@t.me/bookshelf", "AUTHORITY"),
+    ("https://t.me/s/missing__name", "HANDLE"), ("https://t.me/bookshelf/0", "PATH"),
+    ("https:///unknown", "NO_HOST"), ("http://example.org/", "HTTP"),
+    ("http:///url?url=redacted&q=redacted", "WRAPPER"), ("https://t.me/with space", "SEPARATOR"),
+])
+def test_invalid_diagnostics_are_google_only(url, issue):
+    response = {"results": [{"url": url, "title": "Books"}]}
+    normal = _extract(response, web=False, capture=True)
+    google = _extract(response, web=False, capture=True, google=True)
+    assert normal.rows == [{"rank": 1, "reason": "INVALID"}] and normal.previews == [{"rank": 1}]
+    assert google.rows == [{**normal.rows[0], "url_issue": issue}]
+    assert google.previews == [{"rank": 1, "title": "Books"}]
+    assert normal.handles == google.handles == ()
+
+
+def test_google_html_status_preserves_legacy_and_discards_inconsistent_counters():
+    legacy = {"http_status": 200, "html_tme": 0, "html_card_tme": 0, "page_q": "SAME", "parsed_tme": 2}
+    assert clean_google_trace(legacy) == legacy
+    for status in ("LINK_LIMIT", "PARSE_ERROR", "TOO_LARGE"):
+        clean = clean_google_trace({**legacy, "html_status": status, "origins": ["DIRECT"]})
+        assert clean == {"http_status": 200, "html_status": status, "parsed_tme": 2}
+        assert clean_google_trace(clean) == clean
+    for status in ("OK", "unknown", [], None):
+        clean = clean_google_trace({**legacy, "html_status": status, "html_tme": False})
+        assert clean == {"http_status": 200, "parsed_tme": 2}

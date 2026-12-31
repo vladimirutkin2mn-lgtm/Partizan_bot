@@ -84,6 +84,18 @@ def clean_google_trace(raw) -> dict:
     for key in ("html_card_tme", "parsed_count"):
         if type(raw.get(key)) is int and 0 <= raw[key] <= 10000:
             out[key] = raw[key]
+    if "html_status" in raw:
+        # Old adapters emitted counters without a status. A failed new probe must
+        # never display partial counters (including a misleading zero) or origins.
+        status = raw["html_status"]
+        if (status == "OK" and out.get("http_status") == 200
+                and "html_tme" in out and "html_card_tme" in out):
+            out["html_status"] = status
+        else:
+            for key in ("html_tme", "html_card_tme", "page_q", "origins"):
+                out.pop(key, None)
+            if out.get("http_status") == 200 and status in ("TOO_LARGE", "PARSE_ERROR", "LINK_LIMIT"):
+                out["html_status"] = status
     return out
 
 
@@ -215,6 +227,44 @@ def _address(url: str) -> tuple[str, str | None, str | None]:
     return "CANDIDATE", handle, "https://t.me/" + match["path"].lower()
 
 
+def _invalid_url_issue(url: str) -> str:
+    """Describe the rejected SearXNG value without following or persisting any part of it."""
+    if len(url) > 2048:
+        return "TOO_LONG"
+    if not url.isprintable():
+        return "CONTROL"
+    if url != url.strip() or "\\" in url or " " in url:
+        return "SEPARATOR"
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "AUTHORITY"
+    # Relative /url?... can come back from SearXNG as http:///url?...
+    # Describe only the shape. Neither the provider nor the destination is proven.
+    if not parts.netloc and parts.path == "/url":
+        keys = {pair.partition("=")[0] for pair in parts.query.split("&")}
+        if "url" in keys and "q" not in keys:
+            return "WRAPPER_URL"
+        if "q" in keys and "url" not in keys:
+            return "WRAPPER_Q"
+        return "WRAPPER"
+    if not parts.scheme:
+        return "NO_SCHEME"
+    if parts.scheme not in ("https", "http"):
+        return "SCHEME"
+    if not parts.netloc:
+        return "NO_HOST"
+    if parts.scheme == "http":
+        return "HTTP_TELEGRAM" if parts.netloc.lower() in ("t.me", "telegram.me") else "HTTP"
+    if parts.netloc.lower() not in ("t.me", "telegram.me"):
+        return "AUTHORITY"
+    path = parts.path.lower().removeprefix("/").removeprefix("s/")
+    handle = path.partition("/")[0]
+    if not _HANDLE.fullmatch(handle) or "__" in handle or handle.endswith("_"):
+        return "HANDLE"
+    return "PATH"
+
+
 def public_handle(url: object) -> str | None:
     """On the read path accept only the exact canonical form emitted on the write path."""
     if not isinstance(url, str) or len(url) > 64:
@@ -265,7 +315,7 @@ def snippet_links(content: object):
             yield token
 
 
-def _extract(data: dict, *, web: bool, capture: bool = False) -> SearxngEvidence:
+def _extract(data: dict, *, web: bool, capture: bool = False, google: bool = False) -> SearxngEvidence:
     direct, snippets, rows = {}, {}, []
     results = data["results"]
     for rank, row in enumerate(results[:_MAX_ROWS], 1):
@@ -290,6 +340,8 @@ def _extract(data: dict, *, web: bool, capture: bool = False) -> SearxngEvidence
                 rows.append({"rank": rank, "reason": "NO_PUBLIC_LINK"})
         else:
             rows.append(_add(direct, rank, url))
+        if google and capture and not web and rows[-1]["reason"] == "INVALID":
+            rows[-1]["url_issue"] = _invalid_url_issue(url)
 
     # A later direct hit wins over an earlier snippet, including in the evidence.
     for handle, item in snippets.items():
@@ -302,10 +354,14 @@ def _extract(data: dict, *, web: bool, capture: bool = False) -> SearxngEvidence
     previews = []
     if capture:
         # The private formatter reuses this module's Telegram URL checks.
-        from app.telegram_searxng_preview import capture_preview
+        from app.telegram_searxng_preview import capture_preview, rejected_preview
 
         try:
-            previews = [capture_preview(row, i) for i, row in enumerate(results[:_MAX_ROWS], 1)]
+            invalid = {item["rank"] for item in rows if "url_issue" in item}
+            previews = [
+                rejected_preview(row, i) if i in invalid else capture_preview(row, i)
+                for i, row in enumerate(results[:_MAX_ROWS], 1)
+            ]
         except Exception:
             # An optional excerpt failure must not discard the already selected communities.
             # Do not log untrusted response data or substitute an empty search result.
@@ -364,7 +420,7 @@ class SearxngClient:
                     not isinstance(row, dict) or row.get("engine") != engine for row in payload["results"]
                 )):
                     raise SearxngError("INVALID_RESPONSE")
-                evidence = _extract(payload, web=web, capture=capture)
+                evidence = _extract(payload, web=web, capture=capture, google=engine == "google")
                 if engine == "google":
                     return replace(evidence, google_trace=clean_google_trace(trace))
                 return replace(evidence, bing_trace=clean_trace(trace)) if trace else evidence
