@@ -980,7 +980,7 @@
   "Review only": "Только просмотр",
   "Review prepared clarification": "Проверить уточнение",
   "Review product & sources →": "Посмотреть продукт и источники →",
-  "Review queue": "На согласование",
+  "Review queue": "Согласование",
   "Review the account permission in Publishing & limits.": "Проверьте разрешение аккаунта в разделе «Публикации и ограничения».",
   "Review the prepared product details below to finish setup.": "Проверьте подготовленные сведения о продукте, чтобы завершить настройку.",
   "Review the product basis before treating the audience or approach below as current. Historical actions keep their own saved basis.": "Проверьте описание продукта: от него зависят гипотезы об аудитории и подход к публикациям. Для прежних действий сохранены версии, действовавшие на тот момент.",

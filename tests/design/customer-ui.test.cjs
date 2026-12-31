@@ -2343,7 +2343,9 @@ test('Overview opens the publication chart independently of customer attribution
   const period = d.getElementById('growth-period-select');
   period.value = '30'; period.dispatchEvent(new w.Event('change', {bubbles:true}));
   const trend = d.querySelector('[data-v3-publications-trend]');
-  assert.equal(trend.querySelectorAll('.workspace-mini-bars i').length, 30);
+  assert.equal(trend.hidden, false);
+  assert.equal(d.querySelector('.workspace-mini-bars'), null);
+  assert.equal(d.querySelector('#growth-daily input').max, '29');
   trend.click(); await flush();
   assert.equal(w.location.hash, '#/results?period=30');
   assert.equal(d.getElementById('results-chart-publications').getAttribute('aria-pressed'),'true');
@@ -3305,6 +3307,62 @@ test('budget settings keep the launch limit accessible when the results view is 
   assert.equal(editor.open,false);assert.deepEqual(mutations(ui),[]);
 });
 
+test('overview keeps cumulative goal events distinct from the period and unknown spend', async t => {
+  const data = acquisitionFixture();
+  Object.assign(data.performance.periods['7'], {spend_state:'UNAVAILABLE', spent_usd:0});
+  const ui = await open('/workspace', {fixture:data, respond(call) {
+    if (call.url === rcUrl) return {...rcInitial, asset_type:'bot', event_type:'ACTIVATED', status:'receiving',
+      product_destination:{kind:'bot',address:'t.me/example_bot'}, bot_url:'https://t.me/example_bot', live_count:32};
+  }}); t.after(ui.close);
+  const {d} = ui;
+  const summary = d.querySelector('.growth-summary');
+  assert.equal(summary.firstElementChild.id, 'growth-measurement-summary');
+  assert.equal(summary.querySelector('strong').textContent, 'No data');
+  assert.match(summary.textContent, /First activation.*Source sending events/);
+  assert.doesNotMatch(summary.textContent, /no recorded events|32/);
+  assert.equal(d.getElementById('growth-customers').textContent, '12');
+  assert.equal(d.getElementById('growth-spend').textContent, '—');
+  assert.equal(d.querySelector('.growth-budget').classList.contains('wallet-duplicate'), true);
+  openResults(ui); await flush();
+  assert.equal(d.getElementById('rc-period-context').hidden, false);
+  assert.equal(d.getElementById('results-connection').previousElementSibling.className, 'v5-results-chart');
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('a live connection alone cannot confirm the selected goal or populate the period', async t => {
+  const ui = await open('/workspace', {fixture:acquisitionFixture(), respond(call) {
+    if (call.url === rcUrl) return {...rcInitial, asset_type:'website', event_type:'SIGNUP', status:'receiving',
+      product_destination:{kind:'website',address:'example.test'}, live_count:0};
+  }}); t.after(ui.close);
+  const summary = ui.d.querySelector('.growth-summary');
+  assert.match(summary.textContent, /Sign-up.*Source sending events/);
+  assert.doesNotMatch(summary.textContent, /Goal events received/);
+  assert.equal(summary.querySelector('strong').textContent, 'No data');
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
+test('consecutive identical checks collapse without losing times or exposing internal reasons', async t => {
+  const data = acquisitionFixture();
+  data.autopilot.recent_decisions = ['internal-A','internal-A','internal-B','internal-A'].map((reason, i) => ({
+    kind:'LAUNCH', outcome:'BLOCKED', reasons:[reason], recorded_at:`2026-11-26T16:0${4-i}:00Z`,
+  }));
+  const ui = await open('/workspace', {fixture:data}); t.after(ui.close);
+  const panel = ui.d.getElementById('activity-timeline');
+  const checks = [...panel.querySelectorAll('li')].filter(li => li.textContent.includes('Launch decision recorded'));
+  assert.equal(checks.length, 3);
+  const group = checks[0].querySelector('details');
+  assert.equal(group.open, false);
+  assert.match(group.querySelector('summary').textContent, /2 total/);
+  group.open = true;
+  assert.deepEqual([...checks[0].querySelectorAll('time')].map(el => el.dateTime),
+    ['2026-11-26T16:04:00.000Z', '2026-11-26T16:03:00.000Z']);
+  assert.doesNotMatch(panel.textContent, /internal-/);
+  assert.deepEqual(mutations(ui), []);
+  assert.deepEqual(ui.errors, []);
+});
+
 test('an empty overview week has a compact publication state and a read-only month shortcut', async t => {
   const data = acquisitionFixture();
   const week = data.performance.periods['7'];
@@ -3314,10 +3372,10 @@ test('an empty overview week has a compact publication state and a read-only mon
     daily:week.acquisition.daily.map(day => ({...day, count:0}))};
   const ui = await open('/workspace', {query:'?project=project-1', fixture:data}); t.after(ui.close);
   const hero = ui.d.getElementById('workspace-outcome-hero');
-  const trend = ui.d.getElementById('workspace-overview-chart-slot');
+  const trend = ui.d.querySelector('[data-v3-publications-trend]');
   assert.equal(hero.hasAttribute('data-empty-publications'), true);
   assert.equal(trend.hidden, true);
-  const month = hero.querySelector('[data-overview-month]');
+  const month = ui.d.querySelector('#workspace-outcome-receipt [data-overview-month]');
   month.focus();
   month.click();
   assert.equal(ui.d.getElementById('growth-period-select').value, '30');
@@ -3355,7 +3413,7 @@ test('overview reuses channel statuses and shows a reached limit separately from
   assert.match(ui.d.getElementById('growth-balance-note').textContent, /\$61\.60 in the wallet/);
   const notice = ui.d.getElementById('workspace-owner-action');
   assert.equal(notice.hidden, false);
-  assert.equal(notice.nextElementSibling.id, 'workspace-outcome-hero');
+  assert.equal(notice.previousElementSibling.id, 'workspace-outcome-hero');
   assert.match(notice.textContent, /Launch spending limit reached/);
   notice.querySelector('button').click();
   assert.equal(ui.d.getElementById('workspace-spending-limit').open, true);
@@ -3403,6 +3461,12 @@ test('Results pairs a current Meta draft and product with the saved goal and cle
   const el = id => ui.d.getElementById(id);
   assert.equal(el('workspace-goal-warning').hidden, false);
   assert.match(el('workspace-goal-warning').textContent, /product link opens Telegram/);
+  const status = el('workspace-outcome-hero').querySelector('#overview-goal-status');
+  assert.match(status.textContent, /Website · Sign-up.*product link opens Telegram/);
+  status.nextElementSibling.click(); await flush();
+  assert.equal(el('results-connection').open, true);
+  assert.equal(ui.d.activeElement, el('results-connection').querySelector('summary'));
+  assert.deepEqual(mutations(ui), []);
   ui.d.querySelector('[data-workspace-section="review"]').click(); await flush();
   el('workspace-goal-warning').querySelector('button').click(); await flush();
   assert.equal(el('results-connection').open, true);
@@ -3438,8 +3502,9 @@ test('Results pairs a current Meta draft and product with the saved goal and cle
   assert.deepEqual(ui.errors, []);
 });
 
-test('only a reviewable draft appears ahead of the overview results', async t => {
+test('overview leads with the period and keeps a reached limit alongside reviewable drafts', async t => {
   const data = acquisitionFixture(); data.autopilot.autopilot_status = 'ACTIVE';
+  Object.assign(data.autopilot.growth_balance, {launch_limit_usd:10, launch_limit_remaining_usd:0, spendable_usd:0});
   const waiting = {action_id:'waiting', action_status:'PREPARED', platform:'TELEGRAM', action_type:'STANDALONE_POST',
     review_queue_eligible:true, review_publish_allowed:false, opportunity_title:'Waiting community'};
   const ready = {...waiting, action_id:'ready', action_type:'COMMENT', review_publish_allowed:true,
@@ -3447,17 +3512,27 @@ test('only a reviewable draft appears ahead of the overview results', async t =>
   let actions = [waiting];
   const ui = await open('/workspace', {query:'?project=project-1', fixture:data, respond(call) {
     if (call.url.endsWith('/community-actions')) return actions;
+    if (call.url.endsWith('/channels')) return activityChannels();
+    if (call.url.endsWith('/telegram-discovery')) return {activity:activityExample('ACTION_REQUIRED'), stages:[]};
   }}); t.after(ui.close);
   const review = ui.d.getElementById('workspace-next-review');
   const hero = ui.d.getElementById('workspace-outcome-hero');
   assert.equal(review.hidden, false);
-  assert.equal(review.previousElementSibling.id, 'workspace-outcome-tracking');
+  const notice = ui.d.getElementById('workspace-owner-action');
+  assert.equal(review.previousElementSibling, notice);
+  assert.equal(notice.previousElementSibling, hero);
+  assert.equal(notice.hidden, false);
   actions = [waiting, ready];
   ui.w.dispatchEvent(new ui.w.CustomEvent('partizan:community-actions-rendered', {
     detail:{projectId:'project-1', state:'ready', actions},
   }));
   await flush();
-  assert.equal(hero.previousElementSibling, review);
+  assert.match(ui.d.getElementById('growth-run-title').textContent, /Reconnect Telegram/);
+  assert.equal(hero.nextElementSibling, notice);
+  assert.equal(notice.hidden, false);
+  assert.match(notice.textContent, /Launch spending limit reached/);
+  assert.match(review.textContent, /Ready for review · 1.*Waiting · 1/);
+  assert.equal(ui.d.querySelector('.growth-budget').classList.contains('wallet-duplicate'), false);
   assert.match(review.textContent, /Ready community/);
   assert.doesNotMatch(review.textContent, /Waiting community/);
   assert.deepEqual(mutations(ui), []);

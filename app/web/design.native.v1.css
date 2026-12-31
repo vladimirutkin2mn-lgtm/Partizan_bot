@@ -476,9 +476,7 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 .results-chart-bars.results-chart-interactive{height:auto;grid-auto-columns:minmax(0,1fr);gap:2px;max-width:100%;overflow-x:auto;overscroll-behavior-inline:contain;align-items:stretch;border:0;margin:0 0 14px;padding-bottom:4px;background:repeating-linear-gradient(to top,transparent 0,transparent 53px,var(--line) 54px,transparent 55px) top/100% 165px no-repeat}
 .results-chart-bars.results-chart-interactive.results-chart-dense{grid-auto-columns:minmax(0,1fr);gap:1px}
 .results-chart-interactive .results-chart-day{width:100%;min-width:0;height:auto;justify-content:flex-start;border:0;border-radius:6px;padding:0 1px 5px;background:transparent;color:var(--text);font:inherit;cursor:pointer}
-.results-chart-interactive .results-chart-day[aria-checked=true]{background:rgba(37,118,81,.12);box-shadow:inset 0 0 0 1px rgba(37,118,81,.42)}
-.results-chart-interactive .results-chart-day:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
-.results-chart-interactive .results-day-plot{height:165px;border-bottom:1px solid var(--line);width:100%;display:flex;justify-content:flex-end;align-items:center;flex-direction:column}
+.results-chart-interactive .results-day-plot{height:165px;border-bottom:1px solid var(--line);border-radius:4px 4px 0 0;width:100%;display:flex;justify-content:flex-end;align-items:center;flex-direction:column}
 .results-chart-interactive .results-day-plot i{min-height:2px}
 .results-chart-interactive[data-measure=spend] .results-day-plot i{background:#527b91}
 .results-chart-interactive .results-day-plot i.zero{background:#a5bba8}
@@ -488,19 +486,13 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
 .results-chart-interactive.results-chart-dense .results-chart-day .results-chart-tick{font-size:10px;min-height:1.35em}
 .results-chart-dense .results-chart-day:first-child .results-chart-tick{align-self:flex-start}
 .results-chart-dense .results-chart-day:last-child .results-chart-tick{align-self:flex-end}
-@media(hover:hover){.results-chart-interactive .results-chart-day:hover:not([aria-checked=true]){background:rgba(37,118,81,.07)}}
-/* Keep mobile interaction feedback above the baseline so dense date labels stay clear. */
-@media(max-width:760px){
-  .results-chart-interactive .results-chart-day{-webkit-tap-highlight-color:transparent}
-  .results-chart-interactive .results-chart-day[aria-checked=true]{background:transparent;box-shadow:none}
-  .results-chart-interactive .results-day-plot{border-radius:4px 4px 0 0}
-  .results-chart-interactive .results-chart-day[aria-checked=true] .results-day-plot{background:rgba(37,118,81,.12);box-shadow:inset 0 0 0 1px rgba(37,118,81,.42)}
-  .results-chart-interactive .results-chart-day:focus-visible{outline:none}
-  .results-chart-interactive .results-chart-day:focus-visible .results-day-plot{outline:2px solid var(--accent);outline-offset:-2px}
-  .results-chart-interactive .results-chart-day:active:not([aria-checked=true]) .results-day-plot{background:rgba(37,118,81,.12)}
-}
-@media(max-width:760px) and (hover:hover){
-  .results-chart-interactive .results-chart-day:hover:not([aria-checked=true]){background:transparent}
+/* The whole button remains interactive. Draw selection and focus above the dates. */
+.results-chart-interactive .results-chart-day{-webkit-tap-highlight-color:transparent}
+.results-chart-interactive .results-chart-day[aria-checked=true] .results-day-plot{background:rgba(37,118,81,.12);box-shadow:inset 0 0 0 1px rgba(37,118,81,.42)}
+.results-chart-interactive .results-chart-day:focus-visible{outline:none}
+.results-chart-interactive .results-chart-day:focus-visible .results-day-plot{outline:2px solid var(--accent);outline-offset:-2px}
+.results-chart-interactive .results-chart-day:active:not([aria-checked=true]) .results-day-plot{background:rgba(37,118,81,.12)}
+@media(hover:hover){
   .results-chart-interactive .results-chart-day:hover:not([aria-checked=true],:active) .results-day-plot{background:rgba(37,118,81,.07)}
 }
 @media(pointer:coarse){.results-period-group select{min-height:44px;font-size:16px}.results-chart-controls button{min-height:44px}}
@@ -509,13 +501,48 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
   .results-chart-interactive:not(.results-chart-dense) .results-chart-tick::after{content:attr(data-day-number);font-size:10px}
 }
 
-.workspace-mini-trend{display:grid;gap:5px;width:100%;border:0;background:transparent;color:inherit;text-align:left;cursor:pointer;padding:8px 0;font:inherit}
-.workspace-mini-trend>span:first-child,.workspace-mini-ticks{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:12px}
-.workspace-mini-bars{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);align-items:end;gap:2px;height:30px;border-bottom:1px solid #799783}
-.workspace-mini-bars i{display:block;width:75%;max-width:22px;justify-self:center;min-height:2px;background:#cbe49f;border-radius:3px 3px 0 0}
-.workspace-mini-bars i.zero{background:#809789}
-.workspace-mini-ticks small{font-size:10px;color:#c6d9c7}
-@media(max-width:760px){.workspace-mini-trend{grid-template-columns:auto minmax(0,1fr);align-items:center;gap:14px}.workspace-mini-bars{height:22px}.workspace-mini-ticks{display:none}}
+/* Keep the desktop connection form on the same row when it expands to full width. */
+@media(min-width:1060px) {
+  .workspace-v3 #results-performance > #results-connection[open] { grid-row:2; }
+  /* A late read expands the form above the chart. Keep the form in view. */
+  .workspace-v3 #results-performance:has(#results-connection[open]) { overflow-anchor:none; }
+}
+/* Keep values aligned when a translated label wraps. Optional Meta metrics
+   with explanatory notes share the second row. */
+@media(min-width:601px) {
+  #results-acquisition-summary { grid-template-columns:repeat(6,minmax(0,1fr)); }
+  #results-acquisition-summary > div { grid-column:span 2; display:grid; grid-template-rows:1fr auto; }
+  #results-acquisition-summary > div:has(small) { grid-column:span 3; grid-template-rows:auto auto 1fr; }
+  #workspace #results-acquisition-summary strong { font-size:clamp(19px,2.5vw,26px); }
+}
+/* One compact summary on phones, including optional attribution notes. */
+@media(max-width:600px) {
+  body.workspace-task-layout #workspace[data-page="results"] .ws-page-heading { padding-block:10px; gap:6px; }
+  #workspace[data-page="results"] .v5-section-controls > .v5-report-period.v5-segment { margin-bottom:8px; }
+  #workspace #results-performance { row-gap:10px; }
+  #workspace #results-acquisition-summary {
+    gap:0; padding:3px 13px; background:white; border:var(--v5-card); border-radius:15px;
+  }
+  #workspace #results-acquisition-summary > div {
+    grid-template-columns:minmax(0,1fr) fit-content(58%); gap:0 10px;
+    padding:5px 0; border:0; border-radius:0; overflow-wrap:anywhere;
+  }
+  #workspace #results-acquisition-summary > div + div { border-top:var(--v5-card); }
+  #results-acquisition-summary span { font-size:12px; line-height:1.4; }
+  #workspace #results-acquisition-summary strong { font-size:18px; text-align:end; font-variant-numeric:tabular-nums; }
+  #workspace #results-acquisition-summary > div:not(:has(small)) strong { grid-row:1; }
+  #workspace #results-performance .v5-results-chart { padding:12px; }
+  #workspace #results-performance .v5-results-chart h2 { font-size:18px; margin-bottom:2px; }
+  #workspace #results-performance .results-chart-controls { margin-top:7px; }
+  #results-performance .results-chart-controls button { min-height:44px; }
+  #workspace #results-performance .results-chart-summary { margin:7px 0; gap:2px 12px; overflow-wrap:anywhere; }
+  #workspace #results-performance .results-chart-summary strong { font-size:20px; }
+  /* Preserve the 120px scale used for bar heights. Trim just the headroom. */
+  .results-plot-frame:has(.results-chart-interactive) #results-chart-scale { margin-top:26px; }
+  .results-chart-interactive .results-day-plot { height:146px; }
+  .results-chart-bars.results-chart-interactive { background-size:100% 146px; margin-bottom:5px; }
+}
+
 .results-chart-a11y{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .results-chart-footer{display:flex;justify-content:space-between;gap:16px;color:var(--muted);font-size:11px}
 .results-performance-section{margin-top:30px;padding-top:24px;border-top:1px solid var(--line)}
@@ -551,6 +578,17 @@ body.rd-surface { margin:0; font-family:Arial,Helvetica,sans-serif; -webkit-font
   .design-results-nav{flex-wrap:wrap;overflow:visible;gap:10px 16px}
   .results-performance-table thead th{overflow-wrap:normal;word-break:normal}
   .results-performance-table th:first-child,.results-performance-table td:first-child{width:32%}
+  /* Place the channel above its three figures so long headings never overlap. */
+  .results-performance-table:has(#results-channel-rows) :is(thead,tbody) { display:block; }
+  .results-performance-table:has(#results-channel-rows) tr {
+    display:grid; grid-template-columns:.9fr 1.2fr 1fr; column-gap:6px; border-bottom:1px solid var(--line);
+  }
+  .results-performance-table:has(#results-channel-rows) :is(th,td) {
+    padding:6px 0 10px; border:0; overflow-wrap:anywhere; hyphens:auto; text-align:left;
+  }
+  .results-performance-table:has(#results-channel-rows) :is(th,td):first-child { grid-column:1/-1; width:auto; padding:10px 0 0; }
+  .results-performance-table:has(#results-channel-rows) :is(th,td):nth-child(3) { text-align:center; }
+  .results-performance-table:has(#results-channel-rows) :is(th,td):last-child { text-align:right; }
   .results-publications-table thead{display:none}
   .results-publications-table tbody{display:block}
   .results-publications-table tr:not([hidden]){display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px;padding:16px 0;border-bottom:1px solid var(--line)}

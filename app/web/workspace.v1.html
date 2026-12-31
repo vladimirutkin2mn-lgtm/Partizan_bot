@@ -106,7 +106,6 @@
 
       <section class="tab-panel" data-tab-panel="overview">
         <div class="growth-dashboard" id="growth-dashboard">
-          <section id="workspace-owner-action" class="task-next workspace-owner-action" aria-labelledby="workspace-owner-action-title" hidden><div><strong id="workspace-owner-action-title"></strong><small id="workspace-owner-action-copy"></small></div><button id="workspace-owner-action-open" class="button button-primary" type="button"></button></section>
           <section id="workspace-outcome-hero" aria-labelledby="workspace-outcome-heading">
             <div class="v5-cover">
             <div class="workspace-outcome-head">
@@ -123,15 +122,18 @@
             <div><span>Cost per customer</span><strong id="growth-cac">—</strong><small id="growth-cac-note">No data yet</small></div>
           </div>
             </div>
-            <div id="workspace-overview-chart-slot"></div>
-            <div id="workspace-outcome-receipt" hidden></div>
           </section>
-          <div id="workspace-outcome-tracking" class="workspace-outcome-tracking" hidden><span></span><button type="button" class="ws-text-link" data-outcome-tracking data-i18n="Настроить отслеживание →">Tracking setup →</button></div>
+          <div id="workspace-outcome-tracking" hidden>
+            <span id="overview-goal-status" data-i18n-ignore></span>
+            <button type="button" data-outcome-tracking data-i18n-ignore></button>
+          </div>
+          <section id="workspace-owner-action" class="task-next workspace-owner-action" aria-labelledby="workspace-owner-action-title" hidden><div><strong id="workspace-owner-action-title"></strong><small id="workspace-owner-action-copy"></small></div><button id="workspace-owner-action-open" class="button button-primary" type="button"></button></section>
           <section id="workspace-next-review" class="task-next" aria-labelledby="workspace-next-review-label" hidden><div><span id="workspace-next-review-label">Needs your review</span><strong id="workspace-next-review-title"></strong><small id="workspace-next-review-context"></small></div><button id="workspace-next-review-open" class="button button-primary" type="button">Review draft</button></section>
+          <div id="workspace-outcome-receipt" hidden></div>
           <div class="workspace-outcome-work">
           <section class="growth-run-state" aria-label="Partizan activity status"><span class="growth-status-dot" aria-hidden="true"></span><div><strong id="growth-run-title">Loading project status…</strong><p id="growth-run-copy">Your results remain available here.</p></div><div id="growth-run-controls"></div></section>
           <div class="growth-middle">
-            <section class="growth-trend" aria-labelledby="growth-trend-title"><div class="growth-section-head"><h2 id="growth-trend-title">Paying customers</h2><span>Last 7 days · UTC</span></div><div id="growth-daily"><p class="growth-no-data">No payment data yet. Publication activity is shown separately.</p></div><p id="growth-tracking-note" class="growth-tracking-note">Customer results need attributed payment events from your product.</p></section>
+            <section class="growth-trend" aria-labelledby="growth-trend-title"><div class="growth-section-head"><h2 id="growth-trend-title">Paying customers</h2><span>Last 7 days · UTC</span></div><button type="button" class="ws-text-link" data-v3-publications-trend hidden></button><div id="growth-daily"><p class="growth-no-data">No payment data yet. Publication activity is shown separately.</p></div><p id="growth-tracking-note" class="growth-tracking-note">Customer results need attributed payment events from your product.</p></section>
             <section class="growth-budget" aria-labelledby="growth-budget-title"><h2 id="growth-budget-title">Available balance</h2><strong id="growth-budget-value" data-mirror="metric-balance" data-currency="">—</strong><p id="growth-balance-note">Unused funds remain in your balance.</p><button id="design-add-funds" class="button button-primary" type="button">Add funds +</button><button type="button" class="ws-text-link" id="growth-balance-details">Balance details →</button></section>
           </div>
           </div>
@@ -278,8 +280,31 @@
           <button type="button" class="ws-text-link" data-review-history data-i18n="История публикаций →">Publication history →</button>
         </div>
         <section id="results-performance" data-design-group="performance" aria-label="Acquisition performance">
+          <section class="v5-results-chart" aria-labelledby="results-chart-title">
+          <div class="results-performance-head">
+            <div class="results-performance-period">
+              <h2 id="results-chart-title" tabindex="-1">Acquisition over time</h2>
+              <div class="results-period-group"><p id="results-period-dates">Results are not available yet</p><select id="results-period" aria-label="Period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></div>
+              <p id="results-refresh-status" role="status" hidden></p>
+            </div>
+          </div>
+          <div class="results-chart-controls" role="group" aria-label="Chart measure"><button type="button" id="results-chart-customers" aria-pressed="true">Customers</button><button type="button" id="results-chart-publications" aria-pressed="false" hidden>Publications</button><button type="button" id="results-chart-spend" aria-pressed="false">Spend</button></div>
+          <div class="results-chart-summary" aria-live="polite"><strong id="results-chart-total">—</strong><span id="results-chart-companion">No payment data yet</span></div>
+          <div class="results-plot-frame">
+            <div id="results-chart-scale" aria-hidden="true" hidden><span></span><span></span></div>
+            <div id="results-chart-bars" class="results-chart-bars" role="img" hidden></div>
+          </div>
+          <p id="results-chart-empty" class="results-performance-empty">The latest results could not be read.</p>
+          <div id="results-day-selection" class="results-day-selection" hidden>
+            <span id="results-day-hint" class="results-chart-a11y">Select a day on the chart</span>
+            <button type="button" id="results-day-previous" aria-label="Previous day">‹</button>
+            <output id="results-day-readout" aria-live="polite" aria-atomic="true"></output>
+            <button type="button" id="results-day-next" aria-label="Next day">›</button>
+          </div>
+          <div class="results-chart-footer"><span id="results-chart-note">First recorded payment per identified customer.</span><span>Day · UTC</span></div>
+          </section>
           <details id="results-connection" class="rc-card">
-            <summary><span><strong>Connect results</strong><small id="rc-summary">See what people do after they follow a campaign link.</small><small id="rc-summary-warning" data-i18n-ignore hidden></small></span></summary>
+            <summary><span><strong>Connect results</strong><small id="rc-summary">See what people do after they follow a campaign link.</small><small id="rc-period-context" data-i18n-ignore hidden></small><small id="rc-summary-warning" data-i18n-ignore hidden></small></span></summary>
             <div class="rc-body">
               <p id="rc-notice" role="status" aria-live="polite"></p>
               <button type="button" class="text-button" id="rc-retry" hidden>Retry connection</button>
@@ -325,29 +350,6 @@
               </div>
             </div>
           </details>
-          <section class="v5-results-chart" aria-labelledby="results-chart-title">
-          <div class="results-performance-head">
-            <div class="results-performance-period">
-              <h2 id="results-chart-title" tabindex="-1">Acquisition over time</h2>
-              <div class="results-period-group"><p id="results-period-dates">Results are not available yet</p><select id="results-period" aria-label="Period"><option value="7">Last 7 days</option><option value="30">Last 30 days</option></select></div>
-              <p id="results-refresh-status" role="status" hidden></p>
-            </div>
-          </div>
-          <div class="results-chart-controls" role="group" aria-label="Chart measure"><button type="button" id="results-chart-customers" aria-pressed="true">Customers</button><button type="button" id="results-chart-publications" aria-pressed="false" hidden>Publications</button><button type="button" id="results-chart-spend" aria-pressed="false">Spend</button></div>
-          <div class="results-chart-summary" aria-live="polite"><strong id="results-chart-total">—</strong><span id="results-chart-companion">No payment data yet</span></div>
-          <div class="results-plot-frame">
-            <div id="results-chart-scale" aria-hidden="true" hidden><span></span><span></span></div>
-            <div id="results-chart-bars" class="results-chart-bars" role="img" hidden></div>
-          </div>
-          <p id="results-chart-empty" class="results-performance-empty">The latest results could not be read.</p>
-          <div id="results-day-selection" class="results-day-selection" hidden>
-            <span id="results-day-hint" class="results-chart-a11y">Select a day on the chart</span>
-            <button type="button" id="results-day-previous" aria-label="Previous day">‹</button>
-            <output id="results-day-readout" aria-live="polite" aria-atomic="true"></output>
-            <button type="button" id="results-day-next" aria-label="Next day">›</button>
-          </div>
-          <div class="results-chart-footer"><span id="results-chart-note">First recorded payment per identified customer.</span><span>Day · UTC</span></div>
-          </section>
           <section class="results-performance-section"><h2>Performance by channel</h2><p>Recorded results for the selected period.</p><table class="results-performance-table"><thead><tr><th>Channel</th><th>Spent, incl. fees</th><th>Customers</th><th>Cost / customer</th></tr></thead><tbody id="results-channel-rows"></tbody></table><p id="results-spend-note" class="results-performance-note"></p></section>
           <details id="results-llm-costs" class="results-performance-section" aria-labelledby="results-llm-costs-title" hidden>
             <summary><span id="results-llm-costs-title">LLM costs</span><small>Partizan operating costs</small></summary>

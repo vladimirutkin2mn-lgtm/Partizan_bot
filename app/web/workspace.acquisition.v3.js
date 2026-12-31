@@ -38,7 +38,7 @@
   const costLabel = a => a.kind === 'VISIT' ? 'Cost per recorded visit' : 'Cost per attributed result';
   const measurementText = a => {
     const source = `${a.definition} ${a.coverage_note}`;
-    if (a.kind === 'WORK') return localized(source, 'Учитываются подтверждённые публикации. Данных о переходах и действиях клиентов пока нет.');
+    if (a.kind === 'WORK') return localized(source, 'График показывает подтверждённые публикации. По ним нельзя определить число привлечённых клиентов.');
     const definition = a.kind === 'VISIT'
       ? 'Считаем зарегистрированные переходы. Один человек может перейти по ссылке несколько раз.'
       : 'Для каждого аккаунта учитывается первое событие этого типа с атрибуцией к проекту.';
@@ -292,6 +292,10 @@
   }
   function renderOverviewBudget(balance) {
     const limited = Number.isFinite(balance.launch_limit_usd);
+    // The sidebar already shows the wallet. Keep distinct amounts and exceptions here.
+    $('growth-budget-value').closest('.growth-budget').classList.toggle('wallet-duplicate',
+      !limited && !balance.launch_limit_reconciliation_required && !balance.reserved_usd
+      && Number.isFinite(balance.available_usd));
     const available = outcomeMoney(balance.available_usd);
     text('growth-budget-value', limited ? outcomeMoney(balance.spendable_usd) : available);
     text('growth-budget-title', limited
@@ -314,23 +318,14 @@
   }
   function renderOwnerAction() {
     const notice = $('workspace-owner-action'), review = $('workspace-next-review');
-    const hero = $('workspace-outcome-hero'), tracking = $('workspace-outcome-tracking');
     const readyDraft = !review.hidden && review.dataset.reviewReady === 'true';
-    if (readyDraft && review.nextElementSibling !== hero) hero.before(review);
-    if (!readyDraft && tracking.nextElementSibling !== review) tracking.after(review);
     const data = current();
     const active = data?.autopilot?.autopilot_status === 'ACTIVE';
-    if (readyDraft || !active) { notice.hidden = true; return; }
+    if (!active) { notice.hidden = true; return; }
     const card = $('growth-run-title')?.closest('.telegram-activity-card');
     const balance = data.autopilot.growth_balance || {};
     let action;
-    if (card?.dataset.projectId === project() && card?.dataset.activityState === 'ACTION_REQUIRED') {
-      action = {
-        id: 'telegram', title: localized('Reconnect Telegram', 'Переподключите Telegram'),
-        copy: localized('Telegram needs a connected account for account-based activity.', 'Для действий от имени аккаунта нужно подключение к Telegram.'),
-        button: localized('Open Telegram settings', 'Открыть настройки Telegram'),
-      };
-    } else if (balance.launch_limit_reconciliation_required) {
+    if (balance.launch_limit_reconciliation_required) {
       action = {
         id: 'balance', title: localized('Paid actions are waiting for reconciliation', 'Платные действия ждут сверки'),
         copy: localized('Check the reported charges before making more funds available.', 'Посмотрите сведения о расходах перед пополнением.'),
@@ -343,7 +338,14 @@
         button: localized('Review spending limit', 'Посмотреть лимит'),
       };
     }
-    if (!action && currentClarification()) {
+    if (!action && card?.dataset.projectId === project() && card?.dataset.activityState === 'ACTION_REQUIRED') {
+      action = {
+        id: 'telegram', title: localized('Reconnect Telegram', 'Переподключите Telegram'),
+        copy: localized('Telegram needs a connected account for account-based activity.', 'Для действий от имени аккаунта нужно подключение к Telegram.'),
+        button: localized('Open Telegram settings', 'Открыть настройки Telegram'),
+      };
+    }
+    if (!action && !readyDraft && currentClarification()) {
       action = {
         id: 'product', title: localized('Product clarification ready for review', 'Уточнение продукта готово к проверке'),
         copy: localized('Review the prepared details to guide future search and writing.', 'Проверьте подготовленное описание для будущего поиска и публикаций.'),
@@ -386,7 +388,7 @@
     if (data && event.detail?.projectId === data.project.project_id) renderOverviewChannels(data);
   });
   function renderOutcome(p) {
-    const hero = $('workspace-outcome-hero'), tracking = $('workspace-outcome-tracking');
+    const hero = $('workspace-outcome-hero');
     const a = p.acquisition;
     hero.dataset.metricKind = a.kind;
     hero.toggleAttribute('data-empty-publications', p.publication_count === 0);
@@ -420,11 +422,6 @@
       receipt.dataset.rendered = receiptHtml;
     }
     receipt.hidden = false;
-    tracking.hidden = false;
-    const label = a.kind === 'WORK'
-      ? localized('Customer results have no recorded events yet.', 'Событий от клиентов пока нет.')
-      : localized('Attributed events are recorded for this project.', 'По проекту учитываются события с атрибуцией.');
-    if (tracking.firstElementChild.textContent !== label) tracking.firstElementChild.textContent = label;
   }
   function clearOutcome() {
     const hero = $('workspace-outcome-hero');
@@ -445,10 +442,15 @@
     receipt.hidden = true;
     receipt.replaceChildren();
     delete receipt.dataset.rendered;
-    $('workspace-outcome-tracking').hidden = true;
+    const tracking = $('workspace-outcome-tracking');
+    tracking.hidden = true;
+    hero.after(tracking);
+    $('growth-budget-value').closest('.growth-budget').classList.remove('wallet-duplicate');
+    $('growth-customers').closest('.growth-summary').classList.remove('has-long-amount');
+    $('rc-period-context').hidden = true;
     $('growth-daily').replaceChildren();
     delete $('growth-daily').dataset.overviewKey;
-    $('workspace-overview-chart-slot').replaceChildren();
+    document.querySelector('[data-v3-publications-trend]').hidden = true;
     text('workspace-outcome-heading', localized('Performance', 'Показатели'));
     $('growth-measurement-summary')?.remove();
   }
@@ -479,11 +481,11 @@
     const dayMs = 86400000;
     const end = Math.max(Date.parse(report.end + 'T00:00:00Z'), Math.floor(latestRead / dayMs) * dayMs);
     const start = end - (Number(period) - 1) * dayMs;
-    function add(key, when, title, description, through = snapshot) {
+    function add(key, when, title, description, through = snapshot, group = null) {
       const time = new Date(when);
       if (!when || !Number.isFinite(time.getTime()) || !Number.isFinite(through)) return;
       if (time < start || time >= end + dayMs || time > through) return;
-      if (!events.has(key)) events.set(key,{time, title, description});
+      if (!events.has(key)) events.set(key, {time, title, description, group});
     }
     const publication = localized('Published','Опубликовано');
     const actionKey = action => JSON.stringify([action.platform, action.action_id]);
@@ -521,7 +523,10 @@
       const key = JSON.stringify([record.kind,stamp,record.outcome,record.decision,record.reasons]);
       // Only recognized user-facing states here: internal enums and detailed
       // diagnostics remain in the saved decision details.
-      add('decision:'+key, stamp, decisions[record.kind], outcomes[record.decision] || outcomes[record.outcome] || '');
+      const state = outcomes[record.decision] || outcomes[record.outcome];
+      // Reasons participate in matching, but may contain internal diagnostics.
+      const group = state && JSON.stringify([record.kind, record.outcome, record.decision, record.reasons]);
+      add('decision:'+key, stamp, decisions[record.kind], state || '', snapshot, group);
     }
     if (searchEvent?.projectId === project()) {
       const {completedAt, checked, attemptAt, attemptState, executionAt, executionState, executionReason, additionalStartedAt} = searchEvent;
@@ -540,9 +545,20 @@
       add('search:execution', executionAt, localized('Telegram publishing check recorded','Записана проверка отправки в Telegram'),
         explanation || outcomes[executionState] || '', search);
     }
-    const rows = [...events.values()].sort((a,b) => b.time - a.time);
-    const row = event =>
-      `<li><time datetime="${event.time.toISOString()}">${esc(date(event.time))}</time><strong>${esc(event.title)}</strong><span data-i18n-ignore>${esc(event.description)}</span></li>`;
+    const rows = [];
+    for (const event of [...events.values()].sort((a,b) => b.time - a.time)) {
+      const last = rows.at(-1);
+      if (event.group && last?.group === event.group) last.earlier.push(event.time);
+      else rows.push({...event, earlier:[]});
+    }
+    const timestamp = time => `<time datetime="${time.toISOString()}">${esc(date(time))}</time>`;
+    const row = event => {
+      const count = event.earlier.length + 1;
+      const repeats = event.earlier.length
+        ? `<details><summary>${localized(`Repeated checks · ${count} total`, `Повторные проверки · всего ${count}`)}</summary>
+          <div>${event.earlier.map(timestamp).join('')}</div></details>` : '';
+      return `<li>${timestamp(event.time)}<strong>${esc(event.title)}</strong><span data-i18n-ignore>${esc(event.description)}</span>${repeats}</li>`;
+    };
     const initial = rows.slice(0,8).map(row).join('') || `<li>${localized('No dated events available for this period.', 'За выбранный период нет событий с известной датой.')}</li>`;
     const more = rows.length > 8 ? `<summary>${esc(localized(`Show other available events (${rows.length - 8})`,`Другие сохранённые события (${rows.length - 8})`))}</summary><ol>${rows.slice(8).map(row).join('')}</ol>` : '';
     const note = localized(
@@ -592,32 +608,43 @@
       button.setAttribute('aria-pressed', String(button.dataset.reportPeriod === period));
     });
     const primary = $('growth-customers'), secondary = $('growth-cac');
-    const labels = {WORK:'Подтверждённые публикации', VISIT:'Зарегистрированные переходы', PAID:'Платящие клиенты с атрибуцией',
+    const labels = {WORK:'Публикации', VISIT:'Зарегистрированные переходы', PAID:'Платящие клиенты с атрибуцией',
       SIGNUP:'Первые регистрации с атрибуцией', BOT_START:'Первые запуски бота с атрибуцией'};
     primary.previousElementSibling.textContent = localized(a.label, labels[a.kind] || a.label);
     text('growth-customers', a.count); text('growth-customers-note', a.kind === 'WORK' ? 'Confirmed work, not acquired customers' : 'Recorded attributed events');
     $('growth-spend').previousElementSibling.textContent = localized('Spent in this period', 'Потрачено');
-    text('growth-spend',outcomeMoney(p.spent_usd));
+    text('growth-spend', outcomeMoney(p.spend_state === 'OBSERVED' ? p.spent_usd : null));
     secondary.previousElementSibling.textContent = a.kind === 'WORK'
-      ? localized('Communities with publications', 'Сообщества')
+      ? localized('Communities', 'Сообщества')
       : localized(costLabel(a), a.kind === 'VISIT' ? 'За переход' : 'За результат');
     text('growth-cac',a.kind === 'WORK' ? a.community_count ?? '—' : money(a.cost_per_result_usd));
     text('growth-cac-note',a.kind === 'WORK' ? 'Only identifiable community destinations' : 'Period spend ÷ recorded results');
     text('growth-tracking-note',measurementText(a));
     renderOverviewBudget(b);
     renderOwnerAction();
-    text('growth-trend-title', localized('Trend', 'Динамика'));
+    text('growth-trend-title', localized(resultsMeasures[a.kind]?.title || 'Trend', resultsMeasures[a.kind]?.heading || 'Динамика'));
     let measured = $('growth-measurement-summary');
     if (!measured) {
       measured = document.createElement('div'); measured.id = 'growth-measurement-summary';
-      measured.innerHTML = '<span>Customers acquired</span><strong>—</strong><small>Customers and CAC not measured</small>';
-      document.querySelector('.growth-summary').append(measured);
+      measured.innerHTML = '<span></span><strong></strong><small></small>';
     }
     const lacksCustomerResults = a.kind === 'WORK';
     measured.querySelector('span').textContent = lacksCustomerResults ? localized('Customers acquired', 'Привлечённые клиенты') : localized('Confirmed publications', 'Публикации');
-    measured.querySelector('strong').textContent = lacksCustomerResults ? '—' : String(p.publication_count ?? '—');
+    measured.querySelector('strong').textContent = lacksCustomerResults
+      ? localized('No data', 'Нет данных') : String(p.publication_count ?? '—');
     measured.querySelector('small').textContent = lacksCustomerResults ? 'Customers and CAC not measured' : 'Delivered';
-    renderPublicationsTrend(p);
+    const summary = primary.closest('.growth-summary');
+    summary.classList.toggle('has-long-amount', [$('growth-spend'), secondary].some(el => el.textContent.length > 8));
+    if (lacksCustomerResults && summary.firstElementChild !== measured) summary.prepend(measured);
+    if (!lacksCustomerResults && summary.lastElementChild !== measured) summary.append(measured);
+    const tracking = $('workspace-outcome-tracking');
+    if (tracking.parentElement !== summary.firstElementChild) summary.firstElementChild.append(tracking);
+    tracking.hidden = false;
+    const shortcut = document.querySelector('[data-v3-publications-trend]');
+    shortcut.hidden = !publicationSeries(p).some(row => row.count > 0 && parseChartDay(row.day));
+    shortcut.textContent = lacksCustomerResults
+      ? localized('Explore in Results →', 'Подробнее в результатах →')
+      : localized('Daily publications →', 'Публикации по дням →');
     const trendPeriod = document.querySelector('.growth-trend .growth-section-head > span');
     trendPeriod.textContent = localized('Last ' + period + ' days · UTC', period + ' дней · UTC');
     renderOverviewTrend(p);
@@ -654,23 +681,6 @@
     // Older reports have a complete publication series only when work is the primary measure.
     return p.acquisition.kind === 'WORK' ? p.acquisition.daily || [] : [];
   };
-  function renderPublicationsTrend(p) {
-    const slot = $('workspace-overview-chart-slot');
-    if (!slot) return;
-    const rows = publicationSeries(p).filter(row => Number.isInteger(row.count) && row.count >= 0 && parseChartDay(row.day));
-    const peak = Math.max(0, ...rows.map(row => row.count));
-    slot.hidden = peak === 0;
-    if (slot.hidden) { slot.replaceChildren(); slot.trendMarkup = ''; return; }
-    const dates = chartDateFormat();
-    const title = localized('Daily publications', 'Публикации по дням');
-    const label = localized(`Open the ${period}-day publications chart`, `Открыть график публикаций за ${period} дней`);
-    const bars = rows.map(row => `<i class="${row.count ? '' : 'zero'}" style="height:${row.count / peak * 100}%"></i>`).join('');
-    const markup = `<button type="button" class="workspace-mini-trend" data-v3-publications-trend aria-label="${esc(label)}"><span>${esc(title)} <b aria-hidden="true">→</b></span><span class="workspace-mini-bars" aria-hidden="true">${bars}</span><span class="workspace-mini-ticks" aria-hidden="true"><small>${esc(dates.format(parseChartDay(rows[0].day)))}</small><small>${esc(dates.format(parseChartDay(rows.at(-1).day)))}</small></span></button>`;
-    if (!slot.firstElementChild || slot.trendMarkup !== markup) {
-      slot.innerHTML = markup;
-      slot.trendMarkup = markup;
-    }
-  }
   const resultsMeasures = {
     WORK: {title:'Publications over time', heading:'Публикации по дням', tab:'Публикации', unit:'publication', forms:['публикация','публикации','публикаций']},
     PAID: {title:'Attributed paying customers over time', heading:'Платящие клиенты по дням', tab:'Платящие клиенты', unit:'paying customer', forms:['платящий клиент','платящих клиента','платящих клиентов']},
@@ -881,6 +891,11 @@
 
   function renderResults(payload, metricName, visible) {
     const p=payload?.periods?.[$('results-period').value], a=p?.acquisition;
+    const context = $('rc-period-context');
+    context.hidden = !a || a.kind !== 'WORK';
+    context.textContent = context.hidden ? '' : localized(
+      'This report shows publications. Customer count and cost per customer are unavailable.',
+      'В отчёте видны публикации. Данных о числе и стоимости привлечённых клиентов нет.');
     if (!a) { clearResultsPlot(); return false; }
     period=$('results-period').value;
     if(current())renderHome(current());
@@ -920,8 +935,11 @@
     totals.innerHTML=metric(localized(a.label,resultsMeasures[a.kind]?.tab || 'Результаты'),count)+metric(localized('Spent','Потрачено'),money(spent?p.spent_usd:null))+metric(a.kind==='WORK'?localized('Communities with publications','Сообщества с публикациями'):localized(costLabel(a),a.kind==='VISIT'?'Цена перехода':'Цена результата'),a.kind==='WORK'?a.community_count??'—':money(a.cost_per_result_usd));
     if (p.meta_bot) {
       totals.insertAdjacentHTML('beforeend',
-        metric('Meta link visits', p.meta_bot.link_visits, 'Recorded by Partizan campaign links.')
-        + metric('Bot starts from Meta', p.meta_bot.confirmed_bot_starts ?? 'Not connected', 'Confirmed by the Telegram bot.'));
+        metric(localized('Meta link visits', 'Переходы из Meta'), p.meta_bot.link_visits,
+          localized('Recorded by Partizan campaign links.', 'По ссылкам кампаний Partizan.'))
+        + metric(localized('Bot starts from Meta', 'Запуски бота из Meta'),
+          p.meta_bot.confirmed_bot_starts ?? localized('Not connected', 'Нет подключения'),
+          localized('Confirmed by the Telegram bot.', 'По данным Telegram-бота.')));
     }
     const dailySpend=new Map(spent?(p.daily||[]).map(row=>[row.day,row.spent_usd]):[]);
     const dailyWork=new Map(publications.map(row=>[row.day,row.count]));

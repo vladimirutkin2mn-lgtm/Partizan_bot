@@ -118,11 +118,15 @@
     note.disabled = false;
     save.disabled = true;
     status.textContent = '';
-    if (record.opener.hasAttribute('data-preview-feedback')) {
-      notes.open = true;
-      note.focus();
-    }
+    if (record.opener.hasAttribute('data-preview-feedback')) notes.open = true;
   }
+
+  // Both the direct link and the disclosure need the entire form in view.
+  notes.addEventListener('toggle', () => {
+    if (!notes.open || notes.hidden || !current || !active(current)) return;
+    note.focus({preventScroll: true});
+    form.scrollIntoView?.({block: 'center', behavior: 'instant'});
+  });
 
   async function load(record) {
     clear();
