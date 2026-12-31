@@ -10,7 +10,8 @@ from datetime import datetime, timedelta, timezone
 # This runner has no production libraries installed. Keep the public projection
 # independent of private fields the worker may add for its local diagnostics.
 SOURCES = {"POSTS", "LINKS", "NATIVE", "SIMILAR", "TGSTAT", "SEARXNG"}
-STATES = {"COMPLETED", "PARTIAL", "FAILED", "SKIPPED", "NO_DATA", "BLOCKED", "IN_PROGRESS", "REPLAYED"}
+STATES = {"QUEUED", "COMPLETED", "PARTIAL", "FAILED", "SKIPPED", "NO_DATA",
+          "BLOCKED", "IN_PROGRESS", "REPLAYED"}
 REASONS = set("""
     PAUSED INACTIVE SETUP_REQUIRED SEARCH_IN_PROGRESS RETRY FLOOD_WAIT COOLDOWN DISABLED
     NO_CATEGORY RESERVE_FULL NO_CHANNELS SIMILAR_NEEDS_TEXT_SEARCH POSTS_CHECKED INSPECTION_UNAVAILABLE
@@ -22,7 +23,7 @@ REASONS = set("""
     TGSTAT_HTTP_403 TGSTAT_HTTP_429 TGSTAT_HTTP_503 STAGED_UNVERIFIED SOURCE_HTTP_ERROR SOURCE_UNAVAILABLE
     FORMAT_UNKNOWN NO_VALID_COMMUNITIES RESERVED NO_PUBLIC_LINKS BLOCKED RATE_LIMITED TIMEOUT UNAVAILABLE
     INVALID_RESPONSE ENGINE_UNAVAILABLE ENGINE_RATE_LIMITED ENGINE_BLOCKED RESPONSE_TOO_LARGE
-    OWNER_CHANGED NO_DATA
+    OWNER_CHANGED NO_DATA EXPERIMENT_ACTIVE UNKNOWN
 """.split())
 REJECTIONS = set("""
     PRIVATE BOT UNSUPPORTED SELF_LINK DUPLICATE DEFERRED KNOWN RESTRICTED FORMAT_DISABLED INVALID
@@ -98,6 +99,15 @@ def _google(data, execute, *, paired):
     if not paired and state == "READY" and execute == "false" and data == {"state": "READY", "reason": None}:
         return "### Проверка · Google · READY\nЗапрос не отправлен."
     label = "Запуск" if execute == "true" else ("Сохранённое сравнение" if paired else "Проверка")
+    if (state == "CANCELLED" and execute == "false"
+            and data == {"state": "CANCELLED", "reason": None}):
+        return "### Google · CANCELLED\nЗаявка отменена до обращения к поисковику."
+    if state == "QUEUED":
+        if set(data) != {"state", "reason", "retry_at"} or reason != "COOLDOWN":
+            raise ValueError
+        return (f"### {label} · Google · QUEUED\n"
+                f"В очереди. Воркер выполнит запрос автоматически не раньше {_time(data['retry_at'])} МСК. "
+                "Повторный запуск не нужен.")
     if state == "COMPLETED":
         fields = {"state", "reason", "checked", "found"}
         if paired:
@@ -153,7 +163,8 @@ def summary(raw: bytes, source: str, execute: str) -> str:
     for row in data["reports"]:
         if (
             not isinstance(row, dict) or row.keys() - FIELDS or row["source"] not in remaining
-            or row["status"] not in {"COMPLETED", "SKIPPED", "FAILED"} or row["reason"] not in REASONS
+            or row["status"] not in {"COMPLETED", "SKIPPED", "FAILED", "QUEUED"}
+            or row["reason"] not in REASONS
             or (row["attempted"] is not None and type(row["attempted"]) is not bool)
         ):
             raise ValueError
@@ -165,6 +176,8 @@ def summary(raw: bytes, source: str, execute: str) -> str:
             _time(row["retry_at"]) if row.get("retry_at") is not None else "—", _details(row),
         ]
         lines.append("| " + " | ".join(cells) + " |")
+    if any(row["status"] == "QUEUED" for row in data["reports"]):
+        lines.append("\nSearXNG в очереди. Запрос выполнится автоматически. Повторный запуск не нужен.")
     return "\n".join(lines)
 
 

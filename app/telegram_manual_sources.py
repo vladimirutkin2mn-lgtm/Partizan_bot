@@ -131,6 +131,10 @@ async def _web(store, ctx, run_id):
     result = await SearxngExpansion(store, enabled=get_settings().telegram_searxng_enabled).collect_manual(
         ctx, run_id=run_id,
     )
+    return web_fields(result)
+
+
+def web_fields(result):
     attempted = result["attempted"]
     evidence = result.get("evidence") or {}
     rows = evidence.get("rows", [])

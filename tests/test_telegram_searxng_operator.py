@@ -69,7 +69,7 @@ async def test_ten_external_results_are_reviewable_without_repeating_the_query(
         assert result == command.read_check(c.store, "SEARXNG", report_id="501")
         assert c.store.get(HISTORY, c.key) is None
         assert "last_result" not in c.store.get(SEARXNG_RUN, c.key)
-        assert (await command.execute_check(c.store, "SEARXNG", "502"))["state"] == "SKIPPED"
+        assert (await command.execute_check(c.store, "SEARXNG", "502"))["state"] == "QUEUED"
         assert pilot_client.get(PATH + "?run_id=502").status_code == 404
     else:
         _measure(c.store, c.product, c.project, datetime.now(UTC))

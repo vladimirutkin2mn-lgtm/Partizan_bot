@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 
 from app import telegram_searxng_comparison as probe
+from app import telegram_searxng_priority as priority
 from app.config import get_settings
 from app.telegram_searxng import SEARXNG_RUN, SEARXNG_SERVICE
 from app.telegram_searxng_history import ATTEMPTS, WINDOW, scoped_attempts
@@ -73,7 +74,7 @@ def private_report(store):
         return None
     catalog = _catalog(store, ctx)
     entries = list(_entries(store, store.get(GOOGLE_PAGES, ctx.key), ctx, datetime.now(UTC), catalog))
-    return catalog, entries
+    return ctx, catalog, entries
 
 
 async def search(store, code, *, execute=False, run_id=None):
@@ -85,15 +86,15 @@ async def search(store, code, *, execute=False, run_id=None):
     if not execute:
         return await _check(store, ctx, code, None)
     with probe._locks(store, ctx) as acquired:
-        if not acquired:
+        if acquired is None:
             return probe._public("BLOCKED", "SEARCH_IN_PROGRESS")
-        return await _check(store, ctx, code, run_id)
+        return await _check(store, ctx, code, run_id, busy=not acquired)
 
 
-async def _check(store, ctx, code, run_id):
-    now = datetime.now(UTC)
+async def _check(store, ctx, code, run_id, *, job=None, at=None, busy=False):
+    now = at or datetime.now(UTC)
     receipt = "g-code:" + code
-    if run_id and store.get_many(RECEIPTS, [run_id, receipt]):
+    if run_id and store.get_many(RECEIPTS, [receipt] if job else [run_id, receipt]):
         return probe._public("REPLAYED", "ALREADY_CLAIMED")
     catalog = _catalog(store, ctx)
     snapshot = store.get(GOOGLE_PAGES, ctx.key)
@@ -110,11 +111,13 @@ async def _check(store, ctx, code, run_id):
         return probe._public("BLOCKED", reason)
     prior = store.get(SEARXNG_RUN, ctx.key)
     service = store.get(SEARXNG_SERVICE, "instance")
-    if limit := probe._limit(store, ctx, prior, service, now):
-        return limit
     if not run_id:
-        return probe._public("READY")
+        return (priority.waiting(store, ctx, "GOOGLE_SEARCH", code)
+                or probe._limit(store, ctx, prior, service, now) or probe._public("READY"))
+    if result := probe.admit(store, ctx, now, prior, service, run_id, "GOOGLE_SEARCH", code,
+                             row, row["previous"], job, busy):
+        return result
 
     item = {"code": code, "language": row["language"], "query": row["query"]}
     return await probe._observe(store, ctx, now, prior, service, run_id, receipt, row["previous"],
-                                GOOGLE_PAGES, snapshot, [item, *entries[:ATTEMPTS - 1]], item)
+                                GOOGLE_PAGES, snapshot, [item, *entries[:ATTEMPTS - 1]], item, job=job)

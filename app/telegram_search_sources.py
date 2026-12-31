@@ -49,7 +49,7 @@ class WebDecision(BaseModel):
 
 class SourceReport(BaseModel):
     source: Source
-    status: Literal["COMPLETED", "SKIPPED", "FAILED"]
+    status: Literal["COMPLETED", "SKIPPED", "FAILED", "QUEUED"]
     reason: (
         OptionReason
         | Literal[
@@ -74,6 +74,8 @@ class SourceReport(BaseModel):
             "SIMILAR_NO_ELIGIBLE_SEED",
             "SIMILAR_SEED_UNAVAILABLE",
             "STALE_SCOPE",
+            "EXPERIMENT_ACTIVE",
+            "UNKNOWN",
             "NO_QUERY",
             "RETRYABLE_FAILED",
             "NOT_DUE",

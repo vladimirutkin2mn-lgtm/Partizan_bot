@@ -16,7 +16,7 @@ from app import telegram_searxng_comparison as probe
 from app import telegram_source_check as command
 from app.config import get_settings
 from app.database_advisory_lock import runtime_advisory_lock
-from app.telegram_searxng import SEARXNG_RUN, SEARXNG_SERVICE
+from app.telegram_searxng import SEARXNG_RUN, SEARXNG_SERVICE, scheduled_searxng
 from app.telegram_searxng_client import SearxngClient
 from app.telegram_searxng_limits import ENGINES, project_due, service_due
 from app.telegram_searxng_operator import PAGES, read_attempts
@@ -120,15 +120,20 @@ async def test_exact_pair_slot_and_private_receipt(work, baseline, pilot_client,
     _transport(c, monkeypatch, "success")
     before = deepcopy(c.store._payloads)
     assert (await probe.compare(c.store, baseline))["state"] == "NO_DATA"
-    assert (await probe.compare(c.store, baseline, execute=True, run_id="151"))["reason"] == "COOLDOWN"
     assert c.store._payloads == before
+    queued = await probe.compare(c.store, baseline, execute=True, run_id="151")
+    assert queued["state"] == "QUEUED" and queued["reason"] == "COOLDOWN"
+    assert (await probe.compare(c.store, baseline)) == queued
+    assert len(c.web) == 1
     prior = _elapsed(c)
     now = datetime.now(UTC)
-    result = await probe.compare(c.store, baseline, execute=True, run_id="152")
+    assert (await probe.compare(c.store, baseline, execute=True, run_id="152"))["state"] == "REPLAYED"
+    await scheduled_searxng(c.store)
+    result = await probe.compare(c.store, baseline)
     assert result == {"state": "COMPLETED", "reason": None, "checked": 5, "found": 2, "extra": 1}
     assert await probe.compare(c.store, baseline) == result
     assert (await probe.compare(c.store, baseline, execute=True, run_id="153"))["state"] == "REPLAYED"
-    assert (await command.execute_check(c.store, "ALL", "152"))["state"] == "REPLAYED"
+    assert (await command.execute_check(c.store, "ALL", "151"))["state"] == "REPLAYED"
     assert len(c.web) == 2 and not c.transport.calls and not c.provider.calls and not c.catalog.called
     current = c.store.get(SEARXNG_RUN, c.key)
     assert current == {**prior, "next_attempt_at": current["next_attempt_at"]}
@@ -180,7 +185,8 @@ async def test_reject_before_network(work, baseline, block):
     now = datetime.now(UTC)
     if block == "busy":
         with runtime_advisory_lock(c.store, "searxng_worker_lock", "instance"):
-            assert (await probe.compare(c.store, baseline, execute=True, run_id="151"))["state"] == "BLOCKED"
+            result = await probe.compare(c.store, baseline, execute=True, run_id="151")
+            assert result["state"] == "QUEUED"
         assert len(c.web) == 1
         return
     if block == "expired":
@@ -214,6 +220,11 @@ async def test_reject_before_network(work, baseline, block):
         c.store.put(PROJECT, str(c.project), {**c.owner, "status": "PAUSED"})
     before = deepcopy(c.store._payloads)
     result = await probe.compare(c.store, baseline, execute=True, run_id="170")
+    if block in ("manual", "wait"):
+        assert result["state"] == "QUEUED" and result["reason"] == "COOLDOWN"
+        assert len(work.web) == 1 and "found" not in result
+        assert c.store.get(SEARXNG_SERVICE, "instance") == before[SEARXNG_SERVICE, "instance"]
+        return
     assert result["state"] in ("BLOCKED", "SKIPPED")
     assert "found" not in result and len(work.web) == 1 and before == c.store._payloads
 
@@ -393,3 +404,44 @@ async def test_google_card_origins_are_private_and_checked(work, baseline, pilot
         assert "origins" not in read_attempts(work.store)[0]["google"]["trace"]
         assert "secret" not in pilot_client.get(PATH + "?baseline=" + baseline).text
     assert len(work.web) == 2
+
+
+async def test_queued_baseline_is_not_evicted_before_google(work, baseline, monkeypatch):
+    from test_telegram_searxng import _measure
+
+    from app.telegram_searxng import SearxngExpansion
+    from app.telegram_searxng_history import ATTEMPTS
+
+    c = work
+    _elapsed(c)
+    _transport(c, monkeypatch, "success")
+    now = datetime.now(UTC)
+    due = now + timedelta(minutes=110)
+    _measure(c.store, c.product, c.project, now)
+    snapshot = c.store.get(PAGES, c.key)
+    row, = snapshot["attempts"]
+    start = datetime.fromisoformat(row["started_at"])
+    # All slots newer than the chosen baseline are occupied.
+    newer = [{**row, "started_at": (start + timedelta(microseconds=i)).isoformat()}
+             for i in range(ATTEMPTS - 1, 0, -1)]
+    c.store.put(PAGES, c.key, {**snapshot, "attempts": [*newer, row]})
+    c.store.put(SEARXNG_SERVICE, "instance", {"engine_waits": {"google": due.isoformat()}})
+    assert (await probe.compare(c.store, baseline, execute=True, run_id="655"))["state"] == "QUEUED"
+    worker = SearxngExpansion(c.store, enabled=True)
+    await worker.run_once(now=now)
+    assert len(c.web) == 1
+    await worker.run_once(now=due)
+    assert len(c.web) == 2 and parse_qs(c.web[-1].content.decode())["engines"] == ["google"]
+
+
+
+async def test_pair_cancellation_remains_visible_without_replaying(work, baseline, pilot_client, monkeypatch):
+    c = work
+    assert (await probe.compare(c.store, baseline, execute=True, run_id="662"))["state"] == "QUEUED"
+    assert "QUEUED" in pilot_client.get(PATH + "?baseline=" + baseline).text
+    monkeypatch.setattr(get_settings(), "partizan_release_sha", "f" * 40)
+    await scheduled_searxng(c.store)
+    saved = await probe.compare(c.store, baseline)
+    assert "CANCELLED" in summary(json.dumps(saved).encode(), "GOOGLE_COMPARE", "false")
+    assert "CANCELLED" in pilot_client.get(PATH + "?baseline=" + baseline).text
+    assert len(c.web) == 1
