@@ -5541,10 +5541,12 @@ test('SearXNG request history keeps the failed attempt, raw counts and safe per-
   picker.value = 'ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
   assert.ok(history().open && attempts().every(item => item.open));
   assert.match(history().textContent,/История запросов SearXNG.*13:51 МСК.*Результатов до отбора · 5.*Уже в базе.*Повтор адреса.*Пауза поисковика до/s);
+  success.query = '"Books" "t.me" "events"';
   data.searxng_history.unshift({...failure,started_at:'2026-12-25T12:25:00Z',recorded_at:'2026-12-25T12:25:01Z',
     status:'RATE_LIMITED',http_status:429,service_retry_at:'2026-12-26T12:25:01Z',next_attempt_at:'2026-12-26T12:25:01Z'});
   w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
   assert.deepEqual(attempts().map(item => item.open),[false,true,true]);
+  assert.match(attempts()[1].textContent,/"Books" "t\.me" "events"/);
   attempts()[0].open = true; await flush();
   assert.match(attempts()[0].textContent,/SearXNG HTTP 429.*Пауза всего сервиса SearXNG до.*15:25 МСК/s);
   assert.doesNotMatch(attempts()[0].textContent,/Пауза поисковика|CAPTCHA|Результатов до отбора/);

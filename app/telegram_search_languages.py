@@ -61,13 +61,20 @@ _GENERIC = frozenset("""
 # a topic such as "book recommendations", but skip a referral method on its own.
 _DISCOVERY_METHODS = frozenset("""
     рекомендация рекомендации рекомендациям рекомендаций советы совету советам отзывы отзывам поиск
+    переход переходы переходить переходят просмотр просмотры посещение посещения посещают
     recommendation recommendations recommended referral referrals reviews searching search
+    browse browsing visits visiting navigation
 """.split())
 _DISCOVERY_WORDS = _DISCOVERY_METHODS | frozenset("""
     других другие знакомых знакомые друзей подписчиков участников пользователей людей
     похожие похожих каналы каналов групп группы чаты чатов сообществ сообщества
-    ручной самостоятельно самостоятельный через
-    by from other friends subscribers subscriber participants similar communities chats manually
+    ручной самостоятельно самостоятельный через тематические тематических профильные профильных
+    тематическим профильным сайт сайты сайтов сайтам форум форумы форумов форумам
+    ресурс ресурсы ресурсов ресурсам площадки площадок площадкам группам каналам
+    страницы страниц каталоги каталогов веб интернет интернете теме
+    by from to through other friends subscribers subscriber participants similar communities chats manually
+    niche topical thematic related relevant web site sites website websites forum forums pages
+    resources platforms directories
 """.split())
 
 

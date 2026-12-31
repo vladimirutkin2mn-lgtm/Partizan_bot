@@ -19,12 +19,12 @@ _WORDS = {
     "ru": {
         "CHANNEL": ("канал", "блог"), "GROUP": ("чат", "группа"),
         "POSTS": ("", "обсуждение"), "RELATED": ("сообщество", "обсуждение"),
-        "WEB": ("наш телеграм", "чат участников"),
+        "WEB": ("наш телеграм", "чат участников", "мероприятия", "чат"),
     },
     "en": {
         "CHANNEL": ("channel", "blog"), "GROUP": ("chat", "group"),
         "POSTS": ("", "discussion"), "RELATED": ("community", "discussion"),
-        "WEB": ("telegram community", "telegram group"),
+        "WEB": ("telegram community", "telegram group", "events", "group"),
     },
 }
 
@@ -66,8 +66,14 @@ def _phrase(kind, surface, language, anchors, index):
     topic = anchors[position]
     words = _WORDS[language][kind]
     if kind in ("WEB", "RELATED"):
-        suffix = words[1 if surface == "GROUP" else 0]
-        return f'"{topic}" "{suffix}"' if kind == "WEB" else f'site:t.me "{topic}" {suffix}'
+        slot = 1 if surface == "GROUP" else 0
+        if kind == "RELATED":
+            return f'site:t.me "{topic}" {words[slot]}'
+        # Across four laps even alternation of format and language must allow both
+        # the ordinary directory phrase and event/community pages for each topic.
+        if (position + (variant + 1) // 2) % 2:
+            return f'"{topic}" "t.me" "{words[slot + 2]}"'
+        return f'"{topic}" "{words[slot]}"'
     site = "site:t.me/s/" if kind == "POSTS" else "site:t.me"
     return f'{site} "{topic}" {words[variant % len(words)]}'.rstrip()
 

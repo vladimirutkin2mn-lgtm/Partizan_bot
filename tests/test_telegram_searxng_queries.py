@@ -117,3 +117,35 @@ async def test_all_variants_pass_the_single_engine_transport_filter():
             "q": [plan.query], "engines": ["duckduckgo"], "pageno": ["1"], "language": [plan.language],
             "format": ["json"],
         }
+
+
+@pytest.mark.parametrize(("lang", "gap", "suffix"), [
+    ("ru", "CHANNEL", "мероприятия"), ("en", "CHANNEL", "events"),
+    ("ru", "GROUP", "чат"), ("en", "GROUP", "group"),
+])
+async def test_event_and_group_queries_use_existing_web_turns_and_return_public_references(lang, gap, suffix):
+    from app.telegram_searxng_queries import permitted_phrases
+
+    plans = list(_rotation(48, segments=[], languages=(lang,), gaps=(gap,)))
+    web = [p for p in plans if p.kind == "WEB"]
+    query = f'"Books" "t.me" "{suffix}"'
+    assert query in {p.query for p in web}
+    assert web[0].query != query and web[1].query == query
+    assert query in permitted_phrases(BOOKS, [], lang, "WEB", gap)
+    assert query not in permitted_phrases(BOOKS, [], lang, "WEB", "GROUP" if gap == "CHANNEL" else "CHANNEL")
+    requests = []
+
+    def send(request):
+        requests.append(parse_qs(request.content.decode()))
+        return httpx.Response(200, json={"results": [
+            {"url": "https://events.example/schedule", "content": "Meet https://t.me/Book_Events"},
+            {"url": "https://events.example/redirect", "content": "https://t.me/+invite"},
+        ], "unresponsive_engines": []})
+
+    client = SearxngClient(httpx.MockTransport(send))
+    assert await client.search(query=query, language=lang, engine="bing") == ("book_events",)
+    with pytest.raises(ValueError):
+        await client.search(query=query + ' "extra"', language=lang, engine="bing")
+    with pytest.raises(ValueError):
+        await client.google_comparison(query, lang)
+    assert len(requests) == 1 and requests[0]["q"] == [query]
