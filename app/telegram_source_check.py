@@ -189,8 +189,10 @@ async def execute_check(store, source: Selection, request_id: str, *, public=Tru
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--target", choices=["femdom"], required=True)
-    parser.add_argument("--source", choices=(*SOURCES, "ALL", "GOOGLE_COMPARE"), required=True)
+    parser.add_argument("--source", required=True,
+                        choices=(*SOURCES, "ALL", "GOOGLE_COMPARE", "GOOGLE_SEARCH"))
     parser.add_argument("--expected-release", required=True)
+    parser.add_argument("--google-query", help="One-use code from the private Google query list")
     parser.add_argument("--bing-attempt", help="Opaque key of one private Bing site search")
     parser.add_argument("--request-id", help="Unique Actions run ID for execution")
     parser.add_argument("--report-id", help="Read a specific previous run")
@@ -202,6 +204,11 @@ def main(argv=None):
         and (args.report_id or not re.fullmatch("[a-f0-9]{24}", args.bing_attempt))
     ):
         parser.error("Choose a saved Bing attempt only for GOOGLE_COMPARE")
+    if (args.source == "GOOGLE_SEARCH") != (args.google_query is not None) or (
+        args.google_query is not None
+        and (args.report_id is not None or not re.fullmatch("[a-f0-9]{24}", args.google_query))
+    ):
+        parser.error("Choose a private query code only for GOOGLE_SEARCH")
     if args.execute and (args.report_id or not RUN_ID.fullmatch(args.request_id or "")):
         parser.error("Execution requires a valid request ID and no report ID")
     try:
@@ -221,6 +228,11 @@ def main(argv=None):
 
                 response = asyncio.run(compare(store, args.bing_attempt, execute=args.execute,
                                                run_id=args.request_id))
+            elif args.source == "GOOGLE_SEARCH":
+                from app.telegram_searxng_google import search
+
+                response = asyncio.run(search(store, args.google_query, execute=args.execute,
+                                              run_id=args.request_id))
             elif args.execute:
                 response = asyncio.run(execute_check(store, args.source, args.request_id, public=args.public))
             else:

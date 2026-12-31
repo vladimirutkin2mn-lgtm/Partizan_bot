@@ -337,7 +337,7 @@ class SearxngClient:
         return await self._fetch(query, language, engine, web=web, capture=capture)
 
     async def google_comparison(self, query: str, language: str) -> SearxngEvidence:
-        """Not part of the normal engine allowlist. Only compare a saved, revalidated site search."""
+        """Only for a revalidated pilot site query, outside the normal engine allowlist."""
         if not isinstance(query, str) or not _SITE.fullmatch(query) or language not in ("ru", "en"):
             raise ValueError("Invalid comparison")
         return await self._fetch(query, language, "google", web=False, capture=True)
