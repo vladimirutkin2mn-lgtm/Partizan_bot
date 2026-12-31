@@ -244,3 +244,200 @@ async def test_product_and_account_boundaries_apply_before_reservation(case, mon
     monkeypatch.setattr(case.adapter._publisher_access, "restricted_handles", lambda _: {"books_seed"})
     assert (await attempt(case))["source"] == "TELETHON_NATIVE"
     assert all(isinstance(item, str) for item in case.transport.calls)
+
+
+def pending_channels(case):
+    return {
+        row["metadata"]["handle"]: case.registry.hydrate_metadata(row)
+        for row in case.registry.list_for_product(case.product.id)
+        if row["metadata"].get("source_type") == "TELEGRAM_SIMILAR"
+    }
+
+
+async def test_overflow_reaches_registry_without_a_second_recommendation_or_lost_text_turn(case):
+    save(case)
+    case.transport.result = [(i, (f"reading_{i}",)) for i in range(51, 59)]
+    first = await attempt(case)
+    assert first["candidate_count"] == 3 and len(pending_channels(case)) == 3
+    assert (await attempt(case, 5))["status"] == "DEFERRED_COOLDOWN"
+    stage = await attempt(case, 6)
+    assert len(pending_channels(case)) == 6
+    assert stage["source"] == "TELETHON_NATIVE" and stage["candidate_count"] == 0
+    assert stage["similar_released"] == 3 and first["similar_reserved"] == 5
+    assert "reading_" not in str(stage) and "reading_" not in str(first)
+    assert len(case.transport.calls) == 2 and isinstance(case.transport.calls[-1], str)
+    assert len(case.store.list_namespace(TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE)) == 2
+    assert (await attempt(case, 7))["status"] == "DEFERRED_COOLDOWN"
+    await attempt(case, 12)
+    assert len(pending_channels(case)) == 6  # do not flood the unverified queue
+    for handle in ["reading_54", "reading_55", "reading_56"]:
+        meta = pending_channels(case)[handle]
+        assert meta["native_research_status"] == "NOT_CHECKED" and meta["audience_decision"] == "UNKNOWN"
+        assert meta["actionability"] == "RESEARCH_ONLY" and not meta["publisher_permission_verified"]
+        assert not meta.get("telegram_entity_id") and not meta.get("action_target_url")
+    save(case, 51, "reading_51", decision="REJECTED")
+    save(case, 52, "reading_52", decision="REJECTED")
+    await attempt(case, 18)
+    assert {"reading_57", "reading_58"} <= set(pending_channels(case))
+
+
+async def test_only_still_eligible_deferred_names_are_released(case, monkeypatch):
+    save(case)
+    case.transport.result = [(i, (f"reading_{i}",)) for i in range(51, 54)] + [
+        (52, ("repeat_peer",)), (54, ("repeat_alias", "reading_51")), (55, ("joinchat",)),
+        (56, ("now_restricted", "blocked_alias")), (57, ("already_seen",)),
+        (58, ("other_name",)), (59, ("last_valid",)), (60, ("last_valid",)),
+    ]
+    stage = await attempt(case)
+    assert stage["similar_reserved"] == 4
+    save(case, 58, "moved_peer", decision="REJECTED")
+    save(case, 70, "already_seen", decision="REJECTED")
+    monkeypatch.setattr(case.adapter._publisher_access, "restricted_handles", lambda _: {"blocked_alias"})
+    assert (await attempt(case, 6))["similar_released"] == 1
+    assert set(pending_channels(case)) == {"reading_51", "reading_52", "reading_53", "last_valid"}
+
+
+@pytest.mark.parametrize("change", ["scope", "source", "language", "age", "blocked", "missing", "group"])
+async def test_deferred_leads_need_current_evidence_and_shortage(case, monkeypatch, change):
+    save(case)
+    case.transport.result = [(i, (f"reading_{i}",)) for i in range(51, 55)]
+    await attempt(case)
+    options = {}
+    if change == "scope":
+        case.icps[0].title = "Different audience"
+        case.icps[0].id = uuid4()
+    if change == "source":
+        case.registry.review(
+            product_id=case.product.id, canonical_key="telegram:45:community", title="books_seed",
+            url="https://t.me/books_seed", kind="CHANNEL",
+            metadata={"telegram_entity_id": 45, "handle": "books_seed"},
+            decision="REJECTED", reason="operator rejected seed",
+        )
+    if change == "language":
+        save(case, text=RU, source_checked_at=(NOW + timedelta(hours=2)).isoformat())
+    if change == "blocked":
+        monkeypatch.setattr(case.adapter._publisher_access, "restricted_handles", lambda _: {"books_seed"})
+    if change == "missing":
+        options["language_coverage"] = None
+    if change == "group":
+        options["surface_gaps"] = ("GROUP",)
+    case.transport.result = []
+    await attempt(case, 168 if change == "age" else 6, **options)
+    assert "reading_54" not in pending_channels(case)
+
+
+async def test_failed_transfer_is_atomic_and_retry_never_reissues_recommendation(case, monkeypatch):
+    save(case)
+    case.transport.result = [(i, (f"reading_{i}",)) for i in range(51, 55)]
+    await attempt(case)
+    with monkeypatch.context() as patch:
+        patch.setattr(case.store, "replace_snapshots", lambda changes: False)
+        await attempt(case, 6)
+    assert len(pending_channels(case)) == 3 and len(case.transport.calls) == 1
+    await attempt(case, 6)
+    assert len(pending_channels(case)) == 4
+    assert sum(isinstance(item, tuple) for item in case.transport.calls) == 1
+
+
+async def test_reserve_bound_and_full_pipeline_keep_local_release_separate_from_a_search(case):
+    from app.telegram_catalog_import import import_public_catalog, parse_public_catalog
+
+    now = datetime.now(UTC)
+    past = now - timedelta(hours=7)
+    save(case, source_checked_at=past.isoformat(), recent_context=[
+        {"message_id": 3, "published_at": past.isoformat(), "text": EN},
+    ])
+    case.transport.result = [(i, (f"reading_{i}",)) for i in range(51, 101)]
+    engine = CommunityFirstAudienceIntelligenceEngine(object(), store=case.store, catalog_expansion=object())
+    await case.adapter.replenish_native(
+        case.product, case.icps, confirmed_count=0, language_coverage={"en": 0},
+        surface_gaps=("CHANNEL",), now=past,
+    )
+    state = case.store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(case.product.id))
+    assert len(state["similar_reserve"]) == 21
+    imported = parse_public_catalog({"rows": [
+        {"type": "channel", "url": "https://t.me/Reading_54"},
+        {"type": "channel", "url": "https://t.me/Reading_51"},
+    ]}, source="approved-links")
+    report = import_public_catalog(
+        store=case.store, product_id=case.product.id, source="approved-links",
+        communities=imported, commit=True,
+    )
+    assert report["registry_mutations"] == 1
+    queue = TelegramDiscoveryStageQueue(case.store, case.product.id)
+    candidates, result = await engine._free_telegram_sources(
+        case.adapter, case.product, case.icps, queue, confirmed_count=1,
+        language_coverage={"en": 1}, linked_count=0, surface_gaps=("CHANNEL",),
+    )
+    assert result["similar_count"] == 3 and not candidates
+    assert engine._registry_web_gate(
+        case.product, case.icps, case.adapter, queue, ("CHANNEL",), result, candidates,
+    ) == "FREE_LEADS_PENDING"
+    assert set(pending_channels(case)) == {f"reading_{i}" for i in (51, 52, 53, 55, 56, 57)}
+    assert len(case.transport.calls) == 2 and isinstance(case.transport.calls[1], str)
+    assert len(case.registry.list_for_product(case.product.id)) == 8
+
+
+async def test_saved_recommendations_cannot_cross_a_flood_pause_or_assigned_window(case, monkeypatch):
+    from app import telegram_search_ab as ab
+    from app.telegram_native_flood_wait import record_research_flood_wait
+
+    save(case)
+    case.transport.result = [(i, (f"reading_{i}",)) for i in range(51, 55)]
+    await attempt(case)
+    record_research_flood_wait(case.store, 7 * 3600, now=NOW)
+    assert (await attempt(case, 6))["reason"] == "TELEGRAM_FLOOD_WAIT"
+    with monkeypatch.context() as patch:
+        patch.setattr(ab, "assigned", lambda *args: object())
+        patch.setattr(ab, "reserve_request", lambda *args, **kw: False)
+        assert (await attempt(case, 8))["reason"] == "NATIVE_DAY_CLAIMED"
+    assert len(pending_channels(case)) == 3 and len(case.transport.calls) == 1
+    assert (await attempt(case, 9))["similar_released"] == 1
+
+
+@pytest.mark.parametrize("change", ["review", "new_owner"])
+async def test_rejecting_the_source_while_promoting_never_commits_stale_leads(case, monkeypatch, change):
+    save(case)
+    case.transport.result = [(i, (f"reading_{i}",)) for i in range(51, 56)]
+    await attempt(case)
+    original = case.store.replace_snapshots
+    reviews = []
+
+    def concurrent_review(changes):
+        if not reviews and any(
+            namespace == TELEGRAM_NATIVE_REPLENISH_NAMESPACE and (new or {}).get("last_similar_release_at")
+            for namespace, _, _, new in changes
+        ):
+            if change == "new_owner":
+                reviews.append(save(case, peer=485, decision="REJECTED",
+                                    source_checked_at=(NOW + timedelta(hours=6)).isoformat()))
+            else:
+                reviews.append(case.registry.review(
+                    product_id=case.product.id, canonical_key="telegram:45:community", title="books_seed",
+                    url="https://t.me/books_seed", kind="CHANNEL",
+                    metadata={"telegram_entity_id": 45, "handle": "books_seed"},
+                    decision="REJECTED", reason="operator rejected seed",
+                ))
+        return original(changes)
+
+    monkeypatch.setattr(case.store, "replace_snapshots", concurrent_review)
+    stage = await attempt(case, 6)
+    assert reviews and "similar_released" not in stage
+    assert len(pending_channels(case)) == 3
+    state = case.store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(case.product.id))
+    assert len(state["similar_reserve"]) == 2
+    # The next pass revalidates the origin and discards the obsolete batch.
+    await attempt(case, 12)
+    assert len(pending_channels(case)) == 3
+    assert not case.store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(case.product.id))["similar_reserve"]
+
+
+async def test_unresolved_old_handles_do_not_block_all_future_releases(case):
+    save(case)
+    case.transport.result = [(i, (f"reading_{i}",)) for i in range(51, 60)]
+    await attempt(case)
+    await attempt(case, 6)
+    assert "similar_released" not in await attempt(case, 12)
+    assert (await attempt(case, 24))["similar_released"] == 3
+    assert len(pending_channels(case)) == 9
+    assert sum(isinstance(item, tuple) for item in case.transport.calls) == 1

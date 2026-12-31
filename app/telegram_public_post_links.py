@@ -28,6 +28,41 @@ def is_community_candidate(handle: str) -> bool:
     return bool(_HANDLE.fullmatch(handle)) and handle not in _SERVICE_PATHS and not handle.endswith("bot")
 
 
+def _forwarded_channel(message) -> str | None:
+    """Read only the cached broadcast for a native post. Never resolve senders or display names."""
+    header = getattr(message, "fwd_from", None)
+    if header is None:
+        return None
+    from telethon.tl.types import Channel, MessageFwdHeader, PeerChannel
+
+    forward = getattr(message, "forward", None)
+    if (
+        not isinstance(header, MessageFwdHeader) or header.imported
+        or getattr(forward, "original_fwd", None) is not header
+        or not isinstance(header.from_id, PeerChannel)
+        or type(header.from_id.channel_id) is not int or header.from_id.channel_id <= 0
+        or type(header.channel_post) is not int or header.channel_post <= 0
+        or header.from_id == getattr(message, "peer_id", None)
+    ):
+        return None
+    # Forward.chat is local to this response. get_chat() would make an extra request.
+    peer = getattr(forward, "chat", None)
+    if (
+        not isinstance(peer, Channel) or type(peer.id) is not int or peer.id != header.from_id.channel_id
+        or not peer.broadcast or peer.megagroup or peer.gigagroup or peer.forum or peer.monoforum
+        or peer.noforwards or peer.restricted or peer.fake or peer.scam
+    ):
+        return None
+    names = [peer.username]
+    names.extend(
+        item.username for item in peer.usernames or () if item.active and not getattr(item, "expired", False)
+    )
+    for name in names:
+        if isinstance(name, str) and name.isascii() and is_community_candidate(name.casefold()):
+            return name.casefold()
+    return None
+
+
 def _attached_urls(message):
     for entity in getattr(message, "entities", None) or []:
         if getattr(entity, "url", None):
@@ -46,6 +81,8 @@ def _attached_urls(message):
                 target = getattr(button, "type", button)
                 if type(target).__name__ in {"InlineButtonTypeUrl", "KeyboardButtonUrl"}:
                     yield str(target.url)
+    if origin := _forwarded_channel(message):
+        yield f"https://t.me/{origin}"
 
 
 def excluded_link_reason(path: str, handle: str = "") -> str:
@@ -59,7 +96,7 @@ def excluded_link_reason(path: str, handle: str = "") -> str:
 def referenced_public_communities(
     message: object, *, own_handle: str, max_refs: int = 6,
 ) -> tuple[str, ...]:
-    """Only direct public destinations hidden behind text or buttons. Never follow the URL."""
+    """Public destinations attached to text, buttons or native forwards. Never follow the URL."""
     return message_references(message, own_handle=own_handle, max_refs=max_refs)[1]
 
 
@@ -100,7 +137,7 @@ def referenced_public_posts(
 def message_references(
     message: object, *, own_handle: str, max_refs: int = 6,
 ) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, int]]:
-    """Keep only public URLs and counts of discarded Telegram button/entity links.
+    """Keep only public URLs and counts of discarded Telegram links.
 
     The visible text is counted by the registry scan, not by this transport.
     Preserve the independent limits and ordering of posts and communities.

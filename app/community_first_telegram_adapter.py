@@ -62,7 +62,7 @@ from app.telegram_search_rotation import (
     web_requests,
 )
 from app.telegram_search_surfaces import preferred_surface
-from app.telegram_similar_channels import select_seed, stage_recommendations
+from app.telegram_similar_channels import release_recommendations, select_seed, stage_recommendations
 
 COMMUNITY_FIRST_TELEGRAM_QUERY_BUDGET = 3
 TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE = _TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE
@@ -860,7 +860,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                 pairs = [(request, None) for request in self.build_requests(product, icp)]
             segment_plans.append([
                 (request, request.topic, hint)
-                for request, hint in native_requests(pairs, english_variants=language == "en")
+                for request, hint in native_requests(pairs, english_variants=language == "en", icp=icp)
                 if request.topic and len(request.topic) <= 96
             ])
         plans = {}
@@ -890,6 +890,9 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         ]
         window = ab.assigned(self._store, state_key)
         source = "similar" if started.get("source") == "TELEGRAM_SIMILAR" else "native"
+        if window or (prior or {}).get("audience_scope") != started["audience_scope"]:
+            started.pop("similar_reserve", None)
+            started.pop("last_similar_release_at", None)
         reserved = (ab.reserve_request(self._store, window, source, datetime.now(UTC), changes=changes)
                     if window else self._store.replace_snapshots(changes))
         if not reserved:
@@ -939,10 +942,11 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             if (scope != native_audience_scope(self._store, product, icps)
                     or self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, key) != started):
                 raise ValueError("STALE_RECOMMENDATION")
-            count = stage_recommendations(
+            count, reserved = stage_recommendations(
                 self._registry, product.id, seed, peers,
                 restricted=self._publisher_access.restricted_handles(product.id), trace=manual,
-            ) if peers else 0
+                state=state, now=checked_at, languages=search_languages(product), save_overflow=not window,
+            ) if peers else (0, 0)
         except Exception as exc:
             inspection["recommendation_requested"] = requested or getattr(
                 exc, "recommendation_requested", False,
@@ -963,12 +967,16 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             state.update(last_status="STAGED_UNVERIFIED" if count else "NO_NEW_COMMUNITIES",
                          last_candidate_count=count, pending_candidate_count=count)
             if native_report is not None:
-                native_report["similar_staged"] = count
+                native_report["similar_staged"] = native_report.get("similar_staged", 0) + count
+            saved = self._store.compare_and_swap(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, key, started, state)
+            if saved and reserved:
+                inspection["similar_reserved"] = reserved
             reason = "SIMILAR_CHANNELS_EMPTY" if requested else "SIMILAR_SEED_UNAVAILABLE"
             if count:
                 mark("STAGED_UNVERIFIED", "SIMILAR_CHANNELS_STAGED", count=count)
             else:
                 mark("COMPLETED", reason)
+            return
         self._store.compare_and_swap(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, key, started, state)
 
     async def replenish_native(
@@ -1067,6 +1075,30 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             last_attempt + cooldown,
             self._replenishment_timestamp(state.get("next_attempt_at")),
         )
+        # Local release neither occupies a Telegram slot nor stands in for a due text search.
+        if (
+            manual is None and not prospect_only and shortage and "CHANNEL" in surface_gaps
+            and state.get("similar_reserve") and state.get("audience_scope") == scope
+            and state.get("last_status") in _NATIVE_COMPLETED
+            and checked_at - max(
+                self._replenishment_timestamp(state.get("last_similar_attempt_at")),
+                self._replenishment_timestamp(state.get("last_similar_release_at")),
+            ) >= TELEGRAM_NATIVE_SHORTAGE_COOLDOWN
+            and not ab.assigned(self._store, state_key)
+        ):
+            if scope != native_audience_scope(self._store, product, icps):
+                raise ValueError("AUDIENCE_CHANGED_DURING_ANALYSIS")
+            self._registry.apply_reviewed_corrections(product.id)
+            state, released = release_recommendations(
+                self._store, TELEGRAM_NATIVE_REPLENISH_NAMESPACE, self._registry, product.id, state,
+                now=checked_at, languages=languages,
+                restricted=self._publisher_access.restricted_handles(product.id),
+            )
+            prior = state
+            if released:
+                inspection["similar_released"] = released
+                if native_report is not None:
+                    native_report["similar_staged"] = released
         if checked_at < due:
             mark("DEFERRED_COOLDOWN", "NATIVE_QUERY_ALREADY_ATTEMPTED", due=due)
             return []

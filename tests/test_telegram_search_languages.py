@@ -169,6 +169,11 @@ def test_single_international_topic_can_anchor_a_generic_russian_product(codes):
 @pytest.mark.parametrize("language,method,topic", [
     ("ru", "Рекомендации других подписчиков", "Рекомендации по садоводству"),
     ("en", "Recommendations from other subscribers", "Book recommendations"),
+    ("ru", "Переход на тематические сайты", "Переход на электромобили"),
+    ("ru", "Переход к профильным сайтам", "Переход к автоматизации"),
+    ("ru", "Просмотр профильных форумов", "Спортивные форумы"),
+    ("en", "Visiting niche websites", "Website design"),
+    ("en", "Browsing related forums", "Gardening forums"),
 ])
 def test_referral_methods_are_not_topics_but_topical_recommendations_are_retained(language, method, topic):
     product = _product()

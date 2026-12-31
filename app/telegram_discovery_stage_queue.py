@@ -404,6 +404,7 @@ class TelegramDiscoveryStageQueue:
         for key in (
             "inspected_count", "unseen_count", "inspection_partial", "candidate_refs", "registry_batch",
             "catalog_wait", "previous_catalog_response", "recommendation_requested",
+            "similar_reserved", "similar_released",
         ):
             row.pop(key, None)
         row.update(
@@ -422,6 +423,14 @@ class TelegramDiscoveryStageQueue:
                 "gate": str(gate or "")[:100] or None,
             }
         )
+        if stage == "native" and isinstance(inspection, dict):
+            released = inspection.get("similar_released")
+            if type(released) is int and 1 <= released <= 3:
+                row["similar_released"] = released
+            reserved = inspection.get("similar_reserved")
+            if (row.get("recommendation_requested") and status == "STAGED_UNVERIFIED"
+                    and type(reserved) is int and 1 <= reserved <= 21):
+                row["similar_reserved"] = reserved
         refs = (inspection or {}).get("candidate_refs") if isinstance(inspection, dict) else None
         if (stage == "native" and status in {"COMPLETED", "STAGED_UNVERIFIED"} and isinstance(refs, list)
                 and 0 < len(refs) <= min(10, row.get("unseen_count", 0))

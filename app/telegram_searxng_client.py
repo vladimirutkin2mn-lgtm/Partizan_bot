@@ -28,7 +28,10 @@ _SITE = re.compile(
     rf'site:t\.me {_TOPIC} (?:чат|канал|группа|блог|сообщество|обсуждение|chat|channel|blog|group|'
     rf'community|discussion)|site:t\.me/s/ {_TOPIC}(?: (?:обсуждение|discussion))?'
 )
-_WEB = re.compile(rf'{_TOPIC} "(?:наш телеграм|telegram community|чат участников|telegram group)"')
+_WEB = re.compile(
+    rf'{_TOPIC} (?:"(?:наш телеграм|telegram community|чат участников|telegram group)"'
+    r'|"t\.me" "(?:мероприятия|чат|events|group)")'
+)
 _TELEGRAM = re.compile(r"https://(?:t\.me|telegram\.me)/", re.I | re.ASCII)
 _HANDLE = re.compile(r"[a-z][a-z0-9_]{4,31}")
 _PUBLIC = re.compile(

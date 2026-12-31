@@ -1116,7 +1116,7 @@
     return `<li>#${row.rank} · ${address}${reason}</li>`;
   };
 
-  const webPhrase = /^(?:site:t\.me(?:\/s\/)? "[A-Za-zА-Яа-яЁё0-9 ]{1,100}"(?: [A-Za-zА-Яа-яЁё]+)?|"[A-Za-zА-Яа-яЁё0-9 ]{1,100}" "(?:наш телеграм|чат участников|telegram community|telegram group)")$/;
+  const webPhrase = /^(?:site:t\.me(?:\/s\/)? "[A-Za-zА-Яа-яЁё0-9 ]{1,100}"(?: [A-Za-zА-Яа-яЁё]+)?|"[A-Za-zА-Яа-яЁё0-9 ]{1,100}" (?:"(?:наш телеграм|чат участников|telegram community|telegram group)"|"t\.me" "(?:мероприятия|чат|events|group)"))$/;
   const webAttemptBody = (info, facts) => {
     const {query, http_status:http, result_count:count} = info;
     const phrase = typeof query === 'string' && query.length <= 150 && webPhrase.test(query)

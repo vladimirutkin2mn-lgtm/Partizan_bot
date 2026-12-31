@@ -470,6 +470,97 @@ async def test_generic_discovery_methods_do_not_spend_the_next_search_slot():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("language,method,suffix", [
+    ("ru", "Переход на тематические сайты", "канал"),
+    ("en", "Browsing related forums", "channel"),
+])
+async def test_channel_shortage_replaces_a_navigation_hint_before_claiming_a_slot(language, method, suffix):
+    store, product, icps = example(language)
+    native = Native()
+    search = adapter(store, native, adaptive_hints=[method])
+    await search.replenish_native(
+        product, icps, confirmed_count=None, surface_gaps=("CHANNEL",), now=NOW, allow_topic_fallback=True,
+    )
+    assert native.queries == [f"FemDom {suffix}"]
+    state = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+    assert state["last_query_kind"] == "TOPIC" and state["last_query_hypothesis"] is None
+    assert len(store.list_namespace(TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language,subject,suffix", [
+    ("ru", "Ландшафтный дизайн", "канал"),
+    ("en", "Urban gardeners", "channel"),
+])
+async def test_native_alone_can_stage_a_title_without_the_brand_after_branded_searches(
+    language, subject, suffix,
+):
+    store, product, icps = example(language)
+    product.name = "GreenStudio"
+    segment = icps[0]
+    segment.title = subject
+
+    class Titles(Native):
+        async def discover_public(self, query, handles, **kwargs):
+            await super().discover_public(query, handles, **kwargs)
+            if query != subject:
+                return []
+            return [TelegramCommunitySnapshot(
+                entity_id=729, username="fixture_garden", title=subject,
+                kind=TelegramSurfaceKind.CHANNEL, url="https://t.me/fixture_garden",
+                source_checked_at=NOW,
+            )]
+
+    native = Titles()
+    staged = []
+    for day in range(7):
+        staged.extend(await adapter(store, native).replenish_native(
+            product, [segment], confirmed_count=None, surface_gaps=("CHANNEL",),
+            now=NOW + timedelta(days=day), prospect_only=True,
+        ))
+        if staged:
+            break
+    assert native.queries[0] == f"GreenStudio {subject} {suffix}"
+    assert native.queries[-1] == subject and len(set(native.queries)) == len(native.queries)
+    [lead] = staged
+    assert lead.metadata["audience_decision"] == "UNKNOWN"
+    assert lead.metadata["actionability"] == "RESEARCH_ONLY"
+    state = store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, str(product.id))
+    assert state["last_explicit_surface"] is None and state["last_query_hypothesis"] is None
+    web = adapter(store, native).build_requests(product, segment)
+    assert len(web) == 3 and all(q.topic.startswith("GreenStudio ") for q in web)
+
+
+def test_native_short_titles_never_salvage_separate_fields_or_truncated_words():
+    store, product, icps = example("en")
+    search = adapter(store, Native())
+    product.name = "GreenStudio"
+    segment = icps[0]
+    product.problem_or_desire = segment.pain = "Urban gardening"
+    for title in ("Private credentials", "Садоводы", "Target audience", "Browsing related forums"):
+        segment.title = title
+        plans = search._native_query_plan(product, [segment], [], language="en")
+        assert plans and all(query.startswith("GreenStudio ") for _, query, _ in plans.values())
+    product.name = "Environmental Management Association"
+    segment.title = "Greenhouse engineering apprentices"
+    plans = search._native_query_plan(product, [segment], [], language="en")
+    assert plans and all(query.startswith(product.name) for _, query, _ in plans.values())
+
+
+@pytest.mark.asyncio
+async def test_bilingual_short_topic_is_only_sent_once_in_seven_days_across_workers():
+    store, product, icps = example("ru", "en")
+    native = Native()
+    for hour in range(0, 7 * 24, 6):
+        await adapter(store, native).replenish_native(
+            product, icps, confirmed_count=6, language_coverage={"ru": 3, "en": 3},
+            surface_gaps=("CHANNEL",), now=NOW + timedelta(hours=hour),
+        )
+    assert native.queries.count("BDSM") == 1
+    assert len(native.queries) == len(set(native.queries))
+
+
+@pytest.mark.asyncio
 async def test_russian_hints_leave_the_english_search_turn_available_on_writable_deficit():
     store, product, icps = example("ru", "en")
     native = Native()

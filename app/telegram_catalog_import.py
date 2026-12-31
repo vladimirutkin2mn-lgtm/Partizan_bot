@@ -16,8 +16,11 @@ from uuid import UUID
 
 from app.runtime_store import RuntimeStateStore, get_runtime_store
 from app.telegram_community_registry import TelegramCommunityRegistry
+from app.telegram_public_post_links import is_community_candidate
+from app.telegram_publisher_access import TelegramPublisherAccessGate
 
 CATALOG_SOURCES = (
+    "approved-links",
     "telegram-groups-parser",
     "telegram-chat-scraper",
     "tgscan-export",
@@ -25,6 +28,22 @@ CATALOG_SOURCES = (
 )
 MAX_CATALOG_ROWS = 200
 _PUBLIC_HANDLE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
+
+
+def _approved_link(url: object, kind: object) -> dict | None:
+    """A direct HTTPS community URL only, with no post, query, fragment or invitation."""
+    if not isinstance(url, str) or kind not in ("channel", "group"):
+        return None
+    match = re.fullmatch(r"https://t\.me/([A-Za-z][A-Za-z0-9_]{4,31})", url)
+    if not match:
+        return None
+    handle = match[1].lower()
+    if (
+        not is_community_candidate(handle) or handle in {"oauth", "auction"}
+        or "__" in handle or handle.endswith("_")
+    ):
+        return None
+    return {"handle": handle, "url": f"https://t.me/{handle}", "kind": kind.upper()}
 
 
 def _public_handle(value: object) -> str:
@@ -51,7 +70,11 @@ def parse_public_catalog(payload: object, *, source: str) -> list[dict]:
     """Normalize supported export shapes; never import user/member information."""
     if source not in CATALOG_SOURCES:
         raise ValueError(f"Unknown catalog source: {source}")
-    if isinstance(payload, dict):
+    if source == "approved-links":
+        if not isinstance(payload, dict) or payload.keys() != {"rows"}:
+            raise ValueError("Expected only a rows list for approved links")
+        rows = payload["rows"]
+    elif isinstance(payload, dict):
         # The first two sources export groups.json as a list and
         # verified_chats.json as {"groups": [...]} respectively.
         rows = payload.get("groups")
@@ -69,6 +92,10 @@ def parse_public_catalog(payload: object, *, source: str) -> list[dict]:
     communities: dict[str, dict] = {}
     for raw in rows:
         if not isinstance(raw, dict):
+            continue
+        if source == "approved-links":
+            if raw.keys() == {"url", "type"} and (link := _approved_link(raw["url"], raw["type"])):
+                communities.setdefault(link["handle"], link)
             continue
         handle = _public_handle(
             raw.get("username")
@@ -139,6 +166,13 @@ def import_public_catalog(
         raise ValueError("Catalog import batch exceeds the row cap")
     if max_imports is not None and max_imports < 0:
         raise ValueError("Catalog import limit must be nonnegative")
+    if source == "approved-links":
+        # Recheck every normalized item before any writes, including direct Python callers.
+        for item in communities:
+            if not isinstance(item, dict) or item != _approved_link(
+                item.get("url"), str(item.get("kind")).lower(),
+            ):
+                raise ValueError("Invalid approved community link")
     if not commit:
         return {
             "mode": "DRY_RUN",
@@ -149,6 +183,10 @@ def import_public_catalog(
         }
 
     registry = TelegramCommunityRegistry(store)
+    restricted = (
+        TelegramPublisherAccessGate(store).restricted_handles(product_id)
+        if source == "approved-links" else set()
+    )
     imported = 0
     timestamp = datetime.now(UTC).isoformat()
     for item in communities:
@@ -159,6 +197,10 @@ def import_public_catalog(
             continue
         handle = _public_handle(item.get("handle"))
         if not handle:
+            continue
+        if handle in restricted:
+            if decisions is not None:
+                decisions[handle] = "RESTRICTED"
             continue
         metadata = {
             "handle": handle,
@@ -174,7 +216,7 @@ def import_public_catalog(
         }
         title = str(item.get("title") or handle)[:160]
         kind = str(item.get("kind") or "CHANNEL")
-        if source == "tgstat-public":
+        if source in {"approved-links", "tgstat-public"}:
             if registry.stage_public_handle_if_new(
                 product_id=product_id, handle=handle, title=title, kind=kind, metadata=metadata,
             ):
@@ -221,6 +263,8 @@ def main() -> None:
         from app.runtime_store import MemoryRuntimeStateStore
 
         store = MemoryRuntimeStateStore()
+    if args.commit and args.source == "approved-links" and store.ephemeral:
+        parser.error("Saving approved links requires persistent storage")
     result = import_public_catalog(
         store=store,
         product_id=args.product_id,

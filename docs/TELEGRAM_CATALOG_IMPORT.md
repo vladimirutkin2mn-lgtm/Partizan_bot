@@ -21,6 +21,26 @@ Unknown schemas and invitations are skipped; lists over 200 records or JSON
 over 1 MB are rejected. Public usernames are validated and case-normalized.
 No catalog-provided numeric chat ID is trusted as a native Telegram entity ID.
 
+## Reviewed public links
+
+Use `--source approved-links` for an operator-reviewed list of public
+communities from sources that permit reuse. This is a private JSON file.
+Keep it outside the repository. A synthetic example follows.
+
+```json
+{"rows":[{"url":"https://t.me/BooksCommunity","type":"channel"}]}
+```
+
+Each row needs exactly a direct URL and a type of `channel` or `group`.
+A username alone cannot prove that the destination is a community.
+Exclude personal accounts and check the source before import.
+Preview counts valid distinct addresses offline. It cannot establish
+novelty against production. An authorized commit through the CLI requires
+persistent storage and the verified product UUID. It skips restricted and
+existing handles and only inserts research leads. Repeat imports do not
+replace earlier decisions. [Tests](../tests/test_telegram_approved_links.py)
+cover the preview, duplicate, access restriction and native check.
+
 ## Operator workflow
 
 Start in preview mode (the default):

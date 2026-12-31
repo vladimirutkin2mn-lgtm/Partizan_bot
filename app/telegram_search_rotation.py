@@ -201,7 +201,7 @@ def surface_rank(request, surface):
     return 1
 
 
-def native_requests(pairs, *, english_variants=False):
+def native_requests(pairs, *, english_variants=False, icp=None):
     """Let Telegram match titles without a literal chat/channel suffix.
 
     Derive the short form only from the existing localized base plan, after
@@ -223,11 +223,22 @@ def native_requests(pairs, *, english_variants=False):
             f"{anchor} {word}" for word in ("English", "discussion")
             if word.casefold() not in anchor.casefold().split()
         ]
-    variants = [
-        (replace(first, topic=title, discovery_query=DiscoveryQuery(SourceClass.COMMUNITY, title)), None)
-        for title in titles
-    ]
-    return [pairs[0], *variants, *pairs[1:]]
+
+    def native_title(title):
+        return replace(first, topic=title, discovery_query=DiscoveryQuery(SourceClass.COMMUNITY, title))
+
+    plan = [pairs[0], *((native_title(title), None) for title in titles), *pairs[1:]]
+    # A community may use the audience's topic without mentioning the product.
+    # Rebuild from the title alone. Only reuse a complete phrase already present
+    # in this language's approved query, never a fragment of a truncated title.
+    language = first.query_language
+    standalone = localized_topics({"telegram_search_languages": [language]}, icp, language)
+    if standalone:
+        subject = standalone[0].rsplit(" ", 1)[0]
+        extra = native_title(subject)
+        if len(subject) >= 3 and anchor.endswith(f" {subject}") and surface_rank(extra, "CHANNEL") == 1:
+            plan.append((extra, None))
+    return plan
 
 
 def web_requests(product, icp, languages, budget):
