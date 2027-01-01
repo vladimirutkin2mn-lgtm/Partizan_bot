@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from types import SimpleNamespace
 
 from app.customer_telegram_activity import timestamp
 from app.telegram_community_registry import TelegramCommunityRegistry
@@ -25,14 +26,16 @@ def add_stats(state, kind, **increments):
     return {**state, "stats": stats}
 
 
-def reserve(store, candidate, state, handles, plan, engine, now):
+def reserve(store, candidate, state, handles, plan, engine, now, *, provenance=None):
     registry = TelegramCommunityRegistry(store)
     restrictions = TelegramCommunityRestrictionMemory(store)
     entries = list(state.get("reserve", []))
     known = {row["handle"] for row in entries}
     decisions = {}
     for handle in handles:
-        if len(entries) >= CAPACITY:
+        # Preserve SearXNG's existing collection disposition at capacity. The
+        # reviewed import first reconciles the entire batch, even when full.
+        if provenance is None and len(entries) >= CAPACITY:
             decisions[handle] = "RESERVE_FULL"
             continue
         if handle in known:
@@ -47,13 +50,41 @@ def reserve(store, candidate, state, handles, plan, engine, now):
         if restrictions.get(candidate.project, handle):
             decisions[handle] = "RESTRICTED"
             continue
+        if len(entries) >= CAPACITY:
+            decisions[handle] = "RESERVE_FULL"
+            continue
         decisions[handle] = "RESERVED"
         entries.append({
             "handle": handle, "observed_at": now.isoformat(), "query_kind": plan.kind,
             "surface": plan.surface, "language": plan.language, "engine": engine,
+            **(provenance or {}),
         })
         known.add(handle)
     return {**state, "reserve": entries, "reserve_size": len(entries)}, decisions
+
+
+def _tavily_stats(state, **increments):
+    counts = {"reserved": 0, "released": 0, **state.get("tavily_stats", {})}
+    for key, amount in increments.items():
+        counts[key] += amount
+    return {**state, "tavily_stats": counts}
+
+
+def reserve_tavily(store, candidate, state, handles, batch, now):
+    """Plan an owner-reviewed batch, not a search attempt or verification grant.
+
+    The caller owns authorization, scope, confirmation and atomic persistence.
+    An entry has no reliable query format or language; native checks decide.
+    """
+    plan = SimpleNamespace(kind="UNKNOWN", surface="UNKNOWN", language=None)
+    updated, decisions = reserve(
+        store, candidate, state, handles, plan, "tavily", now,
+        provenance={"discovery_source": "TAVILY", "discovery_batch": batch},
+    )
+    added = len(updated["reserve"]) - len(state.get("reserve", []))
+    if added:
+        updated = _tavily_stats(updated, reserved=added)
+    return updated, decisions
 
 
 def can_release(state, now):
@@ -115,17 +146,28 @@ def release(store, candidate, prior, now, *, guard=None):
             continue
         if restrictions.get(candidate.project, handle):
             continue
-        records = registry.research_rows_if_new(
-            product_id=candidate.key, handle=handle, title=handle, kind="UNKNOWN",
-            metadata={
-                "source_type": "SEARXNG", "searxng_observed_at": row["observed_at"],
+        tavily = row.get("discovery_source") == "TAVILY"
+        # These timestamp keys are the existing shared queue and A/B origin
+        # evidence, not proof of a SearXNG request. Preserve compatibility.
+        metadata = {"searxng_observed_at": row["observed_at"], "searxng_released_at": now.isoformat()}
+        if tavily:
+            metadata.update({
+                "source_type": "TAVILY", "discovery_source": "TAVILY",
+                "discovery_batch": row["discovery_batch"],
+            })
+        else:
+            metadata.update({
+                "source_type": "SEARXNG",
                 "searxng_engine": row["engine"], "searxng_query_kind": row["query_kind"],
-                "searxng_language": row["language"], "searxng_released_at": now.isoformat(),
-            },
+                "searxng_language": row["language"],
+            })
+        records = registry.research_rows_if_new(
+            product_id=candidate.key, handle=handle, title=handle, kind="UNKNOWN", metadata=metadata,
         )
         if records:
             changes.extend((ns, key, None, value) for ns, key, value in records)
-            state = add_stats(state, row["query_kind"], released=1)
+            state = (_tavily_stats(state, released=1) if tavily
+                     else add_stats(state, row["query_kind"], released=1))
             seen.add(handle)
     updated = {**state, "reserve": left, "reserve_size": len(left)}
     if seen:

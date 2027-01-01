@@ -971,7 +971,7 @@
       : line(tr('Collect addresses', 'Сбор адресов') + focus, collection[plan.collection])
         + line(tr('Transfer for Telegram checks', 'Передача на проверку в Telegram'), verification[plan.verification]);
     return `<div data-searxng-plan data-i18n-ignore class="tg-discovery-row">
-      <div class="tg-discovery-row-head"><b>SearXNG · ${tr('Current plan', 'Текущий план')}</b><span>${balance}</span></div>
+      <div class="tg-discovery-row-head"><b>${tr('Web reserve', 'Веб-резерв')} · ${tr('Current plan', 'Текущий план')}</b><span>${balance}</span></div>
       ${steps}${facts.length ? `<small>${escapeHtml(facts.join(' · '))}</small>` : ''}${breakdown}</div>`;
   };
 
@@ -991,15 +991,20 @@
       return `<tr><th scope="row">${label}</th><td>${completed} / ${attempts}${failed}</td>
         <td>${completed ? reserved : '—'}</td><td>${completed ? released : '—'}</td></tr>`;
     }).join('');
-    if (!balance && !rows) return '';
-    const table = rows ? `<small>${tr('Since ', 'С ')}${escapeHtml(start)}</small>
+    const tavily = summary.tavily;
+    const tavilyRow = tavily && [tavily.reserved, tavily.released, tavily.in_reserve].every(isCount)
+      && tavily.released <= tavily.reserved && validReserve(tavily.in_reserve)
+      && tavily.in_reserve <= tavily.reserved - tavily.released && validReserve(size) && tavily.in_reserve <= size
+      ? `<p><b>Tavily</b> · ${tr('Saved', 'Сохранено')} ${tavily.reserved} · ${tr('In reserve', 'В резерве')} ${tavily.in_reserve} · ${tr('Queued', 'На проверку')} ${tavily.released}</p>` : '';
+    if (!balance && !rows && !tavilyRow) return '';
+    const table = rows ? `<small>SearXNG · ${tr('Since ', 'С ')}${escapeHtml(start)}</small>
       <table class="results-performance-table" aria-label="${tr('SearXNG activity by search type', 'Результаты SearXNG по типу поиска')}">
       <thead><tr><th scope="col">${tr('Search type','Тип поиска')}</th><th scope="col">${tr('Results / attempts','Ответы / попытки')}</th>
       <th scope="col">${tr('Saved','В резерв')}</th><th scope="col">${tr('Queued','На проверку')}</th></tr></thead>
       <tbody>${rows}</tbody></table>
       <small>${tr('Saved addresses wait in reserve until Telegram checks are needed.', 'Сохранённые адреса ждут в резерве. Partizan передаёт их на проверку в Telegram по мере необходимости.')}</small>` : '';
     return `<div data-searxng-summary data-i18n-ignore class="tg-discovery-row"><div class="tg-discovery-row-head">
-      <b>SearXNG</b><span>${balance}</span></div>${table}</div>`;
+      <b>${tr('Web reserve', 'Веб-резерв')}</b><span>${balance}</span></div>${table}${tavilyRow}</div>`;
   };
 
   const webFacts = info => {
@@ -1083,7 +1088,7 @@
       : info.attempted ? tr('Request attempted', 'Попытка запроса') : tr('No request', 'Запрос не отправляли');
     shown.add(event);
     return `<div data-searxng data-i18n-ignore class="tg-discovery-row">
-      <div class="tg-discovery-row-head"><b>SearXNG</b><span class="${!completed && info.attempted ? 'tg-discovery-warn' : ''}">${label}</span></div>
+      <div class="tg-discovery-row-head"><b>${released ? tr('Web reserve', 'Веб-резерв') : 'SearXNG'}</b><span class="${!completed && info.attempted ? 'tg-discovery-warn' : ''}">${label}</span></div>
       <p>${escapeHtml(outcome)}</p><small>${escapeHtml(parts.join(' · '))}</small></div>`;
   };
 

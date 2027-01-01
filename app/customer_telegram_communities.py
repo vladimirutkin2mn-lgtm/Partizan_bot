@@ -80,6 +80,7 @@ class CustomerTelegramCommunityView(BaseModel):
     group_activity_days: int | None = None
     snapshot_state: Literal["CHECKED", "OLDER", "UNVERIFIED"] = "UNVERIFIED"
     source: Literal["SAVED_REGISTRY"] = "SAVED_REGISTRY"
+    discovery_source: Literal["TAVILY"] | None = Field(default=None, exclude_if=lambda value: value is None)
     write_access_state: Literal[
         "UNKNOWN", "READY", "JOIN_REQUIRED", "BLOCKED", "RECHECK_REQUIRED"
     ] = "UNKNOWN"
@@ -379,6 +380,7 @@ class CustomerTelegramCommunityService:
                 decision_detail=detail, last_post_url=post, standalone_target_url=standalone,
                 last_checked_at=checked, last_message_language=language,
                 snapshot_state=state,
+                discovery_source="TAVILY" if metadata.get("discovery_source") == "TAVILY" else None,
                 **group,
                 **access,
             ))

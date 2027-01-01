@@ -62,6 +62,31 @@ def test_registry_is_authoritative_read_only_and_audience_is_separate_from_snaps
     assert 'PRIVATE_' not in output and str(product) not in output
 
 
+def test_reviewed_web_source_survives_native_identity_without_exposing_batch():
+    store, project, product = fixture()
+    registry = TelegramCommunityRegistry(store)
+    batch = "b" * 64
+    assert registry.stage_public_handle_if_new(
+        product_id=product, handle="batch_group", title="Candidate", kind="UNKNOWN",
+        metadata={"discovery_source": "TAVILY", "discovery_batch": batch, "source_type": "TAVILY"},
+    )
+    registry.upsert(
+        product_id=product, canonical_key="telegram:123:community",
+        title="Verified", url="https://t.me/batch_group", kind="GROUP",
+        metadata={"handle": "batch_group", "telegram_entity_id": 123,
+                  "native_research_status": "VERIFIED", "source_type": "GROUP"},
+    )
+    seed(store, product, handle="regular_group")
+    store.locked = True
+    rows = {row.handle: row for row in CustomerTelegramCommunityService(store).for_project(project)}
+    assert rows["batch_group"].discovery_source == "TAVILY"
+    assert rows["batch_group"].audience_decision == "UNKNOWN"  # no inferred suitability
+    assert rows["regular_group"].discovery_source is None
+    assert "discovery_source" not in rows["regular_group"].model_dump()
+    assert batch not in rows["batch_group"].model_dump_json()
+    assert "discovery_batch" not in rows["batch_group"].model_dump_json()
+
+
 def test_latest_native_snapshot_wins_over_old_operational_cards_without_mutating_them():
     store, project, product = fixture()
     now = datetime.now(UTC)
