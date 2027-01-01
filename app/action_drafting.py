@@ -59,12 +59,17 @@ from app.schemas import ProductProfileView, product_prompt_facts
 from app.telegram_group_cadence import require_group_draft_cadence
 from app.telegram_group_draft_history import TelegramGroupReviewChanged, pending_group_review_opportunities
 from app.telegram_group_draft_scope import TelegramGroupDraftScope, current_group_draft_opportunity
-from app.telegram_message_precheck import precheck_telegram_target
+from app.telegram_message_precheck import (
+    NO_TELEGRAM_CONTEXT,
+    TelegramUnreadableContext,
+    precheck_telegram_target,
+)
 from app.telegram_processed_targets import (
     processed_telegram_target_keys,
     telegram_target_keys,
     telegram_target_peer,
 )
+from app.telegram_public_post_links import canonical_public_post
 from app.telegram_publication_language import language_for_target, project_languages, text_matches_languages
 from app.telegram_review_policy import telegram_review_policy
 from app.telegram_search_languages import search_languages
@@ -224,6 +229,32 @@ class ActionTargetSelector:
     ) -> list[dict]:
         """Never substitute a stale enrichment/evidence hit for the native latest post."""
         metadata = opportunity.metadata if isinstance(opportunity.metadata, dict) else {}
+        target_url, latest = self._telegram_latest_message(play, metadata)
+        return [
+            {
+                "url": target_url,
+                "title": opportunity.title,
+                "snippet": str(latest.get("text") or ""),
+                "source": "telegram_native.latest_message",
+                "media_kind": latest.get("media_kind"),
+            }
+        ]
+
+    def unreadable_telegram_target(self, play: DistributionPlayView, metadata: dict) -> bool:
+        """A local exclusion only. Unknown or changed targets still need the regular checks."""
+        if play.platform != DistributionPlatform.TELEGRAM or play.action_type not in {
+            DistributionActionType.COMMENT, DistributionActionType.REPLY,
+        }:
+            return False
+        try:
+            self._telegram_latest_message(play, metadata)
+        except TelegramUnreadableContext:
+            return True
+        except ValueError:
+            return False
+        return False
+
+    def _telegram_latest_message(self, play: DistributionPlayView, metadata: dict) -> tuple[str, dict]:
         if str(metadata.get("native_research_status") or "").upper() != "VERIFIED":
             raise ValueError("Telegram ActionTarget requires verified native research")
         expected_mode = (
@@ -265,18 +296,30 @@ class ActionTargetSelector:
         if not str(latest.get("text") or "").strip() and not (
             telegram_v18_enabled() and latest.get("media_kind") == "MessageMediaPhoto"
         ):
-            raise ValueError(
-                "Telegram latest native post has no readable context for a relevant draft"
-            )
-        return [
-            {
-                "url": target_url,
-                "title": opportunity.title,
-                "snippet": str(latest.get("text") or ""),
-                "source": "telegram_native.latest_message",
-                "media_kind": latest.get("media_kind"),
-            }
-        ]
+            if not self._confirmed_empty_target(recent, target_url):
+                raise ValueError("Telegram ActionTarget latest message identity is unknown")
+            raise TelegramUnreadableContext(NO_TELEGRAM_CONTEXT)
+        return target_url, latest
+
+    @staticmethod
+    def _confirmed_empty_target(recent: list, target_url: str) -> bool:
+        # A malformed or conflicting row could hide a newer message. Only a
+        # unique newest ID in this chat can yield the turn to another target.
+        target = canonical_public_post(target_url)
+        if not target:
+            return False
+        chat, number = target.rsplit("/", 1)
+        ids = []
+        for item in recent:
+            url = canonical_public_post(item.get("url")) if isinstance(item, dict) else None
+            if not url or url.rsplit("/", 1)[0] != chat:
+                return False
+            message_id = int(url.rsplit("/", 1)[1])
+            raw = item.get("message_id")
+            if raw is not None and (type(raw) is not int or raw != message_id):
+                return False
+            ids.append(message_id)
+        return bool(ids) and max(ids) == int(number) and ids.count(int(number)) == 1
 
     @staticmethod
     def _telegram_message_id(context: dict) -> int | None:

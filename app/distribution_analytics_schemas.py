@@ -247,6 +247,8 @@ class DistributionPortfolioItemView(BaseModel):
 
 
 class DistributionPortfolioView(BaseModel):
+    # Transient signal for the sweep. No candidate data in the public portfolio.
+    skipped_unreadable_telegram: bool = Field(default=False, exclude=True)
     product_id: UUID
     max_items: int = Field(ge=1, le=12)
     budget_remaining: float | None = Field(default=None, ge=0)

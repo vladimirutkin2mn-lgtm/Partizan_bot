@@ -47,6 +47,7 @@ from app.telegram_autonomous_execution import (
 from app.telegram_client_publishing import TelegramPublishCadenceError
 from app.telegram_group_draft_history import TelegramGroupReviewChanged
 from app.telegram_group_draft_scope import ready_group_replacements
+from app.telegram_message_precheck import NO_TELEGRAM_CONTEXT, TelegramUnreadableContext
 from app.telegram_publication_language import TelegramTargetLanguageError
 from app.telegram_publisher_access import TelegramPublisherAccessError
 from app.telegram_review_policy import customer_telegram_review_required
@@ -260,6 +261,11 @@ class AutonomousGrowthSweepService:
             )
         ]
         if not eligible:
+            if manual_drafts and getattr(portfolio, "skipped_unreadable_telegram", False):
+                return [self._record(
+                    run_id=run_id, mandate=mandate, platform=DistributionPlatform.TELEGRAM.value,
+                    outcome=AutonomousGrowthOutcome.SKIPPED, reasons=[NO_TELEGRAM_CONTEXT],
+                )]
             return [
                 self._record(
                     run_id=run_id,
@@ -276,6 +282,7 @@ class AutonomousGrowthSweepService:
             ]
 
         decisions: list[AutonomousGrowthDecisionView] = []
+        telegram_only = all(item.play.platform == "TELEGRAM" for item in eligible)
         for item in prioritize_pool_comments(self._store, product.id, eligible):
             play = item.play
             if play.status == DistributionPlayStatus.BLOCKED or play.opportunity_id in replacements:
@@ -284,13 +291,19 @@ class AutonomousGrowthSweepService:
                         draft = await self._prepare_group_for_review(run_id, mandate, product, play)
                     except (
                         TelegramTargetLanguageError, PreviouslyRejectedDraft, TelegramPublishCadenceError,
+                        TelegramUnreadableContext,
                     ) as exc:
+                        unreadable = isinstance(exc, TelegramUnreadableContext)
                         decisions.append(self._record(
                             run_id=run_id, mandate=mandate, play_id=play.id,
                             platform=play.platform.value, action_type=play.action_type.value,
                             evaluation_decision=AutonomyDecision.ALLOW,
-                            outcome=AutonomousGrowthOutcome.BLOCKED, reasons=[str(exc)],
+                            outcome=(AutonomousGrowthOutcome.SKIPPED if unreadable
+                                     else AutonomousGrowthOutcome.BLOCKED),
+                            reasons=[str(exc)],
                         ))
+                        if unreadable and not telegram_only:
+                            return decisions
                         continue
                     if draft is not None:
                         return [*decisions, draft]
@@ -374,6 +387,18 @@ class AutonomousGrowthSweepService:
                         play=play,
                     )
             except (KeyError, RuntimeError, ValueError) as exc:
+                # A refreshed snapshot can become unreadable after ranking.
+                if (manual_drafts and play.platform == DistributionPlatform.TELEGRAM
+                        and isinstance(exc, TelegramUnreadableContext)):
+                    decisions.append(self._record(
+                        run_id=run_id, mandate=mandate, play_id=play.id,
+                        platform=play.platform.value, action_type=play.action_type.value,
+                        evaluation_decision=precheck.decision, outcome=AutonomousGrowthOutcome.SKIPPED,
+                        reasons=[NO_TELEGRAM_CONTEXT],
+                    ))
+                    if not telegram_only:
+                        return decisions
+                    continue
                 outcome = (
                     AutonomousGrowthOutcome.BLOCKED
                     if isinstance(exc, (TelegramPublishCadenceError, TelegramTargetLanguageError,
@@ -707,7 +732,8 @@ class AutonomousGrowthSweepService:
                 plan = await self._drafting_service.prepare_telegram_group_review(
                     product=product, play=play, scope=scope,
                 )
-        except (TelegramTargetLanguageError, PreviouslyRejectedDraft, TelegramPublishCadenceError):
+        except (TelegramTargetLanguageError, PreviouslyRejectedDraft, TelegramPublishCadenceError,
+                TelegramUnreadableContext):
             # The writer was never called in this turn. Yield it to another play.
             raise
         except TelegramGroupReviewChanged:

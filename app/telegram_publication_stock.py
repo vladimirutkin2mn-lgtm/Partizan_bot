@@ -331,7 +331,12 @@ class _Review:
             return "BLOCKED"
         if row.comment_review not in (None, "RESTORED"):
             return "OLD_PLAN"
-        if row.draft_reason in {"NO_FRESH_CONTEXT", "UNSUITABLE_CONTEXT"}:
+        # No newer topic for a replacement. The saved standalone still has
+        # to pass _pending, including the context required after a delivery.
+        no_new_topic = row.draft_reason == "NO_FRESH_CONTEXT"
+        if row.draft_reason == "UNSUITABLE_CONTEXT" or (
+            no_new_topic and (row.reason != "PENDING" or row.mode != "STANDALONE_POST")
+        ):
             return "NO_CONTEXT"
         if self.access.get(self.project, row.handle):
             return "BLOCKED"
@@ -383,7 +388,10 @@ class _Review:
                     and exp.distribution_play_id not in self.plays
                 ):
                     continue
-                pending.append(self._pending(action, exp, post_id))
+                result = self._pending(action, exp, post_id)
+                if no_new_topic and action.action_type != "STANDALONE_POST" and result == "READY":
+                    result = "NO_CONTEXT"
+                pending.append(result)
             elif self._current(action, exp):
                 if (
                     post_id

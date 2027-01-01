@@ -1,11 +1,13 @@
 """A saved search is not a live publication queue. No services or production data."""
 
 from copy import deepcopy
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
+from test_telegram_draft_ranking import mixed as mixed
+from test_telegram_group_conversation import HANDLE, STATEMENT, _old_preview, _refresh
 from test_telegram_searxng import NOW, _active, _service
 
 from app import workspace_llm_cost_pilot as pilot
@@ -13,6 +15,7 @@ from app.action_preparation_basis import ACTION_BASIS_NAMESPACE, content_fingerp
 from app.autonomous_opportunity_refresh import AutonomousOpportunityRefreshService
 from app.config import get_settings
 from app.customer_telegram_discovery_diagnostics import CustomerTelegramDiscoveryService
+from app.distribution_control_plane_service import distribution_control_plane_service
 from app.distribution_play_service import InMemoryDistributionPlayService
 from app.runtime_store import MemoryRuntimeStateStore
 from app.telegram_community_registry import TelegramCommunityRegistry
@@ -20,6 +23,8 @@ from app.telegram_community_restrictions import TelegramCommunityRestrictionMemo
 from app.telegram_message_cadence import CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE as RECEIPT
 from app.telegram_search_requests import REFRESH_NAMESPACE
 from app.telegram_searxng import SEARXNG_RUN, current_plan, scheduled_scope
+from app.telegram_searxng_demand import demand_for
+from app.telegram_sender_formats import REVIEWED_SCOPE, reviewed_eligibility
 from app.telegram_target_selection import SelectionTrace, TelegramSelectionRow
 
 
@@ -319,10 +324,104 @@ def receipt(s, action, *, minutes=20, outcome="EXECUTED", **details):
     )
 
 
-async def test_unknown_result_cannot_create_demand_or_call_the_search_provider(scenario):
+def test_discovery_keeps_the_saved_group_post_when_no_new_topic_is_found(mixed, monkeypatch):
+    m = mixed
+    monkeypatch.setattr(get_settings(), "telegram_writer_v18_enabled", True)
+    key, text = _old_preview(m, previous=STATEMENT)
+    sender = m.identity.model_copy(
+        update={
+            "profile_config": {**m.identity.profile_config, "rollout_scope": REVIEWED_SCOPE},
+            "eligibility": reviewed_eligibility(),
+        }
+    )
+    distribution_control_plane_service._persist_identity(sender)
+    row, _ = _refresh(m, monkeypatch, STATEMENT, from_cache=True)
+    assert row["reason"] == "PENDING" and row["draft_reason"] == "NO_FRESH_CONTEXT"
+    demand = demand_for(
+        m.store,
+        product_id=m.product.id,
+        project_id=m.project,
+        allowed=("CHANNEL", "GROUP"),
+        now=datetime.now(UTC),
+    )
+    assert demand.groups == 1 and demand.needed == 0 and demand.gaps == ("CHANNEL",)
+    assert demand.stock.public()["targets"] == [{"handle": HANDLE, "surface": "GROUP", "reason": "READY"}]
+    assert m.store.get("distribution_action", key)["content_text"] == text
+
+
+def test_no_replacement_context_does_not_remove_a_deliverable_post_from_the_plan(scenario):
+    s = scenario
+    post = s.action("saved_chat")
+    s.action("saved_channel", kind="COMMENT")
+    row = group("saved_chat")
+    row.draft_reason = "NO_FRESH_CONTEXT"
+    s.scan(row, channel("saved_channel", "PENDING"))
+    plan = s.view()
+    assert codes(plan) == {"saved_chat": "READY", "saved_channel": "READY"}
+    assert plan["stock"]["ready"] == 2 and plan["stock"]["available"] == 0
+    assert plan["collection"] == plan["verification"] == "ENOUGH_TARGETS"
+
+    s.skip(post)
+    plan = s.view()
+    assert codes(plan)["saved_chat"] == "SKIPPED"
+    assert plan["groups"] == plan["stock"]["available"] == 0
+    assert plan["formats"] == ["GROUP"]
+
+
+def test_no_replacement_context_keeps_delivery_and_format_checks(scenario):
+    s = scenario
+    s.action("quiet_chat", current=False, sent=NOW - timedelta(hours=96))
+    s.action("quiet_chat")
+    s.action("old_chat", current=False)
+    s.action("cooling_chat", current=False, sent=NOW - timedelta(hours=12))
+    s.action("cooling_chat")
+    s.action("question_chat", kind="REPLY")
+    s.action("changed_chat", kind="REPLY")
+    rows = [
+        group("quiet_chat"),
+        group("old_chat"),
+        group("cooling_chat"),
+        TelegramSelectionRow(handle="question_chat", mode="GROUP_REPLY", access="READY", reason="PENDING"),
+        group("changed_chat"),
+        group("preview_chat", "GROUP_DRAFT_PENDING"),
+    ]
+    for row in rows:
+        row.draft_reason = "NO_FRESH_CONTEXT"
+    s.scan(*rows)
+    plan = s.view()
+    assert codes(plan) == {
+        "quiet_chat": "NO_CONTEXT",
+        "old_chat": "OLD_PLAN",
+        "cooling_chat": "COOLDOWN",
+        "question_chat": "NO_CONTEXT",
+        "changed_chat": "NO_CONTEXT",
+        "preview_chat": "NO_CONTEXT",
+    }
+    assert plan["groups"] == plan["stock"]["available"] == 0
+
+
+def test_group_reservation_counts_only_the_saved_post_and_preserves_an_uncertain_reply(scenario):
+    s = scenario
+    s.action("mixed_chat")
+    reply = s.action("mixed_chat", kind="REPLY")
+    row = group("mixed_chat")
+    row.draft_reason = "NO_FRESH_CONTEXT"
+    s.scan(row)
+    plan = s.view()
+    assert plan["groups"] == plan["stock"]["ready"] == 1
+    receipt(s, reply, outcome="IN_PROGRESS")
+    plan = s.view()
+    assert codes(plan) == {"mixed_chat": "UNKNOWN"}
+    assert plan["collection"] == plan["verification"] == "UNAVAILABLE"
+
+
+@pytest.mark.parametrize("draft_reason", [None, "NO_FRESH_CONTEXT"])
+async def test_unknown_result_cannot_create_demand_or_call_the_search_provider(scenario, draft_reason):
     s = scenario
     action = s.action("pending_chat")
-    s.scan(group("pending_chat"))
+    row = group("pending_chat")
+    row.draft_reason = draft_reason
+    s.scan(row)
     receipt(s, action, outcome="IN_PROGRESS")
     plan = s.view()
     assert plan["collection"] == plan["verification"] == "UNAVAILABLE"

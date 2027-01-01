@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel
 
 from app.runtime_store import RuntimeStateStore
+from app.telegram_message_precheck import NO_TELEGRAM_CONTEXT
 from app.telegram_review_policy import telegram_review_policy
 
 # Presentation freshness only. This does not expire a worker lease or schedule work.
@@ -28,6 +29,8 @@ def _telegram_skip(row: dict) -> str | None:
         return "NO_OTHER_ELIGIBLE_TARGET"
     if row.get("platform") == "TELEGRAM" and row.get("reasons") == [_GROUP_REVIEW_CHANGED]:
         return "GROUP_REVIEW_CHANGED"
+    if row.get("platform") == "TELEGRAM" and row.get("reasons") == [NO_TELEGRAM_CONTEXT]:
+        return "NO_READABLE_CONTEXT"
     return None
 
 
@@ -248,11 +251,17 @@ class CustomerTelegramActivityService:
         state, code, message = "NOT_SENT", "NO_CONFIRMED_SEND", "No publication was confirmed by this check."
         if skip := _telegram_skip(row):
             code = skip
-            message = (
-                "An earlier action was still pending. No other Telegram target qualified for a new draft."
-                if skip == "NO_OTHER_ELIGIBLE_TARGET" else
-                "The group or its review changed during preparation. No new draft was saved."
-            )
+            message = {
+                "NO_OTHER_ELIGIBLE_TARGET": (
+                    "An earlier action was still pending. No other Telegram target qualified for a new draft."
+                ),
+                "GROUP_REVIEW_CHANGED": (
+                    "The group or its review changed during preparation. No new draft was saved."
+                ),
+                "NO_READABLE_CONTEXT": (
+                    "The latest message had no usable text or photo. No draft was created for it."
+                ),
+            }[skip]
         elif outcome == "BLOCKED":
             state, code, message = (
                 "BLOCKED",

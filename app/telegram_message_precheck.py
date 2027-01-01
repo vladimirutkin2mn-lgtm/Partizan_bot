@@ -13,6 +13,12 @@ from dataclasses import dataclass
 _LINKS = re.compile(r"(?i)(?:https?://|t\.me/|@)[^\s]+")
 _WORDS = re.compile(r"[^\W_]+", re.UNICODE)
 
+NO_TELEGRAM_CONTEXT = "Telegram latest native post has no readable context for a relevant draft"
+
+
+class TelegramUnreadableContext(ValueError):
+    """Only the exact latest native message, before any composition."""
+
 
 @dataclass(frozen=True, slots=True)
 class TelegramTargetPrecheck:

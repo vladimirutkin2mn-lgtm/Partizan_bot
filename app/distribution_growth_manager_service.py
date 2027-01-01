@@ -272,6 +272,13 @@ class InMemoryDistributionGrowthManagerService:
         groups = {}
         revisits = set()
         history = None
+        skipped_unreadable = False
+        selector = None
+        # Removing a Telegram item must not open a slot for a different platform.
+        if include_telegram_review_drafts and all(p.platform == "TELEGRAM" for p in candidates):
+            from app.action_drafting import ActionTargetSelector
+
+            selector = ActionTargetSelector()
         if (include_telegram_review_drafts or exclude_processed_telegram_targets) and any(
             play.platform == "TELEGRAM" and play.action_type in _TELEGRAM_GROUP_MODES for play in candidates
         ):
@@ -322,6 +329,11 @@ class InMemoryDistributionGrowthManagerService:
                         and group_review_candidate(self._store, product_id, play)
                     ):
                         continue
+                # Before ranking, conversation deduplication and the portfolio cap.
+                # This uses the saved snapshot only and grants no access to a writer.
+                if selector and selector.unreadable_telegram_target(play, metadata):
+                    skipped_unreadable = True
+                    continue
             signals = metadata.get("research_signals")
             learning_adjustment, learning_reason = self._learning_adjustment(
                 play,
@@ -406,6 +418,7 @@ class InMemoryDistributionGrowthManagerService:
             used_platforms.add(play.platform.value)
 
         return DistributionPortfolioView(
+            skipped_unreadable_telegram=skipped_unreadable,
             product_id=product_id,
             max_items=max_items,
             budget_remaining=budget_remaining,

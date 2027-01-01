@@ -818,3 +818,193 @@ def test_concurrent_cached_auto_prepares_save_only_one_action_and_experiment(mon
     retried = asyncio.run(service.auto_prepare(product=product, play=next_play()))
     assert retried.action.id != successes[0].action.id
     assert executor.get_plan(successes[0].action.id).action.status == "SKIPPED"
+
+
+@pytest.mark.asyncio
+async def test_unreadable_posts_do_not_fill_the_portfolio_or_repeat_access_checks(sweep, monkeypatch):
+    import app.action_drafting as drafting
+    from app.customer_telegram_activity import CustomerTelegramActivityService
+    from app.telegram_publisher_access import TelegramPublisherAccessGate
+
+    store, product_id = sweep.store, sweep.product_id
+    project_id, identity = uuid4(), uuid4()
+    project = {
+        "id": str(project_id), "product_id": str(product_id), "telegram_review_policy": "REQUIRE_APPROVAL",
+        "channel_preferences": {"TELEGRAM": "AUTO"}, "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+    }
+    store.put("customer_acquisition_projects", str(project_id), project)
+    store.put("customer_telegram_automation_authorization", str(project_id), {
+        "status": "ENABLED", "allow_community_joins": False,
+    })
+    store.put("distribution_identity", str(identity), {
+        "profile_config": {"customer_project_id": str(project_id), "telegram_user_id": 42},
+    })
+    sweep.plays.clear()
+    product = growth.product_intake_service.get_product(product_id)
+    product.reference_links = ["https://example.test/"]
+    product.model_dump = lambda **_: {"name": "Demo"}
+    monkeypatch.setattr(drafting, "distribution_execution_service", sweep.execution)
+    ready = SimpleNamespace(status="READY")
+    preflight = SimpleNamespace(
+        check_community=AsyncMock(return_value=ready), check_target=AsyncMock(return_value=ready),
+    )
+    compose = AsyncMock(return_value=drafting.DistributionContentDraft(
+        context_text="A question about the product", content_text="A relevant reply", rationale="On topic",
+    ))
+    writer = drafting.DistributionActionDraftingService(
+        publisher_access_gate=TelegramPublisherAccessGate(store, preflight),
+        composer=SimpleNamespace(compose=compose),
+    )
+    monkeypatch.setattr(sweep.service, "_drafting_service", writer)
+    route = AsyncMock(wraps=growth.route_pool_draft)
+    monkeypatch.setattr(growth, "route_pool_draft", route)
+
+    def add_channel(priority, text):
+        candidate = play(product_id, priority=priority).model_copy(update={"selected_identity_id": identity})
+        sweep.plays.append(candidate)
+        url = f"https://t.me/sample_channel_{len(sweep.plays)}"
+        opp = DistributionOpportunityView(
+            id=candidate.opportunity_id, icp_id=candidate.icp_id, kind="CHANNEL", platform="TELEGRAM",
+            url=url, canonical_key=url, title="Example", rationale="Observed discussion", metadata={
+                "native_research_status": "VERIFIED", "action_target_specific": True,
+                "action_target_mode": "CHANNEL_COMMENT", "action_target_url": url + "/42",
+                "community_fit_pass": True, "surface_capabilities": {"comment": "AVAILABLE"},
+                "publisher_participation_preflight": {"status": "READY"},
+                "recent_context": [
+                    {"url": url + "/41", "message_id": 41, "text": "Older useful message"},
+                    {"url": url + "/42", "message_id": 42, "text": text},
+                ],
+            },
+        )
+        sweep.opportunities[candidate.opportunity_id] = opp
+        return opp
+
+    empty = [add_channel(99, "   ") for _ in range(growth.AUTONOMOUS_PORTFOLIO_LIMIT)]
+    for _ in range(2):
+        result = await sweep.service.run_once(product_id=product_id)
+        assert [d.outcome for d in result.decisions] == ["SKIPPED"]
+        assert not (result.executed_count or result.error_count or result.failed_count)
+        execution = CustomerTelegramActivityService(store).for_project(
+            project_id, project, product_id, {}, None, now=datetime.now(UTC),
+        ).execution
+        assert (execution.state, execution.reason_code) == ("NOT_SENT", "NO_READABLE_CONTEXT")
+        assert "no usable text or photo" in execution.message
+    route.assert_not_awaited()
+    preflight.check_community.assert_not_awaited()
+    preflight.check_target.assert_not_awaited()
+    compose.assert_not_awaited()
+    assert not store.list_namespace("distribution_action")
+
+    good = add_channel(60, "A question about the product")
+    add_channel(50, "A different question about the product")
+    single = sweep.manager.portfolio(product_id, max_items=1, include_telegram_review_drafts=True)
+    assert [item.play.opportunity_id for item in single.items] == [good.id]
+    assert "skipped_unreadable_telegram" not in single.model_dump()
+    # Operator portfolios without the manual policy retain their previous behavior.
+    assert sweep.manager.portfolio(product_id, max_items=1).items[0].play.priority_score == 99
+    decision = (await sweep.service.run_once(product_id=product_id)).decisions
+    assert [d.outcome for d in decision] == ["WAITING_APPROVAL"]
+    assert str(sweep.execution.get_plan(decision[0].action_id).action.target_url) == good.metadata[
+        "action_target_url"
+    ]
+    route.assert_awaited_once()
+    preflight.check_target.assert_awaited_once_with(
+        project_id, good.metadata["action_target_url"], "CHANNEL_COMMENT", require_latest=True,
+    )
+    compose.assert_awaited_once()
+    assert len(store.list_namespace("distribution_action")) == 1
+
+    # The exclusion belongs to the snapshot, never to the channel or sender.
+    changed = empty[0]
+    target = f"{changed.url}/43"
+    changed.metadata["recent_context"].append({
+        "message_id": 43, "url": target, "text": "A question about the product",
+    })
+    changed.metadata["action_target_url"] = target
+    second = await sweep.service.run_once(product_id=product_id)
+    assert [d.outcome for d in second.decisions] == ["WAITING_APPROVAL"]
+    assert str(sweep.execution.get_plan(second.decisions[0].action_id).action.target_url) == target
+    assert compose.await_count == 2 and preflight.check_target.await_count == 2
+    assert len(store.list_namespace("distribution_action")) == 2
+
+
+@pytest.mark.parametrize(("action", "media", "enabled", "expected"), [
+    ("COMMENT", "MessageMediaPhoto", True, False),
+    ("COMMENT", "MessageMediaPhoto", False, True),
+    ("REPLY", "MessageMediaDocument", True, True),
+    ("STANDALONE_POST", None, False, False),
+])
+def test_only_confirmed_unreadable_reply_targets_are_excluded(monkeypatch, action, media, enabled, expected):
+    import app.action_drafting as drafting
+
+    monkeypatch.setattr(drafting, "telegram_v18_enabled", lambda: enabled)
+    candidate = play(uuid4(), action=action)
+    url = "https://t.me/sample_telegram/42"
+    meta = {
+        "native_research_status": "VERIFIED", "action_target_specific": True,
+        "action_target_mode": "CHANNEL_COMMENT" if action == "COMMENT" else "GROUP_REPLY",
+        "action_target_url": url,
+        "recent_context": [{"message_id": 42, "url": url, "text": "", "media_kind": media}],
+    }
+    check = drafting.ActionTargetSelector().unreadable_telegram_target
+    assert check(candidate, meta) is expected
+    assert not check(candidate, {**meta, "native_research_status": "UNKNOWN"})
+    assert not check(candidate, {**meta, "action_target_url": url + "0"})
+    assert not check(candidate, {**meta, "recent_context": []})
+    latest = meta["recent_context"][0]
+    assert check(candidate, {**meta, "recent_context": [{**latest, "message_id": None}]}) is expected
+    for conflicting in (
+        {**latest, "text": "A second version of this message"},
+        {**latest, "message_id": "unknown", "url": "https://t.me/sample_telegram/43"},
+        {**latest, "message_id": 41, "url": "https://t.me/another_chat/41"},
+        None,
+    ):
+        assert not check(candidate, {**meta, "recent_context": [latest, conflicting]})
+    assert not check(candidate, {**meta, "recent_context": [{**latest, "message_id": 42.2}]})
+    meta["recent_context"][0]["message_id"] = 43
+    assert not check(candidate, meta)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["changed", "mixed", "unknown"])
+async def test_late_context_change_can_yield_only_a_manual_telegram_turn(sweep, monkeypatch, case):
+    from app.action_drafting import ActionTargetSelector
+    from app.telegram_message_precheck import NO_TELEGRAM_CONTEXT
+
+    sweep.store.put("customer_acquisition_projects", str(uuid4()), {
+        "product_id": str(sweep.product_id), "telegram_review_policy": "REQUIRE_APPROVAL",
+    })
+    first = play(sweep.product_id, priority=99)
+    second = (play(sweep.product_id, platform="TIKTOK", action="ORGANIC_VIDEO")
+              if case == "mixed" else sweep.fresh)
+    sweep.plays[:] = [first, second]
+    mandate = sweep.mandates.get(sweep.product_id)
+    if case == "mixed":
+        mandate = mandate.model_copy(update={
+            "allowed_platforms": [DistributionPlatform.TELEGRAM, DistributionPlatform.TIKTOK],
+            "allowed_actions": [DistributionActionType.COMMENT, DistributionActionType.ORGANIC_VIDEO],
+        })
+    url = "https://t.me/sample_telegram/42"
+    opportunity = SimpleNamespace(platform="TELEGRAM", metadata={
+        "native_research_status": "VERIFIED", "action_target_specific": True,
+        "action_target_mode": "CHANNEL_COMMENT", "action_target_url": url,
+        "recent_context": [{"message_id": 42, "url": url, "text": "A readable question before ranking"}],
+    })
+    sweep.opportunities[first.opportunity_id] = opportunity
+    prepare = sweep.service._drafting_service.auto_prepare
+
+    async def change_after_ranking(*, product, play):
+        if play.id == first.id:
+            if case == "unknown":
+                # Matching text alone cannot establish that no generation was attempted.
+                raise ValueError(NO_TELEGRAM_CONTEXT)
+            opportunity.metadata["recent_context"][0]["text"] = ""
+            ActionTargetSelector().select(play, opportunity)
+        return await prepare(product=product, play=play)
+
+    monkeypatch.setattr(sweep.service._drafting_service, "auto_prepare", change_after_ranking)
+    result = await sweep.service._run_product(uuid4(), mandate)
+    assert [d.outcome for d in result] == {
+        "mixed": ["SKIPPED"], "changed": ["SKIPPED", "WAITING_APPROVAL"], "unknown": ["ERROR"],
+    }[case]
+    assert sweep.prepared == ([second.id] if case == "changed" else [])
