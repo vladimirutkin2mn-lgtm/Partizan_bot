@@ -2,7 +2,7 @@ from functools import lru_cache
 from threading import Lock
 from typing import Protocol
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.config import get_settings
@@ -11,6 +11,9 @@ from app.runtime_models import RuntimeSnapshot
 
 SnapshotRow = tuple[str, str, dict]
 SnapshotChange = tuple[str, str, dict | None, dict | None]
+
+SnapshotGuards = dict[tuple[str, str], dict | None]
+
 
 class RuntimeStateStore(Protocol):
     ephemeral: bool
@@ -23,8 +26,10 @@ class RuntimeStateStore(Protocol):
 
     def put_if_absent(self, namespace: str, entity_key: str, payload: dict) -> bool: ...
 
-    def insert_snapshots(self, rows: list[SnapshotRow]) -> bool:
-        """Insert the whole set of new keys or leave the store unchanged on conflict."""
+    def insert_snapshots(
+        self, rows: list[SnapshotRow], *, expected: SnapshotGuards | None = None,
+    ) -> bool:
+        """Insert all new keys only if every supplied guard still matches. None means absent."""
         ...
 
     def compare_and_swap(
@@ -70,9 +75,13 @@ class MemoryRuntimeStateStore:
             self._payloads[key] = dict(payload)
             return True
 
-    def insert_snapshots(self, rows: list[SnapshotRow]) -> bool:
+    def insert_snapshots(
+        self, rows: list[SnapshotRow], *, expected: SnapshotGuards | None = None,
+    ) -> bool:
         values = {(ns, key): dict(payload) for ns, key, payload in rows}
         with self._reservation_lock:
+            if any(self._payloads.get(key) != old for key, old in (expected or {}).items()):
+                return False
             if len(values) != len(rows) or any(key in self._payloads for key in values):
                 return False
             self._payloads.update(values)
@@ -174,19 +183,38 @@ class DatabaseRuntimeStateStore:
             inserted_key = session.execute(statement).scalar_one_or_none()
             return inserted_key is not None
 
-    def insert_snapshots(self, rows: list[SnapshotRow]) -> bool:
-        if not rows:
+    def insert_snapshots(
+        self, rows: list[SnapshotRow], *, expected: SnapshotGuards | None = None,
+    ) -> bool:
+        if not rows and not expected:
             return True
-        statement = (
-            pg_insert(RuntimeSnapshot)
-            .values([{"namespace": ns, "entity_key": key, "payload": payload} for ns, key, payload in rows])
-            .on_conflict_do_nothing(index_elements=["namespace", "entity_key"])
-            .returning(RuntimeSnapshot.entity_key)
-        )
+        # FOR UPDATE cannot lock a missing row. Reserve absent keys through the same
+        # unique index as ordinary writers and remove reservations before commit.
+        targets = {(ns, key) for ns, key, _ in rows}
+        absent = sorted(key for key, old in (expected or {}).items() if old is None and key not in targets)
+        values = [{"namespace": ns, "entity_key": key, "payload": payload} for ns, key, payload in rows]
+        values.extend({"namespace": ns, "entity_key": key, "payload": {}} for ns, key in absent)
+        keys = (RuntimeSnapshot.namespace, RuntimeSnapshot.entity_key)
         with get_sync_session_factory().begin() as session:
-            if len(session.scalars(statement).all()) != len(rows):
-                session.rollback()
-                return False
+            if expected:
+                check = (
+                    select(*keys, RuntimeSnapshot.payload).where(tuple_(*keys).in_(list(expected)))
+                    .order_by(*keys).with_for_update()
+                )
+                current = {(ns, key): value for ns, key, value in session.execute(check)}
+                if any(current.get(key) != old for key, old in expected.items()):
+                    return False
+            if values:
+                statement = (
+                    pg_insert(RuntimeSnapshot).values(values)
+                    .on_conflict_do_nothing(index_elements=["namespace", "entity_key"])
+                    .returning(RuntimeSnapshot.entity_key)
+                )
+                if len(session.scalars(statement).all()) != len(values):
+                    session.rollback()
+                    return False
+            if absent:
+                session.execute(delete(RuntimeSnapshot).where(tuple_(*keys).in_(absent)))
         return True
 
     def compare_and_swap(
