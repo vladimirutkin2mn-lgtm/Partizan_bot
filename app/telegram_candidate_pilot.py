@@ -817,3 +817,177 @@ async def reserve_candidates(request: Request):
             'Не удалось подтвердить результат. Не повторяйте добавление. '
             f'<a href="{RESERVE_PATH}">Проверить квитанцию</a>', 503,
         )
+
+
+# One explicitly approved retirement, not a generic observation control.
+# The exact pilot start (including seconds), current release, session and all
+# saved evidence are bound to the preview. The legacy stop CLI is unchanged.
+CLOSE_STALE_PATH = RESERVE_PATH + "/close-stale-observation"
+_STALE_SHADOW_RELEASE = "a1c2a333dbe4c6fc83c75ff05657edc948057ae3"
+_STALE_SHADOW_START_MINUTE = datetime(2026, 12, 28, 17, 4, tzinfo=UTC)
+
+
+def _close_stale_proof(session, release, issued, reads):
+    material = json.dumps(
+        [CLOSE_STALE_PATH, release, issued, sorted(reads.rows.items()), sorted(reads.scans.items())],
+        sort_keys=True, ensure_ascii=True, separators=(",", ":"),
+    )
+    return hmac.digest(session.encode(), material.encode(), "sha256").hex()
+
+
+def _close_stale_window(reads, settings, session, now):
+    from app import telegram_search_shadow as shadow
+    from app import telegram_shadow_window as observation
+
+    if reads.ephemeral or not observation._production(settings):
+        raise PermissionError
+    _compare_scope(reads, settings, session)
+    project = pilot._PROJECT_ID
+    saved = reads.get(observation.CONTROL, project)
+    if saved is None:
+        raise _ReserveConflict
+    try:
+        window = observation.Window.model_validate_json(json.dumps(saved))
+    except (TypeError, ValueError):
+        raise _ReserveConflict from None
+    observed = window.pilot
+    if (str(observed.project) != project or str(observed.product) != pilot._PRODUCT_ID
+            or observed.release != _STALE_SHADOW_RELEASE
+            or observed.release == settings.partizan_release_sha
+            or observed.start.replace(second=0, microsecond=0) != _STALE_SHADOW_START_MINUTE
+            or now < observed.start):
+        raise _ReserveConflict
+    # Use the same verified owner/account/context binding as the private report.
+    if observation.load(reads, settings, now, reading=True, project=project) != window:
+        raise _ReserveConflict
+    journal = reads.get(shadow.JOURNAL, project)
+    if (not isinstance(journal, dict) or journal.get("binding") != window.binding
+            or timestamp(journal.get("end")) != observed.start + shadow._WINDOW
+            or not isinstance(journal.get("events"), dict)):
+        raise _ReserveConflict
+    return saved, window
+
+
+def _close_stale_result(*, stopped):
+    outcome = "Наблюдение остановлено." if stopped else "Срок наблюдения уже истёк. Ничего не изменено."
+    return _page(
+        '<h1>FemDom · прежнее наблюдение завершено</h1>'
+        f'<p>{outcome} Журнал и сохранённые замеры не удалены.</p>'
+        '<p>Наблюдение было прервано сменой версии; это не результат полной недели A/B.</p>'
+        f'<p><a href="{RESERVE_PATH}">Перейти к отдельной сверке партии Tavily</a></p>'
+    )
+
+
+def _close_stale_process(store, settings, session, fields):
+    from app import telegram_search_shadow as shadow
+    from app import telegram_shadow_window as observation
+
+    now = datetime.now(UTC)
+    reads = _ReserveReads(store)
+    saved, window = _close_stale_window(reads, settings, session, now)
+    if window.stopped:
+        # Saved control is the receipt. A retry never writes another flag.
+        return _close_stale_result(stopped=True)
+    end = window.pilot.start + shadow._WINDOW
+    if now >= end:
+        return _close_stale_result(stopped=False)
+
+    release = settings.partizan_release_sha
+    if fields is None:
+        issued = int(now.timestamp())
+        proof = _close_stale_proof(session, release, issued, reads)
+        start = escape(window.pilot.start.isoformat())
+        return _page(
+            '<h1>FemDom · завершение устаревшего наблюдения</h1>'
+            f'<p>Исходная версия {window.pilot.release[:8]} · начало {start} · '
+            f'текущая версия {release[:8]}.</p>'
+            '<p>Замеры уже не добавляются из-за смены версии. Завершение сохранит журнал '
+            'и не изменит поиск, лимиты, резерв или разрешения.</p>'
+            f'<form method="post" action="{CLOSE_STALE_PATH}" autocomplete="off">'
+            f'<input type="hidden" name="stamp" value="{issued}">'
+            f'<input type="hidden" name="proof" value="{proof}">'
+            '<p><label><input type="checkbox" name="confirm" value="yes" required> '
+            'Подтверждаю досрочное завершение именно этого устаревшего наблюдения FemDom</label></p>'
+            '<button>Завершить наблюдение</button></form>'
+            '<p><small>Подтверждение действует 10 минут.</small></p>'
+        )
+
+    issued = int(fields["stamp"])
+    if (not 0 <= int(now.timestamp()) - issued < 600
+            or not hmac.compare_digest(fields["proof"], _close_stale_proof(session, release, issued, reads))):
+        raise _ReserveConflict
+    reads.stable_scans()
+    fresh = datetime.now(UTC)
+    latest, current = _close_stale_window(reads, settings, session, fresh)
+    if (latest != saved or current != window or settings.partizan_release_sha != release
+            or not 0 <= int(fresh.timestamp()) - issued < 600):
+        raise _ReserveConflict
+    if fresh >= end:
+        return _close_stale_result(stopped=False)
+    reads.stable_scans()
+    changes = [(observation.CONTROL, pilot._PROJECT_ID, saved, {**saved, "stopped": True})]
+    if not store.replace_snapshots(changes, expected=reads.rows):
+        raise _ReserveConflict
+    return _close_stale_result(stopped=True)
+
+
+def _close_stale_handle(settings, session, fields):
+    store = get_runtime_store()
+    if fields is None:
+        return _close_stale_process(store, settings, session, fields)
+    # Authenticate before taking the same product lock as the reserve writer.
+    _compare_scope(store, settings, session)
+    with runtime_advisory_lock(store, SEARCH_LOCK, pilot._PRODUCT_ID) as held:
+        if not held:
+            raise _ReserveConflict
+        return _close_stale_process(store, settings, session, fields)
+
+
+@router.api_route(CLOSE_STALE_PATH, methods=["GET", "POST"])
+async def close_stale_observation(request: Request):
+    try:
+        settings = get_settings()
+        origin, host = _compare_settings(settings)
+        session = request.cookies.get(CUSTOMER_ACCOUNT_SESSION_COOKIE)
+        headers = request.headers
+        if (not session or request.scope.get("query_string")
+                or headers.getlist("host") != [host]
+                or headers.getlist("origin") not in ([], [origin])
+                or headers.getlist("sec-fetch-site") not in ([], ["none"], ["same-origin"])):
+            raise PermissionError
+        fields = None
+        if request.method == "POST":
+            if (headers.getlist("origin") != [origin]
+                    or headers.getlist("sec-fetch-site") != ["same-origin"]
+                    or headers.getlist("content-type") != ["application/x-www-form-urlencoded"]):
+                raise PermissionError
+            body = bytearray()
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > 512:
+                    return _page("Подтверждение некорректно.", 413)
+                body.extend(chunk)
+            try:
+                encoded = body.decode("ascii")
+                if re.search(r"%(?![0-9a-fA-F]{2})", encoded):
+                    raise ValueError
+                pairs = parse_qsl(encoded, strict_parsing=True, max_num_fields=3,
+                                  errors="strict", keep_blank_values=True)
+                fields = dict(pairs)
+                if (len(pairs) != 3 or set(fields) != {"stamp", "proof", "confirm"}
+                        or fields["confirm"] != "yes"
+                        or not re.fullmatch("[0-9a-f]{64}", fields["proof"])
+                        or not re.fullmatch("[0-9]{1,12}", fields["stamp"])):
+                    raise ValueError
+            except (UnicodeError, ValueError):
+                return _page("Подтверждение некорректно.", 400)
+        return await run_in_threadpool(_close_stale_handle, settings, session, fields)
+    except (CustomerAccountAuthenticationError, CustomerProjectNotFoundError,
+            CustomerProjectAccessError, PermissionError):
+        return _page("Страница недоступна.", 404)
+    except _ReserveConflict:
+        return _page("Устаревшее наблюдение не подтверждено. Ничего не изменено.", 409)
+    except Exception:
+        return _page(
+            'Не удалось подтвердить результат. Не повторяйте операцию. '
+            f'<a href="{CLOSE_STALE_PATH}">Проверить состояние</a>', 503,
+        )
