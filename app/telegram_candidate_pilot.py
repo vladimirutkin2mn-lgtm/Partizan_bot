@@ -7,7 +7,8 @@ import re
 from base64 import b64encode
 from datetime import UTC, datetime
 from html import escape
-from urllib.parse import parse_qsl
+from time import monotonic
+from urllib.parse import parse_qsl, urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Request
@@ -32,14 +33,21 @@ from app.customer_funnel import (
 )
 from app.customer_telegram_activity import timestamp
 from app.database_advisory_lock import runtime_advisory_lock
+from app.db import get_sync_session_factory
 from app.runtime_store import get_runtime_store
 from app.telegram_catalog_import import catalog_metadata, parse_public_catalog
-from app.telegram_community_registry import TelegramCommunityRegistry
+from app.telegram_community_registry import (
+    TELEGRAM_COMMUNITY_ALIAS_NAMESPACE,
+    TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE,
+    TelegramCommunityRegistry,
+)
 from app.telegram_community_restrictions import (
     TELEGRAM_COMMUNITY_RESTRICTION_NAMESPACE,
     TelegramCommunityRestrictionMemory,
 )
+from app.telegram_production_diagnostics import ReadOnlySnapshotStore
 from app.telegram_search_requests import SEARCH_LOCK, TelegramSearchRequests
+from app.telegram_searxng_client import public_handle
 
 router = APIRouter(include_in_schema=False)
 PATH = "/operator/telegram-candidates"
@@ -282,3 +290,229 @@ async def candidates(request: Request):
             'Не удалось подтвердить результат. Не повторяйте добавление. '
             f'<a href="{PATH}">Проверить квитанцию</a>', 503,
         )
+
+
+# Isolated read-only comparison of the reviewed Tavily batch. The original
+# five-channel staging route, its guards and single-use receipt are unchanged.
+COMPARE_PATH = PATH + "/compare"
+COMPARE_BATCH = "87be5f64088eae4fc9411cb18f6101c7eb23b5036c07672a3479c7a6824676c2"
+_COMPARE_COUNT = 44
+_COMPARE_NAMESPACES = frozenset({
+    CUSTOMER_ACCOUNT_NAMESPACE,
+    CUSTOMER_ACCOUNT_PROJECT_ACCESS_NAMESPACE,
+    CUSTOMER_ACCOUNT_SESSION_NAMESPACE,
+    CUSTOMER_PROJECT_NAMESPACE,
+    "customer_telegram_connection",
+    TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE,
+    TELEGRAM_COMMUNITY_ALIAS_NAMESPACE,
+    TELEGRAM_COMMUNITY_RESTRICTION_NAMESPACE,
+})
+
+
+class _CompareStore:
+    """Get-only facade within one bounded read-only database transaction."""
+
+    def __init__(self, snapshot):
+        self._snapshot = snapshot
+        self._deadline = monotonic() + 25
+
+    def get(self, namespace, key):
+        if namespace not in _COMPARE_NAMESPACES or monotonic() >= self._deadline:
+            raise RuntimeError("Comparison unavailable")
+        row = self._snapshot.get(namespace, key)
+        if row is not None:
+            if not isinstance(row, dict):
+                raise RuntimeError("Comparison unavailable")
+            # Reject corrupt/mis-scoped index pointers rather than disclose a
+            # foreign row or count an unrelated identity in this product.
+            if namespace == TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE:
+                self._check_registry_row(key, row)
+            elif namespace == TELEGRAM_COMMUNITY_ALIAS_NAMESPACE:
+                prefix = pilot._PRODUCT_ID + ":"
+                alias = row.get("alias")
+                registry_id = row.get("registry_id")
+                if (str(row.get("product_id")) != pilot._PRODUCT_ID
+                        or not isinstance(alias, str) or key != prefix + alias
+                        or not isinstance(registry_id, str) or not registry_id.startswith(prefix)):
+                    raise RuntimeError("Comparison unavailable")
+                target = self.get(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE, registry_id)
+                if not target or alias not in TelegramCommunityRegistry._aliases(target):
+                    raise RuntimeError("Comparison unavailable")
+            elif namespace == TELEGRAM_COMMUNITY_RESTRICTION_NAMESPACE:
+                prefix = pilot._PROJECT_ID + ":"
+                handle = row.get("community_handle")
+                if (str(row.get("project_id")) != pilot._PROJECT_ID or not isinstance(handle, str)
+                        or (key != prefix + handle
+                            and key != prefix + handle + ":" + str(row.get("publisher_account_key")))):
+                    raise RuntimeError("Comparison unavailable")
+        return row
+
+    @staticmethod
+    def _check_registry_row(key, row):
+        if (str(row.get("product_id")) != pilot._PRODUCT_ID
+                or row.get("id") != key or not key.startswith(pilot._PRODUCT_ID + ":")
+                or key not in TelegramCommunityRegistry._storage_keys_for_aliases(
+                    pilot._PRODUCT_ID, TelegramCommunityRegistry._aliases(row),
+                )):
+            raise RuntimeError("Comparison unavailable")
+
+
+def _compare_batch(raw):
+    # The browser encodes newlines as CRLF. No URL, wrapper, whitespace around
+    # a handle, duplicate, private invite, or non-canonical variant is accepted.
+    handles = raw.replace("\r\n", "\n").removesuffix("\n").split("\n")
+    if (len(handles) != _COMPARE_COUNT or len(set(handles)) != _COMPARE_COUNT
+            or any(public_handle("https://t.me/" + h) != h for h in handles)):
+        raise ValueError("Invalid comparison batch")
+    ordered = sorted(handles)
+    encoded = json.dumps(ordered, separators=(",", ":"))
+    if not hmac.compare_digest(hashlib.sha256(encoded.encode()).hexdigest(), COMPARE_BATCH):
+        raise ValueError("Invalid comparison batch")
+    return ordered
+
+
+def _compare_settings(settings):
+    origin = settings.partizan_public_base_url or ""
+    parsed = urlsplit(origin)
+    if (parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password
+            or parsed.path or parsed.query or parsed.fragment
+            or not settings.workspace_llm_cost_operator_account_id
+            or str(settings.workspace_llm_cost_project_id) != pilot._PROJECT_ID
+            or settings.runtime_storage != "database"
+            or not re.fullmatch("[0-9a-f]{40}", settings.partizan_release_sha)):
+        raise PermissionError
+    return origin, parsed.netloc
+
+
+def _compare_scope(store, settings, session):
+    owner = settings.workspace_llm_cost_operator_account_id
+    service = CustomerAccountService(store)
+    session_row = store.get(CUSTOMER_ACCOUNT_SESSION_NAMESPACE, service._session_key(session)) or {}
+    if str(session_row.get("account_id")) != str(owner):
+        raise PermissionError
+    bound = service.read_project_for_session(
+        session_token=session, project_id=UUID(pilot._PROJECT_ID),
+    )
+    if (str(bound.get("customer_account_id")) != str(owner)
+            or str(bound.get("product_id")) != pilot._PRODUCT_ID
+            or pilot.resolve_pilot_owner(store) != owner):
+        raise PermissionError
+
+
+def _compare_process(store, settings, session, raw_batch):
+    _compare_scope(store, settings, session)
+    if raw_batch is None:
+        return _page(
+            '<small>Partizan · FemDom</small><h1>Сверка 44 адресов</h1>'
+            '<p>Только чтение сохранённого реестра и ограничений. '
+            'Никаких новых проверок Telegram, расходов или записей.</p>'
+            f'<form method="post" action="{COMPARE_PATH}" autocomplete="off">'
+            '<label for="handles">44 согласованных публичных имени без @, по одному в строке</label>'
+            '<textarea id="handles" name="handles" rows="12" required maxlength="1600" '
+            'spellcheck="false"></textarea><button>Сверить с реестром</button></form>'
+        )
+
+    try:
+        handles = _compare_batch(raw_batch)
+    except ValueError:
+        return _page("Проверьте согласованный список из 44 имён.", 400)
+    registry = TelegramCommunityRegistry(store)
+    restrictions = TelegramCommunityRestrictionMemory(store)
+    project = UUID(pilot._PROJECT_ID)
+    sender = store.get("customer_telegram_connection", str(project)) or {}
+    connected_at = timestamp(sender.get("connected_at"))
+    sender_valid = (
+        str(sender.get("project_id")) == str(project) and sender.get("status") == "ACTIVE"
+        and type(sender.get("telegram_user_id")) is int and sender["telegram_user_id"] > 0
+        and connected_at is not None and connected_at <= datetime.now(UTC)
+        and restrictions.account_key(project) is not None
+    )
+    counts = {"KNOWN_INDEX": 0, "NOT_FOUND_BY_INDEX": 0, "RESTRICTION_RECORDED": 0,
+              "RESTRICTION_SCOPE_UNKNOWN": 0, "NO_MATCHED_RESTRICTION": 0}
+    rows = []
+    for index, handle in enumerate(handles, 1):
+        known = registry.knows_public_handle(pilot._PRODUCT_ID, handle)
+        index_state = "KNOWN_INDEX" if known else "NOT_FOUND_BY_INDEX"
+        restriction_state = "RESTRICTION_SCOPE_UNKNOWN"
+        if sender_valid:
+            record = restrictions.get(project, handle)
+            if record is None:
+                restriction_state = "NO_MATCHED_RESTRICTION"
+            elif not record.get("account_scope_unverified"):
+                restriction_state = "RESTRICTION_RECORDED"
+        counts[index_state] += 1
+        counts[restriction_state] += 1
+        rows.append(f"<tr><td>{index}</td><td>{index_state}</td><td>{restriction_state}</td></tr>")
+
+    summary = "".join(f"<li>{state}: {count}</li>" for state, count in counts.items())
+    release = settings.partizan_release_sha[:8]
+    reviewed_at = datetime.now(UTC).isoformat(timespec="seconds")
+    return _page(
+        '<h1>FemDom · сверка только чтением</h1>'
+        f'<p>Версия {release} · {reviewed_at}</p><ul>{summary}</ul>'
+        '<p>Отсутствие имени в индексе не доказывает новизну сообщества. '
+        'Отсутствие записи ограничения не доказывает право писать. '
+        'Аудитория, активность и пригодность новых кандидатов не проверялись.</p>'
+        '<p>Номера строк относятся к отсортированному списку из 44 имён.</p>'
+        '<table><thead><tr><th>№</th><th>Индекс</th><th>Ограничение</th></tr></thead>'
+        f'<tbody>{"".join(rows)}</tbody></table>'
+    )
+
+
+def _compare_handle(settings, session, raw_batch):
+    from sqlalchemy import text
+
+    # As in telegram_production_diagnostics: no provider calls, no shared
+    # runtime-store writer, no lock or transaction commit.
+    _compare_settings(settings)
+    with get_sync_session_factory()() as db:
+        try:
+            db.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+            db.execute(text("SET LOCAL statement_timeout = '5s'"))
+            return _compare_process(_CompareStore(ReadOnlySnapshotStore(db)), settings, session, raw_batch)
+        finally:
+            db.rollback()
+
+
+@router.api_route(COMPARE_PATH, methods=["GET", "POST"])
+async def compare_candidates(request: Request):
+    try:
+        settings = get_settings()
+        origin, host = _compare_settings(settings)
+        session = request.cookies.get(CUSTOMER_ACCOUNT_SESSION_COOKIE)
+        headers = request.headers
+        if (not session or request.scope.get("query_string")
+                or headers.getlist("host") != [host]
+                or headers.getlist("origin") not in ([], [origin])
+                or headers.get("sec-fetch-site") not in (None, "none", "same-origin")):
+            raise PermissionError
+        raw_batch = None
+        if request.method == "POST":
+            if (headers.getlist("origin") != [origin]
+                    or headers.getlist("sec-fetch-site") != ["same-origin"]
+                    or headers.getlist("content-type") != ["application/x-www-form-urlencoded"]):
+                raise PermissionError
+            body = bytearray()
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > 4096:
+                    return _page("Список слишком большой.", 413)
+                body.extend(chunk)
+            try:
+                encoded = body.decode("ascii")
+                if re.search(r"%(?![0-9a-fA-F]{2})", encoded):
+                    raise ValueError
+                pairs = parse_qsl(
+                    encoded, strict_parsing=True, max_num_fields=1,
+                    errors="strict", keep_blank_values=True,
+                )
+                if len(pairs) != 1 or pairs[0][0] != "handles":
+                    raise ValueError
+                raw_batch = pairs[0][1]
+            except (UnicodeError, ValueError):
+                return _page("Проверьте согласованный список из 44 имён.", 400)
+        return await run_in_threadpool(_compare_handle, settings, session, raw_batch)
+    except (CustomerAccountAuthenticationError, CustomerProjectNotFoundError,
+            CustomerProjectAccessError, PermissionError):
+        return _page("Страница недоступна.", 404)
+    except Exception:
+        return _page("Сверка недоступна. Результат не подтверждён.", 503)

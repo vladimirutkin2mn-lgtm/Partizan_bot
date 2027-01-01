@@ -64,6 +64,43 @@ draft or send. Later ordinary checks may consume existing evaluation budgets.
 Count new eligible Telegram IDs and accessible targets separately from staged rows.
 The route does not accept subsequent batches or authorize external collection.
 
+## Private Tavily candidate comparison (read-only)
+
+The isolated 20-query connector trial produced 44 syntactically valid unique
+public handles. On 1 January 2027 the existing owner GET projection contained
+70 current handles; two matched, and 42 were not observed. A missing current
+handle does not prove a new Telegram identity. Both matches had confirmed
+audience but required a new access check.
+
+The separate private page at `/operator/telegram-candidates/compare` is a
+read-only comparison for this exact batch and the configured FemDom owner.
+It accepts the normalized 44 handles from the private pilot journal (one
+per line) via a same-origin POST; the repository contains only a
+fingerprint, no list. It does **not** accept the old five-link import batch,
+perform import, register a lead, create a search claim, join, draft or send.
+Only requests from the current owned project/session and configured pilot
+owner are accepted. The result is an aggregate/indexed comparison
+of saved registry/index and restrictions, not a Telegram lookup. No secrets,
+native Telegram identifiers, saved content or candidate handles are displayed.
+The read operation is scoped to an isolated PostgreSQL repeatable-read,
+read-only transaction with a bounded statement timeout. Failure or
+unavailable scope gives no successful comparison.
+
+A registry-index match is historical saved evidence; a saved restriction
+is not a check on live Telegram. A handle missing from the available index
+is still only a candidate: aliases may be incomplete, a handle may have
+changed owner, rights/activity/audience are not verified. No status here
+grants posting or import authority. A later native identity and suitability
+check, including platform permissions, needs separate scope.
+Do not add external requests or expenses as part of this page.
+
+The comparison is a candidate in a PR, not a deployed capability. Before
+running it, verify the exact deployed SHA, approved batch fingerprint,
+current session/scope and the read-only contract. Do not run if accepting
+the release would interrupt an approved observation. No business data
+records should change before or after comparison. Report every status and
+unknown; do not treat missing values as zero.
+
 ## Operator workflow
 
 Start in preview mode (the default):
