@@ -136,6 +136,16 @@ def searxng_summary(data: dict, now: datetime) -> dict | None:
     size = data.get("reserve_size")
     if type(size) is int and 0 <= size <= SEARXNG_CAPACITY:
         result["reserve_size"] = size
+        # The same reserve can receive a separately reviewed Tavily batch.
+        # Expose only validated aggregate counters; never its addresses/digest.
+        tavily, entries = data.get("tavily_stats"), data.get("reserve")
+        if (isinstance(tavily, dict) and isinstance(entries, list) and len(entries) == size
+                and all(isinstance(row, dict) for row in entries)):
+            reserved, released = tavily.get("reserved"), tavily.get("released")
+            balance = sum(row.get("discovery_source") == "TAVILY" for row in entries)
+            if (type(reserved) is int and type(released) is int
+                    and 0 <= released <= reserved < 2**53 and balance <= reserved - released):
+                result["tavily"] = {"reserved": reserved, "released": released, "in_reserve": balance}
     release = searxng_diagnostics(data.get("last_release"))
     if (release and release["status"] == "RELEASED"
             and datetime.fromisoformat(release["recorded_at"]) <= now):

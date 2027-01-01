@@ -516,3 +516,304 @@ async def compare_candidates(request: Request):
         return _page("Страница недоступна.", 404)
     except Exception:
         return _page("Сверка недоступна. Результат не подтверждён.", 503)
+
+
+# A separate write path for the already reviewed batch. The comparison above
+# remains read-only. This route neither requests nor runs a verification turn.
+RESERVE_PATH = PATH + "/reserve"
+_RESERVE_STATES = ("RESERVED", "KNOWN", "RESTRICTED", "IN_RESERVE", "INVALID", "RESERVE_FULL")
+
+
+class _ReserveConflict(RuntimeError):
+    pass
+
+
+class _ReserveReads:
+    """Observe the same saved evidence in the preview and atomic confirmation.
+
+    The actual snapshot keys, including absent alias/restriction rows, are
+    guarded at commit. Namespace scans are rechecked, not treated as locks;
+    an unrelated stock change cannot increase the worker's release allowance.
+    """
+
+    def __init__(self, source):
+        self.source = source
+        self.ephemeral = source.ephemeral
+        self.rows = {}
+        self.scans = {}
+        self.deadline = monotonic() + 25
+
+    def _time(self):
+        if monotonic() >= self.deadline:
+            raise _ReserveConflict
+
+    def _record(self, namespace, key, row):
+        k = namespace, key
+        if k in self.rows and self.rows[k] != row:
+            raise _ReserveConflict
+        self.rows[k] = row
+        return row
+
+    def get(self, namespace, key):
+        self._time()
+        return self._record(namespace, key, self.source.get(namespace, key))
+
+    def get_many(self, namespace, keys):
+        self._time()
+        rows = self.source.get_many(namespace, keys)
+        for key in keys:
+            self._record(namespace, key, rows.get(key))
+        return rows
+
+    def list_namespace(self, namespace, *, match=None):
+        self._time()
+        k = namespace, json.dumps(match, sort_keys=True)
+        rows = self.source.list_namespace(namespace, match=match)
+        # Bind scan contents without exposing any source data to the browser.
+        if k in self.scans and self.scans[k] != rows:
+            raise _ReserveConflict
+        self.scans[k] = rows
+        return rows
+
+    def stable_scans(self):
+        for (namespace, match), rows in self.scans.items():
+            self._time()
+            if self.source.list_namespace(namespace, match=json.loads(match)) != rows:
+                raise _ReserveConflict
+
+
+def _reserve_proof(session, release, issued, reads, candidate, dispositions):
+    material = json.dumps(
+        [RESERVE_PATH, COMPARE_BATCH, release, issued, candidate.scope,
+         sorted(reads.rows.items()), sorted(reads.scans.items()), dispositions],
+        sort_keys=True, ensure_ascii=True, separators=(",", ":"),
+    )
+    return hmac.digest(session.encode(), material.encode(), "sha256").hex()
+
+
+def _reserve_summary(counts):
+    return "<ul>" + "".join(f"<li>{status}: {counts[status]}</li>" for status in _RESERVE_STATES) + "</ul>"
+
+
+def _reserve_result(receipt):
+    from app.telegram_searxng_reserve import CAPACITY
+
+    counts = receipt.get("counts") if isinstance(receipt, dict) else None
+    if (not isinstance(counts, dict) or set(counts) != set(_RESERVE_STATES)
+            or any(type(v) is not int or v < 0 for v in counts.values())
+            or sum(counts.values()) != _COMPARE_COUNT or counts["INVALID"] or counts["RESERVE_FULL"]
+            or receipt.get("batch") != COMPARE_BATCH or receipt.get("source") != "TAVILY"
+            or not re.fullmatch("[0-9a-f]{40}", str(receipt.get("release") or ""))
+            or timestamp(receipt.get("at")) is None
+            or type(receipt.get("reserve_size")) is not int
+            or not counts["RESERVED"] <= receipt["reserve_size"] <= CAPACITY):
+        return _page("Не удалось прочитать квитанцию. Не повторяйте операцию.", 503)
+    return _page(
+        '<h1>FemDom · партия Tavily обработана</h1>'
+        f'<p>В общий резерв добавлено: <b>{counts["RESERVED"]}</b> из {_COMPARE_COUNT}.</p>'
+        + _reserve_summary(counts)
+        + '<p>Это сохранённая одноразовая квитанция, а не результат проверки Telegram. '
+          'Кандидатов проверит существующий процесс при появлении потребности и в пределах '
+          'штатных лимитов. Пригодность пока неизвестна.</p>'
+    )
+
+
+def _reserve_observation_allows(reads, settings, now):
+    """Do not contaminate either a scheduled or active legacy observation."""
+    from app import telegram_search_shadow as shadow
+    from app import telegram_shadow_window as observation
+
+    if settings.telegram_search_shadow_json is not None:
+        return False
+    saved = reads.get(observation.CONTROL, pilot._PROJECT_ID)
+    if saved is None:
+        return True
+    try:
+        window = observation.Window.model_validate_json(json.dumps(saved))
+        return (str(window.pilot.project) == pilot._PROJECT_ID
+                and str(window.pilot.product) == pilot._PRODUCT_ID
+                and (window.stopped or now >= window.pilot.start + shadow._WINDOW))
+    except (TypeError, ValueError):
+        return False
+
+
+def _reserve_process(store, settings, session, fields):
+    from app.telegram_searxng import _for_scope, _scheduled
+    from app.telegram_searxng_reserve import CAPACITY, SEARXNG_RUN, reserve_tavily
+
+    now = datetime.now(UTC)
+    reads = _ReserveReads(store)
+    # A saved receipt remains readable by the current owner after a pause.
+    _compare_scope(reads, settings, session)
+    if store.ephemeral:
+        raise PermissionError
+    receipt_key = f"{pilot._PRODUCT_ID}:{COMPARE_BATCH}"
+    receipt = reads.get(RECEIPTS, receipt_key)
+    if receipt is not None:
+        return _reserve_result(receipt)
+    if fields is None:
+        return _page(
+            '<small>Partizan · FemDom</small><h1>Передача партии Tavily в общий резерв</h1>'
+            '<p>Только ранее проверенная партия из 44 имён. Сверка не меняет данные.</p>'
+            f'<form method="post" action="{RESERVE_PATH}" autocomplete="off">'
+            '<label for="handles">44 согласованных публичных имени без @, по одному в строке</label>'
+            '<textarea id="handles" name="handles" rows="12" required maxlength="1600" '
+            'spellcheck="false"></textarea><button>Сверить перед добавлением</button></form>'
+        )
+
+    try:
+        handles = _compare_batch(fields["handles"])
+    except ValueError:
+        return _page("Проверьте согласованный список из 44 имён.", 400)
+    _scope(reads, settings, session, now)
+    if not _reserve_observation_allows(reads, settings, now):
+        return _page("Наблюдение не позволяет добавление партии. Ничего не добавлено.", 409)
+    product, project = pilot._PRODUCT_ID, pilot._PROJECT_ID
+    prior = reads.get(SEARXNG_RUN, product)
+    if not settings.telegram_searxng_enabled:
+        return _page("Штатный веб-резерв отключён. Ничего не добавлено.", 409)
+    if prior is not None and prior.get("status") == "RUNNING":
+        return _page("Сейчас идёт веб-поиск. Ничего не добавлено.", 409)
+    candidate = _scheduled(reads, product, prior or {}, now, action="PLAN")
+    if (not candidate or candidate.project != project or candidate.window is not None
+            or (candidate.demand.stock is not None and candidate.demand.stock.partial)
+            or (prior is not None and (prior.get("scope") != candidate.scope
+                                      or prior.get("project_id") != project))):
+        return _page("Нет актуального разрешённого плана общего резерва. Ничего не добавлено.", 409)
+    state = _for_scope(candidate, prior, now)
+    size, entries = state.get("reserve_size"), state.get("reserve")
+    if (type(size) is not int or not isinstance(entries, list) or size != len(entries)
+            or not 0 <= size <= CAPACITY
+            or any(not isinstance(row, dict) or not isinstance(row.get("handle"), str) for row in entries)
+            or len({row["handle"] for row in entries}) != size):
+        return _page("Состояние резерва требует проверки. Ничего не добавлено.", 409)
+
+    updated, decisions = reserve_tavily(reads, candidate, state, handles, COMPARE_BATCH, now)
+    dispositions = [decisions.get(handle) for handle in handles]
+    if (set(decisions) != set(handles) or any(d not in _RESERVE_STATES for d in dispositions)):
+        raise _ReserveConflict
+    counts = {status: dispositions.count(status) for status in _RESERVE_STATES}
+    if counts["INVALID"] or counts["RESERVE_FULL"]:
+        return _page(
+            '<h1>FemDom · партия не добавлена</h1>' + _reserve_summary(counts)
+            + '<p>Весь допустимый набор должен поместиться в текущем резерве. '
+              'Ничего не записано и прежние кандидаты не вытеснены.</p>', 409,
+        )
+    if updated.get("reserve_size") != size + counts["RESERVED"]:
+        raise _ReserveConflict
+
+    release = settings.partizan_release_sha
+    stamp = int(now.timestamp())
+    if "proof" not in fields:
+        proof = _reserve_proof(session, release, stamp, reads, candidate, dispositions)
+        return _page(
+            '<h1>FemDom · предварительная сверка партии Tavily</h1>'
+            + _reserve_summary(counts)
+            + f'<p>Запас резерва после добавления: {updated["reserve_size"]} из {CAPACITY}. '
+              'Пока ничего не записано.</p>'
+              '<p>Новые запросы Tavily, проверка Telegram, вступления, подготовка и отправка '
+              'сейчас не запускаются. Последующая проверка при штатной потребности может '
+              'расходовать средства в рамках существующих лимитов и разрешений проекта.</p>'
+              f'<form method="post" action="{RESERVE_PATH}" autocomplete="off">'
+              f'<textarea name="handles" hidden>{escape(chr(10).join(handles))}</textarea>'
+              f'<input type="hidden" name="stamp" value="{stamp}">'
+              f'<input type="hidden" name="proof" value="{proof}">'
+              '<p><label><input type="checkbox" name="confirm" value="yes" required> '
+              'Подтверждаю передачу найденных имён в общий резерв FemDom для допустимой '
+              'штатной проверки без увеличения лимитов</label></p>'
+              f'<button>Подтвердить ({counts["RESERVED"]})</button></form>'
+              f'<p><small>Подтверждение действует 10 минут · версия {release[:8]}</small></p>'
+        )
+    issued = int(fields["stamp"])
+    if (not 0 <= stamp - issued < 600
+            or not hmac.compare_digest(fields["proof"], _reserve_proof(
+                session, release, issued, reads, candidate, dispositions,
+            ))):
+        return _page("Сверка устарела. Ничего не добавлено. Проверьте список заново.", 409)
+    reads.stable_scans()
+    # Recheck time-dependent permissions immediately before the guarded write.
+    fresh = datetime.now(UTC)
+    _scope(reads, settings, session, fresh)
+    if not _reserve_observation_allows(reads, settings, fresh):
+        raise _ReserveConflict
+    live = _scheduled(reads, product, prior or {}, fresh, action="PLAN")
+    if (live != candidate or not live or (live.demand.stock is not None and live.demand.stock.partial)
+            or int(fresh.timestamp()) - issued >= 600):
+        raise _ReserveConflict
+    reads.stable_scans()
+    record = {
+        "batch": COMPARE_BATCH, "source": "TAVILY", "counts": counts,
+        "reserve_size": updated["reserve_size"], "at": fresh.isoformat(), "release": release,
+    }
+    changes = [(RECEIPTS, receipt_key, None, record)]
+    if counts["RESERVED"]:
+        changes.append((SEARXNG_RUN, product, prior, updated))
+    if not store.replace_snapshots(changes, expected=reads.rows):
+        return _page("Данные изменились. Ничего не добавлено. Проверьте квитанцию.", 409)
+    return _reserve_result(record)
+
+
+def _reserve_handle(settings, session, fields):
+    store = get_runtime_store()
+    if fields and "proof" in fields:
+        # Authenticate before even claiming the existing product lock.
+        _compare_scope(store, settings, session)
+        with runtime_advisory_lock(store, SEARCH_LOCK, pilot._PRODUCT_ID) as held:
+            if not held:
+                return _page("Сейчас идёт поиск. Проверьте квитанцию позднее.", 409)
+            return _reserve_process(store, settings, session, fields)
+    return _reserve_process(store, settings, session, fields)
+
+
+@router.api_route(RESERVE_PATH, methods=["GET", "POST"])
+async def reserve_candidates(request: Request):
+    try:
+        settings = get_settings()
+        origin, host = _compare_settings(settings)
+        session = request.cookies.get(CUSTOMER_ACCOUNT_SESSION_COOKIE)
+        headers = request.headers
+        if (not session or request.scope.get("query_string")
+                or headers.getlist("host") != [host]
+                or headers.getlist("origin") not in ([], [origin])
+                or headers.getlist("sec-fetch-site") not in ([], ["none"], ["same-origin"])):
+            raise PermissionError
+        fields = None
+        if request.method == "POST":
+            if (headers.getlist("origin") != [origin]
+                    or headers.getlist("sec-fetch-site") != ["same-origin"]
+                    or headers.getlist("content-type") != ["application/x-www-form-urlencoded"]):
+                raise PermissionError
+            body = bytearray()
+            async for chunk in request.stream():
+                if len(body) + len(chunk) > 4096:
+                    return _page("Список слишком большой.", 413)
+                body.extend(chunk)
+            try:
+                encoded = body.decode("ascii")
+                if re.search(r"%(?![0-9a-fA-F]{2})", encoded):
+                    raise ValueError
+                pairs = parse_qsl(
+                    encoded, strict_parsing=True, max_num_fields=4, errors="strict", keep_blank_values=True,
+                )
+                fields = dict(pairs)
+                if len(fields) != len(pairs) or set(fields) not in (
+                    {"handles"}, {"handles", "stamp", "proof", "confirm"},
+                ):
+                    raise ValueError
+                if ("proof" in fields and (fields["confirm"] != "yes"
+                        or not re.fullmatch("[0-9a-f]{64}", fields["proof"])
+                        or not re.fullmatch("[0-9]{1,12}", fields["stamp"]))):
+                    raise ValueError
+            except (UnicodeError, ValueError):
+                return _page("Проверьте согласованный список из 44 имён.", 400)
+        return await run_in_threadpool(_reserve_handle, settings, session, fields)
+    except (CustomerAccountAuthenticationError, CustomerProjectNotFoundError,
+            CustomerProjectAccessError, PermissionError):
+        return _page("Страница недоступна.", 404)
+    except _ReserveConflict:
+        return _page("Сверка изменилась. Ничего не добавлено. Проверьте квитанцию.", 409)
+    except Exception:
+        return _page(
+            'Не удалось подтвердить результат. Не повторяйте добавление. '
+            f'<a href="{RESERVE_PATH}">Проверить квитанцию</a>', 503,
+        )

@@ -1,8 +1,9 @@
+import json
 from functools import lru_cache
 from threading import Lock
 from typing import Protocol
 
-from sqlalchemy import delete, select, tuple_, update
+from sqlalchemy import delete, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.config import get_settings
@@ -13,6 +14,29 @@ SnapshotRow = tuple[str, str, dict]
 SnapshotChange = tuple[str, str, dict | None, dict | None]
 
 SnapshotGuards = dict[tuple[str, str], dict | None]
+
+
+def _replacement_guards(
+    changes: list[SnapshotChange], expected: SnapshotGuards | None,
+) -> SnapshotGuards | None:
+    guards = dict(expected or {})
+    targets = set()
+    for ns, key, old, new in changes:
+        target = (ns, key)
+        if old is None and new is None:
+            raise ValueError("An insert requires a snapshot payload")
+        if target in targets or (
+            target in guards and not _same_snapshot(guards[target], old)
+        ):
+            return None
+        targets.add(target)
+        guards[target] = old
+    return guards
+
+
+def _same_snapshot(left: dict | None, right: dict | None) -> bool:
+    # Python treats True == 1, unlike PostgreSQL JSONB.
+    return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
 
 
 class RuntimeStateStore(Protocol):
@@ -36,8 +60,10 @@ class RuntimeStateStore(Protocol):
         self, namespace: str, entity_key: str, expected: dict, replacement: dict
     ) -> bool: ...
 
-    def replace_snapshots(self, changes: list[SnapshotChange]) -> bool:
-        """Apply changes together if expected values match. None denotes an absent row."""
+    def replace_snapshots(
+        self, changes: list[SnapshotChange], *, expected: SnapshotGuards | None = None,
+    ) -> bool:
+        """Apply changes together if their old values and optional read-only guards match."""
         ...
 
     def delete(self, namespace: str, entity_key: str) -> None: ...
@@ -65,7 +91,8 @@ class MemoryRuntimeStateStore:
         }
 
     def put(self, namespace: str, entity_key: str, payload: dict) -> None:
-        self._payloads[(namespace, entity_key)] = dict(payload)
+        with self._reservation_lock:
+            self._payloads[(namespace, entity_key)] = dict(payload)
 
     def put_if_absent(self, namespace: str, entity_key: str, payload: dict) -> bool:
         key = (namespace, entity_key)
@@ -97,10 +124,19 @@ class MemoryRuntimeStateStore:
             self._payloads[key] = dict(replacement)
             return True
 
-    def replace_snapshots(self, changes: list[SnapshotChange]) -> bool:
+    def replace_snapshots(
+        self, changes: list[SnapshotChange], *, expected: SnapshotGuards | None = None,
+    ) -> bool:
         with self._reservation_lock:
-            if any(self._payloads.get((ns, key)) != old for ns, key, old, _ in changes):
-                return False
+            if expected is None:
+                if any(self._payloads.get((ns, key)) != old for ns, key, old, _ in changes):
+                    return False
+            else:
+                guards = _replacement_guards(changes, expected)
+                if guards is None or any(
+                    not _same_snapshot(self._payloads.get(key), old) for key, old in guards.items()
+                ):
+                    return False
             for ns, key, _, new in changes:
                 if new is None:
                     self._payloads.pop((ns, key), None)
@@ -109,12 +145,14 @@ class MemoryRuntimeStateStore:
             return True
 
     def delete(self, namespace: str, entity_key: str) -> None:
-        self._payloads.pop((namespace, entity_key), None)
+        with self._reservation_lock:
+            self._payloads.pop((namespace, entity_key), None)
 
     def clear_namespace(self, namespace: str) -> None:
-        keys = [key for key in self._payloads if key[0] == namespace]
-        for key in keys:
-            self._payloads.pop(key, None)
+        with self._reservation_lock:
+            keys = [key for key in self._payloads if key[0] == namespace]
+            for key in keys:
+                self._payloads.pop(key, None)
 
     def list_namespace(self, namespace: str, *, match: dict[str, object] | None = None) -> list[dict]:
         rows = [
@@ -234,9 +272,45 @@ class DatabaseRuntimeStateStore:
             result = session.execute(statement)
             return result.rowcount == 1
 
-    def replace_snapshots(self, changes: list[SnapshotChange]) -> bool:
+    def replace_snapshots(
+        self, changes: list[SnapshotChange], *, expected: SnapshotGuards | None = None,
+    ) -> bool:
+        if expected is None:
+            ordered = [(*row, False) for row in sorted(changes, key=lambda row: row[:2])]
+        else:
+            guards = _replacement_guards(changes, expected)
+            if guards is None:
+                return False
+            replacements = {(ns, key): new for ns, key, _, new in changes}
+            ordered = [
+                (ns, key, old, replacements.get((ns, key)), (ns, key) not in replacements)
+                for (ns, key), old in sorted(guards.items())
+            ]
+        absent = []
+        keys = (RuntimeSnapshot.namespace, RuntimeSnapshot.entity_key)
         with get_sync_session_factory().begin() as session:
-            for ns, key, old, new in sorted(changes, key=lambda row: row[:2]):
+            if expected is not None:
+                # A reviewed operation must not wait indefinitely on a writer.
+                # An interrupted transaction rolls back; callers read the receipt.
+                session.execute(text("SET LOCAL lock_timeout = '2s'"))
+                session.execute(text("SET LOCAL statement_timeout = '5s'"))
+            # Lock guards and apply writes in the same stable key order. An
+            # absent read-only guard must reserve its unique key until commit,
+            # just as insert_snapshots does; SELECT FOR UPDATE alone is insufficient.
+            for ns, key, old, new, guard_only in ordered:
+                if guard_only:
+                    if old is None:
+                        new = {}
+                        absent.append((ns, key))
+                    else:
+                        stmt = select(RuntimeSnapshot.entity_key).where(
+                            RuntimeSnapshot.namespace == ns, RuntimeSnapshot.entity_key == key,
+                            RuntimeSnapshot.payload == old,
+                        ).with_for_update()
+                        if session.execute(stmt).scalar_one_or_none() is None:
+                            session.rollback()
+                            return False
+                        continue
                 if old is None:
                     if new is None:
                         raise ValueError("An insert requires a snapshot payload")
@@ -256,6 +330,8 @@ class DatabaseRuntimeStateStore:
                 if session.execute(stmt).scalar_one_or_none() is None:
                     session.rollback()
                     return False
+            if absent:
+                session.execute(delete(RuntimeSnapshot).where(tuple_(*keys).in_(absent)))
         return True
 
     def delete(self, namespace: str, entity_key: str) -> None:

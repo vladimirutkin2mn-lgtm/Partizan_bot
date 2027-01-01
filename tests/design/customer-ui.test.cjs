@@ -5682,7 +5682,8 @@ test('SearXNG worker in Activity distinguishes reserve, queued addresses and err
     private_value:{attempts:3,completed:3,errors:0,reserved:12,released:0},
   };
   const data = {activity:activityExample(), stages:[],last_searxng:last, searxng_summary:{
-    reserve_size:18,last_release:release,stats_since:'2026-12-20T07:00:00Z',stats,reserve:['private_value']}};
+    reserve_size:18,last_release:release,stats_since:'2026-12-20T07:00:00Z',stats,reserve:['private_value'],
+    tavily:{reserved:5,released:2,in_reserve:3,discovery_batch:'private_value'}}};
   const ui = await open('/workspace', {query:'?project=project-1', fixture:acquisitionFixture(),
     respond:call => call.url.endsWith('/telegram-discovery') ? data : undefined});
   t.after(ui.close);
@@ -5697,17 +5698,21 @@ test('SearXNG worker in Activity distinguishes reserve, queued addresses and err
   assert.match(summary().textContent,/In reserve now · 18 \/ 50.*Since.*10:00 MSK/s);
   assert.equal(summary().querySelectorAll('tbody tr').length,2);
   assert.match(summary().textContent,/Groups.*0 \/ 3.*Incomplete · 3.*—.*—.*Posts.*4 \/ 5.*Incomplete · 1.*20.*2/s);
+  assert.match(summary().textContent,/Web reserve.*Tavily.*Saved 5.*In reserve 3.*Queued 2/s);
   const picker = d.getElementById('partizan-ui-language');
   picker.value = 'ru'; picker.dispatchEvent(new w.Event('change',{bubbles:true})); await flush();
   assert.match(checks()[0],/Публикации.*Найдено публичных адресов · 20.*Добавлено в резерв · 12/s);
   assert.match(checks()[1],/Из резерва.*Добавлено для проверки · 2/s);
   assert.match(summary().textContent,/Сейчас в резерве · 18 \/ 50.*10:00 МСК.*В резерв.*На проверку.*Группы.*Публикации/s);
+  assert.match(summary().textContent,/Веб-резерв.*Tavily.*Сохранено 5.*В резерве 3.*На проверку 2/s);
+  data.searxng_summary.tavily = {reserved:5,released:6,in_reserve:3};
   data.stages = [{stage:'registry', status:'COMPLETED', label:'Saved communities',searxng:release}];
   data.last_searxng = {...last,status:'ENGINE_RATE_LIMITED',engine_retry_at:'2099-12-22T09:00:00Z'};
   w.dispatchEvent(new w.PopStateEvent('popstate')); await flush(); await flush();
   assert.equal(checks().length,2);
   assert.match(checks()[1],/Поисковая система ограничила частоту запросов.*Пауза поисковой системы до.*12:00 МСК/s);
   assert.doesNotMatch(checks()[1],/Найдено публичных адресов|Добавлено в резерв/);
+  assert.doesNotMatch(summary().textContent,/Tavily|private_value/);
   assert.deepEqual(mutations(ui),[]); assert.deepEqual(ui.errors,[]);
 });
 
