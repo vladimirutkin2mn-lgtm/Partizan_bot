@@ -540,10 +540,13 @@
       const skipped = {
         NO_OTHER_ELIGIBLE_TARGET: localized('An earlier action was pending. No other Telegram target qualified.', 'Предыдущее действие ожидало решения. Других подходящих целей в Telegram не было.'),
         GROUP_REVIEW_CHANGED: localized('The group or its review changed during preparation.', 'Во время подготовки изменились группа или статус согласования.'),
+        NO_READABLE_CONTEXT: localized('The latest message had no usable text or photo.', 'В последнем сообщении не нашлось подходящего текста или фото.'),
       };
       const explanation = executionState === 'NOT_SENT' ? skipped[executionReason] : '';
-      add('search:execution', executionAt, localized('Telegram publishing check recorded','Записана проверка отправки в Telegram'),
-        explanation || outcomes[executionState] || '', search);
+      const checkTitle = executionState === 'NOT_SENT' && executionReason === 'NO_READABLE_CONTEXT'
+        ? localized('Telegram draft skipped', 'Пропущена подготовка черновика в Telegram')
+        : localized('Telegram publishing check recorded','Записана проверка отправки в Telegram');
+      add('search:execution', executionAt, checkTitle, explanation || outcomes[executionState] || '', search);
     }
     const rows = [];
     for (const event of [...events.values()].sort((a,b) => b.time - a.time)) {

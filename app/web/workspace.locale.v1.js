@@ -1490,6 +1490,7 @@
     "No publication was confirmed by this check.": "Эта проверка не подтвердила отправку.",
     "An earlier action was still pending. No other Telegram target qualified for a new draft.": "Предыдущее действие ещё не завершено. Других подходящих обсуждений или групп для нового текста не нашлось.",
     "The group or its review changed during preparation. No new draft was saved.": "Во время подготовки изменились данные группы или статус согласования. Новый текст не сохранён.",
+    "The latest message had no usable text or photo. No draft was created for it.": "В последнем сообщении не нашлось подходящего текста или фото. Для него черновик не создавали.",
     "Automatic publication was blocked by an execution check.": "Проверка заблокировала автоматическую отправку.",
     "Automatic publication is waiting: the limit for simultaneous executions is reached.": "Автоматическая отправка отложена. Достигнут лимит одновременных действий.",
     "Publishing settings changed during the check; a new check is needed.": "Во время проверки изменились настройки отправки. Нужна новая проверка.",

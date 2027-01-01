@@ -1,5 +1,6 @@
 """Customer Activity screen must expose safe, read-only Telegram discovery detail."""
 
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -52,3 +53,47 @@ def test_project_switch_and_session_loss_do_not_expose_previous_project() -> Non
     assert "response.status === 403" in section
     assert "panel.classList.add('hidden')" in section
     assert "temporarily unavailable" in section
+
+
+def test_skipped_draft_has_the_same_meaning_in_activity_and_the_timeline():
+    from test_customer_telegram_activity import decision, fixture, view
+
+    from app.telegram_message_precheck import NO_TELEGRAM_CONTEXT
+
+    data = fixture()
+    decision(data, outcome="SKIPPED", reasons=[NO_TELEGRAM_CONTEXT])
+    execution = view(data).execution
+    subprocess.run(
+        ["node", "-", execution.model_dump_json()], cwd=ROOT / "app/web", text=True, check=True, input=r"""
+const fs = require('node:fs'), vm = require('node:vm'), assert = require('node:assert/strict');
+const part = (name, start, end) => {
+  const source = fs.readFileSync('workspace.' + name + '.js', 'utf8');
+  const i = source.indexOf(start), j = source.indexOf(end, i);
+  assert(i >= 0 && j > i);
+  return source.slice(i, j);
+};
+const locale = part('locale.v1', 'const serviceMessages =', "let language =");
+const detail = part('live-opportunities.v1', 'const skippedDraft =', 'let publishing = root.');
+const timeline = part('acquisition.v3', 'function renderTimeline()',
+                      "window.addEventListener('partizan:telegram-search-rendered'");
+for (const ru of [false, true]) {
+  const execution = JSON.parse(process.argv[2]), stamp = execution.recorded_at;
+  const row = {}, panel = {querySelector: key => key === ':scope > ol' ? row : {}};
+  let copy;
+  const searchEvent = {projectId:'demo', executionAt:stamp, executionState:execution.state,
+                       executionReason:execution.reason_code};
+  const sandbox = {
+    ru, value:{execution}, searchEvent, outcome:{}, statusTime:()=>'', setOptionalText:(_,text)=>{copy=text;},
+    project:()=>'demo', current:()=>({}), selected:()=>({end:stamp.slice(0,10)}), $:()=>panel, period:'7',
+    localized:(en,other)=>ru ? other : en, actionEvents:null, date:String, esc:String,
+    activityCutoffs:()=>({snapshot:Date.parse(stamp), search:Date.parse(stamp), actions:Date.parse(stamp)}),
+  };
+  vm.runInNewContext(locale + 'const serviceCopy = value => ru ? serviceText(value) : value;'
+                     + detail + timeline + 'renderTimeline();', sandbox);
+  for (const text of [copy, row.innerHTML]) {
+    assert.match(text, ru ? /подходящего текста или фото/ : /no usable text or photo/);
+    assert.doesNotMatch(text, /отправк|публикаци|publishing check|confirmed send/i);
+  }
+}
+""",
+    )
