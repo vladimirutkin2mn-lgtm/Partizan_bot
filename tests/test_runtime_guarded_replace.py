@@ -45,13 +45,18 @@ def test_guarded_replace_all_or_nothing(store_and_ns):
     assert not store.replace_snapshots(changes, expected=guards)
     assert store.get(ns, "receipt") is None
     store.put(ns, "permission", {"enabled": 1})
+    assert type(store.get(ns, "permission")["enabled"]) is int
     assert not store.replace_snapshots(changes, expected=guards)
     assert store.get(ns, "receipt") is None
-    store.put(ns, "permission", {"enabled": True})
+    # The existing ORM put() compares assigned JSON dictionaries in Python,
+    # where 1 == True; it can skip this type-only update. Set the actual
+    # JSONB value using an explicit conditional UPDATE before testing success.
+    assert store.compare_and_swap(ns, "permission", {"enabled": 1}, {"enabled": True})
+    assert store.get(ns, "permission")["enabled"] is True
     assert store.replace_snapshots(changes, expected=guards)
     assert store.get(ns, "reserve") == {"count": 42}
     assert store.get(ns, "receipt") == {"added": 42}
-    assert store.get(ns, "permission") == {"enabled": True}
+    assert store.get(ns, "permission")["enabled"] is True
     assert store.get(ns, "restriction") is None
     assert not store.replace_snapshots(changes, expected=guards)
 
