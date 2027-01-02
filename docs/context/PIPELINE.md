@@ -33,14 +33,15 @@ flowchart TD
     INPUT --> PLAN["Прогноз привлечения P1/P2, версия плана"]
     ICP --> PLAN
     CARD --> CONTEXT["Контекст продукта и автора; фактически подключённые версии"]
-    PLAN -. "Прогноз не даёт полномочий" .-> PERM{"Что выбрано и разрешено владельцем?"}
+    PLAN -. "Прогноз не даёт полномочий" .-> PERM{"Что выбрано и разрешено владельцем? Мандат в пределах effective_from / effective_until, если заданы"}
     ICP --> PERM
-    PERM -- "Telegram" --> TG["Сохранённые цели и поиск при потребности"]
+    PERM -- "Telegram" --> CLOCK["Автоворкер: пауза 5 мин после итерации по умолчанию; отдельные часы поиска и отправки"]
+    CLOCK --> TG["Сохранённые цели; новый поиск при потребности и наступлении срока"]
     TG --> VERIFY["Реестр → аудитория, язык, поверхность, доступ"]
     VERIFY --> TARGET{"Есть свежая допустимая цель и автор?"}
-    TARGET -- "Нет / неясно" --> WAIT["Запас / ожидание / следующий штатный цикл"]
-    WAIT -. "Следующий цикл с действующими правами" .-> PERM
-    TARGET -- "Да" --> DRAFT{"Нужен текст и есть место в общей квоте проекта?"}
+    TARGET -- "Нет / неясно" --> WAIT["Сохранить запас / ждать next_attempt_at, retry_at или новых данных"]
+    WAIT -. "Не ранее срока; проверить действующие права" .-> PERM
+    TARGET -- "Да" --> DRAFT{"Нужен текст и есть место в общей квоте проекта за скользящие 24 ч?"}
     DRAFT -- "Да" --> WRITER["v18.6: один текст, проверки и сохранение"]
     CONTEXT --> WRITER
     DRAFT -- "Можно использовать сохранённый" --> REVIEW
@@ -51,10 +52,10 @@ flowchart TD
     PERM -- "Исследование Reddit / TikTok и прочее" --> RESEARCH["Исследование / версия возможности ≠ право исполнения"]
     RESEARCH --> WAIT
     REVIEW -- "Нет" --> WAIT
-    REVIEW -- "Да" --> GATE{"Свежая проверка действия, прав, лимитов, бюджета и провайдера"}
+    REVIEW -- "Да" --> GATE{"Свежая проверка действия, прав, интервалов, лимитов, бюджета и провайдера"}
     GATE -- "Нет / неясно" --> WAIT
     GATE -- "Да" --> ACTION["Разрешённое внешнее действие"]
-    ACTION --> RECEIPT{"Квитанция / фактический статус"}
+    ACTION --> RECEIPT{"Квитанция / фактический статус, в том числе после таймаута"}
     RECEIPT -- "Отказ" --> WAIT
     RECEIPT -- "Неизвестно" --> RECON["Сверка без слепого повтора"]
     RECEIPT -- "Подтверждено" --> WORK["Учёт выполненной работы"]
@@ -69,6 +70,30 @@ flowchart TD
 и бизнес-результат измеряются отдельно. Подробные схемы уточняют условия
 каждой стрелки. [Порядок автономного воркера](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/autonomous_growth_worker.py#L87-L119).
 
+### Временные правила: что именно запускает следующий переход
+
+На диаграммах и в таблице интервалы обозначают условия **реального кода** на `ab2aac6a`, если не отмечено иное. `default` — значение конфигурации по умолчанию, не подтверждение настройки каждого рабочего проекта. Часы UTC, кроме явно указанного отображения в UI. Скользящее окно 24 ч, календарный день UTC, TTL от первичного события, пауза после попытки, технический deadline запроса и отложенная квитанция — разные механизмы. Срок считается от указанного события, а не от последнего чтения таблицы/страницы. Если данных/прав не хватает, планировщик не заменяет неизвестность нулём или разрешением.
+
+| Участок | Время и начало отсчёта | После срока / ошибки | Код |
+|---|---|---|---|
+| Общий воркер | После завершения итерации: default 300 с (min 60 с); conflict sweep: 5 с. Paid control: default 60 с (min 15 с). Обе паузы настраиваются. | На следующей итерации заново проверяем сроки проекта и права; это не период нового поиска. Advisory lock зависит от DB-сессии, не от истечения фиксированного TTL. | [docker-compose.prod.yml](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/docker-compose.prod.yml#L84-L111) · [autonomous_growth_worker.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/autonomous_growth_worker.py#L65-L139) · [paid_control_worker.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/paid_control_worker.py#L25-L61) · [database_advisory_lock.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/database_advisory_lock.py#L29-L56) |
+| Здоровье воркера | max(60 с, 2 × interval + 30 с) от последнего heartbeat (обычно 630 с для autonomous и 150 с для paid). | Просрочен/нет успешного sweep/сбой → нездоровье, не дополнительное разрешение на внешнее действие. | [worker_health.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/worker_health.py#L54-L140) |
+| Штатный discovery проекта | Обычный next_attempt_at = completed_at + 6 ч (настраиваемый interval, min 15 мин); ошибка от failed_at: 15, 30, 60, 120, 240, 360 мин; далее 360 мин. | Сохранить предыдущие пригодные планы; при допустимом source_retry_at учитывается более ранний/поздний срок с ограничениями (min 15 мин от now; при активном web позднее обычной периодичности не откладываем). Не подменять таймаут отказом. | [autonomous_opportunity_refresh.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/autonomous_opportunity_refresh.py#L522-L593) · [autonomous_opportunity_refresh.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/autonomous_opportunity_refresh.py#L1591-L1668) |
+| Ручной штатный проход | Заявка живёт 30 мин; после завершения cooldown 15 мин либо более поздний next retry источника. | В ближайшем разрешённом проходе claim; просроченная заявка не исполняется, штатный worker не расходует поиск до срока без действующей заявки. | [telegram_search_requests.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_search_requests.py) |
+| Онбординг / карточка / preview | Preview stage: <15 мин от updated_at (допуск будущего −30 с); cache общего поиска <24 ч от checked_at, одна ревизия. Отдельный starting move повтор той же фразы не ранее 24 ч. Сетевое чтение сайта connect 5 с / read 8 с на сокет. | Просроченный stage освобождает слот, не отменяет автоматически запрос провайдера; ошибка preview отображается, не выдумывает находку. До 3 редиректов, последующая попытка в разрешённом потоке. | [preview_progress.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/preview_progress.py#L10-L66) · [broad_research.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/broad_research.py#L253-L421) · [customer_starting_move.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/customer_starting_move.py#L82-L126) · [website_intake.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/website_intake.py#L132-L267) |
+| Мандат и расходы | effective_from / effective_until при наличии; дневной денежный лимит — календарный день UTC. | До начала и с наступлением конца не исполнять. Истечение дня не снимает неизвестные внешние обязательства. | [autonomy_service.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/autonomy_service.py#L135-L148) · [autonomy_service.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/autonomy_service.py#L252-L269) |
+| Telegram: native / linked / резервы | Native 24 ч или 6 ч при подтверждённом дефиците в общем окне 4/24 ч; история фраз 7 дн. Linked доп. сохранённые посты 14 дн. Similar и hub отдельный слот каждой операции 24 ч, перенос ≥6 ч; TTL similar 7 дн, hub 30 дн; hub history ≤90 дн, источник 7 дн. | Ждать допустимого срока и de-dup; просроченные/неактуальные записи не передавать; FloodWait/неизвестный результат не no-fit. См. диаграмму поиска и таблицу источников ниже. | [community_first_telegram_adapter.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/community_first_telegram_adapter.py#L1124-L1465) · [telegram_linked_community_leads.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_linked_community_leads.py#L15-L17) · [telegram_hub_reserve.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_hub_reserve.py) · [telegram_research.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_research.py#L27-L30) |
+| Telegram: внешний поиск | TGStat ≤1/24 ч. SearXNG global 45 мин, 4/3 ч и 32/24 ч, product 90 мин и 16/24 ч, engine 16/24 ч; scan <6 ч, перенос ≥6 ч от успешного переноса, pending 24 ч. HTTP 8 с; паузы сервис/движок см. ниже. | Если нет слота / следующий срок позже / снимок старый → не обращаться или ждать; неопределённая попытка не освобождает сетевой слот и не допускает оплачиваемый fallback. | [telegram_searxng.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_searxng.py) · [telegram_searxng_limits.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_searxng_limits.py) · [telegram_searxng_client.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_searxng_client.py) · [telegram_searxng_reserve.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_searxng_reserve.py) |
+| Сроки доступности Telegram | Снимок community first Opportunity от checked_at: 7 дн; обычная post opportunity: published_at + 7 дн; native пост канала ≤14 дн от даты поста; группа активность ≤14 дн, размер и сохранённый язык ≤24 ч; saved-target snapshot ≤30 мин. | Expired / stale / RECHECK_REQUIRED → не считать актуальным и проверить в следующем допустимом проходе. Повторный read не продлевает возраст исходного поста. Решение об аудитории не обязано пересчитываться по тому же таймеру. | [customer_live_opportunities.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/customer_live_opportunities.py#L204-L230) · [community_first_live_opportunities.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/community_first_live_opportunities.py#L38-L105) · [telegram_participation_target.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_participation_target.py#L97-L114) · [telegram_group_suitability.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_group_suitability.py#L142-L171) · [telegram_saved_target_bridge.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_saved_target_bridge.py#L73-L123) |
+| Пул (пилот) | Snapshot цели <30 мин, sender evidence ≤15 мин; sender call ≤20 с, disconnect 3 с; sweep budget 65 с, lease 2 мин; binding — min всех дедлайнов, не более 24 ч. | Протухшая проверка или привязка не допускает новый текст/исполнение; неизвестный исход и revocation разрешаются по состоянию, не по истечению lease. P3–P8 отдельно: identity check <24 ч. | [workspace_pool_targets.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/workspace_pool_targets.py#L216-L251) · [workspace_pool_targets.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/workspace_pool_targets.py#L629-L689) · [workspace_pool_allocation.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/workspace_pool_allocation.py#L357-L437) · [project_profile_assignments.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/project_profile_assignments.py#L237-L244) |
+| Автор и writer | Кэш v18.6 по ключу точного входа, не TTL. У обычной composer-ветки нет отдельного фиксированного бизнес-таймаута; pool отключает SDK retries. Истории: ≥72 ч от предыдущей публикации аккаунта. | Неоднозначный ответ может быть тарифицирован; до сверки не повторять. Явный ответ о допуске 401/403/429 — отдельное решение. Истечение интервала историй не заменяет согласие. | [action_drafting.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/action_drafting.py#L737-L845) · [voice_draft_cache.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/voice_draft_cache.py#L85-L113) · [telegram_story_limits.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_story_limits.py#L14-L33) |
+| Вступление и черновик | Доказательство native ≤24 ч, join 3 попытки/календарный день UTC; reply target <24 ч, сохранённый reply истекает при prepared_age ≥24 ч или известной целевой published_age ≥24 ч. Общая квота подготовки — rolling 24 ч. | При просроченности recheck/отбор новой цели, без writer вне квоты; просроченный reply не занимает пригодную квоту; неизвестный факт отправки не разрешает повтор той же цели. | [telegram_autonomous_membership_recovery.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_autonomous_membership_recovery.py#L212-L370) · [telegram_group_format.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_group_format.py#L107-L114) · [telegram_draft_capacity.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_draft_capacity.py#L153-L237) |
+| Telegram: фактическая отправка | Проект client-owned: min 1 мин, 10/rolling24 ч, дубль текста на цель 24 ч; настроенный дневной предел auto 1–10 (default 1); аккаунт 90 мин, тот же канал 24 ч и ≥2 промежуточных поста. | Учитывать предыдущие попытки; не отправлять при cadence/permission block, вернуться после допустимого срока и повторной проверки. Неопределённый исход не превращается в разрешение на повтор. | [telegram_client_governance.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_client_governance.py#L370-L443) · [telegram_client_publishing_impl.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_client_publishing_impl.py#L1775-L1808) · [telegram_client_publishing_impl.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_client_publishing_impl.py#L1907-L1929) |
+| Meta (managed и подключение) | OAuth/guided state 15 мин от выдачи; отдельная client-owned activation authorization TTL 15 мин default от выдачи; API timeout 20 с на запрос. Treasury verification ≤24 ч; test_days default 5 (1–30) от создания резерва. Final report ≥48 ч после подтверждённой PAUSED и spend snapshot ≤15 мин. | Просроченный state отклоняется, срок/treasury → pause/reconciliation; неопределённый результат сохраняет резерв; release только отдельной операцией с финальным доказательством. | [customer_meta_oauth.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/customer_meta_oauth.py#L253-L311) · [customer_meta_guided_setup.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/customer_meta_guided_setup.py#L160-L204) · [meta_marketing_api.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/meta_marketing_api.py#L123-L124) · [meta_budget.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/meta_budget.py#L292-L342) · [meta_budget.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/meta_budget.py#L480-L509) · [meta_paid_control.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/meta_paid_control.py#L233-L251) |
+| Измерение и AutoResearch | Telegram challenge 15 мин; website analytics state 10 мин, refresh если срок ≤60 с, claim 45 с, HTTP 12 с; отчёт 30 календарных дней UTC, интерфейс 7/30. Evidence trial max 168 ч default, >0 и ≤2160 ч; P9b attribution 1–90 дн configurable. | Просроченное подтверждение не подключает измерение, временная ошибка — неопределённость; слишком длинное сопоставление trial → FAILED evaluator, не автоматическое истечение READY challenger. P9b — созревание окна, не автоматическое исполнение. | [results_telegram_membership.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/results_telegram_membership.py#L142-L219) · [results_website_analytics.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/results_website_analytics.py#L103-L260) · [results_website_analytics.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/results_website_analytics.py#L428-L468) · [growth_autoresearch_schemas.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/growth_autoresearch_schemas.py#L49-L63) · [growth_autoresearch_evaluator.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/growth_autoresearch_evaluator.py#L419-L430) · [project_growth_result_source.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/project_growth_result_source.py#L422-L480) |
+
+**Контрольные примеры:** (1) воркер проснулся спустя 5 мин, а `next_attempt_at` ещё в будущем — повторный обычный поиск не запускается, но допустимая подготовка по рабочему плану может продолжаться; (2) новый снимок не делает старый пост моложе, ответ в старую группу нельзя сгенерировать лишь потому, что сообщество сегодня проверили; (3) после часового/дневного окна не переотправлять действие с неизвестным исходом — сначала подтвердить прежнюю попытку. Смена даты и новый технический слот сами по себе не дают права на расходы или отправку.
+
 ### Статус связей
 
 | Участок | Реализовано на текущем SHA | Граница подтверждения / что не следует из выпуска |
@@ -79,7 +104,7 @@ flowchart TD
 | Пул и планирование | P1–P8 смёржены; отдельный ограниченный пилот сравнения авторов | P3–P8 не универсальный подключённый контур исполнения, synthetic ≠ production; нет автоматического предоставления прав |
 | Характер, тон, профиль | Сохранение версий/подготовка профиля и writer существуют как отдельные механизмы | В проверенном deploy `persisted_voice_writer_enabled=false`; полная передача ICP/фактического профиля в writer остаётся целевой |
 | Telegram: исполнение | Раздельные consent, policy, checks и квитанции; технические и денежные ограничения | Права и режим конкретного проекта проверяются отдельно; ручное подтверждение не означает успешную отправку |
-| Meta / другие каналы | Внутренний Meta preview, проверка допуска; research layers Reddit/TikTok | Предпросмотр не равен внешней кампании; paid/managed запуск зависит от readiness и отдельного подтверждения, автоматическая публикация не обещана для остальных каналов |
+| Meta / другие каналы | Внутренний Meta preview, проверка допуска; research layers Reddit/TikTok | Предпросмотр не равен внешней кампании; client-owned зависит от readiness и отдельного подтверждения; managed PAUSED-only, финальная активация не готова; автоматическая публикация не обещана для остальных каналов |
 | Результаты / AutoResearch | Учёт действий, подключение событий, ограниченные исследовательские контуры | Нет данных ≠ ноль клиентов; предложение/новый champion не означает замену рабочего промпта, профиля или стратегии; P9a/b смёржены, P9c/d остаются открытыми PR; сквозной цикл не подтверждён |
 
 ### Подробные схемы
@@ -91,16 +116,16 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    SOURCE["Ссылка или описание продукта"] --> INTAKE["Прочитать источник и разобрать продукт"]
+    SOURCE["Ссылка или описание продукта"] --> INTAKE["Прочитать источник: connect 5 с / read 8 с на сокет; разобрать продукт"]
     INTAKE --> CARD["Черновик карточки: факты и предположения"]
     CARD --> ASK{"Нужны уточнения?"}
     ASK -- "Да" --> ANSWER["Ответ владельца"] --> INTAKE
     ASK -- "Нет" --> CONFIRM["Владелец подтверждает карточку, цель и бюджет"]
     CONFIRM --> ICP["Актуальный для ревизии рейтинг гипотез ЦА"]
-    ICP --> PREVIEW["Ограниченный первый поиск по публичным источникам"]
+    ICP --> PREVIEW["Ограниченный первый поиск: слот этапа < 15 мин от updated_at; общий preview cache < 24 ч той же ревизии"]
     PREVIEW --> FOUND{"Есть подтверждённая источником возможность?"}
     FOUND -- "Да" --> SHOW["Показать возможность, не выдавать право исполнения"]
-    FOUND -- "Нет или источник недоступен" --> RETRY["Показать причину, допускается отдельный повтор"]
+    FOUND -- "Нет или источник недоступен" --> RETRY["Показать причину; освободить слот при завершении/сбое; просроченный слот допускает новый запуск"]
     CONFIRM --> FULL["Полное исследование при наличии допуска"]
     ICP --> FULL
     SHOW --> SETUP["Выбор направления, режима и подключений"]
@@ -160,17 +185,31 @@ flowchart TD
     PREVIEW --> REVIEW["Просмотр и отзыв к этой версии"]
     REVIEW --> OPT{"Отдельно разрешён платный сценарий и выбраны размещения?"}
     OPT -- "Нет" --> WAIT["Сохранить предпросмотр, без кампании и списания"]
-    OPT -- "Да" --> READY{"Аккаунт, полномочия, провайдер, бюджет и платёжная готовность?"}
-    READY -- "Нет или неизвестно" --> WAIT
-    READY -- "Да" --> RESERVE["Резерв бюджета размещения и комиссии ДО внешнего запроса"]
-    RESERVE --> CREATE["Записать CREATING и создать PAUSED-кампанию"]
-    CREATE --> KNOWN{"Подтверждено состояние создания?"}
-    KNOWN -- "Неизвестно" --> RECON["Сверка без повтора, удерживать резерв"]
-    KNOWN -- "Подтверждено PAUSED" --> GATE{"Отдельный допуск запуска и актуальный резерв?"}
-    KNOWN -- "Подтверждён отказ" --> HOLD["Не активировать; сверить обязательства"]
-    GATE -- "Нет" --> HOLD
-    GATE -- "Да" --> SEND["Разрешённое включение и сверка статуса провайдера"]
-    SEND --> RECEIPT["Квитанции и учёт реальных затрат / событий"]
+    OPT -- "Да" --> MODE{"Клиентский аккаунт или managed?"}
+    MODE -- "Client-owned" --> OAUTH["Подключение: OAuth state 15 мин от выдачи; истёк → начать заново"]
+    OAUTH --> CLIENT{"Права, спецификация, бюджет и готовность провайдера?"}
+    CLIENT -- "Нет / неясно" --> WAIT
+    CLIENT -- "Да" --> CSTAGE["Создать PAUSED с client-owned daily budget; API HTTP timeout 20 с"]
+    CSTAGE --> CSTAGED{"STAGED подтверждён, точные IDs?"}
+    CSTAGED -- "Нет / неясно" --> CUNKNOWN["Сверить состояние, не активировать"]
+    CSTAGED -- "Да" --> CAUTH["Отдельная exact budget activation authorization; TTL 15 мин default"]
+    CAUTH --> CGATE{"Действует consent, authorization не истекла/не attempted/не consumed; Growth Balance готов?"}
+    CGATE -- "Нет / неясно" --> CUNKNOWN
+    CGATE -- "Да" --> ACTION["Записать attempted; затем активировать ad → ad set → campaign"]
+    ACTION --> RECEIPT["Квитанции и учёт реальных событий; неизвестное → сверка"]
+    MODE -- "Managed" --> READY{"Операторский допуск, размещения, капитал, бюджет и свежая treasury verification ≤ 24 ч?"}
+    READY -- "Нет / неясно" --> WAIT
+    READY -- "Да" --> RESERVE["Резерв media cap + комиссия ДО первого внешнего запроса; end_time = reserve_created_at + test_days (5 дн default, 1–30)"]
+    RESERVE --> CREATE["Записать CREATING и создать PAUSED-кампанию; API HTTP timeout 20 с на запрос"]
+    CREATE --> KNOWN{"Есть подтверждённый исход?"}
+    KNOWN -- "Ошибка / неизвестно" --> RECON["CREATION_RECONCILIATION_REQUIRED; сверка без повтора, удерживать резерв"]
+    KNOWN -- "PAUSED подтверждён" --> CONTROL["Paid control после итерации 60 с default; managed launch preflight ещё не реализован"]
+    RECON -- "Кампания подтверждена" --> CONTROL
+    CONTROL -- "ACTIVE / срок end_time / treasury expiry / cap / discrepancy" --> PAUSE["Запрос PAUSE при необходимости, подтвердить статус; удерживать резерв"]
+    CONTROL -- "PAUSED" --> FINAL
+    PAUSE --> FINAL{"≥48 ч после подтверждённой паузы; spend report ≤15 мин; суммы совпадают и есть финальное операторское доказательство?"}
+    FINAL -- "Нет / неясно" --> CONTROL
+    FINAL -- "Да" --> RELEASE["Оператор может завершить резерв; не автоматический release"]
 ```
 
 RESEARCH_ONLY готовит внутренний черновик, а не кампанию.
@@ -183,13 +222,10 @@ Facebook/Instagram/BOTH отделён от запуска. Платный пу�
 аккаунт, права, размещения, платёжную готовность и лимит. В managed-сценарии
 до первого внешнего запроса создания резервируются полный media cap и комиссия,
 записывается CREATING; неизвестный исход удерживает резерв до сверки.
-Управляемый
-Meta-режим в общей клиентской проверке `execution_ready=false` до отдельного
-допуска; наличие кода подготовки кампании в PAUSED не доказывает её боевой
-запуск. [Черновик](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/meta_ad_preview.py#L214-L313),
+Управляемый Meta-режим в общей клиентской проверке `execution_ready=false`. Финальный managed launch preflight ещё не реализован в этой версии: неожиданный ACTIVE приводит к pause/reconciliation, не к подтверждению запуска. Подготовка PAUSED не доказывает активацию. После подтверждённой паузы 48 ч и успешного spend-report не старше 15 мин оператор сверяет последнюю и учтённую суммы с ожидаемой и сохраняет final evidence_ref; истечение времени само по себе не release. [Черновик](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/meta_ad_preview.py#L214-L313),
 [отзыв](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/customer_channel_routes.py#L650-L662),
 [правила Meta](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/docs/META_ADS_MVP.md),
-[резерв и начало создания](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/meta_budget.py#L230-L343),
+[client-owned и managed PAUSED staging](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/execution_adapters.py#L423-L434) · [резерв только managed](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/execution_adapters.py#L479-L515) · [отдельная activation authorization, проверки TTL и активация](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/paid_activation.py#L72-L199) · [резерв и начало создания](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/meta_budget.py#L230-L343),
 [неизвестный исход и удержание резерва](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/docs/META_BUDGET_CONTROLS.md).
 
 </details>
@@ -206,33 +242,50 @@ Meta-режим в общей клиентской проверке `execution_r
 
 ```mermaid
 flowchart TD
-    A["Активный проект: карточка, ЦА, языки, разрешённые форматы"] --> B["Штатный проход: локальные ссылки и ранее найденные адреса"]
+    A["Активный проект: карточка, ЦА, языки, разрешённые форматы"] --> TIMER{"Наступил next_attempt_at? Обычно 6 ч после завершения; или действующий ручной запрос (30 мин)"}
+    TIMER -- "Нет" --> WAITCLOCK["Не запускать поиск; обычная подготовка использует последний рабочий план"]
+    TIMER -- "Да" --> B["Штатный проход: локальные ссылки и ранее найденные адреса; доп. посты до 14 дней"]
+    B -. "Сбой общего прохода" .-> BACKOFF["Сохранить план; повтор через 15/30/60/120/240/360 мин по числу ошибок"]
+    BACKOFF --> WAITCLOCK
     B --> REG["Общий реестр Telegram: новые адреса непроверенные"]
-    REG --> QUAL["Проверка реестра: Telegram ID, тип, доступ, пригодность, оценка аудитории"]
-    QUAL --> PRE["Предварительная оценка запаса; после прохода — проверка конкретных целей"]
-    PRE --> TARGET["Готовые цели для плана; причины блокировок"]
-    PRE --> N["Native: контекст, потребность, очередь кандидатов и лимиты"]
-    N --> R["Приоритет — допустимый перенос из hub/similar-резерва, если положен"]
-    R --> D{"Разрешена дальнейшая штатная попытка native после переноса?"}
-    D -- "Да" --> SRC["Один источник: фраза / похожие каналы / посты-подборки"]
-    SRC --> FOUND["Новые кандидаты: фильтры и сохранение; остаток — в резерв"]
+    REG --> QUAL["Проверка реестра: Telegram ID, тип, доступ, аудитория; группа активна ≤ 14 дн, размер / перенесённый язык ≤ 24 ч"]
+    QUAL --> SEM{"Новая аудитория / изменилось свидетельство? Settled verdict не пересчитываем по TTL"}
+    SEM -- "Нужна оценка и есть допуск" --> SEMLLM["Cache 60 дн, evidence recheck 24 ч, claim 2 мин; OpenAI timeout 20 с без SDK retry"]
+    SEMLLM -- "Подтверждён результат" --> PRE
+    SEMLLM -- "Retryable ошибка" --> SEMWAIT["Не решение об аудитории; повтор через 15 мин → 6 ч по backoff"]
+    SEM -- "Уже принято решение" --> PRE["Оценка запаса проверенных целей; языковое покрытие со снимка < 30 мин"]
+    SEM -- "Нужна оценка, но нет допуска" --> SEMHOLD["Оставить UNKNOWN; не увеличить пригодный запас"]
+    SEMHOLD --> PRE
+    SEMWAIT --> PRE
+    PRE --> TARGET["Готовые цели для плана; пост канала ≤ 14 дн, reply < 24 ч; saved-target check ≤ 30 мин; причины блокировок"]
+    PRE --> N["Native: контекст, потребность, очередь; до 4 попыток / скользящие 24 ч"]
+    N --> R["Приоритет переноса hub/similar: до 3; пауза 6 ч; pending последние 24 ч (max 6); TTL hub 30 дн / similar 7 дн"]
+    R --> D{"Native-слот наступил? 6 ч только при дефиците, same scope, completed и обычном проходе; иначе 24 ч; FloodWait/лимиты"}
+    D -- "Да" --> SRC["Один источник: фраза (память 7 дн) / похожие (24 ч) / hub (24 ч; история до 90 дн; тот же источник 7 дн)"]
+    SRC -- "Завершён ответ" --> FOUND["Новые кандидаты: фильтры и сохранение; остаток — в резерв"]
+    SRC -- "Ошибка / FloodWait" --> NERR["Сохранить ошибку и паузу: не no-fit; бесплатный каталог проверяет свои условия"]
+    NERR --> CATG
     FOUND --> REG
     D -- "Нет или неизвестно" --> CATG
     FOUND --> CATG{"Нет новых linked, переноса similar/hub или нового hub-резерва; остаётся потребность?"}
     R -- "Перенос из резерва" --> CATG
-    CATG -- "Да, при допуске и в пределах слота каталога" --> CAT["TGStat: отдельная попытка"]
+    CATG -- "Да, при допуске и в пределах слота каталога" --> CAT["TGStat: до 1 / 24 ч от попытки или Retry-After; HTTP timeout 8 с"]
     CAT --> REG
     CATG -- "Нет" --> SNAP
     CAT --> SNAP["Только чтение состояния веб-резерва и итогов SearXNG"]
     SNAP --> P{"Подтверждён no-fit нужного native-формата; исчерпаны свободные источники; разрешены расходы?"}
-    P -- "Да, не adaptive и не A/B" --> OA["OpenAI web: одна бюджетная попытка"]
+    P -- "Да, не adaptive и не A/B" --> OA["OpenAI web: до 1 / календарный день UTC на продукт; месячный бюджет"]
     OA --> REG
-    P -- "Нет или неизвестно" --> WAIT["Сохранить исход, ждать следующего допустимого прохода"]
+    P -- "Нет или неизвестно" --> WAIT["Сохранить исход, ждать допустимого next_attempt_at / retry источника; не no-fit"]
     TARGET --> G{"Менее 5 доступных целей или отсутствует разрешённый формат?"}
-    G -- "Да, остались подсказки и раунды" --> MORE["Дополнительный бесплатный раунд"]
+    G -- "Да, остались подсказки и раунды" --> MORE["Дополнительный бесплатный раунд (до 3 раундов в том же проходе)"]
     MORE --> B
-    G -- "Нет или исчерпан лимит" --> NEXT["Результат прохода и отдельно допуск к подготовке"]
-    NEXT -. "При штатном фоновом поиске и одном раунде" .-> PER["Отдельный периодический бесплатный prospecting"]
+    G -- "Нет или исчерпан лимит" --> NEXT["Результат прохода; next_attempt_at = end + 6 ч default или подтверждённый retry ≥15 мин; отдельно допуск к подготовке"]
+    NEXT -. "При штатном фоновом поиске и одном раунде" .-> PER["Периодический prospecting в том же проходе; общего native cooldown 24 ч не обходит"]
+    A -. "Отдельно разрешённый эксперимент" .-> AB["Shadow 7 суток; реальный A/B: окна 6–24 ч, 1–31 пара; версия и окно обязательны"]
+    AB --> ABGATE{"Текущая версия и окно? Для B остаток ≥15 мин проверки / ≥30 мин сбора+проверки"}
+    ABGATE -- "Да" --> ABRUN["Отдельный эксперимент в своём окне; общие лимиты и права"]
+    ABGATE -- "Нет" --> ABSTOP["Не выполнять эксперимент; сохранить неизвестность"]
 ```
 
 У схемы нет единого линейного «обхода всех источников»: часть операций может
@@ -291,18 +344,22 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    S["Свежий сохранённый итог проверки, актуальный проект и права"] --> W["Веб-воркер: оценить формат, дневной запас и очередь"]
-    M["Разрешённая служебная заявка"] --> J["Приоритет ручного запроса; общие лимиты и паузы"]
-    W --> C{"Нужен свободный формат / запас и есть ёмкость для сбора?"}
+    S["Свежий сохранённый итог проверки, актуальный проект и права"] --> W["Веб-воркер штатного цикла: оценить формат, дневной запас и очередь; снимок моложе 6 ч"]
+    M["Разрешённая служебная заявка"] --> J["Выбор слота; durable ручной заявке приоритет в первом допустимом окне; только manual source-check ≥15 мин"]
+    W --> C{"Нужен свободный формат / запас и есть ёмкость? Глобально 45 мин, 4 / 3 ч, 32 / 24 ч; проект 90 мин, 16 / 24 ч; движок 16 / 24 ч"}
     C -- "Да, доступен слот" --> J
     C -- "Нет или неизвестно" --> KEEP["Новый запрос не нужен или пока запрещён"]
-    J --> GET["Одна страница SearXNG, фильтр публичных адресов"]
-    GET --> R["Общий веб-резерв до 50"]
-    PILOT["Согласованная разовая партия Tavily"] --> PROOF["Проверка, подтверждение, атомарный импорт и квитанция"]
+    J --> GET["Одна страница SearXNG, HTTP timeout 8 с, фильтр публичных адресов"]
+    GET -- "Успешный ответ" --> R["Общий веб-резерв до 50; инвалидация scope, явного возрастного TTL нет"]
+    GET -- "HTTP429/401/403 или отказ движка" --> ERR["Паузы: сервис 24/48 ч; движок 24/48/6 ч; более долгий Retry-After"]
+    GET -- "Таймаут / неизвестный исход" --> ERR2["Слот занят; не no-fit, не повторять вслепую"]
+    ERR2 --> KEEP
+    ERR --> KEEP
+    PILOT["Согласованная разовая партия Tavily"] --> PROOF["Proof Tavily < 10 мин от preview; повторная сверка, атомарный импорт и квитанция"]
     PROOF --> R
-    W --> V{"Дневной запас ниже лимита; есть допустимые кандидаты и свободная очередь?"}
+    W --> V{"Дневной запас ниже лимита; есть кандидаты и свободная очередь? Учитывать pending последних 24 ч"}
     R --> V
-    V -- "Да и наступил срок" --> T["До 3 в единый реестр как RESEARCH_ONLY"]
+    V -- "Да; первый перенос сразу или ≥6 ч от успешного переноса; новый свежий снимок" --> T["До 3 в единый реестр как RESEARCH_ONLY"]
     V -- "Нет или неизвестно" --> KEEP
     T --> Q["Обычный штатный проход квалификации"]
 ```
@@ -322,6 +379,16 @@ Google-режимы — отдельные служебные проверки, 
 из hub-резерва. Неактуальный резерв другой области не блокирует попытку.
 Сохранение новых адресов в hub-резерв или их перенос подавляют каталог
 и платный fallback в этом проходе.
+
+
+**Дополнительные часы квалификации/источников (схемы Telegram).**
+
+- У группы с доказанной неактивностью / слишком малым размером / несовпадением языка допустимо отложить повторный native-read, когда `source_checked_at` моложе 7 дней и версия свидетельств актуальна. После получения доступа приоритетный reread: 24 ч от `ready_at`, если снимок был до вступления. Основания: [community_first_telegram_adapter.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/community_first_telegram_adapter.py#L196-L206) · [community_first_telegram_adapter.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/community_first_telegram_adapter.py#L331-L448).
+- Снимок языкового покрытия: <30 мин от `source_checked_at`, уникальные подтверждённые ID. Семантический cache 60 дней с соответствующим fingerprint/model prompt, отдельное изменившееся evidence не чаще 24 ч, claim 2 мин; HTTP SDK timeout 20 с, `max_retries=0`. Retryable ошибка — backoff 15→360 мин, ошибку не записываем как отказ аудитории; истёкший cache не инвалидирует settled verdict. [telegram_search_rotation.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_search_rotation.py#L98-L144) · [telegram_audience_semantic_fit.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_audience_semantic_fit.py#L49-L50) · [telegram_audience_semantic_fit.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_audience_semantic_fit.py#L305-L412) · [telegram_audience_semantic_fit.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_audience_semantic_fit.py#L534-L597).
+- Native: cooldown от `last_attempt_at`; next due учитывает сохранённый срок и общую паузу FloodWait исследовательской сессии. 6 ч только для обычного (не prospect-only) прохода с подтверждённым дефицитом и завершённой попыткой в текущем scope. Ошибка/прерывание — обычный 24 ч guard, FloodWait по сроку Telegram; пауза не no-fit. Similar transfer после max(last attempt,last release)+6 ч, hub — после last release+6 ч (первая порция сразу). TTL обоих резервов от `saved_at`. [community_first_telegram_adapter.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/community_first_telegram_adapter.py#L1153-L1231) · [telegram_native_flood_wait.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_native_flood_wait.py#L27-L65) · [telegram_similar_channels.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_similar_channels.py#L80-L117) · [telegram_hub_reserve.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_hub_reserve.py#L95-L161).
+- Ручной ordinary search `QUEUED/RUNNING` 30 мин, истёкший QUEUED → EXPIRED, прерванный RUNNING на новом claim → FAILED; после завершения/провала 15 мин либо более поздний подтверждённый срок источника. Операторская web-заявка долговременная, ждёт первое доступное окно с действующим scope; не подменять её ordinary TTL. Source-check report RUNNING отмечает partial/failed после 30 мин; отдельная пауза 15 мин. [telegram_search_requests.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_search_requests.py#L19-L24) · [telegram_search_requests.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_search_requests.py#L115-L145) · [telegram_search_requests.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_search_requests.py#L196-L230) · [telegram_searxng_priority.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_searxng_priority.py#L155-L209) · [telegram_source_check.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_source_check.py#L257-L276).
+- SearXNG: клиент ограничивает полный запрос `asyncio.timeout(8)`; внутренний движок `request_timeout=4`, `max_request_timeout=5` с. Сетевая пауза сервиса 24 ч (429) / 48 ч (401/403); движок 24 ч (rate limit), 48 ч (denied/CAPTCHA), 6 ч (unavailable); более долгий Retry-After имеет приоритет. Веб-резерв не имеет найденного age TTL; новый scope инвалидирует прежние данные. Proof Tavily строго моложе 600 с от preview. [telegram_searxng_client.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_searxng_client.py#L414-L440) · [settings.yml](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/infra/searxng/settings.yml#L37-L38) · [telegram_searxng_limits.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_searxng_limits.py#L10-L83) · [telegram_searxng_reserve.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_searxng_reserve.py#L90-L182) · [telegram_candidate_pilot.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_candidate_pilot.py#L706-L747).
+- Реальный A/B: соседние окна `[start,end)` по 6–24 ч, 1–31 пара, start now..now+24 ч UTC; B требует остаток окна ≥15 мин для проверки, ≥30 мин для сбора+проверки. Shadow 7 суток от начала; смена версии прекращает новые наблюдения. Отчёт поиска 30 дней; 72 ч учёта новых каналов от первой регистрации — аналитические окна, не интервалы действий. [telegram_search_ab.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_search_ab.py#L35-L99) · [telegram_search_ab.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_search_ab.py#L128-L141) · [telegram_searxng.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_searxng.py#L153-L198) · [telegram_search_shadow.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_search_shadow.py#L43-L85) · [telegram_channel_discovery_window.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_channel_discovery_window.py#L38-L62) · [telegram_discovery_stage_queue.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_discovery_stage_queue.py#L345-L359).
 
 #### Три разные проверки внутри этапа 2А
 
@@ -362,25 +429,27 @@ flowchart TD
     FACT["Проверенные тариф, конверсия и допустимая ёмкость"] --> Q
     Q --> SAVE["Предпросмотр / явно сохранённая версия плана без полномочий"]
     subgraph LEGACY["Действующий Telegram-контур"]
-        M["Основной подключённый автор и действующий мандат"] --> TARGETS["Штатный поиск: свежие уникальные цели"]
+        M["Основной подключённый автор и действующий мандат"] --> TARGETS["Штатный поиск: уникальные цели; для пилота native < 30 мин, group context < 24 ч; identity check < 24 ч"]
         TARGETS --> OPT{"Проект допущен к пилоту подбора и владелец его разрешил?"}
         OPT -- "Нет" --> ONE["Основной автор"]
-        OPT -- "Да" --> COMP["Сравнить один и два профиля на одинаковых целях и лимитах"]
+        OPT -- "Да" --> COMP["Сравнить один и два профиля; sender check ≤ 15 мин; connect/check 20 с + disconnect 3 с; sweep 65 с / lease 2 мин"]
         COMP --> GAIN{"Права проверены и есть дополнительный допустимый слот?"}
         GAIN -- "Нет" --> ONE
         GAIN -- "Данных недостаточно" --> WAIT["Не назначать дополнительного автора"]
         WAIT --> ONE
-        GAIN -- "Да" --> ASSIGN["Временное назначение второго автора на конкретную цель"]
-        ASSIGN --> POOL["Приватный черновик без права отправки"]
+        GAIN -- "Да" --> ASSIGN["Временное назначение второго автора на цель; min дедлайнов, не более 24 ч"]
+        ASSIGN --> BIND{"Точное назначение и доказательства действуют до и после генерации?"}
+        BIND -- "Нет / истекли / неизвестно" --> STALE["Не давать право отправки; сохранить UNKNOWN если не доказано отсутствие вызова"]
+        BIND -- "Да" --> POOL["Приватный черновик без права отправки"]
         ONE --> DRAFT["Обычная подготовка"]
     end
     subgraph DESIGN["Отдельный P3–P8: в main, не подключён к боевому legacy"]
-        P3["P3: пул проверенных сессий"] --> P5["P5: сравнение 0–3 профилей по общей стратегии и слоту"]
-        P4["P4: допустимый каталог целей и свидетельства"] --> P5
+        P3["P3: пул проверенных сессий; login TTL 10 мин, identity check < 24 ч"] --> P5["P5: 0–3 профиля; срок review min доказательств, стратегии, плана и снимка"]
+        P4["P4: допустимый каталог целей и evidence ≤ 24 ч"] --> P5
         SAVE -. "Проверенная версия входа" .-> P5
         STRATEGY["Совместимая проверенная гипотеза и её версия"] --> P5
-        P5 --> P6["Логическое назначение → жизненный цикл и освобождение"]
-        P6 --> P7["P7: отдельный мандат, final gate, hold и квитанции"]
+        P5 --> P6["P6: назначение / пауза; hold 14 дн default, предупреждения 11/13 дн; resume review ≤ 1 ч"]
+        P6 --> P7["P7: отдельный мандат, policy ≤ 24 ч, exact approval ≤ 1 ч; final gate, hold и квитанции"]
         P7 --> P8["P8: изолированная синтетическая приёмка"]
     end
 ```
@@ -445,12 +514,17 @@ flowchart TD
     ADAPT --> INPUT["Собрать фактический вход v18.6"]
     ACTIVE --> INPUT
     PLAN["Язык, политика, память, отзывы, контекст поста/группы"] --> INPUT
-    INPUT --> CACHE{"Есть точный сохранённый результат?"}
+    INPUT --> CACHE{"Есть точный сохранённый результат? Кэш по входу, не по таймеру"}
     CACHE -- "Да" --> CHECK["Проверить результат"]
-    CACHE -- "Нет, попытка разрешена" --> LLM["Один вызов: интент, приём, текст, creative_plan"] --> CHECK
-    CACHE -- "Неясная прежняя попытка" --> WAIT["Не повторять вслепую"]
+    CACHE -- "Нет, попытка разрешена" --> LLM["Одна генерация: интент, приём, текст, creative_plan; технический timeout провайдера не задаёт новый бизнес-допуск"] --> CHECK
+    CACHE -- "Неясная прежняя попытка" --> WAIT["Таймаут или неизвестный исход → не повторять вслепую / не освобождать слот автоматически"]
     CHECK -- "Прошёл" --> DRAFT["Текст и происхождение результата"]
     CHECK -- "Не прошёл" --> FAIL["Отказ с причиной, без отправки"]
+    FACTS -. "Отдельный контур профиля" .-> PROFILE["Пакет профиля, просмотр и отдельное согласование"]
+    PROFILE --> STORYGEN["Истории: snapshot профиля ≤ 24 ч; gen ≤ 3/24 ч, резерв job 5 мин; предпросмотр"]
+    STORYGEN --> STORY{"Есть согласие? ≥72 ч от публикации/зарезервированной попытки; ≤3/7 дн, ≤10/30 дн?"}
+    STORY -- "Нет" --> STORYWAIT["Ждать квоту / согласие, не публиковать"]
+    STORY -- "Да" --> STORYSEND["SENDING; окончательный допуск Telegram; без результата через 3 мин → UNKNOWN, резерв не снимать"]
 ```
 
 - В выпущенной конфигурации `ab2aac6a` выбран **v18.6**, флаг
@@ -481,6 +555,9 @@ flowchart TD
   активного профиля/полного ICP с writer — целевая интеграция, не
   подтверждённый основной путь.
 
+
+Технические таймеры истории, отличные от частоты публикаций: snapshot 24 ч; максимум 3 генерации/24 ч, job reservation 5 мин; SENDING без результата ≥3 мин → UNKNOWN. Срок видимости 24 ч. Transport RPC 35/15/5/45/30 с для отдельных стадий, image 190 с, check 40 с, внешний budget 235 с; не одно общее время исполнения пользовательского сценария. Telegram cooldown по ответу; fallback 1 ч (active/flood/generic) или повторная проверка через 24 ч (premium/weekly/monthly). [telegram_visual_stories.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_visual_stories.py#L30-L38) · [telegram_visual_stories.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_visual_stories.py#L327-L335) · [telegram_story_limits.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_story_limits.py#L8-L57) · [telegram_story_publication.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_story_publication.py#L187-L187) · [telegram_story_transport.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_story_transport.py#L111-L244) · [telegram_story_image.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_story_image.py#L134-L184).
+
 [Фактический вход и optional persisted voice](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/action_drafting.py#L555-L710),
 [кеш, один вызов и проверки](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/action_drafting.py#L737-L845),
 [резервация характера](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/customer_funnel.py#L360-L377),
@@ -504,17 +581,20 @@ flowchart TD
 flowchart TD
     NEED["Проверка: требуется вступление"] --> GRANT{"Активный проект, мандат и отдельное право вступать?"}
     GRANT -- "Нет" --> STOP["Не вступать"]
-    GRANT -- "Да" --> FACT{"Публичная цель, свежие данные, подтверждённая аудитория и отсутствие запретов?"}
+    GRANT -- "Да" --> FACT{"Публичная цель, native-свидетельство ≤ 24 ч, подтверждённая аудитория и отсутствие запретов?"}
     FACT -- "Нет" --> STOP
     FACT -- "Да" --> MODE{"Ручное согласование текста?"}
     MODE -- "Да" --> RECHECK
     MODE -- "Нет" --> RULES{"Прямое соответствие, разрешены продвижение и участие?"}
     RULES -- "Нет" --> STOP
-    RULES -- "Да" --> RECHECK{"Повторная проверка прав, ID, цели и лимита вступлений"}
+    RULES -- "Да" --> RECHECK{"Повторная проверка прав, ID, цели: <3 попыток / день UTC; ранее не было попытки project+destination?"}
     RECHECK -- "Нет или неизвестно" --> STOP
+    NEED -. "Отдельный ручной linked join" .-> INTENT{"Явное подтверждение, intent <20 мин от создания, точные channel_id/linked_chat_id, актуальные права и собственный дневной лимит?"}
+    INTENT -- "Нет" --> STOP
+    INTENT -- "Да, в пределах собственного лимита" --> JOIN
     RECHECK -- "Да" --> JOIN["Запросить вступление"]
     JOIN --> RESULT{"Доступ подтверждён?"}
-    RESULT -- "Нет или неизвестно" --> HOLD["Ожидание или сверка без слепого повтора"]
+    RESULT -- "Нет или неизвестно" --> HOLD["Ожидание / сверка без слепого повтора; новый день не доказывает отказ"]
     RESULT -- "Да" --> TARGET["Проверить конкретную цель, активность, язык и возможность писать"]
 ```
 
@@ -526,12 +606,14 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    TARGET["Свежая цель и действующий план: канал / ответ / группа"] --> FILTER{"Доступ, язык и контекст пригодны, нет дубля или запрета?"}
+    TARGET["Свежая цель и действующий план: канал / ответ / группа"] --> FILTER{"Доступ, язык и контекст пригодны? Канал: пост ≤ 14 дн; reply группы: исходное сообщение < 24 ч; нет дубля или запрета?"}
     FILTER -- "Нет или неизвестно" --> WAIT["Пропустить с причиной, без writer"]
-    FILTER -- "Да" --> RANK["Общий отбор, актуальная цель и допустимый автор"]
-    RANK --> OLD{"Нужен новый текст или можно использовать проверенный сохранённый?"}
+    FILTER -- "Да" --> CADENCE{"Применимые cooldown до writer: 90 мин аккаунт; тот же канал 24 ч + 2 поста (auto); группа — новая реплика <24 ч; pilot standalone ≥72 ч?"}
+    CADENCE -- "Нет / неясно" --> WAIT
+    CADENCE -- "Да" --> RANK["Общий отбор, актуальная цель и допустимый автор"]
+    RANK --> OLD{"Новый текст или проверенный сохранённый? Reply устаревает при prepared/message age ≥24 ч; замена review-only ≥24 ч от touch + новая реплика"}
     OLD -- "Подходит прежний текст" --> ONLY
-    OLD -- "Новый текст или допустимая замена" --> CAP{"Под общей блокировкой проекта хватает мест на 24ч?"}
+    OLD -- "Новый текст или допустимая замена" --> CAP{"Под блокировкой хватает проектной квоты 1–10 (default 1) / rolling 24 ч? Live drafts могут жить дольше; unknown target guards отдельно"}
     CAP -- "Нет, неизвестно или занято" --> WAIT
     CAP -- "Да" --> WRITER["Проверки и writer v18.6: один текст или подходящий кэш"]
     WRITER --> OK{"Текст и план прошли проверки?"}
@@ -542,15 +624,15 @@ flowchart TD
     ONLY -- "Нет" --> REVIEW{"Ручная политика согласования?"}
     REVIEW -- "Да" --> APPROVE["Владелец подтверждает точные текст, цель и отправителя"]
     REVIEW -- "Нет" --> AUTO{"Отдельное актуальное разрешение автоматической отправки?"}
-    AUTO -- "Нет" --> HOLD["Не отправлять; ждать подтверждения или сверки"]
+    AUTO -- "Нет" --> HOLD["Не отправлять; ждать подтверждения, retry_at или сверки"]
     AUTO -- "Да" --> SENDCHECK
-    APPROVE --> SENDCHECK{"Актуальны права, доступ, цель, текст и все ограничения отправки?"}
+    APPROVE --> SENDCHECK{"Актуальны права/цена/цель/текст и cadence (90 мин, канал 24 ч + 2 поста)? Client-owned: проект 1 мин, дубль 24 ч, max 10/24 ч и auto cap"}
     SENDCHECK -- "Нет или неизвестно" --> HOLD
     SENDCHECK -- "Да" --> SEND["Отправка; до вызова фиксируется попытка"]
-    SEND --> RECEIPT{"Квитанция Telegram"}
+    SEND --> RECEIPT{"Квитанция Telegram, в том числе после таймаута"}
     RECEIPT -- "Подтверждено" --> PUBLISHED["ID, ссылка, статус подтверждённой отправки"]
     RECEIPT -- "Доказан отказ" --> FAILED["Сохранить причину отказа"]
-    RECEIPT -- "Неизвестный исход" --> RECONCILE["Сверить до любой повторной отправки"]
+    RECEIPT -- "Неизвестный исход" --> RECONCILE["Сверить до любой повторной отправки; истечение таймера не отменяет неопределённый исход"]
 ```
 
 - **Квота #752** (`e1b58a2a`) применяется до writer в обычной клиентской
@@ -590,6 +672,15 @@ flowchart TD
 [проверка тарифа](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_paid_messages.py#L17-L46),
 [неизвестный исход](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_client_publishing.py#L120-L146).
 
+
+**Дополнительные часы профиля, вступления и подготовки.**
+
+- Пилот пула: snapshot native <30 мин; точная проверка sender ≤15 мин и не дольше срока самой цели. Вызов connect/check до 20 с, disconnect 3 с, общий allocation sweep до 65 с, lease 2 мин. FloodWait — provider seconds либо fallback 1 ч; не сокращаем существующую паузу. Назначение min всех сроков, не более 24 ч от создания; перед/после writer повторная проверка. [workspace_pool_targets.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/workspace_pool_targets.py#L589-L693) · [workspace_pool_allocation.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/workspace_pool_allocation.py#L402-L469) · [workspace_pool_drafts.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/workspace_pool_drafts.py#L186-L283).
+- Изолированный P3–P8: P3 login 10 мин, resend ≥1 мин, до 3 starts/1 ч, login RPC 30 с, recheck 1 мин; истёк при verifying → RECONCILIATION_REQUIRED. P4 evidence ≤24 ч; P5 TTL стратегии ≤366 дн и срок review до первого доказанного дедлайна. P6 pause hold default 14 дн (настраивается 1–366 дн), default notices после 11 и 13 дн, resume review ≤1 ч. P7 policy ≤24 ч, exact approval ≤1 ч; исследовательская/синтетическая ветка не даёт прав обычному publisher. [account_pool_login.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/account_pool_login.py#L31-L39) · [account_pool_login.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/account_pool_login.py#L262-L284) · [project_profile_allocation.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/project_profile_allocation.py#L250-L255) · [project_profile_strategy.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/project_profile_strategy.py#L319-L319) · [project_profile_lifecycle.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/project_profile_lifecycle.py#L92-L105) · [project_profile_lifecycle.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/project_profile_lifecycle.py#L658-L706) · [project_profile_execution.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/project_profile_execution.py#L243-L253) · [project_profile_execution.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/project_profile_execution.py#L458-L462).
+- Обычный client-owned login TTL 10 мин. Вступление: 3 попытки в календарный UTC-день не отменяют правило одной необратимой попытки на project+destination; новую попытку на тот же peer нельзя обосновать лишь следующим днём. Отдельный клиентский linked-discussion intent до 20 мин. После join — новый target preflight. [telegram_client_publishing_impl.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_client_publishing_impl.py#L62-L68) · [telegram_autonomous_membership_recovery.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_autonomous_membership_recovery.py#L349-L396) · [telegram_membership_control.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_membership_control.py#L180-L221).
+- Standalone группы: новая подходящая реплика после предыдущей отправки, <24 ч от published_at; отдельное дополнительное ограничение **только пилота** — ≥72 ч между подтверждёнными standalone проекта в одной группе, вне зависимости от автора. Reply time и обычная 24-часовая квота — не универсальный TTL текста. Замена unbound review-only: ≥24 ч от max(prepared_at,edited_at) плюс новый контекст <24 ч, не заменять LOCKED/APPROVED/UNKNOWN. Recent pool READY/RESERVED/UNKNOWN учитываются в ёмкости за rolling 24 ч; отдельные ограничения неизвестного результата и точного target не снимаются по таймеру. [telegram_group_cadence.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_group_cadence.py#L157-L237) · [telegram_group_draft_history.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_group_draft_history.py#L102-L154) · [telegram_processed_targets.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_processed_targets.py#L40-L68) · [telegram_draft_capacity.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_draft_capacity.py#L172-L237).
+- Обычное подтверждение текста не имеет найденного общего TTL; связано с точной версией и final gate. Неизвестная доставка может выйти за rolling24 ч обычного счётчика, но запрет повторить тот же target/claim остаётся. [telegram_draft_capacity.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_draft_capacity.py#L153-L169) · [telegram_client_publishing_impl.py](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_client_publishing_impl.py#L1775-L1808).
+
 </details>
 
 <details>
@@ -600,12 +691,12 @@ flowchart TD
 ```mermaid
 flowchart TD
     RECEIPT["Подтверждённая публикация / квитанция"] --> WORK["Работа: факт, канал, время публикации"]
-    GOAL["Владелец выбирает источник и целевое событие"] --> CONNECT{"Подключено измерение?"}
+    GOAL["Владелец выбирает источник и целевое событие"] --> CONNECT{"Подключено измерение? Telegram challenge 15 мин; GA/Метрика OAuth state 10 мин"}
     CONNECT -- "Нет" --> UNKNOWN["Результат клиента неизвестен"]
     CONNECT -- "Да" --> TEST["Тест связи отдельно от реальных событий"]
-    TEST --> EVENTS["Фактические события / отчёт провайдера с происхождением"]
+    TEST --> EVENTS["Фактические события / отчёт провайдера с происхождением; GA/Метрика HTTP timeout 12 с, период 30 дней UTC"]
     EVENTS --> MEASURE["Атрибуция, проверка, дедупликация"]
-    WORK --> RESULTS["Results: работа отдельно от клиентских результатов"]
+    WORK --> RESULTS["Results: работа отдельно от клиентских результатов, календарные 7/30 дней UTC"]
     MEASURE --> RESULTS
     UNKNOWN --> RESULTS
     LEDGER["Списания клиента, комиссии, резервы"] --> MONEY["Баланс и лимит обязательств"]
@@ -614,8 +705,9 @@ flowchart TD
     LLM["Себестоимость LLM: отдельная оценка записанных ответов"] --> INTERNAL["Внутренний отчёт Partizan"]
     MEASURE -. "При достаточных доказательствах" .-> BASE["Отдельная исследовательская политика, baseline и бюджет"]
     BASE --> TRIAL["Один research-only challenger"]
-    TRIAL --> EVIDENCE{"Достаточно сопоставимых доказательств?"}
-    EVIDENCE -- "Нет" --> WAIT["Ожидать, не подменять неизвестность нулём"]
+    TRIAL --> EVIDENCE{"Есть evidence? При оценке trial duration_hours ≤168 ч default (max настройки 2160 ч)"}
+    EVIDENCE -- "Нет evidence" --> WAIT["WAITING_EVIDENCE; нет автоматического истечения READY"]
+    EVIDENCE -- "Длительность представленных evidence превышает max" --> EXPIRED["FAILED evaluator; не обновлять champion"]
     EVIDENCE -- "Да" --> DECISION["Оценить и сохранить решение"]
     DECISION --> CHAMPION["Версия исследовательского champion"]
     CHAMPION -. "Не автоматическое разрешение" .-> APPLY["Отдельный допуск к исполнению / применению"]
