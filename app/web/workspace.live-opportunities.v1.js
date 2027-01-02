@@ -236,6 +236,21 @@
     return stage.status === 'STAGED_UNVERIFIED' && isCount(stage.candidate_count) && stage.candidate_count > 0
       ? sent + '. ' + tr('Channels queued for verification', 'Каналов в очереди на проверку') + ' · ' + stage.candidate_count : sent;
   };
+  const hubCheck = stage => {
+    if (stage.stage !== 'native' || typeof stage.hub_requested !== 'boolean') return '';
+    const parts = [stage.hub_requested
+      ? tr('Channel history requested', 'Запрошена история канала')
+      : tr('No new history request', 'Нового запроса к истории не было')];
+    if (isCount(stage.hub_posts) && isCount(stage.hub_found)) {
+      parts.push(tr('Curated posts found', 'Найдено постов-подборок') + ' · ' + stage.hub_posts);
+      parts.push(tr('Unique addresses found', 'Найдено уникальных адресов') + ' · ' + stage.hub_found);
+    }
+    if (isCount(stage.hub_reserved))
+      parts.push(tr('New addresses saved to reserve', 'Добавлено адресов в резерв') + ' · ' + stage.hub_reserved);
+    if (isCount(stage.hub_released))
+      parts.push(tr('Queued for verification', 'Передано на проверку') + ' · ' + stage.hub_released);
+    return parts.join('. ');
+  };
   const searchLanguages = stage => {
     const parts = [];
     if (stage.search_query && ['ru', 'en'].includes(stage.query_language)) {
@@ -526,7 +541,7 @@
     const sources = Array.isArray(prospect?.stages) ? prospect.stages : [];
     const detail = sources.filter(stage => ['native', 'catalog'].includes(stage.stage))
       .map(stage => {
-        const count = similarCheck(stage) || (stage.candidate_count > 0
+        const count = hubCheck(stage) || similarCheck(stage) || (stage.candidate_count > 0
           ? tr(`(${countText(stage.candidate_count, 'candidate')})`, `(кандидатов: ${stage.candidate_count})`) : '');
         const summary = [serviceCopy(stage.label), serviceCopy(stage.detail), count].filter(Boolean).join(' ');
         return [summary, searchLanguages(stage)].filter(Boolean).join(' · ').replace(/\.$/, '');
@@ -836,6 +851,8 @@
   };
 
   const stageCounts = stage => {
+    const hub = hubCheck(stage);
+    if (hub) return `<small data-i18n-ignore>${escapeHtml(hub)}</small>`;
     const similar = similarCheck(stage);
     if (similar) return `<small data-i18n-ignore>${escapeHtml(similar)}</small>`;
     const parts = [];
@@ -1213,7 +1230,7 @@
         source:serviceCopy(entry.source), detail:serviceCopy(entry.detail),
       };
       const isWarning = ['FAILED_RETRYABLE', 'DEFERRED_RATE_LIMIT', 'BLOCKED', 'BUDGET_EXHAUSTED'].includes(stage.status);
-      const query = !similarCheck(stage) && stage.search_query ? `<small data-i18n-ignore>${tr('Search','Запрос')} · ${escapeHtml(stage.search_query)}</small>` : '';
+      const query = !hubCheck(stage) && !similarCheck(stage) && stage.search_query ? `<small data-i18n-ignore>${tr('Search','Запрос')} · ${escapeHtml(stage.search_query)}</small>` : '';
       const languages = searchLanguages(stage);
       const evidence = languages ? `<small data-stage-languages="${index}" data-i18n-ignore>${escapeHtml(languages)}</small>` : '';
       const source = stage.source ? `<small>${tr('Source','Источник')} · ${escapeHtml(stage.source)}</small>` : '';
@@ -1254,6 +1271,14 @@
       batches.push({
         title:tr('Last similar channel check', 'Последняя проверка похожих каналов'),
         started:previous.started_at, stages:[similar], similarOnly:true,
+      });
+    }
+    const previousHub = data?.last_hub_posts;
+    const hub = previousHub?.stages?.find(hubCheck);
+    if (hub && !batches.some(batch => batch.started === previousHub.started_at && batch.stages.some(hubCheck))) {
+      batches.push({
+        title:tr('Last curated post check', 'Последняя проверка постов-подборок'),
+        started:previousHub.started_at, stages:[hub], similarOnly:true,
       });
     }
     const extra = data?.additional_community_search;

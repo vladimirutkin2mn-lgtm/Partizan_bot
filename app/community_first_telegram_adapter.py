@@ -36,6 +36,13 @@ from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_discovery_stage_queue import TelegramDiscoveryStageQueue, public_candidate_ref
 from app.telegram_discovery_strategy import _PROMOTIONAL_PATTERNS, ExpandedTelegramDiscoveryAdapter
 from app.telegram_group_suitability import group_suitability, retain_group_language
+from app.telegram_hub_reserve import (
+    count_pending,
+    release_hubs,
+    reserve_hubs,
+    select_hub_seed,
+    usable_hub_reserve_count,
+)
 from app.telegram_manual_native import ManualNativeAttempt, operator_handle
 from app.telegram_native_flood_wait import record_research_flood_wait, research_flood_wait_until
 from app.telegram_participation_target import (
@@ -889,10 +896,15 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             (TELEGRAM_NATIVE_REPLENISH_DAY_CLAIM_NAMESPACE, claim_key, None, claim),
         ]
         window = ab.assigned(self._store, state_key)
+        if window and started.get("source") == "TELEGRAM_HUB_POST":
+            # History discovery is not an arm of the existing experiment.
+            return False
         source = "similar" if started.get("source") == "TELEGRAM_SIMILAR" else "native"
         if window or (prior or {}).get("audience_scope") != started["audience_scope"]:
             started.pop("similar_reserve", None)
             started.pop("last_similar_release_at", None)
+            started.pop("hub_reserve", None)
+            started.pop("last_hub_release_at", None)
         reserved = (ab.reserve_request(self._store, window, source, datetime.now(UTC), changes=changes)
                     if window else self._store.replace_snapshots(changes))
         if not reserved:
@@ -979,6 +991,93 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             return
         self._store.compare_and_swap(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, key, started, state)
 
+    async def _replenish_hubs(
+        self, product, icps, seed, *, prior, scope, checked_at, last_attempt,
+        recent_queries, mark, inspection, native_report,
+    ):
+        """Use one ordinary native slot; never run a second text/recommendation query."""
+        key = str(product.id)
+        if scope != native_audience_scope(self._store, product, icps):
+            raise ValueError("AUDIENCE_CHANGED_DURING_ANALYSIS")
+        started = {
+            **(prior or {}), "source": "TELEGRAM_HUB_POST", "last_status": "STARTED",
+            "last_attempt_at": checked_at.isoformat(), "last_hub_attempt_at": checked_at.isoformat(),
+            "last_hub_seed": seed.digest, "last_query_kind": "HUB_POSTS",
+            "last_query": None, "last_query_hash": None, "last_query_hypothesis": None,
+            "last_explicit_surface": None, "conclusive_no_fit": False,
+            "recent_queries": {**recent_queries, seed.digest: checked_at.isoformat()},
+            "audience_scope": scope, "last_candidate_count": 0, "pending_candidate_count": 0,
+        }
+        if not self._reserve_native(key, prior, started, checked_at, last_attempt):
+            mark("DEFERRED_COOLDOWN", "NATIVE_DAY_CLAIMED")
+            return
+        state = dict(started)
+        state.pop("last_error_type", None)
+        requested = False
+        try:
+            if not self._hub_trial_clear(product.id, datetime.now(UTC)):
+                raise ValueError("HUB_EXPERIMENT_ACTIVE")
+            posts = await self._research_connector.find_public_channel_hubs(
+                seed_entity_id=seed.entity_id, seed_handle=seed.handle,
+            )
+            requested = posts is not None
+            if (not self._hub_trial_clear(product.id, datetime.now(UTC))
+                    or scope != native_audience_scope(self._store, product, icps)
+                    or self._store.get(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, key) != started):
+                raise ValueError("STALE_HUB_SEARCH")
+            reserved = reserve_hubs(
+                self._registry, product.id, seed, posts or (),
+                state=state, now=checked_at, languages=search_languages(product),
+                restricted=self._publisher_access.restricted_handles(product.id),
+            )
+        except Exception as exc:
+            inspection["hub_requested"] = requested or getattr(exc, "history_requested", False)
+            state.update(
+                last_status="RETRYABLE_FAILED", last_error_type=type(exc).__name__,
+                recent_queries=recent_queries,
+            )
+            due = checked_at + TELEGRAM_NATIVE_REPLENISH_COOLDOWN
+            if isinstance(exc, TelegramFloodWaitError):
+                blocked = record_research_flood_wait(self._store, exc.seconds, now=checked_at)
+                state.update(next_attempt_at=blocked.isoformat(), last_error_type="TELEGRAM_FLOOD_WAIT")
+                mark("DEFERRED_RATE_LIMIT", "TELEGRAM_FLOOD_WAIT", due=max(due, blocked))
+            else:
+                mark("FAILED_RETRYABLE", "RETRYABLE_FAILED", error=type(exc).__name__, due=due)
+            self._store.compare_and_swap(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, key, started, state)
+            return
+        inspection["hub_requested"] = requested
+        if requested:
+            inspection["hub_posts"] = len(posts)
+            inspection["hub_found"] = len({handle for post in posts for handle in post.handles})
+        state["last_status"] = "STAGED_UNVERIFIED" if reserved else "NO_NEW_COMMUNITIES"
+        if not self._store.compare_and_swap(TELEGRAM_NATIVE_REPLENISH_NAMESPACE, key, started, state):
+            mark("FAILED_RETRYABLE", "RETRYABLE_FAILED", error="STALE_HUB_SEARCH")
+            return
+        if reserved:
+            inspection["hub_reserved"] = reserved
+            if native_report is not None:
+                native_report["hub_reserved"] = reserved
+            if (scope == native_audience_scope(self._store, product, icps)
+                    and self._hub_trial_clear(product.id, datetime.now(UTC))):
+                _, released = release_hubs(
+                    self._store, TELEGRAM_NATIVE_REPLENISH_NAMESPACE, self._registry, product.id, state,
+                    now=checked_at, languages=search_languages(product),
+                    restricted=self._publisher_access.restricted_handles(product.id),
+                )
+                if released:
+                    inspection["hub_released"] = released
+                    if native_report is not None:
+                        native_report["hub_staged"] = released
+            mark("STAGED_UNVERIFIED", "HUB_COMMUNITIES_STAGED", count=inspection.get("hub_released", 0))
+        else:
+            mark("COMPLETED", "HUB_POSTS_EMPTY" if requested else "HUB_SEED_UNAVAILABLE")
+
+    def _hub_trial_clear(self, product_id, now):
+        project = self._publisher_access.project_id(product_id)
+        return not ab.assigned(self._store, str(product_id)) and (
+            not project or ab.separate_probe_allowed(self._store, str(project), now)
+        )
+
     async def replenish_native(
         self,
         product,
@@ -993,6 +1092,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         queue: TelegramDiscoveryStageQueue | None = None,
         native_report: dict | None = None,
         manual: ManualNativeAttempt | None = None,
+        allow_hub_search: bool = True,
     ) -> list[PlatformCandidate]:
         """Run one bounded native query. A coverage-independent pass supplies no count."""
         hypothesis = None
@@ -1015,7 +1115,8 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
                     query_language=language if query else None,
                     language_coverage=language_coverage if languages else None,
                     inspection=inspection,
-                    source=("TELEGRAM_SIMILAR" if "recommendation_requested" in inspection
+                    source=("TELEGRAM_HUB_POST" if "hub_requested" in inspection
+                            else "TELEGRAM_SIMILAR" if "recommendation_requested" in inspection
                             else "TELETHON_NATIVE"),
                     gate="COMMUNITY_FIT_AND_NATIVE_VERIFICATION",
                 )
@@ -1075,6 +1176,35 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
             last_attempt + cooldown,
             self._replenishment_timestamp(state.get("next_attempt_at")),
         )
+        hub_allowed = (
+            allow_hub_search and manual is None and not prospect_only
+            and shortage and bool(surface_gaps) and self._hub_trial_clear(product.id, checked_at)
+        )
+        # A reserve read has no new Telegram cost, but still consumes the
+        # ordinary verification queue's bounded capacity. Do not transfer a
+        # second batch if this run already staged linked communities.
+        if (
+            hub_allowed and state.get("hub_reserve") and state.get("audience_scope") == scope
+            and state.get("last_status") in _NATIVE_COMPLETED
+            and checked_at - self._replenishment_timestamp(state.get("last_hub_release_at"))
+            >= TELEGRAM_NATIVE_SHORTAGE_COOLDOWN
+        ):
+            if scope != native_audience_scope(self._store, product, icps):
+                raise ValueError("AUDIENCE_CHANGED_DURING_ANALYSIS")
+            self._registry.apply_reviewed_corrections(product.id)
+            if self._hub_trial_clear(product.id, datetime.now(UTC)):
+                state, released = release_hubs(
+                    self._store, TELEGRAM_NATIVE_REPLENISH_NAMESPACE, self._registry, product.id, state,
+                    now=checked_at, languages=languages,
+                    restricted=self._publisher_access.restricted_handles(product.id),
+                )
+                prior = state
+                if released:
+                    inspection.update(hub_requested=False, hub_released=released)
+                    if native_report is not None:
+                        native_report["hub_staged"] = released
+                    mark("STAGED_UNVERIFIED", "HUB_COMMUNITIES_STAGED", count=released)
+                    return []
         # Local release neither occupies a Telegram slot nor stands in for a due text search.
         if (
             manual is None and not prospect_only and shortage and "CHANNEL" in surface_gaps
@@ -1156,6 +1286,36 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         # consume a pending phrase, the periodic pass or an ordinary language cursor.
         last_similar = self._replenishment_timestamp(state.get("last_similar_attempt_at"))
         similar_ready = checked_at - last_similar >= TELEGRAM_NATIVE_REPLENISH_COOLDOWN
+        if (
+            hub_allowed and pools
+            and state.get("last_query_kind") in {"TOPIC", "RELATED_TOPIC"}
+            and not (
+                surface == "CHANNEL" and state.get("similar_reserve") and state.get("audience_scope") == scope
+            )
+            and checked_at - self._replenishment_timestamp(state.get("last_hub_attempt_at"))
+            >= TELEGRAM_NATIVE_REPLENISH_COOLDOWN
+            and getattr(self._research_connector, "supports_channel_hubs", False) is True
+        ):
+            self._registry.apply_reviewed_corrections(product.id)
+            restricted = self._publisher_access.restricted_handles(product.id)
+            if not count_pending(self._registry, product.id, now=checked_at, restricted=restricted) and (
+                state.get("audience_scope") != scope or not usable_hub_reserve_count(
+                    self._registry, product.id, state, now=checked_at, languages=languages,
+                    restricted=restricted,
+                )
+            ):
+                seed = select_hub_seed(
+                    self._registry, product.id, now=checked_at,
+                    languages=due_languages[:1] if languages and not equal_need else languages,
+                    restricted=restricted, recent=recent_queries, previous=state.get("last_hub_seed"),
+                )
+                if seed:
+                    await self._replenish_hubs(
+                        product, icps, seed, prior=prior, scope=scope, checked_at=checked_at,
+                        last_attempt=last_attempt, recent_queries=recent_queries, mark=mark,
+                        inspection=inspection, native_report=native_report,
+                    )
+                    return []
         if manual_similar and not similar_ready:
             mark(
                 "DEFERRED_COOLDOWN", "SIMILAR_CHANNELS_COOLDOWN",
@@ -1168,7 +1328,7 @@ class CommunityFirstTelegramDiscoveryAdapter(ExpandedTelegramDiscoveryAdapter):
         if manual_similar or (
             surface == "CHANNEL" and shortage and not prospect_only and pools
             and getattr(self._research_connector, "supports_channel_recommendations", False) is True
-            and state.get("last_query_kind") != "SIMILAR_CHANNELS"
+            and state.get("last_query_kind") not in {"SIMILAR_CHANNELS", "HUB_POSTS"}
             and similar_ready
         ):
             self._registry.apply_reviewed_corrections(product.id)

@@ -51,6 +51,7 @@ _PUBLIC_SOURCES = {
     "REGISTRY_NATIVE_REFRESH": "Saved Telegram communities",
     "TELETHON_NATIVE": "Telegram",
     "TELEGRAM_SIMILAR": "Telegram",
+    "TELEGRAM_HUB_POST": "Telegram",
     "TGSTAT_PUBLIC": "TGStat public catalog",
     "OPENAI_WEB": "Optional web research",
 }
@@ -73,6 +74,9 @@ _PUBLIC_REASON_TEXT = {
     "SIMILAR_CHANNELS_STAGED": "Similar channels are waiting for audience and access checks",
     "SIMILAR_CHANNELS_EMPTY": "No new channels to check from these recommendations",
     "SIMILAR_SEED_UNAVAILABLE": "The original channel could not be verified",
+    "HUB_COMMUNITIES_STAGED": "Addresses from curated posts saved for later audience and access checks",
+    "HUB_POSTS_EMPTY": "No new addresses from curated posts",
+    "HUB_SEED_UNAVAILABLE": "The original channel could not be verified",
     "NO_NEW_COMMUNITIES": "Telegram returned no new communities",
     "LINKED_COMMUNITIES_STAGED": "New communities from saved Telegram links were queued for verification",
     "LEGACY_REGISTRY_LEADS_STAGED": "Previously found communities were queued for verification",
@@ -138,6 +142,11 @@ class CustomerTelegramDiscoveryStageView(BaseModel):
     unseen_count: int | None = None
     inspection_partial: bool | None = None
     recommendation_requested: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    hub_requested: bool | None = Field(default=None, exclude_if=lambda value: value is None)
+    hub_posts: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    hub_found: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    hub_reserved: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    hub_released: int | None = Field(default=None, exclude_if=lambda value: value is None)
     registry_batch: dict[str, int] | None = Field(default=None, exclude_if=lambda value: value is None)
     candidate_handles: list[str] | None = Field(default=None, exclude_if=lambda value: value is None)
     catalog_wait: Literal["PARTIZAN_24H", "RETRY_AFTER"] | None = Field(
@@ -198,6 +207,9 @@ class CustomerTelegramDiscoveryView(BaseModel):
     manual_search: ManualSearchView | None = None
     last_telegram_query: CustomerTelegramProspectingView | None = None
     last_similar_channels: CustomerTelegramProspectingView | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+    last_hub_posts: CustomerTelegramProspectingView | None = Field(
         default=None, exclude_if=lambda value: value is None,
     )
     last_searxng: dict | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -286,7 +298,8 @@ class CustomerTelegramDiscoveryService:
                 next_refresh_reason=self._refresh_reason(refresh),
                 activity=activity,
                 last_telegram_query=history.get("TELETHON_NATIVE"),
-                last_similar_channels=history.get("TELEGRAM_SIMILAR"), last_searxng=last_web,
+                last_similar_channels=history.get("TELEGRAM_SIMILAR"),
+                last_hub_posts=history.get("TELEGRAM_HUB_POST"), last_searxng=last_web,
                 searxng_summary=web_summary, searxng_plan=web_plan, latest_search=latest_search,
                 searxng_history=web_history,
                 additional_community_search=supplemental,
@@ -304,7 +317,8 @@ class CustomerTelegramDiscoveryService:
             ),
             activity=activity,
             last_telegram_query=history.get("TELETHON_NATIVE"),
-            last_similar_channels=history.get("TELEGRAM_SIMILAR"), last_searxng=last_web,
+            last_similar_channels=history.get("TELEGRAM_SIMILAR"),
+            last_hub_posts=history.get("TELEGRAM_HUB_POST"), last_searxng=last_web,
             searxng_summary=web_summary, searxng_plan=web_plan, latest_search=latest_search,
             searxng_history=web_history,
             additional_community_search=supplemental,
@@ -357,7 +371,8 @@ class CustomerTelegramDiscoveryService:
                 detail = "The public catalog returned only saved communities"
             source_code = str(row.get("source") or "")
             similar = stage == "native" and source_code == "TELEGRAM_SIMILAR"
-            query = "" if similar else str(row.get("query") or "").strip()
+            hub = stage == "native" and source_code == "TELEGRAM_HUB_POST"
+            query = "" if similar or hub else str(row.get("query") or "").strip()
             evidence = inspection_diagnostics(stage, stage_status, query, row, source=source_code)
             previous = evidence.pop("previous_catalog_response", None)
             if stage == "catalog" and reason == "NOT_DUE" and previous:
@@ -368,7 +383,8 @@ class CustomerTelegramDiscoveryService:
             stages.append(
                 CustomerTelegramDiscoveryStageView(
                     stage=stage,
-                    label="Similar Telegram channels" if similar else _STAGE_LABELS[stage],
+                    label=("Curated Telegram posts" if hub else "Similar Telegram channels" if similar
+                           else _STAGE_LABELS[stage]),
                     status=stage_status,
                     detail=detail,
                     source=_PUBLIC_SOURCES.get(source_code),

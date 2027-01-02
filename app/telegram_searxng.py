@@ -17,6 +17,7 @@ from app.product_revisions import product_revision, require_current_result
 from app.runtime_store import RuntimeStateStore
 from app.telegram_audience_decisions import audience_fingerprint
 from app.telegram_native_flood_wait import research_flood_wait_until
+from app.telegram_public_post_links import is_community_candidate
 from app.telegram_search_experiment import Window
 from app.telegram_search_languages import default_topic_language, search_languages
 from app.telegram_search_requests import REFRESH_NAMESPACE, SEARCH_LOCK, TelegramSearchRequests
@@ -337,6 +338,28 @@ class SearxngExpansion:
                     and last.get("surface") in surface_gaps):
                 return {"status": last["status"], "attempted": False}
         return {"status": "NOT_DUE", "attempted": False}
+
+    def has_current_reserve(self, product, *, surface_gaps):
+        """Do not open a hub-history slot while a correctly scoped web backlog exists."""
+        if not self.enabled or not surface_gaps:
+            return False
+        key = str(product.id)
+        state = self._store.get(SEARXNG_RUN, key) or {}
+        project = state.get("project_id")
+        entries = state.get("reserve")
+        size = state.get("reserve_size")
+        if (not isinstance(project, str) or not isinstance(entries, list)
+                or type(size) is not int or not 0 < size <= CAPACITY or len(entries) != size
+                or not any(
+                    isinstance(row, dict) and isinstance(row.get("handle"), str)
+                    and is_community_candidate(row["handle"]) for row in entries
+                )):
+            return False
+        try:
+            context = saved_context(self._store, key, project)
+            return bool(context and context.scope == state.get("scope"))
+        except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+            return False
 
     async def run_once(self, *, now=None):
         at = now or datetime.now(UTC)
