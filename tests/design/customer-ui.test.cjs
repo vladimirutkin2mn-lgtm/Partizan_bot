@@ -4885,6 +4885,50 @@ test('pool never confuses an unknown result with zero gain, nor an expired draft
   assert.deepEqual(ui.errors,[]);
 });
 
+test('pool distinguishes unmeasured targets, stale source and present exclusion reasons', async t => {
+  const plan = {...allocationExample(), status:'NEED_DATA', enabled:true, one:null, two:null, extra:null,
+    valid_until:null, unique_targets:0, reasons:['TARGET_STALE','NO_FRESH_TARGETS'],
+    target_observation:{registry_rows:2, reasons:{TARGET_STALE:2, SECRET_PROVIDER_NOTE:17}}};
+  const ui = await open('/workspace',{fixture:ownerPool(), respond:c => c.url === poolUrl ? {accounts:[],allocation:plan} : undefined});
+  t.after(ui.close);
+  const lang=ui.d.getElementById('partizan-ui-language');
+  lang.value='ru'; lang.dispatchEvent(new ui.w.Event('change',{bubbles:true})); await flush();
+  const dialog = await openPool(ui);
+  const refresh = async () => {dialog.querySelector('.pool-actions .text-button').click(); await flush();};
+  assert.match(dialog.textContent,/Нужно подтвердить актуальность проверок найденных площадок/);
+  assert.match(dialog.querySelector('.pool-target-observation').textContent,
+    /Записей в реестре · 2.*Проверка площадки устарела или её время не подтверждено2/s);
+  assert.doesNotMatch(dialog.textContent,/следующего поиска|SECRET_PROVIDER_NOTE/);
+  for (const [code, expected] of [
+    ['RESTRICTED', /Действуют ограничения сообщества/],
+    ['ALREADY_HANDLED', /Эти обсуждения уже обработаны/],
+    ['AUDIENCE_UNCONFIRMED', /Соответствие аудитории не подтверждено/],
+    ['NO_ACTIVE_PLAN', /В действующем плане пока нет подходящих обсуждений/],
+  ]) {
+    Object.assign(plan,{reasons:[code,'NO_FRESH_TARGETS'],target_observation:{registry_rows:2,reasons:{[code]:2}}});
+    await refresh();
+    assert.match(dialog.textContent,expected);
+    assert.doesNotMatch(dialog.textContent,/следующего поиска/);
+  }
+  Object.assign(plan,{reasons:['TARGET_STALE','ACCESS_UNVERIFIED','NO_FRESH_TARGETS'],
+    target_observation:{registry_rows:2,reasons:{TARGET_STALE:1,ACCESS_UNVERIFIED:2}}});
+  await refresh();
+  assert.match(dialog.querySelector('.pool-target-observation').textContent,/могут пересекаться.*устарела.*1.*Право писать не подтверждено2/s);
+  Object.assign(plan,{reasons:['NO_FRESH_TARGETS'],target_observation:{registry_rows:0,reasons:{}}});
+  await refresh();
+  assert.match(dialog.textContent,/Пока нет подтверждённых обсуждений для сравнения/);
+  assert.match(dialog.querySelector('.pool-target-observation').textContent,/Записей в реестре · 0/);
+  assert.match(dialog.textContent,/Обсуждений для сравнения0/);
+  for (const reason of ['telegram_capacity_unknown','telegram_limit_reached']) {
+    Object.assign(plan,{status:'BLOCKED',reasons:[reason],target_observation:null,unique_targets:null});
+    await refresh();
+    assert.equal(dialog.querySelector('.pool-target-observation'),null);
+    assert.doesNotMatch(dialog.textContent,/Обсуждений для сравнения0|Записей в реестре/);
+  }
+  assert.deepEqual(mutations(ui),[]);
+  assert.deepEqual(ui.errors,[]);
+});
+
 const storyBase = '/customer/workspace/project-1/telegram/visual-stories';
 const storyPhoto = id => ({id, url:storyBase + '/primary/images/' + id});
 const storyAccount = (extra={}) => ({

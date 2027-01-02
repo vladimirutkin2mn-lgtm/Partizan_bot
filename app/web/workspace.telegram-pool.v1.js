@@ -146,19 +146,63 @@
     ['JOIN_REQUIRED', 'Writing requires membership.', 'Чтобы писать, нужно вступить в сообщество.'],
     ['NO_WRITE_ACCESS NO_DISCUSSION', 'Posting is unavailable.', 'В этих обсуждениях нельзя писать.'],
     ['GROUP_UNAVAILABLE', 'No fresh, eligible group conversation was verified.', 'Не удалось подтвердить свежее обсуждение в подходящей группе.'],
-    ['NO_FRESH_TARGETS', 'Waiting for fresh posts or group messages from the next search.', 'Ждём свежих постов или сообщений в группах из следующего поиска.'],
     ['ACCESS_UNVERIFIED PRECHECK_FAILED', 'Access to discussions is unconfirmed.', 'Доступ к обсуждениям ещё не подтверждён.'],
     ['CADENCE', 'Waiting for the interval between messages.', 'Действует интервал между сообщениями.'],
     ['FORMAT_UNAVAILABLE', 'No eligible channel or group drafts.', 'Пока нет доступных черновиков для каналов или групп.'],
     ['ALREADY_HANDLED', 'These discussions are already covered.', 'Эти обсуждения уже обработаны.'],
-    ['TARGET_CHANGED TARGET_UNVERIFIED TARGET_CONFLICT TARGET_STALE', 'The discussions need a fresh check.', 'Нужно заново проверить обсуждения.'],
+    ['TARGET_STALE', 'Saved communities need a current source check.', 'Нужно подтвердить актуальность проверок найденных площадок.'],
+    ['TARGET_CHANGED TARGET_UNVERIFIED TARGET_CONFLICT', 'The discussions need a fresh check.', 'Нужно заново проверить обсуждения.'],
+    ['AUDIENCE_UNCONFIRMED', 'The audience match is unconfirmed.', 'Соответствие аудитории не подтверждено.'],
     ['RESTRICTED', 'Community restrictions apply.', 'Действуют ограничения сообщества.'],
     ['DRAFT_PENDING', 'Waiting for the next draft.', 'Ожидаем черновик.'],
     ['UNIQUE_TARGETS_EXHAUSTED', 'The current account covers all eligible discussions.',
       'Основной аккаунт охватывает все доступные обсуждения.'],
     ['NO_INCREMENT', 'Adding an account would give the same coverage.',
       'С двумя аккаунтами доступно столько же обсуждений.'],
+    ['NO_FRESH_TARGETS', 'No discussions are currently verified for comparison.', 'Пока нет подтверждённых обсуждений для сравнения.'],
   ];
+  // The observation mixes registry rows and per-sender checks. Never sum
+  // these reasons or present them as unique available discussions.
+  const targetReasons = {
+    TARGET_STALE:['Source check expired or its time unconfirmed', 'Проверка площадки устарела или её время не подтверждено'],
+    TARGET_UNVERIFIED:['Unverified community or post', 'Площадка или пост не подтверждены'],
+    TARGET_CONFLICT:['Conflicting community data', 'Противоречивые данные площадки'],
+    AUDIENCE_UNCONFIRMED:['Audience match unconfirmed', 'Аудитория не подтверждена'],
+    NO_ACTIVE_PLAN:['No matching active plan', 'Нет действующего плана'],
+    GROUP_UNAVAILABLE:['No eligible group conversation', 'Не подтверждено подходящее обсуждение группы'],
+    RESTRICTED:['Community restrictions', 'Ограничения сообщества'],
+    ALREADY_HANDLED:['Already covered', 'Уже обработано'],
+    CADENCE:['Message interval', 'Интервал между сообщениями'],
+    FORMAT_UNAVAILABLE:['Format unavailable', 'Формат недоступен'],
+    ACCESS_UNVERIFIED:['Write access unconfirmed', 'Право писать не подтверждено'],
+    TARGET_CHANGED:['Target changed', 'Цель изменилась'],
+    NO_WRITE_ACCESS:['No write access', 'Нет права писать'],
+    NO_DISCUSSION:['Discussion unavailable', 'Обсуждение недоступно'],
+    JOIN_REQUIRED:['Membership required', 'Нужно вступить'],
+    PRECHECK_FAILED:['Access check incomplete', 'Проверка доступа не завершена'],
+    ACCOUNT_CHANGED:['Sender needs verification', 'Нужно проверить отправителя'],
+    FLOOD_WAIT:['Telegram wait', 'Ожидание разрешения Telegram'],
+  };
+  function addTargetObservation(detail, observation) {
+    if (!count(observation?.registry_rows)) return;
+    const section = el('div', '', 'pool-target-observation');
+    section.append(el('strong', tr('Current comparison', 'Текущий расчёт')));
+    section.append(el('p', tr(`Registry records · ${observation.registry_rows}`,
+      `Записей в реестре · ${observation.registry_rows}`)));
+    const reasons = el('dl', '', 'pool-limits');
+    for (const [code, labels] of Object.entries(targetReasons)) {
+      const n = observation.reasons?.[code];
+      if (!count(n) || !n) continue;
+      const row = el('div');
+      row.append(el('dt', tr(...labels)), el('dd', String(n)));
+      reasons.append(row);
+    }
+    if (reasons.children.length) {
+      section.append(el('p', tr('Reasons from community and sender checks may overlap.',
+        'Причины по площадкам и проверкам отправителей могут пересекаться.')), reasons);
+    }
+    detail.append(section);
+  }
   const previousSearchReasons = {
     PENDING:['Previous action still open', 'Ожидали решения по предыдущему действию'],
     GROUP_DRAFT_AVAILABLE:['Group draft for preview only', 'Можно подготовить групповой черновик для просмотра'],
@@ -298,13 +342,14 @@
       stats.append(row);
     };
     if (!stale) {
-      if (count(plan.unique_targets)) add(tr('Unique discussions', 'Уникальных обсуждений'), String(plan.unique_targets));
+      if (count(plan.unique_targets)) add(tr('Discussions considered', 'Обсуждений для сравнения'), String(plan.unique_targets));
       if (count(plan.project_remaining)) add(tr('Project limit left', 'Остаток лимита проекта'), String(plan.project_remaining));
       if (count(plan.budget_limit)) add(tr('Budget limit in placements', 'Лимит по бюджету в размещениях'), String(plan.budget_limit));
     }
     if (Number.isFinite(Date.parse(plan.checked_at))) add(tr('Checked', 'Проверено'), time(plan.checked_at));
     if (Number.isFinite(expires)) add(tr('Valid until', 'Действует до'), time(plan.valid_until));
     if (stats.children.length) detail.append(stats);
+    if (!stale) addTargetObservation(detail, plan.target_observation);
     addPreviousSearch(detail, plan.last_search);
     section.append(detail);
     addDrafts(section, plan, assigned);

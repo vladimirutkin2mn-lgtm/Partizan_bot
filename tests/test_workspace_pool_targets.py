@@ -93,10 +93,57 @@ def test_partial_coverage_does_not_transfer_rights_or_modify_store(world):
     for post in snapshot.targets:
         assert post.eligible_ids == (101,) and post.check_ids == (102,)
         assert post.access_reasons == ("ACCESS_UNVERIFIED",)
-        assert post.valid_until == now + timedelta(minutes=30)
+        assert post.valid_until == now + timedelta(minutes=15)
+        assert post.source_until == now + timedelta(minutes=30)
         assert post.key == f"{project}:TELEGRAM:CHANNEL:{post.peer_id}:POST:{post.message_id}"
     assert snapshot.fingerprint == read(world).fingerprint
     assert store._payloads == before
+
+
+@pytest.mark.parametrize("age, ready", [(899, True), (900, False), (1200, False), (1799, False)])
+def test_p4_access_is_bounded_by_pool_sender_ttl(world, age, ready):
+    store, project, now = world
+    seed_targets(store, project, now=now, count=1, publisher_ids=(101,))
+    before = deepcopy(store._payloads)
+    as_of = now + timedelta(seconds=age)
+    post, = read((store, project, as_of)).targets
+    assert post.eligible_ids == ((101,) if ready else ())
+    assert post.check_ids == ((102,) if ready else (101, 102))
+    assert post.source_until == now + timedelta(minutes=30)
+    assert post.sender_deadlines == (((101, now + timedelta(minutes=15)),) if ready else ())
+    assert not post.can_schedule(101, now + timedelta(minutes=15))
+    assert store._payloads == before
+
+
+def test_expired_native_snapshot_requires_new_source_even_with_recent_sender_access(world):
+    store, project, now = world
+    seed_targets(store, project, now=now, count=1, ready=False)
+    target = read(world).targets[0].candidate
+    checked_at = now + timedelta(minutes=25)
+    CommunityTargets(store).record_access(
+        AccountIdentity(101), target, read_state="ALLOWED", write_state="ALLOWED",
+        checked_at=checked_at, expires_at=checked_at + timedelta(minutes=15), expected_revision=0,
+    )
+    snapshot = read((store, project, now + timedelta(minutes=30)))
+    assert not snapshot.targets
+    assert snapshot.reasons == {"TARGET_STALE": 1}
+
+
+@pytest.mark.parametrize("access, ready", [("ALLOWED", True), ("UNKNOWN", False)])
+def test_pool_retains_shorter_p4_deadline_and_requires_proven_access(world, access, ready):
+    store, project, now = world
+    seed_targets(store, project, now=now, count=1, ready=False)
+    original, = read(world).targets
+    expiry = now + timedelta(minutes=5)
+    CommunityTargets(store).record_access(
+        AccountIdentity(101), original.candidate, read_state=access, write_state=access,
+        checked_at=now, expires_at=expiry, expected_revision=0,
+    )
+    checked, = read(world).targets
+    assert checked.eligible_ids == ((101,) if ready else ())
+    assert checked.sender_deadlines == (((101, expiry),) if ready else ())
+    expired, = read((store, project, expiry)).targets
+    assert not expired.eligible_ids and expired.check_ids == (101, 102)
 
 
 @pytest.mark.parametrize("short_lived", [101, 102])

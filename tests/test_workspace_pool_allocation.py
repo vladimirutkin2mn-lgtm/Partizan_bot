@@ -23,6 +23,7 @@ from app import workspace_pool_drafts as drafts
 from app import workspace_telegram_pool_grant as grant
 from app.autonomy_service import GrowthMandateService
 from app.config import get_settings
+from app.telegram_community_registry import TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE
 from app.telegram_draft_capacity import TelegramDraftCapacityError, telegram_draft_capacity
 from app.telegram_processed_targets import POOL_DRAFTS
 from app.workspace_llm_attribution import scheduled_workspace_llm_work
@@ -142,9 +143,14 @@ def test_assignment_is_invalidated_before_work(ready, case):
     assert e.view()["status"] == "ASSIGNED"
     if case == "old":
         later = datetime.now(UTC) + timedelta(minutes=32)
-        assert pool.allocation_view(*e.args, now=later)["status"] == "NEED_DATA"
+        before = deepcopy(e.store._payloads)
+        view = pool.allocation_view(*e.args, now=later)
+        assert view["status"] == "NEED_DATA" and view["unique_targets"] == 0
+        assert view["target_observation"] == {"registry_rows": 2, "reasons": {"TARGET_STALE": 2}}
+        assert "TARGET_STALE" in view["reasons"] and view["one"] is None and view["two"] is None
         assert not any(pool.draft_assignment(e.store, product_id=e.product, play=p, now=later)
                        for p in e.plays)
+        assert e.store._payloads == before and not e.probe.called
         return
     if case == "changed":
         e.store.delete("audience_distribution_map", str(e.product))
@@ -160,6 +166,44 @@ def test_assignment_is_invalidated_before_work(ready, case):
                    for p in e.plays)
     e.tick()
     assert not e.state()["binding"] and not e.probe.called
+
+
+def test_saved_sender_access_expires_before_native_target_and_binding(ready, monkeypatch):
+    e = ready
+    e.enable()
+    e.tick()
+    assert e.view()["status"] == "ASSIGNED"
+    [play] = [p for p in e.plays if str(p.id) in pool.priority_ids(e.store, e.product)]
+    observed = datetime.fromisoformat(e.rows[0]["native_snapshot"]["source_checked_at"])
+    later = observed + timedelta(minutes=16)
+    monkeypatch.setattr(pool, "_now", lambda: later)
+    before = deepcopy(e.store._payloads)
+    view = e.client.get(e.path, headers=HEADER).json()["allocation"]
+    assert (view["status"], view["one"], view["two"], view["unique_targets"]) == (
+        "NEED_DATA", None, None, 2,
+    )
+    assert view["target_observation"] == {"registry_rows": 2, "reasons": {"ACCESS_UNVERIFIED": 4}}
+    assert not view["assigned_targets"] and not pool.draft_assignment(
+        e.store, product_id=e.product, play=play, now=later,
+    )
+    assert e.store._payloads == before and not e.probe.called
+    # No successful observation from the already-authorized probe, no assignment.
+    e.probe.side_effect = None
+    e.probe.return_value = ()
+    e.tick()
+    assert not e.state()["binding"] and e.probe.called
+    assert not e.store.list_namespace(POOL_DRAFTS)
+
+
+def test_empty_registry_is_observed_zero_not_unmeasured(ready):
+    e = ready
+    e.store.clear_namespace(TELEGRAM_COMMUNITY_REGISTRY_NAMESPACE)
+    before = deepcopy(e.store._payloads)
+    view = e.view()
+    assert view["status"] == "NEED_DATA" and view["unique_targets"] == 0
+    assert view["target_observation"] == {"registry_rows": 0, "reasons": {}}
+    assert view["reasons"] == ["NO_FRESH_TARGETS"]
+    assert e.store._payloads == before and not e.probe.called
 
 
 def test_changed_primary_grant_requires_new_draft_assignment(ready):
@@ -250,6 +294,7 @@ def test_shared_quota_prevents_probes_and_invalidates_old_assignment(ready, monk
     view = e.view()
     assert (view["status"], view["project_remaining"], view["assigned_targets"]) == ("BLOCKED", 0, 0)
     assert "telegram_limit_reached" in view["reasons"] and view["one"] is None and view["two"] is None
+    assert view["unique_targets"] is None and view["target_observation"] is None
     assert e.store._payloads == before
     assert pool.draft_assignment(e.store, product_id=e.product, play=assigned, now=datetime.now(UTC)) is None
     with scheduled_workspace_llm_work(True):
@@ -329,6 +374,7 @@ def test_unknown_quota_has_no_author_assignment_and_no_access_probe(ready):
         "BLOCKED", None, None, None,
     )
     assert "telegram_capacity_unknown" in view["reasons"]
+    assert view["unique_targets"] is None and view["target_observation"] is None
     assert e.store._payloads == before
     e.enable()
     e.tick()
