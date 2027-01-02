@@ -323,7 +323,19 @@ async def route_pool_draft(store: RuntimeStateStore, *, product, play, mandate) 
         # The normal writer and the pool author consume the same project slots.
         # Hold across the reservation, generation, and persisted preview.
         with telegram_draft_capacity(store, product.id, assignment.project_id):
-            return await _prepare(store, product, play, mandate, assignment)
+            # Another writer may have occupied a slot after the first forecast.
+            # A free slot alone no longer proves incremental coverage. Re-read
+            # the exact assignment under the shared writer lock before any LLM
+            # request; a lost binding cannot fall through to the main sender.
+            refreshed = draft_assignment(store, product_id=product.id, play=play, now=datetime.now(UTC))
+            if (
+                refreshed is None or refreshed.id != assignment.id
+                or refreshed.owner_id != assignment.owner_id or refreshed.project_id != assignment.project_id
+                or refreshed.candidate != assignment.candidate or refreshed.target != assignment.target
+                or refreshed.valid_until != assignment.valid_until
+            ):
+                return "BLOCKED"
+            return await _prepare(store, product, play, mandate, refreshed)
     except (TelegramDraftCapacityError, TelegramTargetLanguageError, PreviouslyRejectedDraft):
         raise
     except Exception:

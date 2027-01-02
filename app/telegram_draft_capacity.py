@@ -5,6 +5,7 @@ from the final count until the prepared text is persisted (including pool work).
 A confirmed delivery replaces its draft reservation, not an extra slot.
 """
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from uuid import UUID
 from app.customer_telegram_communities import telegram_handle, timestamp
 from app.database_advisory_lock import runtime_advisory_lock
 from app.project_profile_assignments import CLAIMS
+from app.runtime_store import SnapshotChange
 from app.telegram_channel_review import restored_comment_current
 from app.telegram_community_restrictions import TelegramCommunityRestrictionMemory
 from app.telegram_group_cadence import CLOSABLE_GROUP_FAILURES
@@ -42,6 +44,27 @@ class TelegramDraftCapacityError(ValueError):
             "UNKNOWN": "Telegram draft capacity is unknown; no new draft was requested",
         }[reason]
         super().__init__(message)
+
+
+@dataclass(frozen=True, slots=True)
+class TelegramDraftCapacitySnapshot:
+    """One project-wide count; no reservation, lock or grant to execute work."""
+
+    limit: int
+    confirmed_24h: int
+    reserved_24h: int
+    unresolved: int
+    # Existing ordinary draft rows, for the pool's optimistic assignment CAS.
+    # The writer still counts all current evidence under its advisory lock.
+    guards: tuple[SnapshotChange, ...] = field(default=(), repr=False, compare=False)
+
+    @property
+    def remaining(self) -> int:
+        return max(0, self.limit - self.confirmed_24h - self.reserved_24h)
+
+    @property
+    def drafts_24h(self) -> int:
+        return self.reserved_24h - self.unresolved
 
 
 def _unknown():
@@ -280,7 +303,7 @@ def _live_draft(store, action, exp, generation, plays, now, project):
     return True
 
 
-def _require_capacity(store, product, project, now, replace_action_id):
+def _capacity_snapshot(store, product, project, now, replace_action_id):
     owner = store.get("customer_acquisition_projects", project) or {}
     if str(owner.get("product_id")) != product or owner.get("deleted_at"):
         raise _unknown()
@@ -305,12 +328,14 @@ def _require_capacity(store, product, project, now, replace_action_id):
         raise _unknown()
     plays = {p["id"]: p for p in generation.get("plays", []) if p.get("id")}
     sent = {}
-    reserved = set()
+    reserved, unresolved = set(), set()
+    action_guards = []
     for action, exp, receipt in _rows(store, product, project):
         ident = action["id"]
         state, at = _receipt(receipt, action, now)
         if state == "UNKNOWN":
             reserved.add(ident)
+            unresolved.add(ident)
         elif state == "SENT":
             if at >= cutoff:
                 sent[ident] = _fingerprint(action, (receipt or {}).get("metadata") or {})
@@ -318,6 +343,7 @@ def _require_capacity(store, product, project, now, replace_action_id):
             if (str(ident) != str(replace_action_id)
                     or action.get("action_type") not in {"REPLY", "STANDALONE_POST"}):
                 reserved.add(ident)
+                action_guards.append(("distribution_action", ident, action, action))
 
     # Pool previews and ordinary actions share the same preparation ceiling.
     # A possible writer request stays reserved within the planning window; its
@@ -336,6 +362,7 @@ def _require_capacity(store, product, project, now, replace_action_id):
             if not claim.get("action_id"):
                 raise _unknown()
             reserved.add(claim["action_id"])
+            unresolved.add(claim["action_id"])
         elif claim.get("status") == "SIMULATED_CONFIRMED":
             at = _time(claim.get("closed_at") or claim.get("slot_at"), now)
             ident = claim.get("action_id")
@@ -346,8 +373,29 @@ def _require_capacity(store, product, project, now, replace_action_id):
         elif claim.get("status") != "PROVEN_NO_EFFECT":
             raise _unknown()
 
-    if _confirmed_count(guarded, list(sent.values())) + len(reserved - sent.keys()) >= limit:
-        raise TelegramDraftCapacityError("FULL")
+    return TelegramDraftCapacitySnapshot(
+        limit=limit,
+        confirmed_24h=_confirmed_count(guarded, list(sent.values())),
+        reserved_24h=len(reserved - sent.keys()),
+        unresolved=len(unresolved - sent.keys()),
+        guards=tuple(action_guards),
+    )
+
+
+def telegram_draft_capacity_snapshot(store, product_id, project_id, *, now=None, replace_action_id=None):
+    """Read the same persisted quota evidence as the final writer.
+
+    This is a planning observation only. It neither acquires the project lock
+    nor permits generation. The writer must repeat it under its existing lock.
+    """
+    try:
+        return _capacity_snapshot(
+            store, str(product_id), str(project_id), now or datetime.now(UTC), replace_action_id,
+        )
+    except TelegramDraftCapacityError:
+        raise
+    except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError) as exc:
+        raise _unknown() from exc
 
 
 @contextmanager
@@ -365,10 +413,9 @@ def telegram_draft_capacity(store, product_id, project_id, *, replace_action_id=
     with runtime_advisory_lock(store, _LOCK, project) as acquired:
         if not acquired:
             raise TelegramDraftCapacityError("BUSY")
-        try:
-            _require_capacity(store, product, project, now or datetime.now(UTC), replace_action_id)
-        except TelegramDraftCapacityError:
-            raise
-        except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError) as exc:
-            raise _unknown() from exc
+        snapshot = telegram_draft_capacity_snapshot(
+            store, product, project, now=now, replace_action_id=replace_action_id,
+        )
+        if not snapshot.remaining:
+            raise TelegramDraftCapacityError("FULL")
         yield

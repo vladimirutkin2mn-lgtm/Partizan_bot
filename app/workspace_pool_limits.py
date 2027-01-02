@@ -16,12 +16,12 @@ from app.project_growth_snapshot import PLANNING_EVIDENCE_NAMESPACE, ProjectGrow
 from app.project_profile_assignments import CLAIMS
 from app.runtime_store import RuntimeStateStore, SnapshotChange
 from app.telegram_client_publishing import _MAX_PUBLISHES_PER_DAY, _MIN_PUBLISH_INTERVAL
+from app.telegram_draft_capacity import TelegramDraftCapacityError, telegram_draft_capacity_snapshot
 from app.telegram_message_cadence import (
     AMBIGUOUS_TELEGRAM_PUBLISH_ERRORS,
     CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE,
     TELEGRAM_ACCOUNT_MESSAGE_INTERVAL,
 )
-from app.telegram_processed_targets import POOL_DRAFTS
 from app.telegram_review_policy import telegram_review_policy
 
 _DAY = timedelta(days=1)
@@ -52,9 +52,12 @@ class PoolLimits:
     reasons: tuple[str, ...] = ()
     # May include sensitive storage records. Never serialize the dataclass to an API.
     guards: tuple[SnapshotChange, ...] = field(default=(), repr=False, compare=False)
+    capacity_known: bool = True
 
     @property
     def remaining_limit(self) -> int:
+        if not self.capacity_known:
+            return 0
         return max(0, (self.project_limit or 0) - self.confirmed_24h - self.unresolved - self.drafts_24h)
 
 
@@ -65,23 +68,7 @@ def _money(raw):
     return amount
 
 
-def _current_draft(action, experiment, plays, now):
-    # Old-plan texts and preview-only groups cannot consume the new work quota.
-    if action.get("platform") != "TELEGRAM" or action.get("status") not in {"PREPARED", "APPROVED"}:
-        return False
-    play = plays.get(experiment.get("distribution_play_id"))
-    prepared = timestamp(action.get("prepared_at"))
-    return bool(
-        play and prepared and now - _DAY <= prepared <= now
-        and action.get("id") == experiment["action_id"] and action.get("experiment_id") == experiment["id"]
-        and action.get("opportunity_id") == experiment.get("opportunity_id") == play["opportunity_id"]
-        and action.get("action_type") == play["action_type"]
-        and action.get("distribution_identity_id") == play["selected_identity_id"]
-        and not (action.get("operational_metadata") or {}).get("telegram_group_review_only")
-    )
-
-
-def _budget_and_drafts(store, snapshot, project, mandate, now, blockers, consumed, guards):
+def _budget(store, snapshot, project, mandate, now, blockers):
     # Growth Balance already subtracts holds and the launch limit. Compare
     # the independent mandate headroom, never debit a reservation twice.
     wallet = snapshot.wallet
@@ -89,23 +76,6 @@ def _budget_and_drafts(store, snapshot, project, mandate, now, blockers, consume
         blockers.append("wallet_reconciliation_required")
     if wallet.spendable_usd is None or wallet.used_usd is None or wallet.reserved_usd is None:
         raise ValueError
-    generation = store.get("distribution_play_generation", snapshot.product_id) or {}
-    plays = {
-        p["id"]: p for p in generation.get("plays", [])
-        if generation.get("product_id") == snapshot.product_id
-        and generation.get("product_revision_id") == snapshot.product_revision
-        and p.get("platform") == "TELEGRAM" and p.get("status") == "READY"
-        and p.get("action_type") in _FORMATS and p.get("selected_identity_id")
-    }
-    drafts = set()
-    for preview in store.list_namespace(POOL_DRAFTS, match={"project_id": snapshot.project_id}):
-        if preview.get("product_id") != snapshot.product_id:
-            continue
-        at = timestamp(preview.get("created_at"))
-        if not at or at > now:
-            raise ValueError
-        if preview["status"] in {"READY", "UNKNOWN", "RESERVED"} and now - _DAY <= at:
-            drafts.add(preview["id"])
     total, today, running = Decimal(0), Decimal(0), 0
     for row in store.list_namespace("distribution_experiment", match={"product_id": snapshot.product_id}):
         running += row.get("status") == "RUNNING"
@@ -119,9 +89,6 @@ def _budget_and_drafts(store, snapshot, project, mandate, now, blockers, consume
             if at.date() == now.date():
                 today += amount
         action = store.get("distribution_action", str(row.get("action_id"))) or {}
-        if _current_draft(action, row, plays, now) and action["id"] not in consumed:
-            drafts.add(action["id"])
-            guards.append(("distribution_action", action["id"], action, action))
         if action.get("action_type") == "PAID_CAMPAIGN" and action.get("platform") in {"INSTAGRAM", "TIKTOK"}:
             from app.paid_lifecycle_audit import PaidLifecycleService
 
@@ -138,12 +105,13 @@ def _budget_and_drafts(store, snapshot, project, mandate, now, blockers, consume
         cap = min(cap, _money(project["budget_usd"]))
     headroom = cap - max(total, wallet.used_usd) - wallet.reserved_usd
     daily = _money(mandate["max_autonomous_spend_per_day"]) - today
-    return max(Decimal(0), min(wallet.spendable_usd, headroom, daily)), len(drafts)
+    return max(Decimal(0), min(wallet.spendable_usd, headroom, daily))
 
 
 def _history(store, project, accounts, guard, now, blockers):
-    # The guard and the legacy receipt describe the same confirmed send.
-    # Use the higher count instead of counting both; the guard has no action ID.
+    # The same project and account intervals still constrain the schedule.
+    # These receipts can belong to other projects of the account: they are
+    # not the project's preparation quota. The shared #752 count owns that.
     cutoff = now - _DAY
     project_times = []
     if guard is not None:
@@ -157,7 +125,7 @@ def _history(store, project, accounts, guard, now, blockers):
                 project_times.append(at)
     first = max(project_times, default=now - _DAY) + _MIN_PUBLISH_INTERVAL
     latest = dict.fromkeys(accounts, now - _DAY)
-    executed, pending = set(), set()
+    pending = set()
     for author in accounts:
         match = None if store.ephemeral else {"metadata": {"telegram_user_id": author}}
         for row in store.list_namespace(CUSTOMER_TELEGRAM_PUBLISH_RECEIPT_NAMESPACE, match=match):
@@ -180,13 +148,14 @@ def _history(store, project, accounts, guard, now, blockers):
             # A still-open call and explicit P7 UNKNOWN require reconciliation.
             if at < cutoff and outcome != "IN_PROGRESS":
                 continue
+            action_id = row["action_id"]
+            if not isinstance(action_id, str) or not action_id:
+                raise ValueError
             if outcome == "EXECUTED":
-                executed.add(row["action_id"])
                 first = max(first, at + _MIN_PUBLISH_INTERVAL)
             else:
-                pending.add(row["action_id"])
+                pending.add(action_id)
             latest[author] = max(latest[author], at)
-    confirmed = max(len(project_times), len(executed))
     for claim in store.list_namespace(CLAIMS, match={"project_id": project}):
         if claim["status"] == "PROVEN_NO_EFFECT":
             continue
@@ -195,10 +164,6 @@ def _history(store, project, accounts, guard, now, blockers):
             raise ValueError
         if claim["status"] in {"UNKNOWN", "RESERVED"}:
             pending.add(claim["action_id"])
-        elif claim["status"] == "SIMULATED_CONFIRMED" and cutoff <= at <= now:
-            if claim["action_id"] not in executed:
-                confirmed += 1
-                executed.add(claim["action_id"])
         elif claim["status"] != "SIMULATED_CONFIRMED" or at > now:
             raise ValueError
         for author in accounts:
@@ -209,7 +174,7 @@ def _history(store, project, accounts, guard, now, blockers):
     first_by_sender = {
         a: max(now, first, t + TELEGRAM_ACCOUNT_MESSAGE_INTERVAL) for a, t in latest.items()
     }
-    return confirmed, len(pending), first_by_sender, pending | executed
+    return first_by_sender
 
 
 def workspace_limits(
@@ -233,7 +198,9 @@ def workspace_limits(
         not product or project.get("id") != key or project.get("archived_at") or project.get("deleted_at")
         or project.get("status") in {"ARCHIVED", "DELETED"}
     ):
-        return PoolLimits(now, reasons=("project_inactive",), draft_blockers=("project_inactive",))
+        return PoolLimits(
+            now, capacity_known=False, reasons=("project_inactive",), draft_blockers=("project_inactive",),
+        )
     blockers, warnings = [], []
     if project.get("autopilot_pause_reason") or project.get("status") == "PAUSED":
         blockers.append("project_paused")
@@ -284,14 +251,28 @@ def workspace_limits(
     if not actions or mandate.get("autonomous_prepare") is not True:
         blockers.append("telegram_drafts_disabled")
     try:
-        confirmed, unresolved, first, consumed = _history(
+        first = _history(
             store, key, tuple(dict.fromkeys(account_ids)), read(_GUARD, key), now, blockers,
         )
     except _INVALID:
-        confirmed, unresolved, first, consumed = 0, 0, {}, set()
+        first = {}
         blockers.append("telegram_history_invalid")
 
-    drafts = 0
+    capacity_known = False
+    confirmed = unresolved = drafts = 0
+    if limit is not None:
+        try:
+            capacity = telegram_draft_capacity_snapshot(store, product, key, now=now)
+            if capacity.limit != limit:
+                raise TelegramDraftCapacityError("UNKNOWN")
+            capacity_known = True
+            confirmed, unresolved, drafts = capacity.confirmed_24h, capacity.unresolved, capacity.drafts_24h
+            guards.extend(capacity.guards)
+            if unresolved:
+                blockers.append("telegram_outcome_unknown")
+        except TelegramDraftCapacityError:
+            blockers.append("telegram_capacity_unknown")
+
     budget = price = fixed = fee = budget_limit = fee_ceiling = None
     try:
         read("product_intake", product)
@@ -304,13 +285,10 @@ def workspace_limits(
             blockers.append("telegram_channel_inactive")
         if not snapshot.facts.legacy_connected_profiles:
             blockers.append("telegram_authorization_missing")
-        confirmed = max(confirmed, snapshot.facts.confirmed_telegram_publications)
         if (snapshot.configured_max_cac_usd is not None
                 or "configured_max_cac_invalid" in snapshot.diagnostics):
             warnings.append("tracking_required")
-        budget, drafts = _budget_and_drafts(
-            store, snapshot, project, mandate, now, blockers, consumed, guards,
-        )
+        budget = _budget(store, snapshot, project, mandate, now, blockers)
         # The ongoing customer channel can have a legacy empty list of
         # forecasting channels. Use its configured execution charge even then.
         fee = _money(get_settings().partizan_telegram_execution_fee_usd)
@@ -331,8 +309,8 @@ def workspace_limits(
     except _INVALID:
         blockers.append("wallet_unavailable")
 
-    remaining = max(0, (limit or 0) - confirmed - unresolved - drafts)
-    if limit is not None and not remaining:
+    remaining = max(0, (limit or 0) - confirmed - unresolved - drafts) if capacity_known else 0
+    if capacity_known and limit is not None and not remaining:
         blockers.append("telegram_limit_reached")
     slots = {
         a: tuple(slot for i in range(remaining)
@@ -342,7 +320,7 @@ def workspace_limits(
     return PoolLimits(
         valid_until=until, primary_grant_revision=grant_revision,
         project_limit=limit, confirmed_24h=confirmed, unresolved=unresolved,
-        drafts_24h=drafts,
+        drafts_24h=drafts, capacity_known=capacity_known,
         spendable_usd=budget, execution_fee_usd=fee, price_usd=price, fixed_usd=fixed,
         budget_limit=budget_limit, fee_ceiling=fee_ceiling, allowed_actions=actions, slots=slots,
         draft_blockers=tuple(dict.fromkeys(blockers)), reasons=tuple(dict.fromkeys(blockers + warnings)),

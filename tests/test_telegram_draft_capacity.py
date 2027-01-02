@@ -1,4 +1,5 @@
 """Offline project quota contract: actual publications and live draft reservations."""
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from uuid import uuid4
@@ -33,7 +34,7 @@ def setup():
 
 
 def action(store, product, project, *, status="PREPARED", exp_status="DRAFT", age=0,
-           mode="COMMENT", identity=None, current=True, **metadata):
+           mode="COMMENT", identity=None, current=True, now=NOW, **metadata):
     action_id, exp_id, opp_id, play_id = (str(uuid4()) for _ in range(4))
     identity = identity or str(uuid4())
     handle = f"community_{action_id[:8]}"
@@ -43,7 +44,7 @@ def action(store, product, project, *, status="PREPARED", exp_status="DRAFT", ag
     raw = {
         "id": action_id, "experiment_id": exp_id, "opportunity_id": opp_id,
         "status": status, "platform": "TELEGRAM", "action_type": mode,
-        "target_url": url, "prepared_at": (NOW - timedelta(hours=age)).isoformat(),
+        "target_url": url, "prepared_at": (now - timedelta(hours=age)).isoformat(),
         "content_text": "Example prepared text", "distribution_identity_id": identity,
         "operational_metadata": {"customer_project_id": project, **metadata},
     }
@@ -65,8 +66,8 @@ def action(store, product, project, *, status="PREPARED", exp_status="DRAFT", ag
     return raw
 
 
-def receipt(store, raw, outcome, *, age=0, **detail):
-    stamp = (NOW - timedelta(hours=age)).isoformat()
+def receipt(store, raw, outcome, *, age=0, now=NOW, **detail):
+    stamp = (now - timedelta(hours=age)).isoformat()
     store.put(RECEIPTS, raw["id"], {
         "action_id": raw["id"], "outcome": outcome, "created_at": stamp,
         "published_at": stamp if outcome == "EXECUTED" else None,
@@ -279,3 +280,41 @@ def test_group_unrecognized_failure_is_still_unknown(setup):
     checked(setup, reason="FULL")
     receipt(store, pending, "FAILED", error_code="PAID_MESSAGE_REQUIRED")
     checked(setup)
+
+
+def test_read_only_snapshot_and_writer_share_exact_reservations(setup):
+    from app.telegram_draft_capacity import telegram_draft_capacity_snapshot
+
+    store, project, product = setup
+    sent = action(store, product, project, status="EXECUTED", exp_status="FINISHED")
+    receipt(store, sent, "EXECUTED")
+    handle = sent["target_url"].split("/")[3]
+    fingerprint = sha256(f"{handle}:1:{sent['content_text'].casefold()}".encode()).hexdigest()
+    store.put(GUARD, project, {"project_id": project, "history": [
+        {"published_at": NOW.isoformat(), "fingerprint": fingerprint},
+    ]})
+    pending = action(store, product, project, mode="STANDALONE_POST", current=False,
+                     telegram_group_review_only=True)
+    receipt(store, pending, "IN_PROGRESS")
+    store.put(CLAIMS, "same", {
+        "project_id": project, "action_id": pending["id"], "status": "UNKNOWN",
+    })
+    before = deepcopy(store._payloads)
+    snapshot = telegram_draft_capacity_snapshot(store, product, project, now=NOW)
+    assert (snapshot.limit, snapshot.confirmed_24h, snapshot.reserved_24h, snapshot.remaining) == (2, 1, 1, 0)
+    assert (snapshot.unresolved, snapshot.drafts_24h) == (1, 0)
+    assert store._payloads == before
+    checked(setup, reason="FULL")
+
+
+def test_malformed_rows_are_unknown_in_snapshot_and_writer(setup):
+    from app.telegram_draft_capacity import telegram_draft_capacity_snapshot
+
+    store, project, product = setup
+    store.put("distribution_experiment", str(uuid4()), {
+        "id": str(uuid4()), "action_id": str(uuid4()), "product_id": product, "status": "DRAFT",
+    })
+    with pytest.raises(TelegramDraftCapacityError) as exc:
+        telegram_draft_capacity_snapshot(store, product, project, now=NOW)
+    assert exc.value.reason == "UNKNOWN"
+    checked(setup, reason="UNKNOWN")

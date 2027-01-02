@@ -4863,6 +4863,16 @@ test('pool never confuses an unknown result with zero gain, nor an expired draft
   Object.assign(plan, {status:'KEEP_ONE',one:1,two:1,extra:0,reasons:['PROJECT_LIMIT']});
   await refresh();
   assert.match(dialog.textContent, /Достаточно одного аккаунта.*Прирост0.*общий лимит/s);
+  Object.assign(plan, {status:'BLOCKED',one:null,two:null,extra:null,project_remaining:null,valid_until:null,
+    reasons:['telegram_capacity_unknown']});
+  await refresh();
+  assert.match(dialog.textContent, /Пока не удалось подтвердить остаток лимита/);
+  assert.doesNotMatch(dialog.textContent, /Остаток лимита проекта|общий лимит проекта исчерпан|TELEGRAM_CAPACITY_UNKNOWN/i);
+  assert.equal(dialog.querySelector('.pool-plan > .pool-comparison'), null);
+  Object.assign(plan, {project_remaining:0,reasons:['telegram_limit_reached']});
+  await refresh();
+  assert.match(dialog.textContent, /Общий лимит проекта исчерпан.*Остаток лимита проекта0/s);
+  assert.doesNotMatch(dialog.textContent, /не удалось подтвердить остаток лимита/);
   Object.assign(plan,{status:'ASSIGNED',assigned_targets:1,valid_until:'2000-01-01T00:00:00Z'});
   await refresh();
   assert.match(dialog.textContent,/Обновите список.*view only/s);

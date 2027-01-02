@@ -329,7 +329,7 @@ def allocation_view(store, settings, owner, project, *, now=None):
         "one": choice.one, "two": choice.two,
         "extra": None if choice.two is None else choice.two - choice.one,
         "unique_targets": len({t.linked_discussion_id for t in snap.posts.targets}), "project_remaining": (
-            None if limits.project_limit is None else limits.remaining_limit
+            None if limits.project_limit is None or not limits.capacity_known else limits.remaining_limit
         ),
         "budget_limit": limits.budget_limit, "reasons": reasons,
         "checked_at": now.isoformat(), "valid_until": (

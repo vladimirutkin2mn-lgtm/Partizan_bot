@@ -3,9 +3,12 @@
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from hashlib import sha256
 from uuid import uuid4
 
 import pytest
+from test_telegram_draft_capacity import action as quota_action
+from test_telegram_draft_capacity import receipt as quota_receipt
 
 from app.project_growth_snapshot import PLANNING_EVIDENCE_NAMESPACE, ProjectGrowthSnapshotService
 from app.runtime_store import MemoryRuntimeStateStore
@@ -75,13 +78,19 @@ def update(store, ns, key, **changes):
     store.put(ns, key, {**store.get(ns, key), **changes})
 
 
-def receipt(store, outcome, minutes, *, author=111, **extra):
-    action = str(uuid4())
-    store.put(RECEIPTS, action, {
-        "action_id": action, "outcome": outcome,
-        "created_at": (NOW - timedelta(minutes=minutes)).isoformat(),
-        "metadata": {"telegram_user_id": author, **extra},
-    })
+def receipt(setup, outcome, minutes, *, author=111, outside_project=False, **extra):
+    store, project, product = setup
+    if outside_project:
+        project, product = str(uuid4()), str(uuid4())
+        store.put(PROJECT, project, {"id": project, "product_id": product})
+    at = NOW - timedelta(minutes=minutes)
+    raw = quota_action(
+        store, product, project, now=at, current=False,
+        status="EXECUTED" if outcome == "EXECUTED" else "PREPARED",
+        exp_status="FINISHED" if outcome == "EXECUTED" else "DRAFT",
+    )
+    quota_receipt(store, raw, outcome, now=at, telegram_user_id=author, **extra)
+    return raw
 
 
 def test_unpriced_capacity_is_not_a_paid_forecast(setup):
@@ -122,7 +131,9 @@ def test_wallet_launch_limit_holds_and_charges_count_once(setup):
 
 
 def test_use_only_reviewed_tariff_and_earliest_expiry(setup):
-    store, project, _ = setup
+    from app.telegram_draft_capacity import telegram_draft_capacity_snapshot
+
+    store, project, product = setup
     snapshot = ProjectGrowthSnapshotService(store).capture(store.get(PROJECT, project), days=1, now=NOW)
     until = NOW + timedelta(minutes=10)
     store.put(PLANNING_EVIDENCE_NAMESPACE, project, {
@@ -147,18 +158,26 @@ def test_use_only_reviewed_tariff_and_earliest_expiry(setup):
     assert result.budget_limit == result.project_limit == 2
     assert result.fixed_usd == 2 and result.price_usd == 4
     assert result.valid_until == until and result.slots[111] == (NOW,)
+    quota_action(store, product, project, current=False, now=NOW, age=1,
+                 mode="STANDALONE_POST", telegram_group_review_only=True)
+    # A stricter verified planning ceiling can only reduce the common
+    # writer's headroom further, never restore a consumed preparation slot.
+    assert telegram_draft_capacity_snapshot(store, product, project, now=NOW).remaining == 2
+    assert read(setup).remaining_limit == 1
     update(store, AUTH, project, max_publishes_per_day=2)
     assert "telegram_tariff_incomplete" in read(setup).reasons
 
 
 def test_project_quota_shared_and_sender_cooldown_scoped(setup):
     store, project, _ = setup
-    receipt(store, "EXECUTED", 15)
-    receipt(store, "EXECUTED", 30, author=999)
-    receipt(store, "FAILED", 1, author=222, error_code="TARGET_GONE")
-    receipt(store, "EXECUTED", 1441)
+    sent = receipt(setup, "EXECUTED", 15)
+    receipt(setup, "EXECUTED", 30, author=999, outside_project=True)
+    receipt(setup, "FAILED", 1, author=222, error_code="TARGET_GONE")
+    receipt(setup, "EXECUTED", 1441)
+    handle = sent["target_url"].split("/")[3]
+    fingerprint = sha256(f"{handle}:1:{sent['content_text'].casefold()}".encode()).hexdigest()
     store.put(GUARD, project, {"project_id": project, "history": [
-        {"published_at": (NOW - timedelta(minutes=15)).isoformat()},
+        {"published_at": (NOW - timedelta(minutes=15)).isoformat(), "fingerprint": fingerprint},
     ]})
     result = read(setup)
     assert result.confirmed_24h == 1 and result.remaining_limit == 2
@@ -170,8 +189,8 @@ def test_project_quota_shared_and_sender_cooldown_scoped(setup):
 
 def test_unresolved_and_claims_never_grant_a_retry(setup):
     store, project, _ = setup
-    receipt(store, "IN_PROGRESS", 5)
-    receipt(store, "FAILED", 15, author=222, error_code="PUBLISH_FAILED")
+    receipt(setup, "IN_PROGRESS", 5)
+    receipt(setup, "FAILED", 15, author=222, error_code="PUBLISH_FAILED")
     store.put("profile_logical_claims_v1", "key", {
         "project_id": project, "action_id": str(uuid4()), "status": "UNKNOWN",
         "native_key": "TELEGRAM:111", "slot_at": (NOW - timedelta(days=3)).isoformat(),
@@ -218,30 +237,17 @@ def test_live_legacy_empty_forecast_channels_and_decimal_wallet(setup):
 
 
 def test_new_pool_and_current_sender_drafts_reduce_only_work_quota(setup):
-    from app.product_revisions import product_revision
+    from app.telegram_draft_capacity import telegram_draft_capacity_snapshot
     from app.telegram_processed_targets import POOL_DRAFTS
 
     store, project, product = setup
-    play, opportunity, sender = str(uuid4()), str(uuid4()), str(uuid4())
-    store.put("distribution_play_generation", product, {
-        "product_id": product, "product_revision_id": product_revision(store.get(
-            "product_intake", product,
-        )["product"]),
-        "plays": [{"id": play, "opportunity_id": opportunity, "platform": "TELEGRAM",
-                   "action_type": "COMMENT", "selected_identity_id": sender, "status": "READY"}],
-    })
-    for pid, age, group in ((play, 1, False), (play, 30, False), ("old", 1, False), (play, 1, True)):
-        action, experiment = str(uuid4()), str(uuid4())
-        store.put("distribution_experiment", experiment, {
-            "id": experiment, "action_id": action, "product_id": product, "opportunity_id": opportunity,
-            "status": "DRAFT", "distribution_play_id": pid,
-        })
-        store.put("distribution_action", action, {
-            "id": action, "platform": "TELEGRAM", "experiment_id": experiment, "opportunity_id": opportunity,
-            "status": "PREPARED", "distribution_identity_id": sender, "action_type": "COMMENT",
-            "prepared_at": (NOW - timedelta(hours=age)).isoformat(),
-            "operational_metadata": {"telegram_group_review_only": group},
-        })
+    update(store, AUTH, project, max_publishes_per_day=5)
+    # Old current comments still have a live execution path. Fresh review-only
+    # posts can reserve a slot without an executable plan; old orphan previews cannot.
+    for current, age, group in ((True, 1, False), (True, 30, False), (False, 1, False),
+                                (False, 1, True), (False, 30, True)):
+        quota_action(store, product, project, now=NOW, current=current, age=age,
+                     mode="STANDALONE_POST" if group else "COMMENT", telegram_group_review_only=group)
     for status, age in (("READY", 2), ("UNKNOWN", 25), ("RESERVED", 25)):
         store.put(POOL_DRAFTS, status, {
             "project_id": project, "product_id": product, "status": status, "id": status,
@@ -249,8 +255,10 @@ def test_new_pool_and_current_sender_drafts_reduce_only_work_quota(setup):
         })
     result = read(setup)
     assert result.unresolved == result.confirmed_24h == 0
-    assert result.drafts_24h == 2 and result.remaining_limit == 1
+    assert result.drafts_24h == 4 and result.remaining_limit == 1
     assert result.spendable_usd == 10 and not result.draft_blockers
+    snapshot = telegram_draft_capacity_snapshot(store, product, project, now=NOW)
+    assert result.remaining_limit == snapshot.remaining
     for status in ("UNKNOWN", "RESERVED"):
         update(store, POOL_DRAFTS, status, created_at=NOW.isoformat())
         assert "telegram_limit_reached" in read(setup).draft_blockers
@@ -274,19 +282,10 @@ def test_lightweight_guard_detects_revocations_expiry_and_new_limits(setup, monk
 
 
 def test_confirmed_publication_bound_to_rolling_window_and_project(setup):
-    store, project, product = setup
     for age in (25, 24, 23):
-        experiment, action = str(uuid4()), str(uuid4())
-        store.put("distribution_experiment", experiment, {
-            "id": experiment, "action_id": action, "product_id": product,
-        })
-        store.put("distribution_action", action, {
-            "id": action, "experiment_id": experiment, "platform": "TELEGRAM", "action_type": "COMMENT",
-        })
-        store.put(RECEIPTS, action, {
-            "action_id": action, "outcome": "EXECUTED", "metadata": {"telegram_user_id": 111},
-            "published_at": (NOW - timedelta(hours=age)).isoformat(),
-        })
+        # The current project counts successful actions from every sender,
+        # not just two currently considered authors.
+        receipt(setup, "EXECUTED", age * 60, author=999 if age == 24 else 111)
     result = read(setup)
     assert result.confirmed_24h == 2 and result.remaining_limit == 1
 
@@ -319,14 +318,21 @@ def test_unknown_timing_or_future_confirmations_never_create_capacity(setup):
 
 
 def test_unavailable_delivery_does_not_shift_another_authors_slot(setup):
-    store, _, _ = setup
-    receipt(store, "UNAVAILABLE", 1, author=111)
-    receipt(store, "EXECUTED", 0, author=222)
+    receipt(setup, "UNAVAILABLE", 1, author=111)
+    receipt(setup, "EXECUTED", 0, author=222)
     result = read(setup)
     assert not result.draft_blockers
     assert result.confirmed_24h == 1 and result.remaining_limit == 2
     assert result.slots[111][0] == NOW + timedelta(minutes=1)
     assert result.slots[222][0] == NOW + timedelta(minutes=90)
+
+
+def test_other_project_receipt_does_not_consume_project_quota_but_preserves_account_cadence(setup):
+    receipt(setup, "EXECUTED", 15, author=222, outside_project=True)
+    result = read(setup)
+    assert result.confirmed_24h == 0 and result.remaining_limit == 3
+    assert result.slots[111][0] == NOW
+    assert result.slots[222][0] == NOW + timedelta(minutes=75)
 
 
 def test_new_running_experiment_stops_additional_drafts(setup):
