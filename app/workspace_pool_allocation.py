@@ -322,13 +322,22 @@ def allocation_view(store, settings, owner, project, *, now=None):
         reasons.append("DRAFT_CAPACITY_ONLY")
     if binding:
         reasons.append("DRAFT_PENDING")
+    # The empty placeholder from _capture is not an observation. A real capture
+    # always has a fingerprint, even when no registry rows were returned.
+    captured = bool(snap.posts.fingerprint)
+    target_observation = {
+        "registry_rows": snap.posts.observed,
+        "reasons": snap.posts.reasons,
+    } if captured else None
     return {
         "enabled": state is not None, "draft_only": True,
         "status": "CHECKING" if checking else "ASSIGNED" if binding else choice.status,
         "current": main.username if main else None, "candidate": candidate.username if candidate else None,
         "one": choice.one, "two": choice.two,
         "extra": None if choice.two is None else choice.two - choice.one,
-        "unique_targets": len({t.linked_discussion_id for t in snap.posts.targets}), "project_remaining": (
+        "unique_targets": len({t.linked_discussion_id for t in snap.posts.targets}) if captured else None,
+        "target_observation": target_observation,
+        "project_remaining": (
             None if limits.project_limit is None or not limits.capacity_known else limits.remaining_limit
         ),
         "budget_limit": limits.budget_limit, "reasons": reasons,

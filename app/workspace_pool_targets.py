@@ -261,7 +261,11 @@ def _sender_access(store, item, now, snapshot_id, evidence, previous, checked):
                 and row.get("read_state") == row.get("write_state") == "ALLOWED"
                 and (at := _utc(row.get("checked_at"))) and checked <= at <= now
                 and (expiry := _utc(row.get("expires_at"))) and now < expiry):
-            return "READY", expiry
+            # P4 accepts longer-lived access observations for its own callers.
+            # Reusing one here must not extend the pool's per-sender deadline.
+            deadline = min(expiry, at + _ACCESS_TTL)
+            if now < deadline:
+                return "READY", deadline
     return "ACCESS_UNVERIFIED", None
 
 
