@@ -51,11 +51,6 @@ def mixed(monkeypatch):
     store = get_runtime_store()
     with TestClient(app) as client:
         project, product = _saved_project(store, client)
-        # This ranking scenario deliberately has room for both ranked targets.
-        grant = store.get(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project))
-        store.put(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project), {
-            **grant, "max_publishes_per_day": 2,
-        })
         identity = distribution_control_plane_service.create_identity(DistributionIdentityCreateRequest(
             platform="TELEGRAM", theme="Community conversations", language="ru",
             public_positioning="Comments in relevant communities",
@@ -141,6 +136,11 @@ def mixed(monkeypatch):
 ])
 def test_group_competes_before_cap_then_other_target_gets_next_turn(mixed, score, first, second):
     m = mixed
+    # Only this ranking scenario has room for both targets. Other tests share mixed.
+    grant = m.store.get(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(m.project))
+    m.store.put(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(m.project), {
+        **grant, "max_publishes_per_day": 2,
+    })
     group = m.group.model_copy(update={"relevance_score": score})
     m.plan(group, m.channel)
     # Execution portfolios must never include a review-only plan.
