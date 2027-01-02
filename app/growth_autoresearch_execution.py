@@ -35,6 +35,7 @@ from app.growth_autoresearch_execution_schemas import (
 from app.growth_autoresearch_schemas import GrowthResearchTrialStatus, GrowthResearchTrialView
 from app.product_intake import product_intake_service
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_draft_capacity import TelegramDraftCapacityError
 from app.workspace_llm_attribution import scheduled_workspace_llm_cost_context
 
 GROWTH_AUTORESEARCH_EXECUTION_NAMESPACE = "growth_autoresearch_execution"
@@ -213,12 +214,22 @@ class GrowthAutoResearchExecutionService:
                 if trial_play.platform == DistributionPlatform.TELEGRAM
                 else nullcontext()
             )
-            with cost_scope:
-                plan = await self._drafting_service.auto_prepare(
-                    product=product,
-                    play=trial_play,
-                    destination_url=trial.challenger.destination_url,
-                    **voice_kwargs,
+            try:
+                with cost_scope:
+                    plan = await self._drafting_service.auto_prepare(
+                        product=product,
+                        play=trial_play,
+                        destination_url=trial.challenger.destination_url,
+                        **voice_kwargs,
+                    )
+            except TelegramDraftCapacityError as exc:
+                # No writer call; retry the READY trial when a publication slot
+                # becomes available instead of marking its result terminal.
+                return self._record(
+                    trial=trial, play=play, status=GrowthAutoResearchExecutionStatus.PAUSED,
+                    platform=play.platform.value, action_type=play.action_type.value,
+                    mandate_id=precheck.mandate_id, mandate_version=precheck.mandate_version,
+                    reasons=["TELEGRAM_DRAFT_CAPACITY", str(exc)], existing=existing,
                 )
             existing = self._record(
                 trial=trial,

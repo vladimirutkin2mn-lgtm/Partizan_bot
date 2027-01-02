@@ -32,6 +32,7 @@ from app.distribution_schemas import AudienceDistributionMapView, DistributionOp
 from app.main import app
 from app.runtime_store import get_runtime_store
 from app.telegram_autonomous_membership_recovery import TelegramAutonomousMembershipRecovery
+from app.telegram_client_governance import CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE
 from app.telegram_client_publishing import customer_telegram_client_publish_service
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_group_format import choose_group_format
@@ -135,6 +136,11 @@ def mixed(monkeypatch):
 ])
 def test_group_competes_before_cap_then_other_target_gets_next_turn(mixed, score, first, second):
     m = mixed
+    # Only this ranking scenario has room for both targets. Other tests share mixed.
+    grant = m.store.get(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(m.project))
+    m.store.put(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(m.project), {
+        **grant, "max_publishes_per_day": 2,
+    })
     group = m.group.model_copy(update={"relevance_score": score})
     m.plan(group, m.channel)
     # Execution portfolios must never include a review-only plan.

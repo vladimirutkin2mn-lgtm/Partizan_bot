@@ -31,6 +31,8 @@ def _telegram_skip(row: dict) -> str | None:
         return "GROUP_REVIEW_CHANGED"
     if row.get("platform") == "TELEGRAM" and row.get("reasons") == [NO_TELEGRAM_CONTEXT]:
         return "NO_READABLE_CONTEXT"
+    if row.get("platform") == "TELEGRAM" and (row.get("reasons") or [])[:1] == ["TELEGRAM_DRAFT_CAPACITY"]:
+        return "TELEGRAM_DRAFT_CAPACITY"
     return None
 
 
@@ -260,6 +262,9 @@ class CustomerTelegramActivityService:
                 ),
                 "NO_READABLE_CONTEXT": (
                     "The latest message had no usable text or photo. No draft was created for it."
+                ),
+                "TELEGRAM_DRAFT_CAPACITY": (
+                    "No free publication slot was confirmed. No new Telegram draft was generated."
                 ),
             }[skip]
         elif outcome == "BLOCKED":

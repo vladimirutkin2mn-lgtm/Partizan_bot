@@ -56,8 +56,13 @@ from app.publication_ratings import rating_examples
 from app.reddit_research import action_target_is_fresh
 from app.runtime_store import get_runtime_store
 from app.schemas import ProductProfileView, product_prompt_facts
+from app.telegram_draft_capacity import telegram_draft_capacity
 from app.telegram_group_cadence import require_group_draft_cadence
-from app.telegram_group_draft_history import TelegramGroupReviewChanged, pending_group_review_opportunities
+from app.telegram_group_draft_history import (
+    TelegramGroupReviewChanged,
+    group_review_changes,
+    pending_group_review_opportunities,
+)
 from app.telegram_group_draft_scope import TelegramGroupDraftScope, current_group_draft_opportunity
 from app.telegram_message_precheck import (
     NO_TELEGRAM_CONTEXT,
@@ -1162,14 +1167,16 @@ class DistributionActionDraftingService:
             in pending_group_review_opportunities(self._publisher_access.store, product.id)
         ):
             raise TelegramGroupReviewChanged("The saved group message is already waiting for your review.")
-        target, draft = await self._draft_single(
-            product=product,
-            play=play,
-            project_id=project_id,
-            voice_version_id=voice_version_id,
-            check_automatic_cadence=project_id is None,
-        )
-        return self._save_single(product, play, target, draft, destination_url=destination_url)
+        customer = self._capacity_project(product.id, play, project_id)
+        with telegram_draft_capacity(self._publisher_access.store, product.id, customer):
+            target, draft = await self._draft_single(
+                product=product,
+                play=play,
+                project_id=project_id,
+                voice_version_id=voice_version_id,
+                check_automatic_cadence=project_id is None,
+            )
+            return self._save_single(product, play, target, draft, destination_url=destination_url)
 
     async def prepare_telegram_group_review(
         self, *, product: ProductProfileView, play: DistributionPlayView, scope: TelegramGroupDraftScope,
@@ -1177,11 +1184,39 @@ class DistributionActionDraftingService:
         previous = distribution_execution_service.check_telegram_group_review(product.id, play, scope)
         if previous is not None:
             return previous
-        opportunity = current_group_draft_opportunity(self._publisher_access.store, product.id, play)
-        target, draft = await self._compose_single(
-            product, play, opportunity, scope.project_id, None, review_scope=scope,
-        )
-        return self._save_single(product, play, target, draft, telegram_group_review=scope)
+        store = self._publisher_access.store
+        # Only the existing review-replacement contract can free a predecessor's
+        # reservation. Computing its guarded changes here does not archive it.
+        replacement = None
+        if play.status == DistributionPlayStatus.READY:
+            new_id = distribution_execution_service._group_review_action_id(product.id, play, scope)
+            changes = group_review_changes(store, play, scope, new_id=new_id) or []
+            replaced = [key for namespace, key, before, after in changes
+                        if namespace == "distribution_action" and before and after
+                        and after.get("operational_metadata", {}).get("telegram_group_review_archived")]
+            if len(replaced) == 1:
+                replacement = replaced[0]
+        with telegram_draft_capacity(store, product.id, scope.project_id, replace_action_id=replacement):
+            # The scope and reservation might have changed while another worker
+            # was preparing a message. Revalidate before the writer.
+            previous = distribution_execution_service.check_telegram_group_review(product.id, play, scope)
+            if previous is not None:
+                return previous
+            opportunity = current_group_draft_opportunity(store, product.id, play)
+            target, draft = await self._compose_single(
+                product, play, opportunity, scope.project_id, None, review_scope=scope,
+            )
+            return self._save_single(product, play, target, draft, telegram_group_review=scope)
+
+    def _capacity_project(self, product_id, play, project_id=None):
+        if play.platform != DistributionPlatform.TELEGRAM or play.action_type not in {
+            DistributionActionType.COMMENT, DistributionActionType.REPLY,
+            DistributionActionType.STANDALONE_POST,
+        }:
+            return None
+        from app.telegram_publisher_access import TelegramPublisherAccessGate
+
+        return TelegramPublisherAccessGate(self._publisher_access.store).project_id(product_id, project_id)
 
     @staticmethod
     def _save_single(
@@ -1221,6 +1256,22 @@ class DistributionActionDraftingService:
         project_id: UUID | None = None,
         voice_version_id: UUID | None = None,
     ) -> list[PreparedDraftVariant]:
+        customer = self._capacity_project(product.id, play, project_id)
+        if customer:
+            owner = self._publisher_access.store.get("customer_acquisition_projects", str(customer)) or {}
+            # The explicit, research-only operator preview path is not a
+            # scheduled publication queue. Preserve that separate workflow.
+            if (owner.get("channel_preferences") or {}).get("TELEGRAM") == "RESEARCH_ONLY":
+                customer = None
+        with telegram_draft_capacity(self._publisher_access.store, product.id, customer):
+            return await self._prepare_variants(
+                product=product, play=play, destination_url=destination_url, project_id=project_id,
+                voice_version_id=voice_version_id, one_variant=customer is not None,
+            )
+
+    async def _prepare_variants(
+        self, *, product, play, destination_url, project_id, voice_version_id, one_variant,
+    ) -> list[PreparedDraftVariant]:
         if play.status != DistributionPlayStatus.READY:
             raise ValueError("Only READY DistributionPlay objects can be auto-prepared")
         opportunity = audience_intelligence_service.find_opportunity(play.opportunity_id)
@@ -1240,7 +1291,7 @@ class DistributionActionDraftingService:
         )
         # One Telegram comment/reply draft and one LLM call per target,
         # even if the generic conversion planner suggests alternatives.
-        if (
+        if one_variant or (
             play.platform == DistributionPlatform.TELEGRAM
             and play.action_type in {DistributionActionType.COMMENT, DistributionActionType.REPLY}
         ):

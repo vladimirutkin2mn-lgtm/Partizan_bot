@@ -541,9 +541,10 @@
         NO_OTHER_ELIGIBLE_TARGET: localized('An earlier action was pending. No other Telegram target qualified.', 'Предыдущее действие ожидало решения. Других подходящих целей в Telegram не было.'),
         GROUP_REVIEW_CHANGED: localized('The group or its review changed during preparation.', 'Во время подготовки изменились группа или статус согласования.'),
         NO_READABLE_CONTEXT: localized('The latest message had no usable text or photo.', 'В последнем сообщении не нашлось подходящего текста или фото.'),
+        TELEGRAM_DRAFT_CAPACITY: localized('No free publication slot was confirmed.', 'Нет подтверждённого свободного места для публикации.'),
       };
       const explanation = executionState === 'NOT_SENT' ? skipped[executionReason] : '';
-      const checkTitle = executionState === 'NOT_SENT' && executionReason === 'NO_READABLE_CONTEXT'
+      const checkTitle = executionState === 'NOT_SENT' && ['NO_READABLE_CONTEXT','TELEGRAM_DRAFT_CAPACITY'].includes(executionReason)
         ? localized('Telegram draft skipped', 'Пропущена подготовка черновика в Telegram')
         : localized('Telegram publishing check recorded','Записана проверка отправки в Telegram');
       add('search:execution', executionAt, checkTitle, explanation || outcomes[executionState] || '', search);

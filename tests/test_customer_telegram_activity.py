@@ -325,3 +325,15 @@ def test_telegram_group_skip_explains_the_interrupted_preparation():
     execution = view(data).execution
     assert execution.state == "NOT_SENT"
     assert execution.reason_code == "GROUP_REVIEW_CHANGED"
+
+
+def test_telegram_draft_capacity_skip_explains_no_preparation_without_internal_details():
+    data = fixture()
+    decision(data, outcome="SKIPPED", reasons=[
+        "TELEGRAM_DRAFT_CAPACITY", "PRIVATE provider detail",
+    ])
+    execution = view(data).execution
+    assert execution.state == "NOT_SENT"
+    assert execution.reason_code == "TELEGRAM_DRAFT_CAPACITY"
+    assert "No new Telegram draft was generated" in execution.message
+    assert "PRIVATE" not in execution.message

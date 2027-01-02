@@ -834,7 +834,7 @@ async def test_unreadable_posts_do_not_fill_the_portfolio_or_repeat_access_check
     }
     store.put("customer_acquisition_projects", str(project_id), project)
     store.put("customer_telegram_automation_authorization", str(project_id), {
-        "status": "ENABLED", "allow_community_joins": False,
+        "status": "ENABLED", "allow_community_joins": False, "max_publishes_per_day": 2,
     })
     store.put("distribution_identity", str(identity), {
         "profile_config": {"customer_project_id": str(project_id), "telegram_user_id": 42},
@@ -1008,3 +1008,176 @@ async def test_late_context_change_can_yield_only_a_manual_telegram_turn(sweep, 
         "mixed": ["SKIPPED"], "changed": ["SKIPPED", "WAITING_APPROVAL"], "unknown": ["ERROR"],
     }[case]
     assert sweep.prepared == ([second.id] if case == "changed" else [])
+
+
+@pytest.mark.asyncio
+async def test_customer_manual_sweeps_share_pre_llm_capacity_and_replace_known_rejection(sweep, monkeypatch):
+    """Consecutive sweeps use the same cap across senders, without a guessed headroom."""
+    import app.action_drafting as drafting
+    from app.telegram_publisher_access import TelegramPublisherAccessGate
+
+    store, product_id = sweep.store, sweep.product_id
+    project_id = uuid4()
+    project = {
+        "id": str(project_id), "product_id": str(product_id),
+        "telegram_review_policy": "REQUIRE_APPROVAL",
+        "channel_preferences": {"TELEGRAM": "AUTO"},
+        "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+    }
+    store.put("customer_acquisition_projects", str(project_id), project)
+    store.put("customer_telegram_automation_authorization", str(project_id), {
+        "project_id": str(project_id), "status": "ENABLED",
+        "max_publishes_per_day": 2, "allow_community_joins": False,
+    })
+    identities = (uuid4(), uuid4())
+    for identity, telegram_user in zip(identities, (42, 43), strict=True):
+        store.put("distribution_identity", str(identity), {
+            "id": str(identity), "status": "ACTIVE", "platform": "TELEGRAM",
+            "profile_config": {"customer_project_id": str(project_id), "telegram_user_id": telegram_user},
+        })
+
+    product = growth.product_intake_service.get_product(product_id)
+    product.reference_links = ["https://example.test/"]
+    product.model_dump = lambda **_: {"name": "Demo"}
+    monkeypatch.setattr(drafting, "distribution_execution_service", sweep.execution)
+    ready = SimpleNamespace(status="READY")
+    preflight = SimpleNamespace(
+        check_community=AsyncMock(return_value=ready), check_target=AsyncMock(return_value=ready),
+    )
+    compose = AsyncMock(return_value=drafting.DistributionContentDraft(
+        context_text="A question about the product", content_text="A relevant reply", rationale="On topic",
+    ))
+    writer = drafting.DistributionActionDraftingService(
+        publisher_access_gate=TelegramPublisherAccessGate(store, preflight),
+        composer=SimpleNamespace(compose=compose),
+    )
+    monkeypatch.setattr(sweep.service, "_drafting_service", writer)
+
+    sweep.plays.clear()
+    for n in range(3):
+        candidate = play(product_id, priority=80 - n * 10).model_copy(
+            update={"selected_identity_id": identities[n % 2]},
+        )
+        url = f"https://t.me/synthetic_capacity_{n}"
+        post = url + "/42"
+        sweep.plays.append(candidate)
+        sweep.opportunities[candidate.opportunity_id] = DistributionOpportunityView(
+            id=candidate.opportunity_id, icp_id=candidate.icp_id, kind="CHANNEL",
+            platform="TELEGRAM", url=url, canonical_key=url, title="Example",
+            rationale="Observed discussion", metadata={
+                "native_research_status": "VERIFIED", "action_target_specific": True,
+                "action_target_mode": "CHANNEL_COMMENT", "action_target_url": post,
+                "community_fit_pass": True, "surface_capabilities": {"comment": "AVAILABLE"},
+                "publisher_participation_preflight": {"status": "READY"},
+                "recent_context": [{
+                    "url": post, "message_id": 42, "text": "A question about the product",
+                    "published_at": datetime.now(UTC).isoformat(),
+                }],
+            },
+        )
+    # Production persists the current plan before each sweep; this must not be
+    # replaced with a mock capacity verdict in the regression.
+    store.put("audience_distribution_map", str(product_id), {
+        "product_id": str(product_id), "opportunity_count": 3, "top_icp_count": 3,
+        "opportunities": [op.model_dump(mode="json") for op in sweep.opportunities.values()],
+    })
+    store.put("distribution_play_generation", str(product_id), {
+        "product_id": str(product_id), "play_count": 3, "ready_count": 3, "blocked_count": 0,
+        "plays": [candidate.model_dump(mode="json") for candidate in sweep.plays],
+    })
+
+    first = await sweep.service.run_once(product_id=product_id)
+    second = await sweep.service.run_once(product_id=product_id)
+    assert first.waiting_approval_count == second.waiting_approval_count == 1
+    assert first.executed_count == second.executed_count == 0
+    assert compose.await_count == 2
+    plans = [sweep.execution.get_plan(run.decisions[0].action_id) for run in (first, second)]
+    assert {p.action.distribution_identity_id for p in plans} == set(identities)
+    assert all(p.action.status == DistributionActionStatus.PREPARED for p in plans)
+
+    full = await sweep.service.run_once(product_id=product_id)
+    assert compose.await_count == 2, "A full project must not call the text composer again"
+    assert full.waiting_approval_count == 0
+    assert full.executed_count == 0
+    assert len(store.list_namespace("distribution_action")) == 2
+    assert all(sweep.execution.get_plan(p.action.id) == p for p in plans)
+
+    # The explicit live variants endpoint goes through the same slot check,
+    # even when a second identity or an explicit project ID is provided.
+    from app.telegram_draft_capacity import TelegramDraftCapacityError
+
+    with pytest.raises(TelegramDraftCapacityError):
+        await writer.auto_prepare_variants(
+            product=product, play=sweep.plays[2], project_id=project_id,
+        )
+    assert compose.await_count == 2
+
+    # An explicit known rejection frees one project slot, not one account slot.
+    sweep.execution.update_customer_telegram_draft(
+        plans[0].action.id,
+        expected_target_url=str(plans[0].action.target_url),
+        expected_content_text=plans[0].action.content_text,
+        edited_text=None,
+    )
+    replacement = await sweep.service.run_once(product_id=product_id)
+    assert replacement.waiting_approval_count == 1 and replacement.executed_count == 0
+    assert compose.await_count == 3
+    assert str(sweep.execution.get_plan(replacement.decisions[0].action_id).action.target_url) == (
+        sweep.opportunities[sweep.plays[2].opportunity_id].metadata["action_target_url"]
+    )
+    assert sweep.execution.get_plan(plans[0].action.id).action.status == DistributionActionStatus.SKIPPED
+    assert sweep.execution.get_plan(plans[1].action.id) == plans[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason,may_replace", [("FULL", True), ("UNKNOWN", False), ("BUSY", False)])
+async def test_capacity_refusal_allows_only_verified_replacement_when_full(
+    env, monkeypatch, reason, may_replace,
+):
+    """Routing regression: a full quota is different from an uncertain or busy gate."""
+    from app.telegram_draft_capacity import TelegramDraftCapacityError
+
+    project = uuid4()
+    env.store.put("customer_acquisition_projects", str(project), {
+        "id": str(project), "product_id": str(env.product_id),
+        "telegram_review_policy": "REQUIRE_APPROVAL",
+    })
+    new_target = env.fresh
+    unrelated = play(env.product_id)
+    replacement = play(env.product_id, env.old.opportunity_id, action="STANDALONE_POST")
+    # Existing replacement verification owns the predecessor; isolate this
+    # sweep-control test from its independently tested storage logic.
+    monkeypatch.setattr(
+        growth, "ready_group_replacements", lambda *args: {replacement.opportunity_id: replacement.id},
+    )
+    scope = object()
+    monkeypatch.setattr(growth, "group_review_candidate", lambda *args: scope)
+    monkeypatch.setattr(
+        env.manager, "portfolio", lambda *args, **kwargs: SimpleNamespace(
+            items=[SimpleNamespace(play=p) for p in (new_target, unrelated, replacement)],
+        ),
+    )
+    refuse = AsyncMock(side_effect=TelegramDraftCapacityError(reason))
+    prepare = AsyncMock(side_effect=lambda **kwargs: seed_plan(env.store, replacement))
+    monkeypatch.setattr(env.service._drafting_service, "auto_prepare", refuse)
+    monkeypatch.setattr(
+        env.service._drafting_service, "prepare_telegram_group_review", prepare, raising=False,
+    )
+
+    result = await env.service.run_once(product_id=env.product_id)
+
+    # No attempt at an unrelated new draft once the project-wide gate refused.
+    refuse.assert_awaited_once()
+    assert refuse.await_args.kwargs["play"].id == new_target.id
+    assert result.decisions[0].play_id == new_target.id
+    assert result.decisions[0].outcome == "SKIPPED"
+    assert "TELEGRAM_DRAFT_CAPACITY" in result.decisions[0].reasons
+    assert result.executed_count == result.error_count == 0
+    if may_replace:
+        prepare.assert_awaited_once()
+        assert prepare.await_args.kwargs["play"].id == replacement.id
+        assert prepare.await_args.kwargs["scope"] is scope
+        assert [d.outcome for d in result.decisions] == ["SKIPPED", "WAITING_APPROVAL"]
+    else:
+        prepare.assert_not_awaited()
+        assert [d.outcome for d in result.decisions] == ["SKIPPED"]

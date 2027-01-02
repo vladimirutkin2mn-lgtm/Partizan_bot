@@ -392,3 +392,65 @@ async def test_challenger_voice_version_is_forwarded_by_real_execution_bridge(
     result = await bridge.execute_trial(trial.id)
     assert result.status == "EXECUTED"
     assert seen["voice_profile_version_id"] == voice_id
+
+
+@pytest.mark.asyncio
+async def test_telegram_capacity_pauses_ready_trial_without_terminal_execution(monkeypatch):
+    """Capacity changes over time; AutoResearch must retain the exact READY trial."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from app.telegram_draft_capacity import TelegramDraftCapacityError
+
+    product_id = _create_product()
+    identity = client.post(
+        "/v1/distribution-identities",
+        json={
+            "platform": "TELEGRAM",
+            "theme": "Relationship advice",
+            "language": "English",
+            "public_positioning": "Partizan relationship reflection account",
+            "allowed_opportunity_kinds": ["CHANNEL"],
+            "allowed_actions": ["COMMENT"],
+        },
+    )
+    assert identity.status_code == 201
+    slot = client.post(
+        f"/v1/products/{product_id}/campaign-slots",
+        json={
+            "distribution_identity_id": identity.json()["id"],
+            "status": "ACTIVE",
+            "attribution_route": "https://example.com/oracle",
+        },
+    )
+    assert slot.status_code == 201
+    plays = _generate_plays(product_id)
+    assert any(
+        p["tactic_id"] == "telegram_channel_comment" and p["status"] == "READY" for p in plays
+    )
+    _set_mandate(product_id, platform="TELEGRAM", action="COMMENT")
+    baseline, trial = _trial(
+        product_id, platform="TELEGRAM", tactic_id="telegram_channel_comment",
+    )
+    # The actual capacity computation has its own integrated store regression;
+    # here isolate the bridge's response to that specific pre-writer error.
+    refused = AsyncMock(side_effect=TelegramDraftCapacityError("FULL"))
+    bridge = GrowthAutoResearchExecutionService(
+        store=get_runtime_store(),
+        drafting_service=SimpleNamespace(auto_prepare=refused),
+        adapter_service=SimpleNamespace(execute=AsyncMock(side_effect=AssertionError("Do not send"))),
+    )
+    first = await bridge.run_once(product_id=UUID(product_id))
+    second = await bridge.run_once(product_id=UUID(product_id))
+    assert first.attempted_count == second.attempted_count == 1
+    assert first.executed_count == second.executed_count == 0
+    first_record, second_record = first.executions[0], second.executions[0]
+    assert first_record.id == second_record.id
+    assert first_record.status == second_record.status == "PAUSED"
+    assert first_record.action_id is second_record.action_id is None
+    assert first_record.experiment_id is second_record.experiment_id is None
+    assert "TELEGRAM_DRAFT_CAPACITY" in second_record.reasons
+    assert refused.await_count == 2
+    assert growth_autoresearch_service.get_trial(trial.id).status == "READY"
+    assert growth_autoresearch_service.current_champion(UUID(product_id)).id == baseline.id
+    assert distribution_execution_service.list_experiments(UUID(product_id)) == []
