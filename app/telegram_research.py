@@ -4,13 +4,13 @@ import asyncio
 import re
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Literal, Protocol
 
 from app import telegram_search_ab as ab
 from app.config import Settings, get_settings
-from app.telegram_public_post_links import is_community_candidate, message_references
+from app.telegram_public_post_links import hub_public_handles, is_community_candidate, message_references
 
 ACTION_TARGET_FRESHNESS_SECONDS = 14 * 24 * 60 * 60
 # Older group observations could count membership events as recent activity.
@@ -24,6 +24,10 @@ MAX_LATEST_ALBUM_SIBLINGS = 9
 # warrants a second request, within the usual four-entry group sample.
 MAX_GROUP_EVENT_LOOKBACK = 3
 MAX_RECOMMENDATION_PEERS = 100
+MAX_HUB_HISTORY = 50
+MAX_HUB_HANDLES = 120
+HUB_POST_MAX_AGE = timedelta(days=90)
+MIN_HUB_HANDLES = 3
 
 
 async def latest_group_entry(client, peer, entity_id: int, newest, *, expected_id: int | None = None):
@@ -138,6 +142,12 @@ class TelegramKnownCommunityInspection:
     snapshot: TelegramCommunitySnapshot | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class TelegramHubPost:
+    post_id: int
+    handles: tuple[str, ...]
+
+
 class PartialTelegramSnapshots(list[TelegramCommunitySnapshot]):
     """Usable snapshots from a search in which other eligible peers failed inspection."""
 
@@ -208,6 +218,32 @@ class TelegramResearchConnector:
             and getattr(self._transport, "supports_channel_recommendations", False) is True
             and callable(getattr(self._transport, "recommend_public_channels", None))
         )
+
+    @property
+    def supports_channel_hubs(self) -> bool:
+        return (
+            self.known_handle_limit > 0
+            and getattr(self._transport, "supports_channel_hubs", False) is True
+            and callable(getattr(self._transport, "find_public_channel_hubs", None))
+        )
+
+    async def find_public_channel_hubs(
+        self, *, seed_entity_id: int, seed_handle: str,
+    ) -> list[TelegramHubPost] | None:
+        """Read a verified public source's bounded history, never in A/B dispatch."""
+        if not self.supports_channel_hubs:
+            raise TelegramResearchUnavailableError("Telegram public channel hubs are unavailable")
+        if type(seed_entity_id) is not int or seed_entity_id <= 0 or not isinstance(seed_handle, str):
+            return None
+        handle = seed_handle.strip().removeprefix("@")
+        if not handle.isascii() or not is_community_candidate(handle.lower()):
+            return None
+        async with self._lock:
+            if ab.check_transport():
+                raise TelegramResearchUnavailableError("Telegram hubs are not part of search assignments")
+            return await self._transport.find_public_channel_hubs(
+                seed_entity_id=seed_entity_id, seed_handle=handle.lower(),
+            )
 
     async def recommend_public_channels(
         self, *, seed_entity_id: int, seed_handle: str,
@@ -332,6 +368,7 @@ class TelethonTelegramResearchTransport:
     supports_peer_exclusions = True
     supports_surface_priority = True
     supports_channel_recommendations = True
+    supports_channel_hubs = True
 
     def __init__(self, *, api_id: int, api_hash: str, session_string: str) -> None:
         if api_id <= 0 or not api_hash.strip() or not session_string.strip():
@@ -350,6 +387,112 @@ class TelethonTelegramResearchTransport:
         ):
             return ()
         return tuple(name for name in cls._public_usernames(peer) if is_community_candidate(name))
+
+    async def find_public_channel_hubs(
+        self, *, seed_entity_id: int, seed_handle: str,
+    ) -> list[TelegramHubPost] | None:
+        """Resolve one public channel and read one small window; no joins or LLM."""
+        from telethon import TelegramClient
+        from telethon.errors import (
+            FloodPremiumWaitError,
+            FloodWaitError,
+            UsernameInvalidError,
+            UsernameNotOccupiedError,
+        )
+        from telethon.sessions import StringSession
+        from telethon.tl.functions.contacts import ResolveUsernameRequest
+        from telethon.tl.functions.messages import GetHistoryRequest
+        from telethon.tl.types import InputPeerChannel, PeerChannel
+
+        if (type(seed_entity_id) is not int or seed_entity_id <= 0 or not isinstance(seed_handle, str)
+                or not seed_handle.isascii() or not is_community_candidate(seed_handle)):
+            return None
+        history_requested = False
+        client = None
+        try:
+            if ab.check_transport():
+                raise TelegramResearchUnavailableError("Telegram hubs are not part of search assignments")
+            client = TelegramClient(
+                StringSession(self._session_string), self._api_id, self._api_hash,
+                request_retries=0, connection_retries=0, auto_reconnect=False,
+                flood_sleep_threshold=0, receive_updates=False,
+            )
+            await client.connect()
+            if not await client.is_user_authorized():
+                raise TelegramResearchUnavailableError("Telegram research session is not authorized")
+            try:
+                if ab.check_transport():
+                    raise TelegramResearchUnavailableError("Telegram hubs are not part of search assignments")
+                resolved = await client(ResolveUsernameRequest(username=seed_handle))
+            except (UsernameInvalidError, UsernameNotOccupiedError):
+                return None
+            if not isinstance(resolved.peer, PeerChannel) or resolved.peer.channel_id != seed_entity_id:
+                return None
+            seed = next((peer for peer in resolved.chats if peer.id == seed_entity_id), None)
+            seed_names = self._broadcast_names(seed)
+            expired = {item.username.casefold() for item in getattr(seed, "usernames", None) or ()
+                       if getattr(item, "expired", False) and item.username}
+            seed_names = tuple(name for name in seed_names if name not in expired)
+            if (
+                seed_handle not in seed_names or seed.min or seed.restricted or seed.scam or seed.fake
+                or seed.noforwards or type(seed.access_hash) is not int or not seed.access_hash
+            ):
+                return None
+            if ab.check_transport():
+                raise TelegramResearchUnavailableError("Telegram hubs are not part of search assignments")
+            # Telethon's get_messages iterator may paginate when the server
+            # omits entries. A single raw GetHistoryRequest is a strict bound.
+            # The exact resolved peer avoids another entity lookup.
+            history_requested = True
+            history = await client(GetHistoryRequest(
+                peer=InputPeerChannel(seed.id, seed.access_hash), offset_id=0, offset_date=None,
+                add_offset=0, limit=MAX_HUB_HISTORY, max_id=0, min_id=0, hash=0,
+            ))
+            messages = history.messages
+            now = datetime.now(UTC)
+            hubs = []
+            seen = set()
+            observed_posts = set()
+            for message in (messages or [])[:MAX_HUB_HISTORY]:
+                post_id = getattr(message, "id", None)
+                source = getattr(message, "peer_id", None)
+                if source is None:
+                    continue
+                if not isinstance(source, PeerChannel) or source.channel_id != seed_entity_id:
+                    raise TelegramResearchUnavailableError("Unexpected Telegram hub history source")
+                date = self._aware(getattr(message, "date", None))
+                if (
+                    type(post_id) is not int or post_id <= 0 or post_id in observed_posts
+                    or not date or not timedelta(0) <= now - date <= HUB_POST_MAX_AGE
+                    or getattr(message, "action", None) is not None or getattr(message, "noforwards", False)
+                ):
+                    continue
+                observed_posts.add(post_id)
+                handles = hub_public_handles(message, own_handles=seed_names)
+                if len(handles) < MIN_HUB_HANDLES:
+                    continue
+                new = tuple(handle for handle in handles if handle not in seen)[:MAX_HUB_HANDLES - len(seen)]
+                if new:
+                    hubs.append(TelegramHubPost(post_id=post_id, handles=new))
+                    seen.update(new)
+                if len(seen) == MAX_HUB_HANDLES:
+                    break
+            return hubs
+        except TelegramResearchUnavailableError as exc:
+            exc.history_requested = history_requested
+            raise
+        except (FloodWaitError, FloodPremiumWaitError) as exc:
+            error = TelegramFloodWaitError(exc.seconds)
+            error.history_requested = history_requested
+            raise error from None
+        except Exception as exc:
+            error = TelegramResearchUnavailableError(f"Telegram hub lookup failed: {type(exc).__name__}")
+            error.history_requested = history_requested
+            raise error from None
+        finally:
+            if client is not None:
+                with suppress(Exception):
+                    await client.disconnect()
 
     async def recommend_public_channels(
         self, *, seed_entity_id: int, seed_handle: str,

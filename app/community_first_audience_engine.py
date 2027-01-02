@@ -252,7 +252,8 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             ]
             if (self._writable_deficit or saved or new_communities
                     or catalog_result["staged_count"] or catalog_result.get("linked_count")
-                    or catalog_result.get("similar_count") or catalog_result.get("searxng")):
+                    or catalog_result.get("similar_count") or catalog_result.get("hub_count")
+                    or catalog_result.get("hub_reserved") or catalog_result.get("searxng")):
                 # Saved communities alone do not prove a writable format is available.
                 # Reuse the same daily/monthly budget provider only for a verified deficit.
                 self.last_paid_fallback_gate = self._registry_web_gate(
@@ -484,6 +485,12 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
     ):
         if linked_count is None:
             linked_count = len(self._stage_telegram_links(product.id, queue))
+        # Favor addresses already collected for the current web context.
+        # A stale reserve must not indefinitely block an optional new source.
+        web_pending = (
+            not prospect_only and not linked_count
+            and self._searxng.has_current_reserve(product, surface_gaps=surface_gaps)
+        )
         native_report = {}
         if staged_legacy and confirmed_count is not None:
             candidates = []
@@ -496,6 +503,9 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
                 queue=queue, prospect_only=prospect_only, language_coverage=language_coverage,
                 allow_topic_fallback=self._writable_deficit, surface_gaps=surface_gaps,
                 native_report=native_report,
+                allow_hub_search=(
+                    not linked_count and not web_pending
+                ),
             )
         enough = confirmed_count is not None and confirmed_count >= TELEGRAM_NATIVE_MIN_CONFIRMED_COMMUNITIES
         # A native result of the other type must not consume the missing
@@ -504,7 +514,9 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
         # Read the independent queue for the paid gate only. A manual discovery
         # or an adaptive round cannot consume a web slot or claim a second attempt.
         web = self._searxng.pipeline_status(product, surface_gaps=remaining)
-        if native_report.get("similar_staged"):
+        if native_report.get("hub_staged") or native_report.get("hub_reserved"):
+            catalog = {"status": "HUB_COMMUNITIES_STAGED", "staged_count": 0}
+        elif native_report.get("similar_staged"):
             catalog = {"status": "SIMILAR_CHANNELS_STAGED", "staged_count": 0}
         elif linked_count:
             catalog = {"status": "LINKED_COMMUNITIES_STAGED", "staged_count": 0}
@@ -528,6 +540,8 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             self._record_catalog_stage(queue, catalog)
         return candidates, {
             **catalog, "linked_count": linked_count, "similar_count": native_report.get("similar_staged", 0),
+            "hub_count": native_report.get("hub_staged", 0),
+            "hub_reserved": native_report.get("hub_reserved", 0),
             **({"searxng": web} if web else {}),
         }
 
@@ -554,6 +568,7 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             "NATIVE_COVERAGE": "SKIPPED_SUFFICIENT",
             "NATIVE_LEADS_STAGED": "SKIPPED_OTHER_SOURCE",
             "SIMILAR_CHANNELS_STAGED": "SKIPPED_OTHER_SOURCE",
+            "HUB_COMMUNITIES_STAGED": "SKIPPED_OTHER_SOURCE",
             "LINKED_COMMUNITIES_STAGED": "SKIPPED_OTHER_SOURCE",
             "SUFFICIENT_REGISTRY": "SKIPPED_SUFFICIENT",
             "NO_CATEGORY": "SKIPPED_NO_CANDIDATES",
@@ -629,7 +644,9 @@ class CommunityFirstAudienceIntelligenceEngine(ExpandedAudienceIntelligenceEngin
             return "ADAPTIVE_FREE_ONLY"
         if not gaps:
             return "NOT_APPLICABLE"
-        if candidates or any(catalog.get(key) for key in ("staged_count", "linked_count", "similar_count")):
+        if candidates or any(catalog.get(key) for key in (
+            "staged_count", "linked_count", "similar_count", "hub_count", "hub_reserved",
+        )):
             return "FREE_LEADS_PENDING"
         web = catalog.get("searxng")
         if web and (web.get("staged_count") or web.get("status") == "FREE_LEADS_PENDING"):

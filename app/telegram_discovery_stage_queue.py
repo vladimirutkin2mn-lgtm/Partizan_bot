@@ -179,6 +179,21 @@ def inspection_diagnostics(
     stage: str, status: str, query: object, data: object, *, source: str | None = None,
 ) -> dict:
     """Only bounded counts and catalog status codes. No headers, IDs, messages or invitation URLs."""
+    if source == "TELEGRAM_HUB_POST":
+        if (stage != "native" or status not in _QUERY_ATTEMPTS or not isinstance(data, dict)
+                or type(data.get("hub_requested")) is not bool):
+            return {}
+        result = {"hub_requested": data["hub_requested"]}
+        posts, found, reserved = (data.get(key) for key in ("hub_posts", "hub_found", "hub_reserved"))
+        if (result["hub_requested"] and type(posts) is int and type(found) is int
+                and 0 <= posts <= 50 and 0 <= found <= 120 and bool(posts) == bool(found)):
+            result.update(hub_posts=posts, hub_found=found)
+            if status == "STAGED_UNVERIFIED" and type(reserved) is int and 0 < reserved <= found:
+                result["hub_reserved"] = reserved
+        released = data.get("hub_released")
+        if status == "STAGED_UNVERIFIED" and type(released) is int and 1 <= released <= 3:
+            result["hub_released"] = released
+        return result
     if source == "TELEGRAM_SIMILAR":
         if (stage == "native" and status in _QUERY_ATTEMPTS and isinstance(data, dict)
                 and type(data.get("recommendation_requested")) is bool):
@@ -408,13 +423,14 @@ class TelegramDiscoveryStageQueue:
         row = self._store.get(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, self._key(stage))
         if row is None:
             raise RuntimeError("Missing Telegram discovery stage checkpoint")
-        if source == "TELEGRAM_SIMILAR":
+        if source in {"TELEGRAM_SIMILAR", "TELEGRAM_HUB_POST"}:
             # A seed is never a search phrase. Keep its name and ID out of this ledger.
             query = None
         for key in (
             "inspected_count", "unseen_count", "inspection_partial", "candidate_refs", "registry_batch",
             "catalog_wait", "previous_catalog_response", "recommendation_requested",
             "similar_reserved", "similar_released",
+            "hub_requested", "hub_posts", "hub_found", "hub_reserved", "hub_released",
         ):
             row.pop(key, None)
         row.update(
@@ -534,7 +550,7 @@ class TelegramDiscoveryStageQueue:
 
     @classmethod
     def last_native_checks(cls, store: RuntimeStateStore, product_id: object, now: datetime) -> dict:
-        """Keep a phrase and a similar-channel check independently through later cooldowns."""
+        """Keep each actual source check independently through later cooldowns."""
         rows = store.list_namespace(TELEGRAM_DISCOVERY_STAGE_NAMESPACE, match={
             "product_id": str(product_id), "stage": "native",
         })
@@ -543,6 +559,9 @@ class TelegramDiscoveryStageQueue:
             source = row.get("source")
             if source == "TELETHON_NATIVE":
                 if not isinstance(row.get("query"), str) or not row["query"].strip():
+                    continue
+            elif source == "TELEGRAM_HUB_POST":
+                if row.get("hub_requested") is not True:
                     continue
             elif source != "TELEGRAM_SIMILAR" or type(row.get("recommendation_requested")) is not bool:
                 continue
