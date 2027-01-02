@@ -45,6 +45,7 @@ from app.telegram_autonomous_execution import (
     customer_telegram_autonomous_execution_service,
 )
 from app.telegram_client_publishing import TelegramPublishCadenceError
+from app.telegram_draft_capacity import TelegramDraftCapacityError
 from app.telegram_group_draft_history import TelegramGroupReviewChanged
 from app.telegram_group_draft_scope import ready_group_replacements
 from app.telegram_message_precheck import NO_TELEGRAM_CONTEXT, TelegramUnreadableContext
@@ -283,12 +284,27 @@ class AutonomousGrowthSweepService:
 
         decisions: list[AutonomousGrowthDecisionView] = []
         telegram_only = all(item.play.platform == "TELEGRAM" for item in eligible)
+        capacity_blocked = None
         for item in prioritize_pool_comments(self._store, product.id, eligible):
             play = item.play
+            if capacity_blocked and play.platform == DistributionPlatform.TELEGRAM:
+                # Being full does not rule out a verified replacement of an
+                # existing reservation; unknown or concurrent work does.
+                if capacity_blocked != "FULL" or play.opportunity_id not in replacements:
+                    continue
             if play.status == DistributionPlayStatus.BLOCKED or play.opportunity_id in replacements:
                 if manual_drafts:
                     try:
                         draft = await self._prepare_group_for_review(run_id, mandate, product, play)
+                    except TelegramDraftCapacityError as exc:
+                        capacity_blocked = exc.reason
+                        decisions.append(self._record(
+                            run_id=run_id, mandate=mandate, play_id=play.id,
+                            platform=play.platform.value, action_type=play.action_type.value,
+                            outcome=AutonomousGrowthOutcome.SKIPPED,
+                            reasons=["TELEGRAM_DRAFT_CAPACITY", str(exc)],
+                        ))
+                        continue
                     except (
                         TelegramTargetLanguageError, PreviouslyRejectedDraft, TelegramPublishCadenceError,
                         TelegramUnreadableContext,
@@ -386,6 +402,15 @@ class AutonomousGrowthSweepService:
                         product=product,
                         play=play,
                     )
+            except TelegramDraftCapacityError as exc:
+                capacity_blocked = exc.reason
+                decisions.append(self._record(
+                    run_id=run_id, mandate=mandate, play_id=play.id,
+                    platform=play.platform.value, action_type=play.action_type.value,
+                    outcome=AutonomousGrowthOutcome.SKIPPED,
+                    reasons=["TELEGRAM_DRAFT_CAPACITY", str(exc)],
+                ))
+                continue
             except (KeyError, RuntimeError, ValueError) as exc:
                 # A refreshed snapshot can become unreadable after ranking.
                 if (manual_drafts and play.platform == DistributionPlatform.TELEGRAM
@@ -732,8 +757,8 @@ class AutonomousGrowthSweepService:
                 plan = await self._drafting_service.prepare_telegram_group_review(
                     product=product, play=play, scope=scope,
                 )
-        except (TelegramTargetLanguageError, PreviouslyRejectedDraft, TelegramPublishCadenceError,
-                TelegramUnreadableContext):
+        except (TelegramDraftCapacityError, TelegramTargetLanguageError, PreviouslyRejectedDraft,
+                TelegramPublishCadenceError, TelegramUnreadableContext):
             # The writer was never called in this turn. Yield it to another play.
             raise
         except TelegramGroupReviewChanged:

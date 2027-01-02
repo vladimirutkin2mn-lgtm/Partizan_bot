@@ -1,5 +1,6 @@
 """A group message needs community context, not the last stranger's post."""
 
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -15,6 +16,7 @@ from app.action_drafting import (
 from app.distribution_play_schemas import DistributionPlayView
 from app.distribution_types import DistributionActionType, DistributionPlatform
 from app.runtime_store import MemoryRuntimeStateStore
+from app.telegram_draft_capacity import TelegramDraftCapacityError
 from app.telegram_group_draft_history import TelegramGroupReviewChanged
 from app.telegram_group_draft_scope import TelegramGroupDraftScope
 
@@ -98,6 +100,10 @@ async def test_review_only_draft_rechecks_before_saving_and_returns_its_exact_pe
         estimated_cost_min=0, estimated_cost_max=0, effort_hours=.1, time_to_signal_days=1, priority_score=90,
     )
     scope = TelegramGroupDraftScope(uuid4(), uuid4(), uuid4(), 119, opportunity.url, uuid4(), 1)
+    store.put("customer_acquisition_projects", str(scope.project_id), {
+        "id": str(scope.project_id), "product_id": str(product.id),
+        "channel_publisher_modes": {"TELEGRAM": "CLIENT_OWNED"},
+    })
     current_scope = scope
     calls = []
 
@@ -118,6 +124,16 @@ async def test_review_only_draft_rechecks_before_saving_and_returns_its_exact_pe
     service = DistributionActionDraftingService(
         composer=SimpleNamespace(compose=compose), publisher_access_gate=SimpleNamespace(store=store),
     )
+    # A review-only group draft must respect the same project limit before
+    # composing. The prior publication is real guard evidence, not a mock gate.
+    store.put("customer_telegram_publish_guard", str(scope.project_id), {
+        "project_id": str(scope.project_id),
+        "history": [{"published_at": datetime.now(UTC).isoformat()}],
+    })
+    with pytest.raises(TelegramDraftCapacityError, match="capacity exhausted"):
+        await service.prepare_telegram_group_review(product=product, play=play, scope=scope)
+    assert not calls
+    store.delete("customer_telegram_publish_guard", str(scope.project_id))
     if revoke_during_generation:
         with pytest.raises(TelegramGroupReviewChanged):
             await service.prepare_telegram_group_review(product=product, play=play, scope=scope)

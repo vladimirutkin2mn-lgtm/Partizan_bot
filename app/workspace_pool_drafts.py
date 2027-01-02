@@ -21,6 +21,7 @@ from app.llm import get_llm_provider
 from app.product_revisions import assert_source_current, require_current_result
 from app.project_marketing_memory import ProjectMarketingMemoryService
 from app.runtime_store import RuntimeStateStore, get_runtime_store
+from app.telegram_draft_capacity import TelegramDraftCapacityError, telegram_draft_capacity
 from app.telegram_group_cadence import require_group_draft_cadence
 from app.telegram_group_draft_scope import find_group_draft_scope
 from app.telegram_group_format import latest_group_message
@@ -319,8 +320,11 @@ async def route_pool_draft(store: RuntimeStateStore, *, product, play, mandate) 
         assignment = draft_assignment(store, product_id=product.id, play=play, now=datetime.now(UTC))
         if assignment is None:
             return None
-        return await _prepare(store, product, play, mandate, assignment)
-    except (TelegramTargetLanguageError, PreviouslyRejectedDraft):
+        # The normal writer and the pool author consume the same project slots.
+        # Hold across the reservation, generation, and persisted preview.
+        with telegram_draft_capacity(store, product.id, assignment.project_id):
+            return await _prepare(store, product, play, mandate, assignment)
+    except (TelegramDraftCapacityError, TelegramTargetLanguageError, PreviouslyRejectedDraft):
         raise
     except Exception:
         # An inconsistent snapshot must not switch authors on a claimed post.

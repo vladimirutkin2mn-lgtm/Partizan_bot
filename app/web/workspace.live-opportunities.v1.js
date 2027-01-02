@@ -717,7 +717,7 @@
         outcome.className = 'telegram-activity-outcome';
         (root.querySelector('[data-latest-search-result]') || root.querySelector('.telegram-activity-heading')).after(outcome);
       }
-      const skippedDraft = value?.execution?.state === 'NOT_SENT' && value.execution.reason_code === 'NO_READABLE_CONTEXT';
+      const skippedDraft = value?.execution?.state === 'NOT_SENT' && ['NO_READABLE_CONTEXT','TELEGRAM_DRAFT_CAPACITY'].includes(value.execution.reason_code);
       const executionLabel = skippedDraft
         ? (ru ? 'Подготовка черновика' : 'Draft preparation')
         : (ru ? 'Проверка отправки' : 'Publishing check');

@@ -32,6 +32,7 @@ from app.distribution_schemas import AudienceDistributionMapView, DistributionOp
 from app.main import app
 from app.runtime_store import get_runtime_store
 from app.telegram_autonomous_membership_recovery import TelegramAutonomousMembershipRecovery
+from app.telegram_client_governance import CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE
 from app.telegram_client_publishing import customer_telegram_client_publish_service
 from app.telegram_community_registry import TelegramCommunityRegistry
 from app.telegram_group_format import choose_group_format
@@ -50,6 +51,11 @@ def mixed(monkeypatch):
     store = get_runtime_store()
     with TestClient(app) as client:
         project, product = _saved_project(store, client)
+        # This ranking scenario deliberately has room for both ranked targets.
+        grant = store.get(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project))
+        store.put(CUSTOMER_TELEGRAM_AUTOMATION_NAMESPACE, str(project), {
+            **grant, "max_publishes_per_day": 2,
+        })
         identity = distribution_control_plane_service.create_identity(DistributionIdentityCreateRequest(
             platform="TELEGRAM", theme="Community conversations", language="ru",
             public_positioning="Comments in relevant communities",
