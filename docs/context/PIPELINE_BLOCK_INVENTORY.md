@@ -1,70 +1,43 @@
-# Расшифровка блоков схемы и дополнительные условия кода
+# Инвентаризация блоков актуальной схемы
 
-8 ноября 2026. Инвентаризация легла в основу раскрытой [общей схемы](PIPELINE.md),
-продублированной в [README](../../README.md#схема-работы-partizan-telegram). Источник: код main
-`e165868e6f87bb523170faa3dc3f21e136bcdede`. Сравнение с релизом v18.6
-`f0e9dbf0e46363a94387becac0abb13bc665bcaf` подтвердило: с тех пор менялись только
-четыре Markdown-файла контекста. Код рассмотренных этапов остался тем же.
+Срез: `ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9`, 2 января 2027.
+Карта переходов и условий — в [PIPELINE.md](PIPELINE.md). Здесь перечислены
+владельцы ключевых состояний и потребители, чтобы проверять изменение
+сразу по всем затронутым этапам. Старая инвентаризация на ноябрьском SHA
+[сохранена в истории](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/docs/context/PIPELINE_BLOCK_INVENTORY.md).
 
-«Скрыто на схеме» не означает «не реализовано». Ниже отдельно указаны существующие
-механизмы и незакрытые связи. Это чтение кода, без новых LLM-вызовов, Telegram-запросов,
-проверки живого аккаунта или изменений исполнения.
+## Карта состояния и переходов
 
-| Крупный блок | Какие действия и данные пока свёрнуты | Что установлено по коду |
+| Этап | Первичный источник кода на этом SHA | Передача данных и условия |
 |---|---|---|
-| Настройка канала | Выбор используемого аккаунта, подключение сессии, режим канала и издателя | Есть отдельные состояния подключения и исполнения; это не то же самое, что права писать в конкретной группе |
-| Понимание продукта | Чтение ссылки, разбор описания, уточнения, структурированный профиль, подтверждение, обновление через Rescan | Части реализованы разными маршрутами; F01–F05 и P01 остаются открытыми |
-| Портрет ЦА | Несколько гипотез сегментов, оценки, удаление/группировка повторов, ранжирование и сохранение | Есть ICPEngine и кеш; после Rescan кеш может остаться старым. Высокий балл — гипотеза приоритета, не доказанный спрос |
-| Поиск площадок | Поисковые формулировки, возврат к реестру, нативный поиск Telegram, каталог, отдельный допуск платного поиска, бюджет и история попыток | Эти источники и переходы уже разделены в engine. Ошибка транспорта/FloodWait не равна завершённому пустому поиску |
-| Характер и тон | Проверка исходных данных, генерация, сохранение версии, назначение активной версии, передача этой версии writer | Все эти операции различаются. Подключение сохранённого характера к обычному потоку остаётся P03 |
-| Последний пост или группа | Выбор COMMENT/REPLY/STANDALONE_POST; текст поста, подпись альбома, фото, явно связанный фон, регистр группы и предыдущие собственные вступления | Целевая поверхность и набор контекста различаются по режимам; в группе нельзя принять чужую анкету за обращение к автору |
-| Сборка входа генератора | Данные продукта, нужный портрет ЦА, версия характера, цель, профиль, память с человеческими замечаниями, промпт, модель и параметры | Это самостоятельный этап перед LLM. Сейчас память обрезается до 700 символов; явный полный ICP и снимок профиля отсутствуют в payload — F06/P04/P05 |
-| Один текст v18.6 | Выбор интента и приёма, текст, creative_plan, проверка структуры и ограничений выбранного сценария | Интент, приём и текст получаются одним вызовом. Отсутствующий creative_plan отклоняется; для PROFILE_CLICK проверяются ссылки/CTA и явное продвижение |
-| Подготовка действия | Проверка дубля до LLM, сохранение текста, цели, аккаунта, плана и эксперимента; связь с выбранной версией характера | Есть Action/Experiment. Изменение текста или цели снимает старый creative_plan. Подготовленный текст ещё не означает отправку |
-| Публикация | Отправка, подтверждение Telegram, ID и ссылка сообщения, запись результата, разбор ошибок и неизвестного исхода | Есть receipt и защита от повторов. Неизвестный исход требует сверки; его нельзя автоматически трактовать как доказанное отсутствие публикации |
-| Профиль → продукт и результаты | Конкретная ссылка/метка перехода, события продукта, привязка к эксперименту; отдельно просмотры историй и нативные входы | Есть redirect tracking, invite/bot-start attribution и story signal. Они не доказывают измеримость каждого шага «прочитал комментарий → открыл профиль → стал клиентом» |
-| AutoResearch | Базовая версия, гипотеза, кандидат, эксперимент, сбор доказательств, оценка, решение о замене и история изменений | Примитивы реализованы. Их наличие не подтверждает работающий цикл в нашем проекте — P06; перенос выводов в используемую память также нужно проследить |
+| Подтверждение продукта и ICP | [customer_funnel](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/customer_funnel.py), [icp_service](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/icp_service.py) | Карточка, источник, версия, гипотезы и ранжирование входят в исследование; предварительная возможность не является утверждённой площадкой. |
+| Изменение продукта | [customer_product_rescan](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/customer_product_rescan.py), [product_revisions](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/product_revisions.py) | Хэш ревизии, история и инвалидация зависимых результатов; при изменении только языка не меняем факты продукта. [Контракт](PRODUCT_REFRESH.md). |
+| Цель, бюджет, план | [project_growth_planner](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/project_growth_planner.py), [customer_growth_plan_routes](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/customer_growth_plan_routes.py) | P1 прогноз на проверяемых входах, P2 версия и квитанция; план не даёт права расхода или исполнения. [P1](PROJECT_GROWTH_PLANNER_P1.md), [P2](PROJECT_GROWTH_PLANNER_P2.md). |
+| Маршрутизация канала | [customer_channels](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/customer_channels.py) | OFF/RESEARCH_ONLY/AUTO, отдельно publisher и readiness, проектные разрешения. Не переносить готовность одного провайдера на другой. |
+| Расписание и потребность Telegram | [autonomous_growth_worker](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/autonomous_growth_worker.py), [autonomous_opportunity_refresh](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/autonomous_opportunity_refresh.py) | Свежие цели и причины отказов, отдельные native/веб-циклы, доп. раунды. Дневной запас, покрытие, очередь проверок, квота подготовки и отправки различны. |
+| Кандидаты и реестр | [community_first_audience_engine](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/community_first_audience_engine.py), [community_first_telegram_adapter](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/community_first_telegram_adapter.py) | Публичные адреса с provenance, канонический ID, решение об аудитории, актуальная цель и account-specific доступ. Подтверждённо отрицательное решение и неизвестное различаются. |
+| Резервы и источники | [telegram_hub_reserve](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_hub_reserve.py), [telegram_searxng](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_searxng.py), [telegram_searxng_reserve](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_searxng_reserve.py) | Отдельные native-рекомендации и hub, общий веб-резерв, включая разрешённую партию Tavily; перенос только при допуске и свободном месте. [Ссылки](TELEGRAM_LINKED_COMMUNITIES.md), [веб](../SEARXNG.md), [пилот](TELEGRAM_WEB_SOURCE_PILOT.md). |
+| Выбор автора | [workspace_pool_allocation](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/workspace_pool_allocation.py), [workspace_pool_drafts](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/workspace_pool_drafts.py) | Opt-in сравнение профилей при доказанном приросте и общей квоте; отдельная привязка цели, временного назначения, автора и плана. [Изолированный P5](PROFILE_ALLOCATION_P5.md), [P8](TELEGRAM_ACCEPTANCE_P8.md). |
+| Характер, профиль и вход writer | [action_drafting](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/action_drafting.py), [customer_channel_routes](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/customer_channel_routes.py), [telegram_visual_story_routes](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_visual_story_routes.py) | Реальный v18.6: компактные факты и адаптивный автор, цель, политика, память и контекст. Сохранённая версия характера и данные профиля не являются автоматически входами writer. |
+| Вступление | [telegram_autonomous_membership_recovery](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_autonomous_membership_recovery.py) | Обособленный мандат, свежая публичная цель, подтверждённая аудитория и лимит, проверка результата. Не даёт права отправки. |
+| Подготовка и общая квота | [telegram_draft_capacity](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_draft_capacity.py), [action_drafting](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/action_drafting.py), [workspace_pool_drafts](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/workspace_pool_drafts.py) | Квота #752 блокирует новый writer до подготовки вне остатка проекта; обычный и дополнительный автор не получают независимый остаток. История сохраняется, UNKNOWN не считается освобождённым местом. |
+| Согласование, отправка, квитанция | [telegram_review_policy](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_review_policy.py), [telegram_client_governance](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_client_governance.py), [telegram_client_publishing_impl](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/telegram_client_publishing_impl.py) | Согласована точная версия, fresh final gate, ограничения частоты, receipt; отказ и неоднозначный ответ не взаимозаменяемы. |
+| Meta | [meta_ad_preview](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/meta_ad_preview.py), [customer_channels](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/customer_channels.py) | Версия предпросмотра и обратная связь отдельно от внешней кампании, readiness и провайдерского списания. [Контракт Meta](../META_ADS_MVP.md). |
+| Измерение и деньги | [workspace_measurement](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/workspace_measurement.py), [customer_results_connection](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/customer_results_connection.py) | Квитанция работы, наблюдаемые события и фактические расходы; полнота и покрытие отдельны. [Подключение](../CONNECT_RESULTS.md), [LLM cost](../WORKSPACE_LLM_COSTS.md). |
+| Обучение | [growth_autoresearch_loop](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/growth_autoresearch_loop.py), [growth_autoresearch](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/blob/ab2aac6a7cd6e3b86e4f3869f79f25f6e4b5c7b9/app/growth_autoresearch.py) | Политика, baseline, challenger, сопоставимые доказательства, решение; активный контур writer/профиля не меняется автоматически. [P9b](GROWTH_RESULT_SOURCE_P9B.md). |
 
-## Дополнительные ветки из кода, показанные на подробных схемах
+## Что проверяется отдельно
 
-1. **Запасной результат при ошибке LLM.** `ProductIntakeAgent.analyze` и
-   `ICPEngine.generate` вызывают fallback, если провайдера нет или запрос завершился
-   исключением. В ICP это шаблонные сегменты с явно указанным в rationale назначением
-   для контрактного тестирования. Это не результат анализа той же моделью. В схеме
-   и trace нужно различать источник результата и обработку ошибки; сам факт такой
-   ветки не доказывает, что она сработала в текущем проекте.
-2. **Дополнительный фильтр перед автовступлением.** Для `JOIN_REQUIRED`
-   `_join_recovery_candidacy` требует не только подходящую аудиторию, поверхность,
-   включённый режим и возможность вступать, но также `community_commercial_rules`
-   со статусом `VERIFIED_ALLOWED` и `allows_promotion=true`. Полученный флаг
-   `autonomous_join_recoverable` используется planner при проверке доступности
-   исполнения. Ранее стрелка «нужно вступить → вступление» скрывала
-   это условие; теперь оно явно показано в подробной схеме автовступления.
-   Его роль остаётся открытым вопросом P07. Новой проверки
-   живых площадок не было, фактический ущерб/число заблокированных возможностей
-   этой инвентаризацией не установлены.
+- Версия v18.6 и выключенный `persisted_voice_writer_enabled` подтверждены
+  [деплоем `ab2aac6a`](https://github.com/vladimirutkin2mn-lgtm/Partizan_bot/actions/runs/53289088940).
+  Это не подтверждает полноценный ICP/profile handoff.
+- #752/#753 выпущены, но эффект на пригодных сообществах и экономия модели
+  ещё не измерены. P3–P8 в main, с изолированной/синтетической приёмкой;
+  старые боевые воркеры не переключены на всю новую архитектуру.
+- Не принимать флаги из конфигурационных defaults за факт включения у всех
+  проектов. Не смешивать факт импорта, пригодности, черновика, публикации,
+  списания и привлечения клиента. [Открытые вопросы](OPEN_ISSUES.md).
 
-## Что раскрыто на обновлённой схеме
-
-В основной цепочке выделены сборка полного входа LLM, сохранение и подключение
-версии характера, подготовка/учёт действия и измерение результата. Подробные
-схемы показывают разбор продукта и ЦА с запасными ветками, источники поиска,
-условия автовступления, отправку и неизвестный исход, AutoResearch и обновление
-данных после Rescan. В корневом README находится тот же набор диаграмм.
-
-Наличие блока на рисунке не закрывает ошибки передачи данных. P03–P06, F03–F06
-и вопрос P07 остаются открытыми. Детализация не вводит дополнительных
-LLM-вызовов на каждый комментарий или повторных генераций на ту же цель.
-
-## Источники
-
-- [Product intake и уточнения](../../app/product_intake.py), [анализ и fallback](../../app/product_agent.py).
-- [ICP: гипотезы, оценки, fallback](../../app/icp_agent.py), [сохранение и кеш](../../app/icp_service.py).
-- [Источники поиска и допуск платного fallback](../../app/community_first_audience_engine.py).
-- [Версии и активация характера](../../app/voice_profiles.py).
-- [Выбор цели, вход writer, память, проверки, дедуп](../../app/action_drafting.py), [изображение и связанный фон](../../app/telegram_writer_media.py).
-- [Память проекта](../../app/project_marketing_memory.py), [изменение текста и creative_plan](../../app/distribution_execution_service.py).
-- [Допуск автовступления](../../app/autonomous_opportunity_refresh.py), [использование допуска planner](../../app/distribution_play_planner.py).
-- [Подключение аккаунта и подтверждение отправки](../../app/telegram_client_publishing_impl.py).
-- [Переходы по ссылкам](../../app/tracking_routes.py), [нативная атрибуция](../../app/telegram_native_attribution.py), [просмотры историй](../../app/telegram_story_signal.py).
-- [Исследовательский цикл](../../app/growth_autoresearch_loop.py), [оценка и смена базовой версии](../../app/growth_autoresearch.py), [evaluator](../../app/growth_autoresearch_evaluator.py).
+При изменении интерфейса или логики сверить вход, сохраняемый факт, каждого
+потребителя и условие перехода. Обновить затронутую схему и копию в README,
+а не только эту таблицу. История решений ведётся в [DECISIONS.md](DECISIONS.md).
