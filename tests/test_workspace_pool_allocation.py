@@ -1,13 +1,15 @@
 """Test a legacy sender plus an enrolled, distinct candidate on one synthetic workspace."""
 import asyncio
 import json
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
+from test_telegram_draft_capacity import action as quota_action
 from test_telegram_writer_v18 import Recorder
 from test_workspace_pool_candidates import seed_candidates
 from test_workspace_pool_drafts import seed_pool_plays
@@ -21,6 +23,7 @@ from app import workspace_pool_drafts as drafts
 from app import workspace_telegram_pool_grant as grant
 from app.autonomy_service import GrowthMandateService
 from app.config import get_settings
+from app.telegram_draft_capacity import TelegramDraftCapacityError, telegram_draft_capacity
 from app.telegram_processed_targets import POOL_DRAFTS
 from app.workspace_llm_attribution import scheduled_workspace_llm_work
 
@@ -209,6 +212,128 @@ def test_do_not_probe_extra_profile_if_incumbent_covers_project_cap(ready, monke
     e.enable()
     e.tick()
     assert not e.state()["binding"] and not e.probe.called
+
+
+def _seed_review_only_quota(e, count):
+    e.store.put(AUTH, e.project_id, {**e.store.get(AUTH, e.project_id), "max_publishes_per_day": 2})
+    now = datetime.now(UTC)
+    for _ in range(count):
+        quota_action(
+            e.store, str(e.product), e.project_id, now=now, age=1, current=False,
+            mode="STANDALONE_POST", telegram_group_review_only=True,
+        )
+
+
+def test_shared_quota_prevents_probes_and_invalidates_old_assignment(ready, monkeypatch):
+    e = ready
+    e.store.put(AUTH, e.project_id, {**e.store.get(AUTH, e.project_id), "max_publishes_per_day": 2})
+    e.enable()
+    e.tick()
+    assert e.view()["status"] == "ASSIGNED"
+    [assigned] = [p for p in e.plays if str(p.id) in pool.priority_ids(e.store, e.product)]
+    assert e.state()["binding"]
+    _seed_review_only_quota(e, 2)
+    e.store.clear_namespace("community_account_access_v1")
+    provider = Recorder()
+    monkeypatch.setattr(drafts, "get_llm_provider", lambda **_: provider)
+    data = e.store.get("product_intake", str(e.product))["product"]
+    product = SimpleNamespace(id=e.product, status="CONFIRMED", model_dump=lambda mode: data)
+
+    # The writer already refuses this exact saved project state. The selector
+    # must report the same ceiling before probing or assigning any sender.
+    with pytest.raises(TelegramDraftCapacityError) as exc, telegram_draft_capacity(
+        e.store, e.product, e.project,
+    ):
+        pytest.fail("The full project must not generate a third draft")
+    assert exc.value.reason == "FULL"
+    before = deepcopy(e.store._payloads)
+    view = e.view()
+    assert (view["status"], view["project_remaining"], view["assigned_targets"]) == ("BLOCKED", 0, 0)
+    assert "telegram_limit_reached" in view["reasons"] and view["one"] is None and view["two"] is None
+    assert e.store._payloads == before
+    assert pool.draft_assignment(e.store, product_id=e.product, play=assigned, now=datetime.now(UTC)) is None
+    with scheduled_workspace_llm_work(True):
+        assert asyncio.run(drafts.route_pool_draft(
+            e.store, product=product, play=assigned, mandate=GrowthMandateService(e.store).get(e.product),
+        )) is None
+    e.tick()
+    assert not e.state()["binding"] and not e.probe.called and not provider.calls
+    assert not pool.priority_ids(e.store, e.product)
+    assert not e.store.list_namespace(POOL_DRAFTS)
+    for ns in ("customer_telegram_publish_receipt", "telegram_autonomous_join_attempts_v1",
+               "customer_growth_balance_service_charges"):
+        assert not e.store.list_namespace(ns)
+
+
+def test_review_only_text_consumes_one_shared_slot_and_one_author_is_enough(ready):
+    e = ready
+    _seed_review_only_quota(e, 1)
+    view = e.view()
+    assert (view["status"], view["project_remaining"], view["one"], view["two"]) == ("KEEP_ONE", 1, 1, 1)
+    assert "PROJECT_LIMIT" in view["reasons"]
+    with telegram_draft_capacity(e.store, e.product, e.project):
+        pass
+    e.enable()
+    e.tick()
+    assert not e.state()["binding"] and not e.probe.called
+
+
+def test_new_review_only_draft_before_lock_cancels_second_author_without_fallback(ready, monkeypatch):
+    e = ready
+    e.store.put(AUTH, e.project_id, {**e.store.get(AUTH, e.project_id), "max_publishes_per_day": 2})
+    e.enable()
+    e.tick()
+    assert e.view()["status"] == "ASSIGNED"
+    [assigned] = [p for p in e.plays if str(p.id) in pool.priority_ids(e.store, e.product)]
+    provider = Recorder()
+    monkeypatch.setattr(get_settings(), "telegram_writer_v18_enabled", True)
+    monkeypatch.setattr(get_settings(), "persisted_voice_writer_enabled", False)
+    monkeypatch.setattr(drafts, "get_llm_provider", lambda **_: provider)
+    data = e.store.get("product_intake", str(e.product))["product"]
+    product = SimpleNamespace(id=e.product, status="CONFIRMED", model_dump=lambda mode: data)
+
+    turns = []
+
+    @contextmanager
+    def competing_normal_writer(store, product_id, project_id, **kwargs):
+        # The other writer wins between selection and acquisition of the common
+        # lock. Persist a real review-only draft, then use the unchanged #752
+        # writer lock and capacity computation. The final slot is still free,
+        # but a second profile no longer produces incremental coverage.
+        turns.append("normal_writer")
+        with telegram_draft_capacity(store, product_id, project_id):
+            _seed_review_only_quota(e, 1)
+        with telegram_draft_capacity(store, product_id, project_id, **kwargs):
+            yield
+
+    monkeypatch.setattr(drafts, "telegram_draft_capacity", competing_normal_writer)
+    with scheduled_workspace_llm_work(True):
+        result = asyncio.run(drafts.route_pool_draft(
+            e.store, product=product, play=assigned, mandate=GrowthMandateService(e.store).get(e.product),
+        ))
+    assert turns == ["normal_writer"] and result == "BLOCKED"
+    assert not provider.calls and not e.probe.called and not e.store.list_namespace(POOL_DRAFTS)
+    assert (e.view()["status"], e.view()["project_remaining"]) == ("KEEP_ONE", 1)
+    assert len(e.store.list_namespace("distribution_action")) == 1
+    assert not e.store.list_namespace("customer_telegram_publish_receipt")
+
+
+def test_unknown_quota_has_no_author_assignment_and_no_access_probe(ready):
+    e = ready
+    e.store.put("distribution_experiment", str(uuid4()), {
+        "id": str(uuid4()), "action_id": str(uuid4()), "product_id": str(e.product), "status": "DRAFT",
+    })
+    before = deepcopy(e.store._payloads)
+    view = e.view()
+    assert (view["status"], view["project_remaining"], view["one"], view["two"]) == (
+        "BLOCKED", None, None, None,
+    )
+    assert "telegram_capacity_unknown" in view["reasons"]
+    assert e.store._payloads == before
+    e.enable()
+    e.tick()
+    assert not e.state()["binding"] and not e.probe.called
+    assert not e.store.list_namespace(POOL_DRAFTS)
 
 
 def test_no_doubling_with_a_shared_discussion_or_unknown_post_outside_current_plan(ready):
